@@ -1,0 +1,22 @@
+.grid-container {
+    --next-grid-bg-color: #ffffff;
+    --next-grid-header-bg: #f5f5f5;
+    --next-grid-row-bg: #ffffff;
+    --next-grid-row-alt-bg: #fafafa;
+    --next-grid-row-hover-bg: #e8f4ff;
+    --next-grid-row-selected-bg: #0078d4;
+    --next-grid-row-selected-text: #ffffff;
+    --next-grid-border-color: #e0e0e0;
+    --next-grid-text-primary: #333333;
+    --next-grid-text-secondary: #666666;
+    --next-grid-row-height: 40px;
+    --next-grid-header-height: 44px;
+    --next-grid-footer-height: 36px;
+    --next-grid-cell-padding: 8px 12px;
+    --next-grid-font-family: 'Segoe UI', system-ui, sans-serif;
+    --next-grid-font-size: 14px;
+    --next-grid-font-size-header: 13px;
+    --next-grid-font-weight: 400;
+    --next-grid-font-weight-header: 600;
+    --next-grid-overlay-bg: rgba(255, 255, 255, 0.9);
+}
