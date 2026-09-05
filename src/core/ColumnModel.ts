@@ -1,6 +1,8 @@
 import type { ColumnDef } from '../types';
+import type { IndexRange } from '../types';
 
 const DEFAULT_WIDTH = 150;
+const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
 
 interface NormalizedColumn<T> {
     field: keyof T & string;
@@ -14,14 +16,21 @@ export class ColumnModel<T> {
     private columns: NormalizedColumn<T>[];
     private offsets: number[];
 
-    constructor(columnDefs: ColumnDef<T>[], defaultColDef?: Partial<ColumnDef<T>>) {
-        this.columns = columnDefs.map((def) => ({
-            field: def.field,
-            headerName: def.headerName ?? String(def.field),
-            width: def.width ?? defaultColDef?.width ?? DEFAULT_WIDTH,
-            valueGetter: def.valueGetter,
-            formatter: def.formatter,
-        }));
+    constructor(columnDefs: readonly ColumnDef<T>[], defaultColDef?: Partial<ColumnDef<T>>) {
+        this.columns = columnDefs.map((def) => {
+            const width = def.width ?? defaultColDef?.width ?? DEFAULT_WIDTH;
+            if (!Number.isFinite(width) || width <= 0) {
+                throw new Error(`Column "${String(def.field)}" width must be a positive number`);
+            }
+
+            return {
+                field: def.field,
+                headerName: def.headerName ?? String(def.field),
+                width,
+                valueGetter: def.valueGetter,
+                formatter: def.formatter,
+            };
+        });
 
         this.offsets = [];
         let acc = 0;
@@ -47,27 +56,59 @@ export class ColumnModel<T> {
         return this.columns.length;
     }
 
-    getVisibleRange(
-        scrollLeft: number,
-        viewportWidth: number,
-    ): { firstCol: number; lastCol: number } {
+    getVisibleRange(scrollLeft: number, viewportWidth: number, overscan = 2): IndexRange {
         const n = this.columns.length;
-        if (viewportWidth <= 0) return { firstCol: 0, lastCol: n - 1 };
+        if (!Number.isFinite(scrollLeft) || scrollLeft < 0) {
+            throw new Error('scrollLeft must be a finite non-negative number');
+        }
+        if (!Number.isFinite(viewportWidth) || viewportWidth < 0) {
+            throw new Error('viewportWidth must be a finite non-negative number');
+        }
+        if (!Number.isInteger(overscan) || overscan < 0) {
+            throw new Error('column overscan must be a non-negative integer');
+        }
+        if (n === 0 || viewportWidth === 0) return EMPTY_RANGE;
 
         const right = scrollLeft + viewportWidth;
-        // first visible: advance while col is entirely left of viewport
         let firstCol = 0;
         while (firstCol < n - 1 && this.offsets[firstCol] + this.columns[firstCol].width <= scrollLeft) {
             firstCol++;
         }
-        // last visible: advance while next col starts before right edge
+
         let lastCol = firstCol;
         while (lastCol < n - 1 && this.offsets[lastCol + 1] < right) {
             lastCol++;
         }
+
         return {
-            firstCol: Math.max(0, firstCol - 2),
-            lastCol: Math.min(n - 1, lastCol + 2),
+            first: Math.max(0, firstCol - overscan),
+            last: Math.min(n - 1, lastCol + overscan),
         };
+    }
+
+    getMaxVisibleColumnCount(viewportWidth: number, overscan = 2): number {
+        const n = this.columns.length;
+        if (!Number.isFinite(viewportWidth) || viewportWidth < 0) {
+            throw new Error('viewportWidth must be a finite non-negative number');
+        }
+        if (!Number.isInteger(overscan) || overscan < 0) {
+            throw new Error('column overscan must be a non-negative integer');
+        }
+        if (n === 0 || viewportWidth === 0) return 0;
+
+        let rightIndex = 0;
+        let maxVisible = 0;
+
+        for (let leftIndex = 0; leftIndex < n; leftIndex++) {
+            rightIndex = Math.max(rightIndex, leftIndex);
+            const viewportRight = this.offsets[leftIndex] + viewportWidth;
+            while (rightIndex < n && this.offsets[rightIndex] < viewportRight) {
+                rightIndex++;
+            }
+            maxVisible = Math.max(maxVisible, rightIndex - leftIndex);
+        }
+
+        // One safety slot covers a viewport beginning inside the preceding column.
+        return Math.min(n, maxVisible + overscan * 2 + 1);
     }
 }

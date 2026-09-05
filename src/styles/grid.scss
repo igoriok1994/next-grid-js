@@ -31,6 +31,7 @@
 .grid-header-content {
     display: inline-block;
     min-width: 100%;
+    will-change: transform;
 }
 
 .grid-header-row {

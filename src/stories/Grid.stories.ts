@@ -37,29 +37,49 @@ export const StressTest: Story = {
     render: () => createGrid(100_000),
 };
 
-type WideRow = Record<string, unknown>;
+interface LazyRow extends Record<string, unknown> {
+    index: number;
+}
 
 const WIDE_WIDTHS = [80, 100, 120, 150, 200];
-const wideCols = Array.from({ length: 50 }, (_, i) => ({
-    field: `col_${i}` as keyof WideRow & string,
+const wideCols = Array.from({ length: 1_000 }, (_, i) => ({
+    field: 'index' as const,
     headerName: `Col ${i}`,
     width: WIDE_WIDTHS[i % WIDE_WIDTHS.length],
+    valueGetter: (row: LazyRow): number | string =>
+        i % 3 === 0 ? row.index * i : `r${row.index}c${i}`,
 }));
 
-const wideData: WideRow[] = Array.from({ length: 100_000 }, (_, r) => {
-    const row: WideRow = {};
-    for (let c = 0; c < 50; c++) {
-        row[`col_${c}`] = c % 3 === 0 ? r * c : `r${r}c${c}`;
-    }
-    return row;
-});
+const lazyMillionRows = {
+    getRowCount: (): number => 1_000_000,
+    getRow: (index: number): LazyRow => ({ index }),
+    getRowId: (row: LazyRow): string => String(row.index),
+};
 
-export const Wide: Story = {
-    name: 'Wide Grid (50 cols × 100k rows)',
+export const LazyMillion: Story = {
+    name: 'Lazy Data (1M rows)',
     render: () => {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'width: 900px; height: 500px;';
-        new Grid<WideRow>({ container: wrapper, columnDefs: wideCols, rowData: wideData });
+        new Grid<LazyRow>({
+            container: wrapper,
+            columnDefs: wideCols.slice(0, 20),
+            rowSource: lazyMillionRows,
+        });
+        return wrapper;
+    },
+};
+
+export const Wide: Story = {
+    name: 'Wide Grid (1000 cols x 1M lazy rows)',
+    render: () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.cssText = 'width: 900px; height: 500px;';
+        new Grid<LazyRow>({
+            container: wrapper,
+            columnDefs: wideCols,
+            rowSource: lazyMillionRows,
+        });
         return wrapper;
     },
 };

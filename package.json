@@ -16,8 +16,12 @@
     "dev": "storybook dev -p 6006",
     "build": "tsc -p tsconfig.build.json && vite build",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
-    "lint:fix": "eslint src --fix && prettier --write src",
+    "typecheck:browser": "tsc --noEmit -p tsconfig.browser.json",
+    "test": "node --test --experimental-strip-types tests/virtualization.test.ts",
+    "test:watch": "node --test --watch --experimental-strip-types tests/virtualization.test.ts",
+    "verify:browser": "vite tests/browser --host 127.0.0.1 --port 6007 --strictPort",
+    "lint": "eslint src tests/browser",
+    "lint:fix": "eslint src tests/browser --fix && prettier --write src tests/browser",
     "build-storybook": "storybook build"
   },
   "devDependencies": {
