@@ -1,4 +1,4 @@
-import { Grid } from '../../src/core/Grid';
+import { Grid } from '../../src';
 import '../../src/styles/grid.scss';
 
 interface TestRow extends Record<string, unknown> {
@@ -90,7 +90,7 @@ async function verifyLargeGrid(): Promise<void> {
     const initialRows = host.querySelectorAll('.grid-row').length;
     const initialCells = host.querySelectorAll('.grid-cell').length;
     const initialHeaders = host.querySelectorAll('.grid-header-cell').length;
-    const maximumExpectedRows = Math.ceil(viewport.clientHeight / 40) + 17;
+    const maximumExpectedRows = Math.ceil(viewport.clientHeight / 26) + 17;
 
     check(
         'DOM is bounded by viewport',

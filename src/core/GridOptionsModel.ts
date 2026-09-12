@@ -1,7 +1,7 @@
 import type { ColumnDef, GridOptions, RowSource } from '../types';
 import { ArrayRowSource } from './RowModel';
 
-const DEFAULT_ROW_HEIGHT = 40;
+const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
 
