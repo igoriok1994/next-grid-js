@@ -2,7 +2,11 @@ import './styles/grid.scss';
 
 export type {
     ColumnDef,
+    GridDiagnosticsOptions,
+    GridDomDiagnostics,
     GridOptions,
+    GridRenderDiagnostics,
+    GridRenderWrites,
     IndexRange,
     RowNode,
     RowSource,

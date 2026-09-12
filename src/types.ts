@@ -29,6 +29,38 @@ export interface VerticalScrollState {
     physicalScrollTop: number;
 }
 
+export interface GridRenderWrites {
+    canvasHeight: number;
+    headerOffset: number;
+    rowLayout: number;
+    cellLayout: number;
+    cellContent: number;
+    headerBindings: number;
+}
+
+export interface GridDomDiagnostics {
+    allocatedRows: number;
+    allocatedCells: number;
+    allocatedHeaders: number;
+    activeRows: number;
+    activeCells: number;
+    activeHeaders: number;
+}
+
+export interface GridRenderDiagnostics {
+    frame: number;
+    viewport: ViewportSnapshot;
+    rowRange: IndexRange;
+    columnRange: IndexRange;
+    dom: GridDomDiagnostics;
+    writes: GridRenderWrites;
+    renderDurationMs: number;
+}
+
+export interface GridDiagnosticsOptions {
+    onFrame(diagnostics: Readonly<GridRenderDiagnostics>): void;
+}
+
 export interface RowSource<T = Record<string, unknown>> {
     getRowCount(): number;
     getRow(index: number): T | undefined;
@@ -42,6 +74,7 @@ interface GridOptionsBase<T> {
     rowOverscan?: number;
     columnOverscan?: number;
     getRowId?: (row: T, index: number) => string;
+    diagnostics?: GridDiagnosticsOptions;
 }
 
 type ArrayGridData<T> = {

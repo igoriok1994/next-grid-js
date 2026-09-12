@@ -3,8 +3,20 @@ import type { ColumnModel } from './ColumnModel';
 import type { CellSlot, RowPool, RowSlot } from './RowPool';
 import type { RowModel } from './RowModel';
 
+export interface RowRenderStats {
+    rowLayoutWrites: number;
+    cellLayoutWrites: number;
+    cellContentWrites: number;
+}
+
 export class RowRenderer<T extends Record<string, unknown>> {
     private readonly activeRows = new Map<number, RowSlot>();
+    private readonly stats: RowRenderStats = {
+        rowLayoutWrites: 0,
+        cellLayoutWrites: 0,
+        cellContentWrites: 0,
+    };
+    private canvasHeight = -1;
 
     constructor(
         private readonly pool: RowPool,
@@ -13,8 +25,11 @@ export class RowRenderer<T extends Record<string, unknown>> {
         private readonly rowHeight: number,
     ) {}
 
-    setCanvasHeight(height: number): void {
+    setCanvasHeight(height: number): boolean {
+        if (this.canvasHeight === height) return false;
+        this.canvasHeight = height;
         this.bodyContent.style.height = `${height}px`;
+        return true;
     }
 
     render(
@@ -22,9 +37,12 @@ export class RowRenderer<T extends Record<string, unknown>> {
         rowRange: IndexRange,
         columnRange: IndexRange,
         verticalScroll: VerticalScrollState,
-    ): void {
+    ): Readonly<RowRenderStats> {
+        this.stats.rowLayoutWrites = 0;
+        this.stats.cellLayoutWrites = 0;
+        this.stats.cellContentWrites = 0;
         this.releaseRowsOutside(rowRange);
-        if (rowRange.last < rowRange.first) return;
+        if (rowRange.last < rowRange.first) return this.stats;
 
         const dataVersion = rowModel.getDataVersion();
         for (let rowIndex = rowRange.first; rowIndex <= rowRange.last; rowIndex++) {
@@ -34,10 +52,13 @@ export class RowRenderer<T extends Record<string, unknown>> {
                 this.activeRows.set(rowIndex, slot);
             }
 
-            this.bindRow(slot, rowIndex, verticalScroll);
+            if (this.bindRow(slot, rowIndex, verticalScroll)) {
+                this.stats.rowLayoutWrites++;
+            }
             const rowData = rowModel.getRow(rowIndex);
             this.syncCells(slot, rowIndex, rowData, columnRange, dataVersion);
         }
+        return this.stats;
     }
 
     destroy(): void {
@@ -56,22 +77,19 @@ export class RowRenderer<T extends Record<string, unknown>> {
         }
     }
 
-    private bindRow(
-        slot: RowSlot,
-        rowIndex: number,
-        verticalScroll: VerticalScrollState,
-    ): void {
+    private bindRow(slot: RowSlot, rowIndex: number, verticalScroll: VerticalScrollState): boolean {
         const top =
             rowIndex * this.rowHeight -
             verticalScroll.logicalScrollTop +
             verticalScroll.physicalScrollTop;
-        if (slot.rowIndex === rowIndex && slot.top === top) return;
+        if (slot.rowIndex === rowIndex && slot.top === top) return false;
 
         slot.rowIndex = rowIndex;
         slot.top = top;
         slot.element.style.display = 'block';
         slot.element.style.transform = `translateY(${top}px) translateZ(0)`;
         slot.element.dataset.rowIndex = String(rowIndex);
+        return true;
     }
 
     private syncCells(
@@ -94,8 +112,11 @@ export class RowRenderer<T extends Record<string, unknown>> {
             if (!cell) {
                 cell = this.pool.acquireCell(slot, columnIndex);
                 this.bindCellLayout(cell, columnIndex);
+                this.stats.cellLayoutWrites++;
             }
-            this.bindCellContent(cell, rowIndex, rowData, dataVersion);
+            if (this.bindCellContent(cell, rowIndex, rowData, dataVersion)) {
+                this.stats.cellContentWrites++;
+            }
         }
     }
 
@@ -113,14 +134,14 @@ export class RowRenderer<T extends Record<string, unknown>> {
         rowIndex: number,
         rowData: T | undefined,
         dataVersion: number,
-    ): void {
+    ): boolean {
         const hasData = rowData !== undefined;
         if (
             cell.rowIndex === rowIndex &&
             cell.dataVersion === dataVersion &&
             cell.hasData === hasData
         ) {
-            return;
+            return false;
         }
 
         const column = this.columnModel.getColumns()[cell.columnIndex];
@@ -135,5 +156,6 @@ export class RowRenderer<T extends Record<string, unknown>> {
         cell.rowIndex = rowIndex;
         cell.dataVersion = dataVersion;
         cell.hasData = hasData;
+        return true;
     }
 }

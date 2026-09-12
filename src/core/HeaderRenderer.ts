@@ -6,10 +6,15 @@ interface HeaderSlot {
     columnIndex: number;
 }
 
+export interface HeaderRenderStats {
+    bindingWrites: number;
+}
+
 export class HeaderRenderer<T> {
     private readonly activeCells = new Map<number, HeaderSlot>();
     private readonly freeCells: HeaderSlot[] = [];
     private readonly slots: HeaderSlot[] = [];
+    private readonly stats: HeaderRenderStats = { bindingWrites: 0 };
 
     constructor(
         private readonly columnModel: ColumnModel<T>,
@@ -35,14 +40,16 @@ export class HeaderRenderer<T> {
         this.headerRow.appendChild(fragment);
     }
 
-    render(range: IndexRange): void {
+    render(range: IndexRange): Readonly<HeaderRenderStats> {
+        this.stats.bindingWrites = 0;
         for (const [columnIndex, slot] of this.activeCells) {
             if (columnIndex < range.first || columnIndex > range.last) {
                 this.releaseCell(columnIndex, slot);
+                this.stats.bindingWrites++;
             }
         }
 
-        if (range.last < range.first) return;
+        if (range.last < range.first) return this.stats;
 
         const columns = this.columnModel.getColumns();
         const offsets = this.columnModel.getOffsets();
@@ -59,10 +66,21 @@ export class HeaderRenderer<T> {
             slot.element.textContent = column.headerName;
             slot.element.dataset.columnIndex = String(columnIndex);
             this.activeCells.set(columnIndex, slot);
+            this.stats.bindingWrites++;
         }
+        return this.stats;
+    }
+
+    getCapacity(): number {
+        return this.slots.length;
+    }
+
+    getActiveCellCount(): number {
+        return this.activeCells.size;
     }
 
     destroy(): void {
+        for (const slot of this.slots) slot.element.remove();
         this.activeCells.clear();
         this.freeCells.length = 0;
         this.slots.length = 0;

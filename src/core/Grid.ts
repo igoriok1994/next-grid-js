@@ -1,4 +1,10 @@
-import type { GridOptions, RowSource, ViewportSnapshot } from '../types';
+import type {
+    GridDiagnosticsOptions,
+    GridOptions,
+    GridRenderDiagnostics,
+    RowSource,
+    ViewportSnapshot,
+} from '../types';
 import { ColumnModel } from './ColumnModel';
 import { DomBuilder } from './DomBuilder';
 import { normalizeGridOptions } from './GridOptionsModel';
@@ -18,11 +24,15 @@ export class Grid<T extends Record<string, unknown>> {
     private readonly rowRenderer: RowRenderer<T>;
     private readonly headerRenderer: HeaderRenderer<T>;
     private readonly resizeObserver: ResizeObserver;
+    private readonly diagnostics?: GridDiagnosticsOptions;
     private rafId: number | null = null;
+    private frame = 0;
+    private headerOffset = -1;
     private destroyed = false;
 
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
+        this.diagnostics = normalized.diagnostics;
         this.container = normalized.container;
         this.dom = DomBuilder.build(this.container);
         this.dom.gridContainer.style.setProperty(
@@ -78,11 +88,14 @@ export class Grid<T extends Record<string, unknown>> {
     private renderFrame(): void {
         if (this.destroyed) return;
 
+        const startedAt = this.diagnostics ? performance.now() : 0;
         const snapshot = this.captureViewport();
         this.viewportModel.update(snapshot);
         const rowCount = this.rowModel.getRowCount();
         const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
-        this.rowRenderer.setCanvasHeight(this.viewportModel.getPhysicalCanvasHeight(rowCount));
+        const canvasHeightWrite = this.rowRenderer.setCanvasHeight(
+            this.viewportModel.getPhysicalCanvasHeight(rowCount),
+        );
         const columnRange = this.viewportModel.getColumnRange(this.columnModel);
         const cellCapacity = this.columnModel.getMaxVisibleColumnCount(
             snapshot.width,
@@ -95,10 +108,47 @@ export class Grid<T extends Record<string, unknown>> {
         );
         this.headerRenderer.ensureCapacity(cellCapacity);
 
-        this.dom.headerContent.style.transform = `translateX(${-snapshot.scrollLeft}px)`;
+        let headerOffsetWrite = false;
+        if (this.headerOffset !== snapshot.scrollLeft) {
+            this.headerOffset = snapshot.scrollLeft;
+            this.dom.headerContent.style.transform = `translateX(${-snapshot.scrollLeft}px)`;
+            headerOffsetWrite = true;
+        }
         const rowRange = this.viewportModel.getRowRange(rowCount);
-        this.rowRenderer.render(this.rowModel, rowRange, columnRange, verticalScroll);
-        this.headerRenderer.render(columnRange);
+        const rowStats = this.rowRenderer.render(
+            this.rowModel,
+            rowRange,
+            columnRange,
+            verticalScroll,
+        );
+        const headerStats = this.headerRenderer.render(columnRange);
+
+        if (this.diagnostics) {
+            const diagnostics: GridRenderDiagnostics = {
+                frame: ++this.frame,
+                viewport: { ...snapshot },
+                rowRange: { ...rowRange },
+                columnRange: { ...columnRange },
+                dom: {
+                    allocatedRows: this.rowPool.getRowCapacity(),
+                    allocatedCells: this.rowPool.getAllocatedCellCount(),
+                    allocatedHeaders: this.headerRenderer.getCapacity(),
+                    activeRows: this.rowPool.getActiveRowCount(),
+                    activeCells: this.rowPool.getActiveCellCount(),
+                    activeHeaders: this.headerRenderer.getActiveCellCount(),
+                },
+                writes: {
+                    canvasHeight: canvasHeightWrite ? 1 : 0,
+                    headerOffset: headerOffsetWrite ? 1 : 0,
+                    rowLayout: rowStats.rowLayoutWrites,
+                    cellLayout: rowStats.cellLayoutWrites,
+                    cellContent: rowStats.cellContentWrites,
+                    headerBindings: headerStats.bindingWrites,
+                },
+                renderDurationMs: performance.now() - startedAt,
+            };
+            this.diagnostics.onFrame(diagnostics);
+        }
     }
 
     private captureViewport(): ViewportSnapshot {

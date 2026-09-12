@@ -11,19 +11,23 @@ export default meta;
 
 type Story = StoryObj;
 
+const stressColumns = [
+    { field: 'id' as const, headerName: 'ID', width: 80 },
+    { field: 'name' as const, headerName: 'Name', width: 200 },
+    { field: 'email' as const, headerName: 'Email', width: 250 },
+    { field: 'value' as const, headerName: 'Value', width: 120 },
+    { field: 'status' as const, headerName: 'Status', width: 120 },
+];
+
 function createGrid(rowCount: number, height = 500): HTMLElement {
     const wrapper = document.createElement('div');
     wrapper.style.cssText = `width: 900px; height: ${height}px;`;
 
-    const cols = [
-        { field: 'id' as const, headerName: 'ID', width: 80 },
-        { field: 'name' as const, headerName: 'Name', width: 200 },
-        { field: 'email' as const, headerName: 'Email', width: 250 },
-        { field: 'value' as const, headerName: 'Value', width: 120 },
-        { field: 'status' as const, headerName: 'Status', width: 120 },
-    ];
-
-    new Grid<StressRow>({ container: wrapper, columnDefs: cols, rowData: generateRows(rowCount) });
+    new Grid<StressRow>({
+        container: wrapper,
+        columnDefs: stressColumns,
+        rowData: generateRows(rowCount),
+    });
     return wrapper;
 }
 
@@ -35,6 +39,36 @@ export const Basic: Story = {
 export const StressTest: Story = {
     name: 'Stress Test (100k rows)',
     render: () => createGrid(100_000),
+};
+
+export const CustomRowHeight: Story = {
+    name: 'Custom Row Height',
+    render: () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.cssText = 'width: 900px; height: 500px;';
+        new Grid<StressRow>({
+            container: wrapper,
+            columnDefs: stressColumns,
+            rowData: generateRows(1_000),
+            rowHeight: 38,
+        });
+        return wrapper;
+    },
+};
+
+export const LiveResize: Story = {
+    name: 'Live Container Resize',
+    render: () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.cssText =
+            'width: 640px; height: 360px; min-width: 320px; min-height: 220px; max-width: 100%; resize: both; overflow: hidden;';
+        new Grid<StressRow>({
+            container: wrapper,
+            columnDefs: stressColumns,
+            rowData: generateRows(10_000),
+        });
+        return wrapper;
+    },
 };
 
 interface LazyRow extends Record<string, unknown> {

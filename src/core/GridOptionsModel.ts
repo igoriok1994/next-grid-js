@@ -1,4 +1,4 @@
-import type { ColumnDef, GridOptions, RowSource } from '../types';
+import type { ColumnDef, GridDiagnosticsOptions, GridOptions, RowSource } from '../types';
 import { ArrayRowSource } from './RowModel';
 
 const DEFAULT_ROW_HEIGHT = 26;
@@ -15,6 +15,7 @@ export interface NormalizedGridOptions<T> {
     rowOverscan: number;
     columnOverscan: number;
     getRowId?: RowIdGetter<T>;
+    diagnostics?: GridDiagnosticsOptions;
 }
 
 export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGridOptions<T> {
@@ -36,12 +37,12 @@ export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGrid
     return {
         container: options.container,
         columnDefs: options.columnDefs,
-        rowSource:
-            options.rowSource ?? new ArrayRowSource(options.rowData ?? [], options.getRowId),
+        rowSource: options.rowSource ?? new ArrayRowSource(options.rowData ?? [], options.getRowId),
         rowHeight,
         rowOverscan,
         columnOverscan,
         getRowId: options.getRowId,
+        diagnostics: options.diagnostics,
     };
 }
 

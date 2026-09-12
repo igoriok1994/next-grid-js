@@ -8,6 +8,7 @@ export interface CellSlot {
 
 export interface RowSlot {
     element: HTMLElement;
+    inUse: boolean;
     rowIndex: number;
     top: number;
     activeCells: Map<number, CellSlot>;
@@ -51,17 +52,19 @@ export class RowPool {
         if (!slot) {
             throw new Error('Row pool capacity exhausted');
         }
+        slot.inUse = true;
         return slot;
     }
 
     releaseRow(slot: RowSlot): void {
-        if (slot.rowIndex === -1) return;
+        if (!slot.inUse) return;
 
         for (const cell of slot.activeCells.values()) {
             this.resetCell(cell);
             slot.freeCells.push(cell);
         }
         slot.activeCells.clear();
+        slot.inUse = false;
         slot.rowIndex = -1;
         slot.top = -1;
         slot.element.style.display = 'none';
@@ -70,6 +73,12 @@ export class RowPool {
     }
 
     acquireCell(slot: RowSlot, columnIndex: number): CellSlot {
+        if (!slot.inUse) {
+            throw new Error('Cannot acquire a cell for an inactive row slot');
+        }
+        if (slot.activeCells.has(columnIndex)) {
+            throw new Error(`Row slot already owns column ${columnIndex}`);
+        }
         const cell = slot.freeCells.pop();
         if (!cell) {
             throw new Error('Cell pool capacity exhausted');
@@ -96,7 +105,22 @@ export class RowPool {
         return this.cellCapacity;
     }
 
+    getAllocatedCellCount(): number {
+        return this.slots.length * this.cellCapacity;
+    }
+
+    getActiveRowCount(): number {
+        return this.slots.length - this.freeRows.length;
+    }
+
+    getActiveCellCount(): number {
+        let count = 0;
+        for (const slot of this.slots) count += slot.activeCells.size;
+        return count;
+    }
+
     destroy(): void {
+        for (const slot of this.slots) slot.element.remove();
         this.slots = [];
         this.freeRows = [];
         this.cellCapacity = 0;
@@ -109,6 +133,7 @@ export class RowPool {
 
         const slot: RowSlot = {
             element,
+            inUse: false,
             rowIndex: -1,
             top: -1,
             activeCells: new Map(),

@@ -1,4 +1,8 @@
 import { Grid } from '../../src';
+import type { GridRenderDiagnostics } from '../../src';
+import { ColumnModel } from '../../src/core/ColumnModel';
+import { HeaderRenderer } from '../../src/core/HeaderRenderer';
+import { RowPool } from '../../src/core/RowPool';
 import '../../src/styles/grid.scss';
 
 interface TestRow extends Record<string, unknown> {
@@ -65,8 +69,131 @@ function isContiguous(values: number[]): boolean {
     return values.every((value, index) => index === 0 || value === values[index - 1] + 1);
 }
 
+function getLastDiagnostic(diagnostics: readonly GridRenderDiagnostics[]): GridRenderDiagnostics {
+    const value = diagnostics[diagnostics.length - 1];
+    if (!value) throw new Error('Expected at least one diagnostics frame');
+    return value;
+}
+
+function hasNoWrites(diagnostics: GridRenderDiagnostics): boolean {
+    return Object.values(diagnostics.writes).every((count) => count === 0);
+}
+
+function verifyRowPoolOwnership(): void {
+    const container = document.createElement('div');
+    fixture.appendChild(container);
+    const pool = new RowPool();
+    pool.ensureCapacity(container, 2, 2);
+
+    const row = pool.acquireRow();
+    row.rowIndex = 4;
+    const cell = pool.acquireCell(row, 7);
+    cell.element.className = 'grid-cell dirty';
+    cell.element.style.color = 'red';
+    cell.element.textContent = 'stale';
+
+    let duplicateBindingBlocked = false;
+    try {
+        pool.acquireCell(row, 7);
+    } catch {
+        duplicateBindingBlocked = true;
+    }
+
+    pool.releaseRow(row);
+    let inactiveBindingBlocked = false;
+    try {
+        pool.acquireCell(row, 8);
+    } catch {
+        inactiveBindingBlocked = true;
+    }
+
+    const recycledRow = pool.acquireRow();
+    recycledRow.rowIndex = 5;
+    const recycledCell = pool.acquireCell(recycledRow, 8);
+    const stateWasReset =
+        recycledRow === row &&
+        recycledCell === cell &&
+        recycledCell.element.className === 'grid-cell' &&
+        recycledCell.element.style.color === '' &&
+        recycledCell.element.textContent === '' &&
+        recycledCell.rowIndex === -1 &&
+        recycledCell.dataVersion === -1;
+
+    check(
+        'RowPool enforces ownership and resets recycled slots',
+        duplicateBindingBlocked &&
+            inactiveBindingBlocked &&
+            stateWasReset &&
+            pool.getRowCapacity() === 2 &&
+            pool.getCellCapacityPerRow() === 2 &&
+            pool.getAllocatedCellCount() === 4 &&
+            pool.getActiveRowCount() === 1 &&
+            pool.getActiveCellCount() === 1,
+        {
+            duplicateBindingBlocked,
+            inactiveBindingBlocked,
+            stateWasReset,
+            allocatedRows: pool.getRowCapacity(),
+            allocatedCells: pool.getAllocatedCellCount(),
+            activeRows: pool.getActiveRowCount(),
+            activeCells: pool.getActiveCellCount(),
+        },
+    );
+
+    pool.releaseRow(recycledRow);
+    pool.destroy();
+    check('RowPool destroy removes owned DOM', container.childElementCount === 0, {
+        remainingChildren: container.childElementCount,
+    });
+    container.remove();
+}
+
+function verifyHeaderPoolOwnership(): void {
+    const headerRow = document.createElement('div');
+    fixture.appendChild(headerRow);
+    const model = new ColumnModel<Record<string, unknown>>(
+        Array.from({ length: 4 }, (_, index) => ({
+            field: `column${index}`,
+            headerName: `Column ${index}`,
+            width: 80,
+        })),
+    );
+    const renderer = new HeaderRenderer(model, headerRow);
+    renderer.ensureCapacity(3);
+    renderer.render({ first: 0, last: 2 });
+
+    const retainedOne = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="1"]');
+    const retainedTwo = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="2"]');
+    const repeatedWrites = renderer.render({ first: 0, last: 2 }).bindingWrites;
+    const shiftedWrites = renderer.render({ first: 1, last: 3 }).bindingWrites;
+
+    check(
+        'Header pool preserves retained bindings and reuses bounded slots',
+        repeatedWrites === 0 &&
+            shiftedWrites === 2 &&
+            renderer.getCapacity() === 3 &&
+            renderer.getActiveCellCount() === 3 &&
+            headerRow.querySelector('[data-column-index="1"]') === retainedOne &&
+            headerRow.querySelector('[data-column-index="2"]') === retainedTwo &&
+            headerRow.querySelector('[data-column-index="3"]') !== null,
+        {
+            repeatedWrites,
+            shiftedWrites,
+            capacity: renderer.getCapacity(),
+            activeHeaders: renderer.getActiveCellCount(),
+        },
+    );
+
+    renderer.destroy();
+    check('HeaderRenderer destroy removes owned DOM', headerRow.childElementCount === 0, {
+        remainingChildren: headerRow.childElementCount,
+    });
+    headerRow.remove();
+}
+
 async function verifyLargeGrid(): Promise<void> {
     const host = createHost(900, 500);
+    const diagnostics: GridRenderDiagnostics[] = [];
     const columns = Array.from({ length: 1_000 }, (_, columnIndex) => ({
         field: 'index' as const,
         headerName: `Column ${columnIndex}`,
@@ -81,6 +208,11 @@ async function verifyLargeGrid(): Promise<void> {
             getRow: (index: number): TestRow => ({ index }),
             getRowId: (row: TestRow): string => String(row.index),
         },
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
     });
 
     await settle();
@@ -91,6 +223,7 @@ async function verifyLargeGrid(): Promise<void> {
     const initialCells = host.querySelectorAll('.grid-cell').length;
     const initialHeaders = host.querySelectorAll('.grid-header-cell').length;
     const maximumExpectedRows = Math.ceil(viewport.clientHeight / 26) + 17;
+    const allocationBaseline = getLastDiagnostic(diagnostics).dom;
 
     check(
         'DOM is bounded by viewport',
@@ -106,9 +239,31 @@ async function verifyLargeGrid(): Promise<void> {
         },
     );
 
-    check('Initial range contains the first row',
+    check(
+        'Initial range contains the first row',
         host.querySelector('[data-row-index="0"]') !== null,
         { firstRowFound: host.querySelector('[data-row-index="0"]') !== null },
+    );
+
+    const frameBeforeStableRender = getLastDiagnostic(diagnostics).frame;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+    const stableRender = getLastDiagnostic(diagnostics);
+    check(
+        'Unchanged frame performs no dirty writes or allocations',
+        stableRender.frame > frameBeforeStableRender &&
+            hasNoWrites(stableRender) &&
+            stableRender.dom.allocatedRows === allocationBaseline.allocatedRows &&
+            stableRender.dom.allocatedCells === allocationBaseline.allocatedCells &&
+            stableRender.dom.allocatedHeaders === allocationBaseline.allocatedHeaders,
+        {
+            frameBefore: frameBeforeStableRender,
+            frameAfter: stableRender.frame,
+            writes: JSON.stringify(stableRender.writes),
+            allocatedRows: stableRender.dom.allocatedRows,
+            allocatedCells: stableRender.dom.allocatedCells,
+            allocatedHeaders: stableRender.dom.allocatedHeaders,
+        },
     );
 
     viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) / 2;
@@ -122,10 +277,7 @@ async function verifyLargeGrid(): Promise<void> {
         '.grid-header-cell[data-column-index]',
         'columnIndex',
     );
-    const firstMiddleRow = getRequiredElement<HTMLElement>(
-        host,
-        '.grid-row[data-row-index]',
-    );
+    const firstMiddleRow = getRequiredElement<HTMLElement>(host, '.grid-row[data-row-index]');
     const middleCells = getNumericDataValues(
         firstMiddleRow,
         '.grid-cell[data-column-index]',
@@ -164,6 +316,7 @@ async function verifyLargeGrid(): Promise<void> {
     const scrolledRows = host.querySelectorAll('.grid-row').length;
     const scrolledCells = host.querySelectorAll('.grid-cell').length;
     const scrolledHeaders = host.querySelectorAll('.grid-header-cell').length;
+    const scrolledDiagnostics = getLastDiagnostic(diagnostics);
 
     check('Compressed scroll reaches final row', finalRow !== null, {
         finalRowFound: finalRow !== null,
@@ -184,15 +337,29 @@ async function verifyLargeGrid(): Promise<void> {
         'Steady-state diagonal scroll allocates no DOM',
         initialRows === scrolledRows &&
             initialCells === scrolledCells &&
-            initialHeaders === scrolledHeaders,
-        { initialRows, scrolledRows, initialCells, scrolledCells, initialHeaders, scrolledHeaders },
+            initialHeaders === scrolledHeaders &&
+            scrolledDiagnostics.dom.allocatedRows === allocationBaseline.allocatedRows &&
+            scrolledDiagnostics.dom.allocatedCells === allocationBaseline.allocatedCells &&
+            scrolledDiagnostics.dom.allocatedHeaders === allocationBaseline.allocatedHeaders,
+        {
+            initialRows,
+            scrolledRows,
+            initialCells,
+            scrolledCells,
+            initialHeaders,
+            scrolledHeaders,
+            allocatedRows: scrolledDiagnostics.dom.allocatedRows,
+            allocatedCells: scrolledDiagnostics.dom.allocatedCells,
+            allocatedHeaders: scrolledDiagnostics.dom.allocatedHeaders,
+        },
     );
 
     viewport.scrollTop = 0;
     viewport.scrollLeft = 0;
     viewport.dispatchEvent(new Event('scroll'));
     await settle();
-    check('Reverse scroll restores the first row without allocation',
+    check(
+        'Reverse scroll restores the first row without allocation',
         host.querySelector('[data-row-index="0"]') !== null &&
             host.querySelectorAll('.grid-row').length === initialRows &&
             host.querySelectorAll('.grid-cell').length === initialCells,
@@ -215,9 +382,16 @@ async function verifyLargeGrid(): Promise<void> {
     const resizedRows = host.querySelectorAll('.grid-row').length;
     const resizedCells = host.querySelectorAll('.grid-cell').length;
     const resizedLastRow = host.querySelector<HTMLElement>('[data-row-index="999999"]');
-    check('Resize expands row capacity and preserves logical position',
+    check(
+        'Resize expands row capacity and preserves logical position',
         resizedRows >= initialRows && resizedLastRow !== null,
-        { initialRows, resizedRows, initialCells, resizedCells, finalRowFound: resizedLastRow !== null },
+        {
+            initialRows,
+            resizedRows,
+            initialCells,
+            resizedCells,
+            finalRowFound: resizedLastRow !== null,
+        },
     );
 
     grid.destroy();
@@ -227,26 +401,164 @@ async function verifyLargeGrid(): Promise<void> {
     host.remove();
 }
 
+async function verifyMaterializedRows(): Promise<void> {
+    const host = createHost(400, 240);
+    const rowData = Array.from({ length: 100_000 }, (_, index) => ({ index }));
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{ field: 'index', width: 120 }],
+        rowData,
+    });
+
+    await settle();
+
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    viewport.scrollTop = viewport.scrollHeight;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    const finalRow = host.querySelector<HTMLElement>('[data-row-index="99999"]');
+    const finalCell = finalRow?.querySelector<HTMLElement>('[data-column-index="0"]');
+    check(
+        'Materialized 100,000-row source reaches its final row',
+        finalRow !== null && finalCell?.textContent === '99999',
+        {
+            finalRowFound: finalRow !== null,
+            finalCellValue: finalCell?.textContent ?? '',
+            scrollTop: viewport.scrollTop,
+            scrollHeight: viewport.scrollHeight,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function verifyRepeatedLifecycle(): Promise<void> {
+    const originalResizeObserver = window.ResizeObserver;
+    const originalRequestAnimationFrame = window.requestAnimationFrame;
+    const originalCancelAnimationFrame = window.cancelAnimationFrame;
+    const originalAddEventListener = EventTarget.prototype.addEventListener;
+    const originalRemoveEventListener = EventTarget.prototype.removeEventListener;
+    const observers: Array<{ disconnected: boolean }> = [];
+    let scrollListenersAdded = 0;
+    let scrollListenersRemoved = 0;
+    let animationFramesRequested = 0;
+    let animationFramesCancelled = 0;
+    let diagnosticFrames = 0;
     let cleanCycles = 0;
-    for (let cycle = 0; cycle < 10; cycle++) {
-        const host = createHost(320, 180);
-        const grid = new Grid<TestRow>({
-            container: host,
-            columnDefs: [{ field: 'index', width: 100 }],
-            rowData: [{ index: cycle }],
-        });
-        await nextFrame();
-        grid.destroy();
-        await nextFrame();
-        if (host.childElementCount === 0) cleanCycles++;
-        host.remove();
+
+    class TrackingResizeObserver implements ResizeObserver {
+        disconnected = false;
+
+        constructor(callback: ResizeObserverCallback) {
+            void callback;
+            observers.push(this);
+        }
+
+        observe(target: Element, options?: ResizeObserverOptions): void {
+            void target;
+            void options;
+        }
+
+        unobserve(target: Element): void {
+            void target;
+        }
+
+        disconnect(): void {
+            this.disconnected = true;
+        }
     }
 
-    check('Repeated create and destroy cycles release owned DOM', cleanCycles === 10, {
-        cleanCycles,
-        totalCycles: 10,
-    });
+    try {
+        window.ResizeObserver = TrackingResizeObserver;
+        window.requestAnimationFrame = (callback: FrameRequestCallback): number => {
+            animationFramesRequested++;
+            return originalRequestAnimationFrame(callback);
+        };
+        window.cancelAnimationFrame = (handle: number): void => {
+            animationFramesCancelled++;
+            originalCancelAnimationFrame(handle);
+        };
+        EventTarget.prototype.addEventListener = function (
+            type: string,
+            callback: EventListenerOrEventListenerObject | null,
+            options?: boolean | AddEventListenerOptions,
+        ): void {
+            if (
+                type === 'scroll' &&
+                this instanceof HTMLElement &&
+                this.classList.contains('grid-body-viewport')
+            ) {
+                scrollListenersAdded++;
+            }
+            originalAddEventListener.call(this, type, callback, options);
+        };
+        EventTarget.prototype.removeEventListener = function (
+            type: string,
+            callback: EventListenerOrEventListenerObject | null,
+            options?: boolean | EventListenerOptions,
+        ): void {
+            if (
+                type === 'scroll' &&
+                this instanceof HTMLElement &&
+                this.classList.contains('grid-body-viewport')
+            ) {
+                scrollListenersRemoved++;
+            }
+            originalRemoveEventListener.call(this, type, callback, options);
+        };
+
+        for (let cycle = 0; cycle < 10; cycle++) {
+            const host = createHost(320, 180);
+            const grid = new Grid<TestRow>({
+                container: host,
+                columnDefs: [{ field: 'index', width: 100 }],
+                rowData: [{ index: cycle }],
+                diagnostics: {
+                    onFrame: (): void => {
+                        diagnosticFrames++;
+                    },
+                },
+            });
+            grid.destroy();
+            if (host.childElementCount === 0) cleanCycles++;
+            host.remove();
+        }
+    } finally {
+        window.ResizeObserver = originalResizeObserver;
+        window.requestAnimationFrame = originalRequestAnimationFrame;
+        window.cancelAnimationFrame = originalCancelAnimationFrame;
+        EventTarget.prototype.addEventListener = originalAddEventListener;
+        EventTarget.prototype.removeEventListener = originalRemoveEventListener;
+    }
+
+    const framesAtDestroy = diagnosticFrames;
+    await nextFrame();
+    await nextFrame();
+
+    check(
+        'Repeated destroy releases DOM, observers, listeners, and pending frames',
+        cleanCycles === 10 &&
+            observers.length === 10 &&
+            observers.every((observer) => observer.disconnected) &&
+            scrollListenersAdded === 10 &&
+            scrollListenersRemoved === 10 &&
+            animationFramesRequested === 10 &&
+            animationFramesCancelled === 10 &&
+            diagnosticFrames === framesAtDestroy,
+        {
+            cleanCycles,
+            observers: observers.length,
+            disconnectedObservers: observers.filter((observer) => observer.disconnected).length,
+            scrollListenersAdded,
+            scrollListenersRemoved,
+            animationFramesRequested,
+            animationFramesCancelled,
+            framesAtDestroy,
+            framesAfterSettling: diagnosticFrames,
+        },
+    );
 }
 
 async function verifyCustomRowHeight(): Promise<void> {
@@ -258,7 +570,7 @@ async function verifyCustomRowHeight(): Promise<void> {
             getRowCount: (): number => 100,
             getRow: (index: number): TestRow => ({ index }),
         },
-        rowHeight: 26,
+        rowHeight: 38,
     });
 
     await settle();
@@ -269,14 +581,12 @@ async function verifyCustomRowHeight(): Promise<void> {
     check(
         'Custom row height has one JS and CSS geometry',
         first.style.transform.includes('translateY(0px)') &&
-            second.style.transform.includes('translateY(26px)') &&
-            getComputedStyle(root).getPropertyValue('--next-grid-row-height').trim() === '26px',
+            second.style.transform.includes('translateY(38px)') &&
+            getComputedStyle(root).getPropertyValue('--next-grid-row-height').trim() === '38px',
         {
             firstTransform: first.style.transform,
             secondTransform: second.style.transform,
-            cssRowHeight: getComputedStyle(root)
-                .getPropertyValue('--next-grid-row-height')
-                .trim(),
+            cssRowHeight: getComputedStyle(root).getPropertyValue('--next-grid-row-height').trim(),
         },
     );
 
@@ -313,7 +623,10 @@ async function verifyDataUpdates(): Promise<void> {
 
     check(
         'Data APIs invalidate bindings without recreating the grid',
-        initiallyEmpty && refreshedValue === '42' && replacedValues.includes('7') && replacedValues.includes('8'),
+        initiallyEmpty &&
+            refreshedValue === '42' &&
+            replacedValues.includes('7') &&
+            replacedValues.includes('8'),
         {
             initiallyEmpty,
             refreshedValue,
@@ -328,7 +641,10 @@ async function verifyDataUpdates(): Promise<void> {
 
 async function run(): Promise<void> {
     try {
+        verifyRowPoolOwnership();
+        verifyHeaderPoolOwnership();
         await verifyLargeGrid();
+        await verifyMaterializedRows();
         await verifyCustomRowHeight();
         await verifyDataUpdates();
         await verifyRepeatedLifecycle();
