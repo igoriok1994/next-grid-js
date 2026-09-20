@@ -136,12 +136,12 @@ describe('RowModel', () => {
     test('reads lazy rows without materializing the dataset', () => {
         let reads = 0;
         const model = new RowModel<TestRow>({
-            getRowCount: () => 1_000_000,
-            getRow: (index) => {
+            getRowCount: (): number => 1_000_000,
+            getRow: (index): TestRow => {
                 reads++;
                 return { id: index, name: `Row ${index}`, notes: '' };
             },
-            getRowId: (row) => String(row.id),
+            getRowId: (row): string => String(row.id),
         });
 
         assert.equal(model.getRowCount(), 1_000_000);
@@ -152,7 +152,11 @@ describe('RowModel', () => {
 
     test('rejects invalid row counts and versions source replacement', () => {
         assert.throws(
-            () => new RowModel<TestRow>({ getRowCount: () => -1, getRow: () => undefined }),
+            () =>
+                new RowModel<TestRow>({
+                    getRowCount: (): number => -1,
+                    getRow: (): undefined => undefined,
+                }),
             /non-negative safe integer/,
         );
 

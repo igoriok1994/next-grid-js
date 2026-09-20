@@ -4,6 +4,8 @@ import { ColumnModel } from '../../src/core/ColumnModel';
 import { HeaderRenderer } from '../../src/core/HeaderRenderer';
 import { RowPool } from '../../src/core/RowPool';
 import '../../src/styles/grid.scss';
+import { createPhase2Rows } from '../fixtures/phase2Rows';
+import type { Phase2Row } from '../fixtures/phase2Rows';
 
 interface TestRow extends Record<string, unknown> {
     index: number;
@@ -639,6 +641,91 @@ async function verifyDataUpdates(): Promise<void> {
     host.remove();
 }
 
+async function verifyPhaseTwoBaseline(): Promise<void> {
+    const host = createHost(520, 260);
+    const diagnostics: GridRenderDiagnostics[] = [];
+    const initialRows = createPhase2Rows(1_000);
+    const grid = new Grid<Phase2Row>({
+        container: host,
+        columnDefs: [
+            { field: 'id', width: 160 },
+            { field: 'group', width: 100 },
+            { field: 'score', width: 100 },
+            { field: 'mixed', width: 120 },
+        ],
+        rowData: initialRows,
+        getRowId: (row): string => row.id,
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
+    });
+
+    await settle();
+    const initialFrame = getLastDiagnostic(diagnostics);
+    const firstId = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] [data-column-index="0"]',
+    ).textContent;
+    const firstScore = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] [data-column-index="2"]',
+    ).textContent;
+
+    grid.setRowData(createPhase2Rows(1_000, 100_000));
+    await settle();
+    const replacedFrame = getLastDiagnostic(diagnostics);
+    const replacedId = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] [data-column-index="0"]',
+    ).textContent;
+
+    check(
+        'Phase 2 fixture rebinds deterministic data without growing pools',
+        firstId === 'row-00000000' &&
+            firstScore === '' &&
+            replacedId === 'row-00100000' &&
+            replacedFrame.writes.cellContent > 0 &&
+            replacedFrame.dom.allocatedRows === initialFrame.dom.allocatedRows &&
+            replacedFrame.dom.allocatedCells === initialFrame.dom.allocatedCells &&
+            replacedFrame.dom.allocatedHeaders === initialFrame.dom.allocatedHeaders,
+        {
+            firstId: firstId ?? '',
+            firstScore: firstScore ?? '',
+            replacedId: replacedId ?? '',
+            contentWrites: replacedFrame.writes.cellContent,
+            initialRows: initialFrame.dom.allocatedRows,
+            replacedRows: replacedFrame.dom.allocatedRows,
+            initialCells: initialFrame.dom.allocatedCells,
+            replacedCells: replacedFrame.dom.allocatedCells,
+        },
+    );
+
+    grid.setRowData([]);
+    await settle();
+    const overlay = getRequiredElement<HTMLElement>(host, '.grid-overlay-wrapper');
+    const emptyOverlayVisible = overlay.classList.contains('visible');
+    const emptyOverlayText = overlay.textContent?.trim() ?? '';
+
+    grid.setRowData(initialRows);
+    await settle();
+    check(
+        'Phase 2 overlay baseline follows empty and populated data',
+        emptyOverlayVisible &&
+            emptyOverlayText === 'No rows to display' &&
+            !overlay.classList.contains('visible'),
+        {
+            emptyOverlayVisible,
+            emptyOverlayText,
+            populatedOverlayVisible: overlay.classList.contains('visible'),
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -647,6 +734,7 @@ async function run(): Promise<void> {
         await verifyMaterializedRows();
         await verifyCustomRowHeight();
         await verifyDataUpdates();
+        await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {
         check('Verification runtime', false, {
@@ -656,7 +744,7 @@ async function run(): Promise<void> {
 
     const passed = results.every((result) => result.passed);
     resultsElement.textContent = JSON.stringify({ passed, results }, null, 2);
-    document.title = passed ? 'PASS - NextGrid Phase 1' : 'FAIL - NextGrid Phase 1';
+    document.title = passed ? 'PASS - NextGrid Regression' : 'FAIL - NextGrid Regression';
 }
 
 void run();
