@@ -1,0 +1,38 @@
+:root {
+    --next-grid-storybook-bg: #f3f5f5;
+    --next-grid-storybook-text: #1a1d1d;
+    color-scheme: light;
+}
+
+:root.next-grid-theme-dark {
+    --next-grid-storybook-bg: #151718;
+    --next-grid-storybook-text: #e3e7e6;
+    color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not(.next-grid-theme-light) {
+        --next-grid-storybook-bg: #151718;
+        --next-grid-storybook-text: #e3e7e6;
+        color-scheme: dark;
+    }
+}
+
+html,
+body,
+#storybook-root {
+    min-height: 100%;
+}
+
+body {
+    margin: 0;
+    color: var(--next-grid-storybook-text);
+    background: var(--next-grid-storybook-bg);
+}
+
+#storybook-root {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+}

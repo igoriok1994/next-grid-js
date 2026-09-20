@@ -1,6 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { Grid } from '../core/Grid';
-import '../styles/grid.scss';
+import { Grid } from '../src';
 import type { StressRow } from './utils';
 import { generateRows } from './utils';
 
