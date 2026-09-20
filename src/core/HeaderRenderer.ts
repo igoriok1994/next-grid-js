@@ -63,7 +63,7 @@ export class HeaderRenderer<T> {
             slot.element.style.display = 'flex';
             slot.element.style.width = `${column.width}px`;
             slot.element.style.left = `${offsets[columnIndex]}px`;
-            slot.element.textContent = column.headerName;
+            slot.element.textContent = column.name;
             slot.element.dataset.columnIndex = String(columnIndex);
             this.activeCells.set(columnIndex, slot);
             this.stats.bindingWrites++;

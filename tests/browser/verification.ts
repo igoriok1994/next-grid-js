@@ -155,8 +155,8 @@ function verifyHeaderPoolOwnership(): void {
     fixture.appendChild(headerRow);
     const model = new ColumnModel<Record<string, unknown>>(
         Array.from({ length: 4 }, (_, index) => ({
-            field: `column${index}`,
-            headerName: `Column ${index}`,
+            key: `column${index}`,
+            name: `Column ${index}`,
             width: 80,
         })),
     );
@@ -197,8 +197,8 @@ async function verifyLargeGrid(): Promise<void> {
     const host = createHost(900, 500);
     const diagnostics: GridRenderDiagnostics[] = [];
     const columns = Array.from({ length: 1_000 }, (_, columnIndex) => ({
-        field: 'index' as const,
-        headerName: `Column ${columnIndex}`,
+        key: 'index' as const,
+        name: `Column ${columnIndex}`,
         width: 80 + (columnIndex % 5) * 20,
         valueGetter: (row: TestRow): string => `${row.index}:${columnIndex}`,
     }));
@@ -408,7 +408,7 @@ async function verifyMaterializedRows(): Promise<void> {
     const rowData = Array.from({ length: 100_000 }, (_, index) => ({ index }));
     const grid = new Grid<TestRow>({
         container: host,
-        columnDefs: [{ field: 'index', width: 120 }],
+        columnDefs: [{ key: 'index', width: 120 }],
         rowData,
     });
 
@@ -515,7 +515,7 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             const host = createHost(320, 180);
             const grid = new Grid<TestRow>({
                 container: host,
-                columnDefs: [{ field: 'index', width: 100 }],
+                columnDefs: [{ key: 'index', width: 100 }],
                 rowData: [{ index: cycle }],
                 diagnostics: {
                     onFrame: (): void => {
@@ -567,7 +567,7 @@ async function verifyCustomRowHeight(): Promise<void> {
     const host = createHost(400, 300);
     const grid = new Grid<TestRow>({
         container: host,
-        columnDefs: [{ field: 'index', width: 120 }],
+        columnDefs: [{ key: 'index', width: 120 }],
         rowSource: {
             getRowCount: (): number => 100,
             getRow: (index: number): TestRow => ({ index }),
@@ -601,7 +601,7 @@ async function verifyDataUpdates(): Promise<void> {
     const lazyState: { row: TestRow | undefined } = { row: undefined };
     const grid = new Grid<TestRow>({
         container: host,
-        columnDefs: [{ field: 'index', width: 120 }],
+        columnDefs: [{ key: 'index', width: 120 }],
         rowSource: {
             getRowCount: (): number => 1,
             getRow: (): TestRow | undefined => lazyState.row,
@@ -648,10 +648,10 @@ async function verifyPhaseTwoBaseline(): Promise<void> {
     const grid = new Grid<Phase2Row>({
         container: host,
         columnDefs: [
-            { field: 'id', width: 160 },
-            { field: 'group', width: 100 },
-            { field: 'score', width: 100 },
-            { field: 'mixed', width: 120 },
+            { key: 'id', width: 160 },
+            { key: 'group', width: 100 },
+            { key: 'score', width: 100 },
+            { key: 'mixed', width: 120 },
         ],
         rowData: initialRows,
         getRowId: (row): string => row.id,

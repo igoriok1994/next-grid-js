@@ -5,11 +5,15 @@ const DEFAULT_WIDTH = 150;
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
 
 interface NormalizedColumn<T> {
-    field: keyof T & string;
-    headerName: string;
+    key: keyof T & string;
+    name: string;
     width: number;
+    isSortable: boolean;
+    isResizable: boolean;
+    isFilterable: boolean;
     valueGetter?: (row: T) => unknown;
     formatter?: (value: unknown, row: T) => string;
+    editor?: (value: unknown, row: T) => HTMLElement;
 }
 
 export class ColumnModel<T> {
@@ -20,15 +24,19 @@ export class ColumnModel<T> {
         this.columns = columnDefs.map((def) => {
             const width = def.width ?? defaultColDef?.width ?? DEFAULT_WIDTH;
             if (!Number.isFinite(width) || width <= 0) {
-                throw new Error(`Column "${String(def.field)}" width must be a positive number`);
+                throw new Error(`Column "${String(def.key)}" width must be a positive number`);
             }
 
             return {
-                field: def.field,
-                headerName: def.headerName ?? String(def.field),
+                key: def.key,
+                name: def.name ?? String(def.key),
                 width,
+                isSortable: def.isSortable ?? defaultColDef?.isSortable ?? false,
+                isResizable: def.isResizable ?? defaultColDef?.isResizable ?? false,
+                isFilterable: def.isFilterable ?? defaultColDef?.isFilterable ?? false,
                 valueGetter: def.valueGetter,
                 formatter: def.formatter,
+                editor: def.editor,
             };
         });
 

@@ -1,9 +1,13 @@
 export interface ColumnDef<T = Record<string, unknown>> {
-    field: keyof T & string;
-    headerName?: string;
+    key: keyof T & string;
+    name?: string;
     width?: number;
+    isSortable?: boolean;
+    isResizable?: boolean;
+    isFilterable?: boolean;
     valueGetter?: (row: T) => unknown;
     formatter?: (value: unknown, row: T) => string;
+    editor?: (value: unknown, row: T) => HTMLElement;
 }
 
 export interface RowNode<T = Record<string, unknown>> {

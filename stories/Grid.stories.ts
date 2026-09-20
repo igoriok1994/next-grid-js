@@ -11,11 +11,11 @@ export default meta;
 type Story = StoryObj;
 
 const stressColumns = [
-    { field: 'id' as const, headerName: 'ID', width: 80 },
-    { field: 'name' as const, headerName: 'Name', width: 200 },
-    { field: 'email' as const, headerName: 'Email', width: 250 },
-    { field: 'value' as const, headerName: 'Value', width: 120 },
-    { field: 'status' as const, headerName: 'Status', width: 120 },
+    { key: 'id' as const, name: 'ID', width: 80 },
+    { key: 'name' as const, name: 'Name', width: 200 },
+    { key: 'email' as const, name: 'Email', width: 250 },
+    { key: 'value' as const, name: 'Value', width: 120 },
+    { key: 'status' as const, name: 'Status', width: 120 },
 ];
 
 function createGrid(rowCount: number, height = 500): HTMLElement {
@@ -76,8 +76,8 @@ interface LazyRow extends Record<string, unknown> {
 
 const WIDE_WIDTHS = [80, 100, 120, 150, 200];
 const wideCols = Array.from({ length: 1_000 }, (_, i) => ({
-    field: 'index' as const,
-    headerName: `Col ${i}`,
+    key: 'index' as const,
+    name: `Col ${i}`,
     width: WIDE_WIDTHS[i % WIDE_WIDTHS.length],
     valueGetter: (row: LazyRow): number | string =>
         i % 3 === 0 ? row.index * i : `r${row.index}c${i}`,

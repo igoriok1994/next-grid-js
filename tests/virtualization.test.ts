@@ -11,9 +11,9 @@ interface TestRow extends Record<string, unknown> {
 }
 
 const columns = [
-    { field: 'id' as const, width: 50 },
-    { field: 'name' as const, width: 100 },
-    { field: 'notes' as const, width: 75 },
+    { key: 'id' as const, width: 50 },
+    { key: 'name' as const, width: 100 },
+    { key: 'notes' as const, width: 75 },
 ];
 
 describe('ColumnModel', () => {
@@ -32,7 +32,7 @@ describe('ColumnModel', () => {
 
     test('rejects invalid widths and overscan', () => {
         assert.throws(
-            () => new ColumnModel<TestRow>([{ field: 'id', width: 0 }]),
+            () => new ColumnModel<TestRow>([{ key: 'id', width: 0 }]),
             /positive number/,
         );
         const model = new ColumnModel<TestRow>(columns);
@@ -47,7 +47,7 @@ describe('ColumnModel', () => {
 
     test('capacity covers every horizontal range without using total columns', () => {
         const wideColumns = Array.from({ length: 100 }, (_, index) => ({
-            field: `column${index}`,
+            key: `column${index}`,
             width: 60,
         }));
         const model = new ColumnModel<Record<string, unknown>>(wideColumns);
@@ -65,6 +65,56 @@ describe('ColumnModel', () => {
         const model = new ColumnModel<TestRow>(columns);
         assert.throws(() => model.getVisibleRange(0, -1), /non-negative number/);
         assert.throws(() => model.getMaxVisibleColumnCount(-1), /non-negative number/);
+    });
+
+    test('normalizes names and future column capabilities', () => {
+        const editor = (): HTMLElement => {
+            throw new Error('Editor factory is not invoked during normalization');
+        };
+        const model = new ColumnModel<TestRow>(
+            [
+                { key: 'id', name: 'Identifier', isSortable: true, editor },
+                { key: 'name', isResizable: false },
+                { key: 'notes', isFilterable: true },
+            ],
+            { isResizable: true },
+        );
+
+        assert.deepEqual(
+            model.getColumns().map(
+                ({ key, name, isSortable, isResizable, isFilterable }) => ({
+                    key,
+                    name,
+                    isSortable,
+                    isResizable,
+                    isFilterable,
+                }),
+            ),
+            [
+                {
+                    key: 'id',
+                    name: 'Identifier',
+                    isSortable: true,
+                    isResizable: true,
+                    isFilterable: false,
+                },
+                {
+                    key: 'name',
+                    name: 'name',
+                    isSortable: false,
+                    isResizable: false,
+                    isFilterable: false,
+                },
+                {
+                    key: 'notes',
+                    name: 'notes',
+                    isSortable: false,
+                    isResizable: true,
+                    isFilterable: true,
+                },
+            ],
+        );
+        assert.equal(model.getColumns()[0].editor, editor);
     });
 });
 

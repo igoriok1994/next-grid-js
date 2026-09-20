@@ -148,7 +148,7 @@ export class RowRenderer<T extends Record<string, unknown>> {
         if (rowData === undefined) {
             cell.element.textContent = '';
         } else {
-            const value = column.valueGetter ? column.valueGetter(rowData) : rowData[column.field];
+            const value = column.valueGetter ? column.valueGetter(rowData) : rowData[column.key];
             cell.element.textContent = column.formatter
                 ? column.formatter(value, rowData)
                 : String(value ?? '');
