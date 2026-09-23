@@ -4,6 +4,6 @@
     "noEmit": true,
     "rootDir": "../.."
   },
-  "include": ["../../src", "../fixtures", "."],
+  "include": ["../../src", "../../playwright.config.ts", "../fixtures", "."],
   "exclude": ["../../node_modules", "../../dist"]
 }

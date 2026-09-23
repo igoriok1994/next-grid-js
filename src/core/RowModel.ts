@@ -68,8 +68,8 @@ export class RowModel<T> {
     }
 
     replaceSource(source: RowSource<T>): void {
+        this.assertValidRowCount(source);
         this.source = source;
-        this.assertValidRowCount();
         this.dataVersion++;
     }
 
@@ -77,8 +77,8 @@ export class RowModel<T> {
         this.dataVersion++;
     }
 
-    private assertValidRowCount(): number {
-        const count = this.source.getRowCount();
+    private assertValidRowCount(source: RowSource<T> = this.source): number {
+        const count = source.getRowCount();
         if (!Number.isSafeInteger(count) || count < 0) {
             throw new Error('Row source count must be a non-negative safe integer');
         }

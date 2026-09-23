@@ -1,5 +1,6 @@
 export interface ColumnDef<T = Record<string, unknown>> {
     key: keyof T & string;
+    colId?: string;
     name?: string;
     width?: number;
     isSortable?: boolean;
@@ -9,6 +10,157 @@ export interface ColumnDef<T = Record<string, unknown>> {
     formatter?: (value: unknown, row: T) => string;
     editor?: (value: unknown, row: T) => HTMLElement;
 }
+
+export type SortDirection = 'asc' | 'desc';
+
+export interface SortModelItem {
+    readonly colId: string;
+    readonly direction: SortDirection;
+}
+
+export type SortModel = readonly Readonly<SortModelItem>[];
+
+export type TextFilterOperator =
+    | 'contains'
+    | 'notContains'
+    | 'equals'
+    | 'notEqual'
+    | 'startsWith'
+    | 'endsWith'
+    | 'blank'
+    | 'notBlank';
+
+export type ComparableFilterOperator =
+    | 'equals'
+    | 'notEqual'
+    | 'lessThan'
+    | 'lessThanOrEqual'
+    | 'greaterThan'
+    | 'greaterThanOrEqual'
+    | 'inRange'
+    | 'blank'
+    | 'notBlank';
+
+export interface TextColumnFilterModel {
+    readonly type: 'text';
+    readonly operator: TextFilterOperator;
+    readonly value?: string;
+}
+
+export interface NumberColumnFilterModel {
+    readonly type: 'number';
+    readonly operator: ComparableFilterOperator;
+    readonly value?: number;
+    readonly valueTo?: number;
+}
+
+export interface DateColumnFilterModel {
+    readonly type: 'date' | 'dateTime';
+    readonly operator: ComparableFilterOperator;
+    readonly value?: string;
+    readonly valueTo?: string;
+}
+
+export interface BooleanColumnFilterModel {
+    readonly type: 'boolean';
+    readonly operator: 'equals' | 'blank' | 'notBlank';
+    readonly value?: boolean;
+}
+
+export type SimpleColumnFilterModel =
+    | TextColumnFilterModel
+    | NumberColumnFilterModel
+    | DateColumnFilterModel
+    | BooleanColumnFilterModel;
+
+export interface CompoundColumnFilterModel {
+    readonly type: 'compound';
+    readonly operator: 'and' | 'or';
+    readonly conditions: readonly Readonly<SimpleColumnFilterModel>[];
+}
+
+export type ColumnFilterModel = SimpleColumnFilterModel | CompoundColumnFilterModel;
+export type FilterModel = Readonly<Record<string, Readonly<ColumnFilterModel>>>;
+
+export interface PaginationState {
+    readonly enabled: boolean;
+    readonly page: number;
+    readonly pageSize: number;
+}
+
+export interface GridState {
+    readonly version: 1;
+    readonly sort: SortModel;
+    readonly filters: FilterModel;
+    readonly quickFilter: string;
+    readonly pagination: Readonly<PaginationState>;
+}
+
+export interface GridStatePatch {
+    readonly version: 1;
+    readonly sort?: SortModel;
+    readonly filters?: FilterModel;
+    readonly quickFilter?: string;
+    readonly pagination?: Readonly<PaginationState>;
+}
+
+export type GridEventSource = 'api' | 'ui' | 'stateRestore';
+
+export interface GridEventBase {
+    readonly source: GridEventSource;
+    readonly state: Readonly<GridState>;
+    readonly transactionVersion: number;
+    readonly modelVersion: number;
+}
+
+export interface SortChangedEvent extends GridEventBase {
+    readonly type: 'sortChanged';
+    readonly sort: SortModel;
+}
+
+export interface FilterChangedEvent extends GridEventBase {
+    readonly type: 'filterChanged';
+    readonly filters: FilterModel;
+    readonly quickFilter: string;
+}
+
+export interface PaginationChangedEvent extends GridEventBase {
+    readonly type: 'paginationChanged';
+    readonly pagination: Readonly<PaginationState>;
+}
+
+export interface StateChangedEvent extends GridEventBase {
+    readonly type: 'stateChanged';
+    readonly previousState: Readonly<GridState>;
+}
+
+export interface ModelUpdatedEvent extends GridEventBase {
+    readonly type: 'modelUpdated';
+    readonly rowCount: number;
+}
+
+export interface ProcessingChangedEvent extends GridEventBase {
+    readonly type: 'processingChanged';
+    readonly isProcessing: boolean;
+}
+
+export interface GridErrorEvent extends GridEventBase {
+    readonly type: 'error';
+    readonly message: string;
+}
+
+export interface GridEventMap {
+    sortChanged: SortChangedEvent;
+    filterChanged: FilterChangedEvent;
+    paginationChanged: PaginationChangedEvent;
+    stateChanged: StateChangedEvent;
+    modelUpdated: ModelUpdatedEvent;
+    processingChanged: ProcessingChangedEvent;
+    error: GridErrorEvent;
+}
+
+export type GridEventType = keyof GridEventMap;
+export type GridEventListener<K extends GridEventType> = (event: GridEventMap[K]) => void;
 
 export interface RowNode<T = Record<string, unknown>> {
     id: string;
@@ -71,6 +223,30 @@ export interface RowSource<T = Record<string, unknown>> {
     getRowId?(row: T, index: number): string;
 }
 
+export interface GridApi<T = Record<string, unknown>> {
+    setRowData(rowData: readonly T[]): void;
+    setRowSource(rowSource: RowSource<T>): void;
+    refreshRows(): void;
+    getState(): Readonly<GridState>;
+    applyState(state: Readonly<GridStatePatch>): void;
+    getSortModel(): SortModel;
+    setSortModel(model: SortModel): void;
+    getFilterModel(): FilterModel;
+    setFilterModel(model: FilterModel): void;
+    setQuickFilter(value: string): void;
+    getPaginationState(): Readonly<PaginationState>;
+    setPaginationState(state: Readonly<PaginationState>): void;
+    addEventListener<K extends GridEventType>(
+        type: K,
+        listener: GridEventListener<K>,
+    ): void;
+    removeEventListener<K extends GridEventType>(
+        type: K,
+        listener: GridEventListener<K>,
+    ): void;
+    destroy(): void;
+}
+
 interface GridOptionsBase<T> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
@@ -79,6 +255,14 @@ interface GridOptionsBase<T> {
     columnOverscan?: number;
     getRowId?: (row: T, index: number) => string;
     diagnostics?: GridDiagnosticsOptions;
+    initialState?: Readonly<GridStatePatch>;
+    onSortChanged?: GridEventListener<'sortChanged'>;
+    onFilterChanged?: GridEventListener<'filterChanged'>;
+    onPaginationChanged?: GridEventListener<'paginationChanged'>;
+    onStateChanged?: GridEventListener<'stateChanged'>;
+    onModelUpdated?: GridEventListener<'modelUpdated'>;
+    onProcessingChanged?: GridEventListener<'processingChanged'>;
+    onError?: GridEventListener<'error'>;
 }
 
 type ArrayGridData<T> = {

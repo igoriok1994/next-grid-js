@@ -11,6 +11,7 @@ export interface NormalizedGridOptions<T> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
     rowSource: RowSource<T>;
+    rowMode: 'client' | 'direct';
     rowHeight: number;
     rowOverscan: number;
     columnOverscan: number;
@@ -38,6 +39,7 @@ export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGrid
         container: options.container,
         columnDefs: options.columnDefs,
         rowSource: options.rowSource ?? new ArrayRowSource(options.rowData ?? [], options.getRowId),
+        rowMode: hasRowSource ? 'direct' : 'client',
         rowHeight,
         rowOverscan,
         columnOverscan,

@@ -5,6 +5,7 @@ const DEFAULT_WIDTH = 150;
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
 
 interface NormalizedColumn<T> {
+    readonly colId: string;
     key: keyof T & string;
     name: string;
     width: number;
@@ -17,17 +18,28 @@ interface NormalizedColumn<T> {
 }
 
 export class ColumnModel<T> {
-    private columns: NormalizedColumn<T>[];
-    private offsets: number[];
+    private readonly columns: readonly Readonly<NormalizedColumn<T>>[];
+    private readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+    private readonly offsets: readonly number[];
 
     constructor(columnDefs: readonly ColumnDef<T>[], defaultColDef?: Partial<ColumnDef<T>>) {
-        this.columns = columnDefs.map((def) => {
+        const columnsById = new Map<string, Readonly<NormalizedColumn<T>>>();
+        this.columns = Object.freeze(columnDefs.map((def) => {
+            const colId = def.colId ?? String(def.key);
+            if (typeof colId !== 'string' || colId.trim().length === 0) {
+                throw new Error('Column colId must be a non-empty string');
+            }
+            if (columnsById.has(colId)) {
+                throw new Error(`Duplicate column colId "${colId}"`);
+            }
+
             const width = def.width ?? defaultColDef?.width ?? DEFAULT_WIDTH;
             if (!Number.isFinite(width) || width <= 0) {
                 throw new Error(`Column "${String(def.key)}" width must be a positive number`);
             }
 
-            return {
+            const column = Object.freeze({
+                colId,
                 key: def.key,
                 name: def.name ?? String(def.key),
                 width,
@@ -37,22 +49,34 @@ export class ColumnModel<T> {
                 valueGetter: def.valueGetter,
                 formatter: def.formatter,
                 editor: def.editor,
-            };
-        });
+            });
+            columnsById.set(colId, column);
+            return column;
+        }));
+        this.columnsById = columnsById;
 
-        this.offsets = [];
+        const offsets: number[] = [];
         let acc = 0;
         for (const col of this.columns) {
-            this.offsets.push(acc);
+            offsets.push(acc);
             acc += col.width;
         }
+        this.offsets = Object.freeze(offsets);
     }
 
-    getColumns(): NormalizedColumn<T>[] {
+    getColumns(): readonly Readonly<NormalizedColumn<T>>[] {
         return this.columns;
     }
 
-    getOffsets(): number[] {
+    getColumnById(colId: string): Readonly<NormalizedColumn<T>> | undefined {
+        return this.columnsById.get(colId);
+    }
+
+    hasColumn(colId: string): boolean {
+        return this.columnsById.has(colId);
+    }
+
+    getOffsets(): readonly number[] {
         return this.offsets;
     }
 

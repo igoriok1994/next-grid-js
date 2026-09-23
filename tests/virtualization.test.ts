@@ -213,6 +213,15 @@ describe('RowModel', () => {
         const model = new RowModel(new ArrayRowSource<TestRow>([]));
         model.replaceSource(new ArrayRowSource<TestRow>([]));
         assert.equal(model.getDataVersion(), 1);
+        assert.throws(
+            () => model.replaceSource({
+                getRowCount: (): number => -1,
+                getRow: (): undefined => undefined,
+            }),
+            /non-negative safe integer/,
+        );
+        assert.equal(model.getRowCount(), 0);
+        assert.equal(model.getDataVersion(), 1);
         model.invalidate();
         assert.equal(model.getDataVersion(), 2);
     });

@@ -1,0 +1,363 @@
+import type {
+    BooleanColumnFilterModel,
+    ColumnFilterModel,
+    ComparableFilterOperator,
+    DateColumnFilterModel,
+    FilterModel,
+    GridState,
+    GridStatePatch,
+    NumberColumnFilterModel,
+    PaginationState,
+    SimpleColumnFilterModel,
+    SortModel,
+    TextColumnFilterModel,
+    TextFilterOperator,
+} from '../types';
+
+const DEFAULT_PAGE_SIZE = 100;
+const PATCH_KEYS = new Set(['version', 'sort', 'filters', 'quickFilter', 'pagination']);
+const SORT_KEYS = new Set(['colId', 'direction']);
+const PAGINATION_KEYS = new Set(['enabled', 'page', 'pageSize']);
+const TEXT_FILTER_KEYS = new Set(['type', 'operator', 'value']);
+const RANGE_FILTER_KEYS = new Set(['type', 'operator', 'value', 'valueTo']);
+const BOOLEAN_FILTER_KEYS = new Set(['type', 'operator', 'value']);
+const COMPOUND_FILTER_KEYS = new Set(['type', 'operator', 'conditions']);
+
+const TEXT_FILTER_OPERATORS = new Set<TextFilterOperator>([
+    'contains',
+    'notContains',
+    'equals',
+    'notEqual',
+    'startsWith',
+    'endsWith',
+    'blank',
+    'notBlank',
+]);
+
+const COMPARABLE_FILTER_OPERATORS = new Set<ComparableFilterOperator>([
+    'equals',
+    'notEqual',
+    'lessThan',
+    'lessThanOrEqual',
+    'greaterThan',
+    'greaterThanOrEqual',
+    'inRange',
+    'blank',
+    'notBlank',
+]);
+
+export interface GridStateChange {
+    readonly previousState: Readonly<GridState>;
+    readonly state: Readonly<GridState>;
+    readonly sortChanged: boolean;
+    readonly filterChanged: boolean;
+    readonly paginationChanged: boolean;
+}
+
+export class GridStateModel {
+    private state: Readonly<GridState>;
+    private readonly hasColumn: (colId: string) => boolean;
+    private readonly validateState: (state: Readonly<GridState>) => void;
+
+    constructor(
+        initialState: Readonly<GridStatePatch> | undefined,
+        hasColumn: (colId: string) => boolean,
+        validateState: (state: Readonly<GridState>) => void = () => undefined,
+    ) {
+        this.hasColumn = hasColumn;
+        this.validateState = validateState;
+        const defaultState = createState({
+            version: 1,
+            sort: [],
+            filters: {},
+            quickFilter: '',
+            pagination: { enabled: false, page: 0, pageSize: DEFAULT_PAGE_SIZE },
+        }, hasColumn);
+        const state = initialState
+            ? createState({ ...defaultState, ...initialState }, hasColumn)
+            : defaultState;
+        this.validateState(state);
+        this.state = state;
+    }
+
+    getSnapshot(): Readonly<GridState> {
+        return cloneState(this.state);
+    }
+
+    applyPatch(patch: Readonly<GridStatePatch>): GridStateChange | null {
+        assertRecord(patch, 'Grid state patch');
+        assertKnownKeys(patch, PATCH_KEYS, 'Grid state patch');
+        if (patch.version !== 1) throw new Error('Grid state version must be 1');
+
+        const previousState = this.state;
+        const nextState = createState({ ...previousState, ...patch }, this.hasColumn);
+        this.validateState(nextState);
+        if (JSON.stringify(previousState) === JSON.stringify(nextState)) return null;
+
+        const sortChanged = JSON.stringify(previousState.sort) !== JSON.stringify(nextState.sort);
+        const filterChanged =
+            JSON.stringify(previousState.filters) !== JSON.stringify(nextState.filters) ||
+            previousState.quickFilter !== nextState.quickFilter;
+        const paginationChanged =
+            JSON.stringify(previousState.pagination) !== JSON.stringify(nextState.pagination);
+
+        this.state = nextState;
+        return Object.freeze({
+            previousState: cloneState(previousState),
+            state: cloneState(nextState),
+            sortChanged,
+            filterChanged,
+            paginationChanged,
+        });
+    }
+}
+
+function createState(
+    value: Readonly<GridStatePatch>,
+    hasColumn: (colId: string) => boolean,
+): Readonly<GridState> {
+    assertRecord(value, 'Grid state');
+    assertKnownKeys(value, PATCH_KEYS, 'Grid state');
+    if (value.version !== 1) throw new Error('Grid state version must be 1');
+    if (value.sort === undefined) throw new Error('Grid state sort is required');
+    if (value.filters === undefined) throw new Error('Grid state filters are required');
+    if (value.quickFilter === undefined) throw new Error('Grid state quickFilter is required');
+    if (value.pagination === undefined) throw new Error('Grid state pagination is required');
+    if (typeof value.quickFilter !== 'string') {
+        throw new Error('Grid state quickFilter must be a string');
+    }
+
+    return Object.freeze({
+        version: 1,
+        sort: cloneSortModel(value.sort, hasColumn),
+        filters: cloneFilterModel(value.filters, hasColumn),
+        quickFilter: value.quickFilter,
+        pagination: clonePaginationState(value.pagination),
+    });
+}
+
+function cloneState(state: Readonly<GridState>): Readonly<GridState> {
+    return Object.freeze({
+        version: 1,
+        sort: Object.freeze(state.sort.map((item) => Object.freeze({ ...item }))),
+        filters: cloneFilterModel(state.filters, () => true),
+        quickFilter: state.quickFilter,
+        pagination: Object.freeze({ ...state.pagination }),
+    });
+}
+
+function cloneSortModel(
+    sort: SortModel,
+    hasColumn: (colId: string) => boolean,
+): SortModel {
+    if (!Array.isArray(sort)) throw new Error('Grid state sort must be an array');
+    const seen = new Set<string>();
+    return Object.freeze(sort.map((item, index) => {
+        assertRecord(item, `Sort item ${index}`);
+        assertKnownKeys(item, SORT_KEYS, `Sort item ${index}`);
+        if (typeof item.colId !== 'string' || item.colId.trim().length === 0) {
+            throw new Error(`Sort item ${index} colId must be a non-empty string`);
+        }
+        if (!hasColumn(item.colId)) throw new Error(`Unknown sort column "${item.colId}"`);
+        if (seen.has(item.colId)) throw new Error(`Duplicate sort column "${item.colId}"`);
+        if (item.direction !== 'asc' && item.direction !== 'desc') {
+            throw new Error(`Sort item ${index} direction must be "asc" or "desc"`);
+        }
+        seen.add(item.colId);
+        return Object.freeze({ colId: item.colId, direction: item.direction });
+    }));
+}
+
+function cloneFilterModel(
+    filters: FilterModel,
+    hasColumn: (colId: string) => boolean,
+): FilterModel {
+    assertRecord(filters, 'Grid state filters');
+    const entries = Object.entries(filters)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([colId, model]) => {
+            if (colId.trim().length === 0) throw new Error('Filter colId must be non-empty');
+            if (!hasColumn(colId)) throw new Error(`Unknown filter column "${colId}"`);
+            return [colId, cloneColumnFilterModel(model, colId)] as const;
+        });
+    return Object.freeze(Object.fromEntries(entries));
+}
+
+function cloneColumnFilterModel(
+    model: Readonly<ColumnFilterModel>,
+    colId: string,
+): Readonly<ColumnFilterModel> {
+    assertRecord(model, `Filter "${colId}"`);
+    switch (model.type) {
+        case 'text':
+            return cloneTextFilter(model, colId);
+        case 'number':
+            return cloneNumberFilter(model, colId);
+        case 'date':
+        case 'dateTime':
+            return cloneDateFilter(model, colId);
+        case 'boolean':
+            return cloneBooleanFilter(model, colId);
+        case 'compound':
+            assertKnownKeys(model, COMPOUND_FILTER_KEYS, `Filter "${colId}"`);
+            if (model.operator !== 'and' && model.operator !== 'or') {
+                throw new Error(`Filter "${colId}" compound operator must be "and" or "or"`);
+            }
+            if (!Array.isArray(model.conditions) || model.conditions.length === 0) {
+                throw new Error(`Filter "${colId}" conditions must be a non-empty array`);
+            }
+            return Object.freeze({
+                type: 'compound',
+                operator: model.operator,
+                conditions: Object.freeze(
+                    model.conditions.map((condition) =>
+                        cloneSimpleFilter(condition, colId),
+                    ),
+                ),
+            });
+        default:
+            throw new Error(`Filter "${colId}" has an unsupported type`);
+    }
+}
+
+function cloneSimpleFilter(
+    model: Readonly<SimpleColumnFilterModel>,
+    colId: string,
+): Readonly<SimpleColumnFilterModel> {
+    return cloneColumnFilterModel(model, colId) as Readonly<SimpleColumnFilterModel>;
+}
+
+function cloneTextFilter(
+    model: Readonly<TextColumnFilterModel>,
+    colId: string,
+): Readonly<TextColumnFilterModel> {
+    assertKnownKeys(model, TEXT_FILTER_KEYS, `Filter "${colId}"`);
+    if (!TEXT_FILTER_OPERATORS.has(model.operator)) {
+        throw new Error(`Filter "${colId}" has an unsupported text operator`);
+    }
+    assertFilterValue(model.operator, model.value, 'string', colId);
+    return Object.freeze(
+        model.value === undefined
+            ? { type: model.type, operator: model.operator }
+            : { type: model.type, operator: model.operator, value: model.value },
+    );
+}
+
+function cloneNumberFilter(
+    model: Readonly<NumberColumnFilterModel>,
+    colId: string,
+): Readonly<NumberColumnFilterModel> {
+    assertKnownKeys(model, RANGE_FILTER_KEYS, `Filter "${colId}"`);
+    assertComparableFilter(model.operator, model.value, model.valueTo, 'number', colId);
+    return Object.freeze(createRangeFilter(model));
+}
+
+function cloneDateFilter(
+    model: Readonly<DateColumnFilterModel>,
+    colId: string,
+): Readonly<DateColumnFilterModel> {
+    assertKnownKeys(model, RANGE_FILTER_KEYS, `Filter "${colId}"`);
+    assertComparableFilter(model.operator, model.value, model.valueTo, 'string', colId);
+    return Object.freeze(createRangeFilter(model));
+}
+
+function cloneBooleanFilter(
+    model: Readonly<BooleanColumnFilterModel>,
+    colId: string,
+): Readonly<BooleanColumnFilterModel> {
+    assertKnownKeys(model, BOOLEAN_FILTER_KEYS, `Filter "${colId}"`);
+    if (!['equals', 'blank', 'notBlank'].includes(model.operator)) {
+        throw new Error(`Filter "${colId}" has an unsupported boolean operator`);
+    }
+    assertFilterValue(model.operator, model.value, 'boolean', colId);
+    return Object.freeze(
+        model.value === undefined
+            ? { type: model.type, operator: model.operator }
+            : { type: model.type, operator: model.operator, value: model.value },
+    );
+}
+
+function createRangeFilter<T extends NumberColumnFilterModel | DateColumnFilterModel>(
+    model: Readonly<T>,
+): T {
+    const normalized = {
+        type: model.type,
+        operator: model.operator,
+        ...(model.value === undefined ? {} : { value: model.value }),
+        ...(model.valueTo === undefined ? {} : { valueTo: model.valueTo }),
+    };
+    return normalized as T;
+}
+
+function assertComparableFilter(
+    operator: ComparableFilterOperator,
+    value: unknown,
+    valueTo: unknown,
+    valueType: 'number' | 'string',
+    colId: string,
+): void {
+    if (!COMPARABLE_FILTER_OPERATORS.has(operator)) {
+        throw new Error(`Filter "${colId}" has an unsupported comparable operator`);
+    }
+    assertFilterValue(operator, value, valueType, colId);
+    if (operator === 'inRange') {
+        if (typeof valueTo !== valueType) {
+            throw new Error(`Filter "${colId}" inRange requires valueTo`);
+        }
+        if (valueType === 'number' && !Number.isFinite(valueTo)) {
+            throw new Error(`Filter "${colId}" inRange requires a finite number valueTo`);
+        }
+    } else if (valueTo !== undefined) {
+        throw new Error(`Filter "${colId}" valueTo is only valid for inRange`);
+    }
+}
+
+function assertFilterValue(
+    operator: string,
+    value: unknown,
+    valueType: 'boolean' | 'number' | 'string',
+    colId: string,
+): void {
+    const isBlankOperator = operator === 'blank' || operator === 'notBlank';
+    if (isBlankOperator && value !== undefined) {
+        throw new Error(`Filter "${colId}" ${operator} cannot contain a value`);
+    }
+    if (!isBlankOperator && typeof value !== valueType) {
+        throw new Error(`Filter "${colId}" ${operator} requires a ${valueType} value`);
+    }
+    if (valueType === 'number' && typeof value === 'number' && !Number.isFinite(value)) {
+        throw new Error(`Filter "${colId}" ${operator} requires a finite number value`);
+    }
+}
+
+function clonePaginationState(
+    pagination: Readonly<PaginationState>,
+): Readonly<PaginationState> {
+    assertRecord(pagination, 'Grid state pagination');
+    assertKnownKeys(pagination, PAGINATION_KEYS, 'Grid state pagination');
+    if (typeof pagination.enabled !== 'boolean') {
+        throw new Error('Grid state pagination enabled must be a boolean');
+    }
+    if (!Number.isInteger(pagination.page) || pagination.page < 0) {
+        throw new Error('Grid state pagination page must be a non-negative integer');
+    }
+    if (!Number.isInteger(pagination.pageSize) || pagination.pageSize <= 0) {
+        throw new Error('Grid state pagination pageSize must be a positive integer');
+    }
+    return Object.freeze({ ...pagination });
+}
+
+function assertRecord(value: unknown, name: string): asserts value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new Error(`${name} must be an object`);
+    }
+}
+
+function assertKnownKeys(
+    value: Record<string, unknown>,
+    knownKeys: ReadonlySet<string>,
+    name: string,
+): void {
+    const unknownKey = Object.keys(value).find((key) => !knownKeys.has(key));
+    if (unknownKey) throw new Error(`${name} contains unknown property "${unknownKey}"`);
+}

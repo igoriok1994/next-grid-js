@@ -198,6 +198,7 @@ async function verifyLargeGrid(): Promise<void> {
     const diagnostics: GridRenderDiagnostics[] = [];
     const columns = Array.from({ length: 1_000 }, (_, columnIndex) => ({
         key: 'index' as const,
+        colId: `column-${columnIndex}`,
         name: `Column ${columnIndex}`,
         width: 80 + (columnIndex % 5) * 20,
         valueGetter: (row: TestRow): string => `${row.index}:${columnIndex}`,
@@ -641,6 +642,137 @@ async function verifyDataUpdates(): Promise<void> {
     host.remove();
 }
 
+async function verifyPublicStateAndEvents(): Promise<void> {
+    const host = createHost(400, 220);
+    const eventOrder: string[] = [];
+    const transactionVersions: number[] = [];
+    const eventSources: string[] = [];
+    let stateCallbackCount = 0;
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', colId: 'raw', width: 120 },
+            {
+                key: 'index',
+                colId: 'display',
+                name: 'Display index',
+                width: 140,
+                formatter: (value): string => `#${String(value)}`,
+            },
+        ],
+        rowData: [],
+        onStateChanged: (): void => {
+            stateCallbackCount++;
+        },
+    });
+
+    grid.addEventListener('sortChanged', (event) => {
+        eventOrder.push(event.type);
+        transactionVersions.push(event.transactionVersion);
+    });
+    grid.addEventListener('filterChanged', (event) => {
+        eventOrder.push(event.type);
+        transactionVersions.push(event.transactionVersion);
+    });
+    grid.addEventListener('paginationChanged', (event) => {
+        eventOrder.push(event.type);
+        transactionVersions.push(event.transactionVersion);
+    });
+    grid.addEventListener('stateChanged', (event) => {
+        eventOrder.push(event.type);
+        transactionVersions.push(event.transactionVersion);
+        eventSources.push(event.source);
+    });
+    grid.addEventListener('modelUpdated', (event) => {
+        eventOrder.push(event.type);
+        transactionVersions.push(event.transactionVersion);
+    });
+
+    grid.applyState({
+        version: 1,
+        sort: [{ colId: 'display', direction: 'desc' }],
+        filters: {
+            raw: { type: 'number', operator: 'greaterThan', value: 10 },
+        },
+        quickFilter: 'row',
+        pagination: { enabled: true, page: 0, pageSize: 25 },
+    });
+    const appliedState = grid.getState();
+    const detachedState = grid.getState();
+    const stateBeforeInvalid = JSON.stringify(appliedState);
+    let invalidStateBlocked = false;
+    try {
+        grid.applyState({
+            version: 1,
+            sort: [{ colId: 'missing', direction: 'asc' }],
+        });
+    } catch {
+        invalidStateBlocked = true;
+    }
+
+    const firstEventOrder = eventOrder.slice(0, 5).join(',');
+    const firstTransactionIsAtomic = new Set(transactionVersions.slice(0, 5)).size === 1;
+    const invalidStateWasAtomic = JSON.stringify(grid.getState()) === stateBeforeInvalid;
+
+    grid.setRowSource({
+        getRowCount: (): number => 0,
+        getRow: (): TestRow | undefined => undefined,
+    });
+    const directState = grid.getState();
+    let directClientStateBlocked = false;
+    try {
+        grid.setSortModel([{ colId: 'raw', direction: 'asc' }]);
+    } catch {
+        directClientStateBlocked = true;
+    }
+
+    grid.destroy();
+    const eventCountAtDestroy = eventOrder.length;
+    let destroyedApiBlocked = false;
+    try {
+        grid.getState();
+    } catch {
+        destroyedApiBlocked = true;
+    }
+
+    check(
+        'Public state round-trips atomically and events follow lifecycle rules',
+        appliedState.sort[0]?.colId === 'display' &&
+            appliedState.quickFilter === 'row' &&
+            appliedState.pagination.pageSize === 25 &&
+            Object.isFrozen(appliedState) &&
+            Object.isFrozen(appliedState.sort) &&
+            Object.isFrozen(appliedState.filters.raw) &&
+            appliedState !== detachedState &&
+            firstEventOrder ===
+                'sortChanged,filterChanged,paginationChanged,stateChanged,modelUpdated' &&
+            firstTransactionIsAtomic &&
+            eventSources[0] === 'stateRestore' &&
+            stateCallbackCount === 2 &&
+            invalidStateBlocked &&
+            invalidStateWasAtomic &&
+            directState.sort.length === 0 &&
+            Object.keys(directState.filters).length === 0 &&
+            directState.quickFilter === '' &&
+            !directState.pagination.enabled &&
+            directClientStateBlocked &&
+            destroyedApiBlocked &&
+            eventOrder.length === eventCountAtDestroy,
+        {
+            firstEventOrder,
+            firstTransactionIsAtomic,
+            stateSource: eventSources[0] ?? '',
+            stateCallbackCount,
+            invalidStateBlocked,
+            invalidStateWasAtomic,
+            directClientStateBlocked,
+            destroyedApiBlocked,
+        },
+    );
+
+    host.remove();
+}
+
 async function verifyPhaseTwoBaseline(): Promise<void> {
     const host = createHost(520, 260);
     const diagnostics: GridRenderDiagnostics[] = [];
@@ -734,6 +866,7 @@ async function run(): Promise<void> {
         await verifyMaterializedRows();
         await verifyCustomRowHeight();
         await verifyDataUpdates();
+        await verifyPublicStateAndEvents();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {

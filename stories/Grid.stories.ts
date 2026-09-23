@@ -77,6 +77,7 @@ interface LazyRow extends Record<string, unknown> {
 const WIDE_WIDTHS = [80, 100, 120, 150, 200];
 const wideCols = Array.from({ length: 1_000 }, (_, i) => ({
     key: 'index' as const,
+    colId: `column-${i}`,
     name: `Col ${i}`,
     width: WIDE_WIDTHS[i % WIDE_WIDTHS.length],
     valueGetter: (row: LazyRow): number | string =>
