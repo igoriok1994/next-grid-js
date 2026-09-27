@@ -2,9 +2,11 @@ import './styles/grid.scss';
 
 export type {
     BooleanColumnFilterModel,
+    CellDataType,
     ColumnDef,
     ColumnFilterModel,
     ComparableFilterOperator,
+    ComparatorParams,
     CompoundColumnFilterModel,
     DateColumnFilterModel,
     FilterChangedEvent,
@@ -13,6 +15,7 @@ export type {
     GridDiagnosticsOptions,
     GridDomDiagnostics,
     GridErrorEvent,
+    GridErrorOperation,
     GridEventBase,
     GridEventListener,
     GridEventMap,
@@ -29,6 +32,7 @@ export type {
     PaginationChangedEvent,
     PaginationState,
     ProcessingChangedEvent,
+    QuickFilterTextGetterParams,
     RowNode,
     RowSource,
     SimpleColumnFilterModel,
@@ -40,6 +44,8 @@ export type {
     TextColumnFilterModel,
     TextFilterOperator,
     VerticalScrollState,
+    ValueFormatterParams,
+    ValueGetterParams,
     ViewportSnapshot,
 } from './types';
 export { Grid } from './core/Grid';

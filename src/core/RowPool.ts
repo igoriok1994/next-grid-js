@@ -3,6 +3,7 @@ export interface CellSlot {
     columnIndex: number;
     rowIndex: number;
     dataVersion: number;
+    valueVersion: number;
     hasData: boolean;
 }
 
@@ -156,6 +157,7 @@ export class RowPool {
                 columnIndex: -1,
                 rowIndex: -1,
                 dataVersion: -1,
+                valueVersion: -1,
                 hasData: false,
             };
             slot.freeCells.push(cell);
@@ -168,6 +170,7 @@ export class RowPool {
         cell.columnIndex = -1;
         cell.rowIndex = -1;
         cell.dataVersion = -1;
+        cell.valueVersion = -1;
         cell.hasData = false;
         cell.element.className = 'grid-cell';
         cell.element.textContent = '';

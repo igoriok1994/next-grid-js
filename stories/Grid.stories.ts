@@ -80,8 +80,8 @@ const wideCols = Array.from({ length: 1_000 }, (_, i) => ({
     colId: `column-${i}`,
     name: `Col ${i}`,
     width: WIDE_WIDTHS[i % WIDE_WIDTHS.length],
-    valueGetter: (row: LazyRow): number | string =>
-        i % 3 === 0 ? row.index * i : `r${row.index}c${i}`,
+    valueGetter: ({ data }: { data: LazyRow }): number | string =>
+        i % 3 === 0 ? data.index * i : `r${data.index}c${i}`,
 }));
 
 const lazyMillionRows = {

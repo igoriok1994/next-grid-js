@@ -1,20 +1,39 @@
-import type { ColumnDef } from '../types';
-import type { IndexRange } from '../types';
+import type {
+    CellDataType,
+    ColumnDef,
+    ComparatorParams,
+    QuickFilterTextGetterParams,
+    ValueFormatterParams,
+    ValueGetterParams,
+    IndexRange,
+} from '../types';
 
 const DEFAULT_WIDTH = 150;
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
+const CELL_DATA_TYPES = new Set<CellDataType>([
+    'auto',
+    'text',
+    'number',
+    'boolean',
+    'date',
+    'dateTime',
+]);
 
-interface NormalizedColumn<T> {
+export interface NormalizedColumn<T> {
     readonly colId: string;
-    key: keyof T & string;
-    name: string;
-    width: number;
-    isSortable: boolean;
-    isResizable: boolean;
-    isFilterable: boolean;
-    valueGetter?: (row: T) => unknown;
-    formatter?: (value: unknown, row: T) => string;
-    editor?: (value: unknown, row: T) => HTMLElement;
+    readonly key: keyof T & string;
+    readonly name: string;
+    readonly width: number;
+    readonly cellDataType: CellDataType;
+    readonly isSortable: boolean;
+    readonly isResizable: boolean;
+    readonly isFilterable: boolean;
+    readonly valueVersion: number;
+    readonly valueGetter?: (params: ValueGetterParams<T>) => unknown;
+    readonly formatter?: (params: ValueFormatterParams<T>) => string;
+    readonly comparator?: (params: ComparatorParams<T>) => number;
+    readonly quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
+    readonly editor?: (value: unknown, row: T) => HTMLElement;
 }
 
 export class ColumnModel<T> {
@@ -38,17 +57,44 @@ export class ColumnModel<T> {
                 throw new Error(`Column "${String(def.key)}" width must be a positive number`);
             }
 
+            const cellDataType = def.cellDataType ?? defaultColDef?.cellDataType ?? 'auto';
+            if (!CELL_DATA_TYPES.has(cellDataType)) {
+                throw new Error(`Column "${colId}" has an unsupported cellDataType`);
+            }
+
+            const isSortable = def.isSortable ?? defaultColDef?.isSortable ?? false;
+            const isResizable = def.isResizable ?? defaultColDef?.isResizable ?? false;
+            const isFilterable = def.isFilterable ?? defaultColDef?.isFilterable ?? false;
+            assertBoolean(isSortable, colId, 'isSortable');
+            assertBoolean(isResizable, colId, 'isResizable');
+            assertBoolean(isFilterable, colId, 'isFilterable');
+
+            const valueGetter = def.valueGetter;
+            const formatter = def.formatter;
+            const comparator = def.comparator;
+            const quickFilterTextGetter = def.quickFilterTextGetter;
+            const editor = def.editor;
+            assertOptionalFunction(valueGetter, colId, 'valueGetter');
+            assertOptionalFunction(formatter, colId, 'formatter');
+            assertOptionalFunction(comparator, colId, 'comparator');
+            assertOptionalFunction(quickFilterTextGetter, colId, 'quickFilterTextGetter');
+            assertOptionalFunction(editor, colId, 'editor');
+
             const column = Object.freeze({
                 colId,
                 key: def.key,
                 name: def.name ?? String(def.key),
                 width,
-                isSortable: def.isSortable ?? defaultColDef?.isSortable ?? false,
-                isResizable: def.isResizable ?? defaultColDef?.isResizable ?? false,
-                isFilterable: def.isFilterable ?? defaultColDef?.isFilterable ?? false,
-                valueGetter: def.valueGetter,
-                formatter: def.formatter,
-                editor: def.editor,
+                cellDataType,
+                isSortable,
+                isResizable,
+                isFilterable,
+                valueVersion: 0,
+                valueGetter,
+                formatter,
+                comparator,
+                quickFilterTextGetter,
+                editor,
             });
             columnsById.set(colId, column);
             return column;
@@ -142,5 +188,17 @@ export class ColumnModel<T> {
 
         // One safety slot covers a viewport beginning inside the preceding column.
         return Math.min(n, maxVisible + overscan * 2 + 1);
+    }
+}
+
+function assertBoolean(value: unknown, colId: string, name: string): asserts value is boolean {
+    if (typeof value !== 'boolean') {
+        throw new Error(`Column "${colId}" ${name} must be a boolean`);
+    }
+}
+
+function assertOptionalFunction(value: unknown, colId: string, name: string): void {
+    if (value !== undefined && typeof value !== 'function') {
+        throw new Error(`Column "${colId}" ${name} must be a function`);
     }
 }

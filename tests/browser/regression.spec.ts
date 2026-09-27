@@ -27,7 +27,7 @@ test('passes the complete browser regression suite', async ({ page }) => {
         .join('\n');
 
     expect(pageErrors, `Uncaught page errors:\n${pageErrors.join('\n')}`).toEqual([]);
-    expect(report.results).toHaveLength(21);
+    expect(report.results).toHaveLength(23);
     expect(failedChecks, failureDetails).toEqual([]);
     expect(report.passed).toBe(true);
 });

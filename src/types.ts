@@ -1,13 +1,39 @@
+export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
+
+export interface ValueGetterParams<T> {
+    readonly data: T;
+    readonly colId: string;
+}
+
+export interface ValueFormatterParams<T> extends ValueGetterParams<T> {
+    readonly value: unknown;
+}
+
+export interface QuickFilterTextGetterParams<T> extends ValueFormatterParams<T> {
+    readonly formattedValue: string;
+}
+
+export interface ComparatorParams<T> {
+    readonly valueA: unknown;
+    readonly valueB: unknown;
+    readonly dataA: T;
+    readonly dataB: T;
+    readonly colId: string;
+}
+
 export interface ColumnDef<T = Record<string, unknown>> {
     key: keyof T & string;
     colId?: string;
     name?: string;
     width?: number;
+    cellDataType?: CellDataType;
     isSortable?: boolean;
     isResizable?: boolean;
     isFilterable?: boolean;
-    valueGetter?: (row: T) => unknown;
-    formatter?: (value: unknown, row: T) => string;
+    valueGetter?: (params: ValueGetterParams<T>) => unknown;
+    formatter?: (params: ValueFormatterParams<T>) => string;
+    comparator?: (params: ComparatorParams<T>) => number;
+    quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
     editor?: (value: unknown, row: T) => HTMLElement;
 }
 
@@ -144,9 +170,20 @@ export interface ProcessingChangedEvent extends GridEventBase {
     readonly isProcessing: boolean;
 }
 
+export type GridErrorOperation =
+    | 'valueGetter'
+    | 'formatter'
+    | 'comparator'
+    | 'quickFilterTextGetter'
+    | 'sort'
+    | 'filter';
+
 export interface GridErrorEvent extends GridEventBase {
     readonly type: 'error';
     readonly message: string;
+    readonly operation?: GridErrorOperation;
+    readonly colId?: string;
+    readonly sourceIndices?: readonly number[];
 }
 
 export interface GridEventMap {

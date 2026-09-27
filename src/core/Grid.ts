@@ -2,6 +2,7 @@ import type {
     FilterModel,
     GridApi,
     GridDiagnosticsOptions,
+    GridErrorEvent,
     GridEventListener,
     GridEventMap,
     GridEventSource,
@@ -25,6 +26,7 @@ import { ArrayRowSource, RowModel } from './RowModel';
 import { RowPool } from './RowPool';
 import { RowRenderer } from './RowRenderer';
 import { ViewportModel } from './ViewportModel';
+import { GridValueError, ValueService } from './ValueService';
 
 export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private readonly container: HTMLElement;
@@ -32,6 +34,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private readonly columnModel: ColumnModel<T>;
     private readonly rowModel: RowModel<T>;
     private readonly viewportModel: ViewportModel;
+    private readonly valueService: ValueService<T>;
     private readonly rowPool: RowPool;
     private readonly rowRenderer: RowRenderer<T>;
     private readonly headerRenderer: HeaderRenderer<T>;
@@ -67,6 +70,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         );
 
         this.rowModel = new RowModel(normalized.rowSource, normalized.getRowId);
+        this.valueService = new ValueService();
         this.viewportModel = new ViewportModel(
             normalized.rowHeight,
             normalized.rowOverscan,
@@ -81,6 +85,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.rowRenderer = new RowRenderer(
             this.rowPool,
             this.columnModel,
+            this.valueService,
             this.dom.bodyContent,
             normalized.rowHeight,
         );
@@ -94,7 +99,12 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
         this.resizeObserver.observe(this.dom.bodyViewport);
 
-        this.renderFrame();
+        try {
+            this.renderFrame();
+        } catch (error) {
+            this.destroy();
+            throw error;
+        }
         this.scheduleRender();
     }
 
@@ -113,6 +123,15 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private renderFrame(): void {
         if (this.destroyed) return;
 
+        try {
+            this.renderFrameUnsafe();
+        } catch (error) {
+            if (error instanceof GridValueError) this.emitValueError(error);
+            throw error;
+        }
+    }
+
+    private renderFrameUnsafe(): void {
         const startedAt = this.diagnostics ? performance.now() : 0;
         const snapshot = this.captureViewport();
         this.viewportModel.update(snapshot);
@@ -354,6 +373,28 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             rowCount: this.rowModel.getRowCount(),
         }));
         this.eventService.emitBatch(events);
+    }
+
+    private emitValueError(error: GridValueError): void {
+        const event: GridErrorEvent = Object.freeze({
+            type: 'error',
+            source: 'api',
+            state: this.stateModel.getSnapshot(),
+            transactionVersion: this.transactionVersion,
+            modelVersion: this.modelVersion,
+            message: error.message,
+            operation: error.operation,
+            colId: error.colId,
+            sourceIndices: error.sourceIndices,
+        });
+        try {
+            this.eventService.emitBatch([event]);
+        } catch (listenerError) {
+            throw new AggregateError(
+                [error, listenerError],
+                'Grid value processing and error listener delivery failed',
+            );
+        }
     }
 
     private assertStateCompatible(state: Readonly<GridState>): void {

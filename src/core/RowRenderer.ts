@@ -2,6 +2,7 @@ import type { IndexRange, VerticalScrollState } from '../types';
 import type { ColumnModel } from './ColumnModel';
 import type { CellSlot, RowPool, RowSlot } from './RowPool';
 import type { RowModel } from './RowModel';
+import type { ValueService } from './ValueService';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -21,6 +22,7 @@ export class RowRenderer<T extends Record<string, unknown>> {
     constructor(
         private readonly pool: RowPool,
         private readonly columnModel: ColumnModel<T>,
+        private readonly valueService: ValueService<T>,
         private readonly bodyContent: HTMLElement,
         private readonly rowHeight: number,
     ) {}
@@ -136,25 +138,23 @@ export class RowRenderer<T extends Record<string, unknown>> {
         dataVersion: number,
     ): boolean {
         const hasData = rowData !== undefined;
+        const column = this.columnModel.getColumns()[cell.columnIndex];
         if (
             cell.rowIndex === rowIndex &&
             cell.dataVersion === dataVersion &&
+            cell.valueVersion === column.valueVersion &&
             cell.hasData === hasData
         ) {
             return false;
         }
 
-        const column = this.columnModel.getColumns()[cell.columnIndex];
-        if (rowData === undefined) {
-            cell.element.textContent = '';
-        } else {
-            const value = column.valueGetter ? column.valueGetter(rowData) : rowData[column.key];
-            cell.element.textContent = column.formatter
-                ? column.formatter(value, rowData)
-                : String(value ?? '');
-        }
+        const content = rowData === undefined
+            ? ''
+            : this.valueService.formatValue(column, rowData, rowIndex);
+        cell.element.textContent = content;
         cell.rowIndex = rowIndex;
         cell.dataVersion = dataVersion;
+        cell.valueVersion = column.valueVersion;
         cell.hasData = hasData;
         return true;
     }

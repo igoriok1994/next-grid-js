@@ -2,7 +2,10 @@ import { Grid } from '../../src';
 import type { GridRenderDiagnostics } from '../../src';
 import { ColumnModel } from '../../src/core/ColumnModel';
 import { HeaderRenderer } from '../../src/core/HeaderRenderer';
+import { ArrayRowSource, RowModel } from '../../src/core/RowModel';
 import { RowPool } from '../../src/core/RowPool';
+import { RowRenderer } from '../../src/core/RowRenderer';
+import { ValueService } from '../../src/core/ValueService';
 import '../../src/styles/grid.scss';
 import { createPhase2Rows } from '../fixtures/phase2Rows';
 import type { Phase2Row } from '../fixtures/phase2Rows';
@@ -119,7 +122,8 @@ function verifyRowPoolOwnership(): void {
         recycledCell.element.style.color === '' &&
         recycledCell.element.textContent === '' &&
         recycledCell.rowIndex === -1 &&
-        recycledCell.dataVersion === -1;
+        recycledCell.dataVersion === -1 &&
+        recycledCell.valueVersion === -1;
 
     check(
         'RowPool enforces ownership and resets recycled slots',
@@ -201,7 +205,7 @@ async function verifyLargeGrid(): Promise<void> {
         colId: `column-${columnIndex}`,
         name: `Column ${columnIndex}`,
         width: 80 + (columnIndex % 5) * 20,
-        valueGetter: (row: TestRow): string => `${row.index}:${columnIndex}`,
+        valueGetter: ({ data }: { data: TestRow }): string => `${data.index}:${columnIndex}`,
     }));
     const grid = new Grid<TestRow>({
         container: host,
@@ -657,7 +661,7 @@ async function verifyPublicStateAndEvents(): Promise<void> {
                 colId: 'display',
                 name: 'Display index',
                 width: 140,
-                formatter: (value): string => `#${String(value)}`,
+                formatter: ({ value }): string => `#${String(value)}`,
             },
         ],
         rowData: [],
@@ -858,6 +862,106 @@ async function verifyPhaseTwoBaseline(): Promise<void> {
     host.remove();
 }
 
+function verifyValueErrorLifecycle(): void {
+    const host = createHost(400, 220);
+    let errorOperation = '';
+    let errorColumn = '';
+    let errorSourceIndex = -1;
+    let thrownMessage = '';
+
+    try {
+        new Grid<TestRow>({
+            container: host,
+            columnDefs: [{
+                key: 'index',
+                colId: 'broken-display',
+                formatter: (): never => {
+                    throw new Error('formatter exploded');
+                },
+            }],
+            rowData: [{ index: 1 }],
+            onError: (event): void => {
+                errorOperation = event.operation ?? '';
+                errorColumn = event.colId ?? '';
+                errorSourceIndex = event.sourceIndices?.[0] ?? -1;
+            },
+        });
+    } catch (error) {
+        thrownMessage = error instanceof Error ? error.message : String(error);
+    }
+
+    check(
+        'Value callback errors emit context and clean failed construction',
+        errorOperation === 'formatter' &&
+            errorColumn === 'broken-display' &&
+            errorSourceIndex === 0 &&
+            thrownMessage.includes('formatter exploded') &&
+            host.childElementCount === 0,
+        {
+            errorOperation,
+            errorColumn,
+            errorSourceIndex,
+            thrownMessage,
+            remainingChildren: host.childElementCount,
+        },
+    );
+    host.remove();
+}
+
+function verifyFormatterFailurePreservesContent(): void {
+    const bodyContent = document.createElement('div');
+    fixture.appendChild(bodyContent);
+    let shouldFail = false;
+    const columnModel = new ColumnModel<TestRow>([{
+        key: 'index',
+        formatter: ({ value }): string => {
+            if (shouldFail) throw new Error('formatter exploded');
+            return `#${String(value)}`;
+        },
+    }]);
+    const rowModel = new RowModel(new ArrayRowSource<TestRow>([{ index: 7 }]));
+    const pool = new RowPool();
+    pool.ensureCapacity(bodyContent, 1, 1);
+    const renderer = new RowRenderer(
+        pool,
+        columnModel,
+        new ValueService<TestRow>(),
+        bodyContent,
+        28,
+    );
+    const rowRange = { first: 0, last: 0 };
+    const columnRange = { first: 0, last: 0 };
+    const verticalScroll = { logicalScrollTop: 0, physicalScrollTop: 0 };
+
+    renderer.render(rowModel, rowRange, columnRange, verticalScroll);
+    const cell = getRequiredElement<HTMLElement>(bodyContent, '.grid-cell');
+    const contentBeforeFailure = cell.textContent ?? '';
+    shouldFail = true;
+    rowModel.invalidate();
+    let errorMessage = '';
+    try {
+        renderer.render(rowModel, rowRange, columnRange, verticalScroll);
+    } catch (error) {
+        errorMessage = error instanceof Error ? error.message : String(error);
+    }
+
+    check(
+        'Formatter failure preserves the last committed cell content',
+        contentBeforeFailure === '#7' &&
+            cell.textContent === '#7' &&
+            errorMessage.includes('formatter exploded'),
+        {
+            contentBeforeFailure,
+            contentAfterFailure: cell.textContent ?? '',
+            errorMessage,
+        },
+    );
+
+    renderer.destroy();
+    pool.destroy();
+    bodyContent.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -867,6 +971,8 @@ async function run(): Promise<void> {
         await verifyCustomRowHeight();
         await verifyDataUpdates();
         await verifyPublicStateAndEvents();
+        verifyValueErrorLifecycle();
+        verifyFormatterFailurePreservesContent();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {
