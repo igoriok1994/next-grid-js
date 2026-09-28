@@ -4,6 +4,7 @@ import {
     assertFilterModelCompatible,
     createClientFilterMapping,
 } from '../src/core/ClientSideFilter.ts';
+import { createClientDataMapping } from '../src/core/ClientDataPipeline.ts';
 import { ColumnModel } from '../src/core/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/core/RowModel.ts';
 import { GridValueError, ValueService } from '../src/core/ValueService.ts';
@@ -449,6 +450,90 @@ describe('Client-side quick filter', () => {
             (error: unknown) => error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.message.includes('format exploded'),
+        );
+    });
+});
+
+describe('Client data pipeline', () => {
+    interface PipelineRow extends Record<string, unknown> {
+        name: string;
+        group: string;
+        score: number;
+    }
+
+    const rows: readonly PipelineRow[] = [
+        { name: 'Alpha', group: 'x', score: 2 },
+        { name: 'Beta', group: 'x', score: 1 },
+        { name: 'Gamma', group: 'y', score: 1 },
+        { name: 'Delta', group: 'x', score: 3 },
+    ];
+    const columns: readonly ColumnDef<PipelineRow>[] = [
+        { key: 'name', cellDataType: 'text', isFilterable: true },
+        { key: 'group', cellDataType: 'text', isFilterable: true },
+        {
+            key: 'score',
+            cellDataType: 'number',
+            isFilterable: true,
+            isSortable: true,
+        },
+    ];
+
+    function runPipeline(
+        filters: FilterModel,
+        quickFilter: string,
+        sort: readonly { readonly colId: string; readonly direction: 'asc' | 'desc' }[],
+    ): Uint32Array | null {
+        return createClientDataMapping(
+            new ClientSideRowModel(rows),
+            new ColumnModel(columns),
+            new ValueService<PipelineRow>(),
+            { filters, quickFilter, sort },
+        );
+    }
+
+    test('keeps the inactive pipeline allocation-free', () => {
+        assert.equal(runPipeline({}, '', []), null);
+    });
+
+    test('applies column filters, quick filter, and stable sort in locked order', () => {
+        assert.deepEqual(
+            Array.from(runPipeline({
+                group: { type: 'text', operator: 'equals', value: 'x' },
+            }, '', []) ?? []),
+            [0, 1, 3],
+        );
+        assert.deepEqual(
+            Array.from(runPipeline({
+                group: { type: 'text', operator: 'equals', value: 'x' },
+            }, 'ta', []) ?? []),
+            [1, 3],
+        );
+        assert.deepEqual(
+            Array.from(runPipeline({
+                group: { type: 'text', operator: 'equals', value: 'x' },
+            }, 'ta', [{ colId: 'score', direction: 'desc' }]) ?? []),
+            [3, 1],
+        );
+    });
+
+    test('distinguishes identity candidates, empty mappings, and retained sorting', () => {
+        const identity = runPipeline({
+            score: { type: 'number', operator: 'greaterThanOrEqual', value: 1 },
+        }, '', []);
+        assert.deepEqual(Array.from(identity ?? []), [0, 1, 2, 3]);
+        const rowModel = new ClientSideRowModel(rows);
+        assert.equal(rowModel.commitDisplayMapping(identity, 1), false);
+        assert.equal(rowModel.isIdentityMapping(), true);
+
+        const empty = runPipeline({
+            score: { type: 'number', operator: 'greaterThan', value: 99 },
+        }, '', []);
+        assert.ok(empty instanceof Uint32Array);
+        assert.equal(empty.length, 0);
+
+        assert.deepEqual(
+            Array.from(runPipeline({}, '', [{ colId: 'score', direction: 'asc' }]) ?? []),
+            [1, 2, 0, 3],
         );
     });
 });

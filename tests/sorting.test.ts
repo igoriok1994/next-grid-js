@@ -4,6 +4,7 @@ import { ColumnModel } from '../src/core/ColumnModel.ts';
 import {
     createClientSortMapping,
     getNextSortModelForColumn,
+    sortClientMapping,
 } from '../src/core/ClientSideSort.ts';
 import { ClientSideRowModel } from '../src/core/RowModel.ts';
 import { ValueService } from '../src/core/ValueService.ts';
@@ -45,6 +46,35 @@ function mappingFor(sort: SortModel): number[] | null {
 }
 
 describe('Client-side sorting', () => {
+    test('sorts only the supplied source-index working set in place', () => {
+        const { rowModel, columnModel, valueService } = createSortContext();
+        const originalRows = [
+            rowModel.getSourceRow(0),
+            rowModel.getSourceRow(2),
+            rowModel.getSourceRow(3),
+        ];
+        const mapping = Uint32Array.of(3, 0, 2);
+
+        const result = sortClientMapping(
+            mapping,
+            rowModel,
+            columnModel,
+            valueService,
+            [{ colId: 'score', direction: 'asc' }],
+        );
+
+        assert.equal(result, mapping);
+        assert.deepEqual(Array.from(mapping), [2, 0, 3]);
+        assert.deepEqual(
+            [
+                rowModel.getSourceRow(0),
+                rowModel.getSourceRow(2),
+                rowModel.getSourceRow(3),
+            ],
+            originalRows,
+        );
+    });
+
     test('builds stable source-index mappings with nulls last', () => {
         assert.equal(mappingFor([]), null);
         assert.deepEqual(

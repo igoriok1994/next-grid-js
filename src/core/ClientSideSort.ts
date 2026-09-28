@@ -10,6 +10,22 @@ export function createClientSortMapping<T extends Record<string, unknown>>(
     sortModel: SortModel,
 ): Uint32Array | null {
     if (sortModel.length === 0) return null;
+    const rowCount = rowModel.getSourceRowCount();
+    const mapping = new Uint32Array(rowCount);
+    for (let sourceIndex = 0; sourceIndex < rowCount; sourceIndex++) {
+        mapping[sourceIndex] = sourceIndex;
+    }
+    return sortClientMapping(mapping, rowModel, columnModel, valueService, sortModel);
+}
+
+export function sortClientMapping<T extends Record<string, unknown>>(
+    mapping: Uint32Array,
+    rowModel: ClientSideRowModel<T>,
+    columnModel: ColumnModel<T>,
+    valueService: ValueService<T>,
+    sortModel: SortModel,
+): Uint32Array {
+    if (sortModel.length === 0) return mapping;
 
     const sortColumns = sortModel.map((item) => {
         const column = columnModel.getColumnById(item.colId);
@@ -19,12 +35,6 @@ export function createClientSortMapping<T extends Record<string, unknown>>(
         }
         return { column, direction: item.direction };
     });
-
-    const rowCount = rowModel.getSourceRowCount();
-    const mapping = new Uint32Array(rowCount);
-    for (let sourceIndex = 0; sourceIndex < rowCount; sourceIndex++) {
-        mapping[sourceIndex] = sourceIndex;
-    }
 
     mapping.sort((sourceIndexA, sourceIndexB) => {
         const dataA = rowModel.getSourceRow(sourceIndexA);
