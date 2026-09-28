@@ -1,5 +1,4 @@
 import type { ColumnDef, GridDiagnosticsOptions, GridOptions, RowSource } from '../types';
-import { ArrayRowSource } from './RowModel';
 
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
@@ -7,17 +6,29 @@ const DEFAULT_COLUMN_OVERSCAN = 2;
 
 type RowIdGetter<T> = (row: T, index: number) => string;
 
-export interface NormalizedGridOptions<T> {
+interface NormalizedGridOptionsBase<T> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
-    rowSource: RowSource<T>;
-    rowMode: 'client' | 'direct';
     rowHeight: number;
     rowOverscan: number;
     columnOverscan: number;
     getRowId?: RowIdGetter<T>;
     diagnostics?: GridDiagnosticsOptions;
 }
+
+type NormalizedClientGridOptions<T> = NormalizedGridOptionsBase<T> & {
+    rowMode: 'client';
+    rowData: readonly T[];
+};
+
+type NormalizedDirectGridOptions<T> = NormalizedGridOptionsBase<T> & {
+    rowMode: 'direct';
+    rowSource: RowSource<T>;
+};
+
+export type NormalizedGridOptions<T> =
+    | NormalizedClientGridOptions<T>
+    | NormalizedDirectGridOptions<T>;
 
 export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGridOptions<T> {
     const hasRowData = options.rowData !== undefined;
@@ -35,17 +46,19 @@ export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGrid
     assertNonNegativeInteger(rowOverscan, 'rowOverscan');
     assertNonNegativeInteger(columnOverscan, 'columnOverscan');
 
-    return {
+    const common: NormalizedGridOptionsBase<T> = {
         container: options.container,
         columnDefs: options.columnDefs,
-        rowSource: options.rowSource ?? new ArrayRowSource(options.rowData ?? [], options.getRowId),
-        rowMode: hasRowSource ? 'direct' : 'client',
         rowHeight,
         rowOverscan,
         columnOverscan,
         getRowId: options.getRowId,
         diagnostics: options.diagnostics,
     };
+
+    return hasRowSource
+        ? { ...common, rowMode: 'direct', rowSource: options.rowSource }
+        : { ...common, rowMode: 'client', rowData: options.rowData ?? [] };
 }
 
 function assertPositiveNumber(value: number, name: string): void {

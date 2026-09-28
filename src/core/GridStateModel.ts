@@ -84,7 +84,7 @@ export class GridStateModel {
         return cloneState(this.state);
     }
 
-    applyPatch(patch: Readonly<GridStatePatch>): GridStateChange | null {
+    preparePatch(patch: Readonly<GridStatePatch>): GridStateChange | null {
         assertRecord(patch, 'Grid state patch');
         assertKnownKeys(patch, PATCH_KEYS, 'Grid state patch');
         if (patch.version !== 1) throw new Error('Grid state version must be 1');
@@ -92,16 +92,15 @@ export class GridStateModel {
         const previousState = this.state;
         const nextState = createState({ ...previousState, ...patch }, this.hasColumn);
         this.validateState(nextState);
-        if (JSON.stringify(previousState) === JSON.stringify(nextState)) return null;
+        if (statesEqual(previousState, nextState)) return null;
 
-        const sortChanged = JSON.stringify(previousState.sort) !== JSON.stringify(nextState.sort);
+        const sortChanged = !statesEqual(previousState.sort, nextState.sort);
         const filterChanged =
-            JSON.stringify(previousState.filters) !== JSON.stringify(nextState.filters) ||
+            !statesEqual(previousState.filters, nextState.filters) ||
             previousState.quickFilter !== nextState.quickFilter;
         const paginationChanged =
-            JSON.stringify(previousState.pagination) !== JSON.stringify(nextState.pagination);
+            !statesEqual(previousState.pagination, nextState.pagination);
 
-        this.state = nextState;
         return Object.freeze({
             previousState: cloneState(previousState),
             state: cloneState(nextState),
@@ -110,6 +109,23 @@ export class GridStateModel {
             paginationChanged,
         });
     }
+
+    commitPrepared(change: GridStateChange): void {
+        if (!statesEqual(this.state, change.previousState)) {
+            throw new Error('Prepared grid state change is stale');
+        }
+        this.state = change.state;
+    }
+
+    applyPatch(patch: Readonly<GridStatePatch>): GridStateChange | null {
+        const change = this.preparePatch(patch);
+        if (change) this.commitPrepared(change);
+        return change;
+    }
+}
+
+function statesEqual(left: unknown, right: unknown): boolean {
+    return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function createState(

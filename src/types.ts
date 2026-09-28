@@ -202,7 +202,8 @@ export type GridEventListener<K extends GridEventType> = (event: GridEventMap[K]
 export interface RowNode<T = Record<string, unknown>> {
     id: string;
     data: T;
-    index: number;
+    displayIndex: number;
+    sourceIndex: number;
 }
 
 export interface IndexRange {
@@ -290,7 +291,7 @@ interface GridOptionsBase<T> {
     rowHeight?: number;
     rowOverscan?: number;
     columnOverscan?: number;
-    getRowId?: (row: T, index: number) => string;
+    getRowId?: (row: T, sourceIndex: number) => string;
     diagnostics?: GridDiagnosticsOptions;
     initialState?: Readonly<GridStatePatch>;
     onSortChanged?: GridEventListener<'sortChanged'>;

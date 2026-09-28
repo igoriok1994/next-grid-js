@@ -17,12 +17,19 @@ import type {
     ViewportSnapshot,
 } from '../types';
 import { ColumnModel } from './ColumnModel';
+import {
+    createClientSortMapping,
+    getNextSortModelForColumn,
+} from './ClientSideSort';
 import { DomBuilder } from './DomBuilder';
 import { GridEventService } from './GridEventService';
 import { normalizeGridOptions } from './GridOptionsModel';
 import { GridStateModel, type GridStateChange } from './GridStateModel';
 import { HeaderRenderer } from './HeaderRenderer';
-import { ArrayRowSource, RowModel } from './RowModel';
+import {
+    ClientSideRowModel,
+    DirectRowModel,
+} from './RowModel';
 import { RowPool } from './RowPool';
 import { RowRenderer } from './RowRenderer';
 import { ViewportModel } from './ViewportModel';
@@ -32,7 +39,8 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private readonly container: HTMLElement;
     private readonly dom: ReturnType<typeof DomBuilder.build>;
     private readonly columnModel: ColumnModel<T>;
-    private readonly rowModel: RowModel<T>;
+    private rowModel: ClientSideRowModel<T> | DirectRowModel<T>;
+    private readonly rowIdGetter?: (row: T, sourceIndex: number) => string;
     private readonly viewportModel: ViewportModel;
     private readonly valueService: ValueService<T>;
     private readonly rowPool: RowPool;
@@ -42,12 +50,13 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private readonly diagnostics?: GridDiagnosticsOptions;
     private readonly eventService = new GridEventService();
     private readonly stateModel: GridStateModel;
-    private rowMode: 'client' | 'direct';
     private transactionVersion = 0;
     private modelVersion = 0;
+    private processingVersion = 0;
     private rafId: number | null = null;
     private frame = 0;
     private headerOffset = -1;
+    private valueProcessing = false;
     private destroyed = false;
 
     constructor(options: GridOptions<T>) {
@@ -55,7 +64,10 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.diagnostics = normalized.diagnostics;
         this.container = normalized.container;
         this.columnModel = new ColumnModel(normalized.columnDefs);
-        this.rowMode = normalized.rowMode;
+        this.rowIdGetter = normalized.getRowId;
+        this.rowModel = normalized.rowMode === 'client'
+            ? new ClientSideRowModel(normalized.rowData, normalized.getRowId)
+            : new DirectRowModel(normalized.rowSource, normalized.getRowId);
         this.stateModel = new GridStateModel(
             options.initialState,
             (colId) => this.columnModel.hasColumn(colId),
@@ -69,7 +81,6 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             `${normalized.rowHeight}px`,
         );
 
-        this.rowModel = new RowModel(normalized.rowSource, normalized.getRowId);
         this.valueService = new ValueService();
         this.viewportModel = new ViewportModel(
             normalized.rowHeight,
@@ -94,12 +105,18 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.updateOverlay();
 
         this.onScroll = this.onScroll.bind(this);
+        this.onHeaderClick = this.onHeaderClick.bind(this);
         this.dom.bodyViewport.addEventListener('scroll', this.onScroll, { passive: true });
+        this.dom.headerRow.addEventListener('click', this.onHeaderClick);
 
         this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
         this.resizeObserver.observe(this.dom.bodyViewport);
 
         try {
+            const initialSort = this.stateModel.getSnapshot().sort;
+            if (initialSort.length > 0 && this.rowModel instanceof ClientSideRowModel) {
+                this.commitClientSortMapping(this.rowModel, initialSort, 'stateRestore');
+            }
             this.renderFrame();
         } catch (error) {
             this.destroy();
@@ -112,11 +129,40 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.scheduleRender();
     }
 
+    private onHeaderClick(event: MouseEvent): void {
+        if (!(this.rowModel instanceof ClientSideRowModel)) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const headerCell = target.closest<HTMLElement>('.grid-header-cell');
+        if (!headerCell || !this.dom.headerRow.contains(headerCell)) return;
+
+        const columnIndex = Number(headerCell.dataset.columnIndex);
+        const column = this.columnModel.getColumns()[columnIndex];
+        if (!column?.isSortable) return;
+
+        const nextSort = getNextSortModelForColumn(
+            this.stateModel.getSnapshot().sort,
+            column.colId,
+            event.shiftKey,
+        );
+        try {
+            this.applyStatePatch({ version: 1, sort: nextSort }, 'ui');
+        } catch (error) {
+            // Callback errors have already been delivered through the public error event.
+            if (!(error instanceof GridValueError)) throw error;
+        }
+    }
+
     private scheduleRender(): void {
         if (this.destroyed || this.rafId !== null) return;
         this.rafId = requestAnimationFrame(() => {
             this.rafId = null;
-            this.renderFrame();
+            try {
+                this.renderFrame();
+            } catch (error) {
+                // Value errors have already been delivered through the public error event.
+                if (!(error instanceof GridValueError)) throw error;
+            }
         });
     }
 
@@ -135,7 +181,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         const startedAt = this.diagnostics ? performance.now() : 0;
         const snapshot = this.captureViewport();
         this.viewportModel.update(snapshot);
-        const rowCount = this.rowModel.getRowCount();
+        const rowCount = this.rowModel.getDisplayedRowCount();
         const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
         const canvasHeightWrite = this.rowRenderer.setCanvasHeight(
             this.viewportModel.getPhysicalCanvasHeight(rowCount),
@@ -159,13 +205,18 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             headerOffsetWrite = true;
         }
         const rowRange = this.viewportModel.getRowRange(rowCount);
-        const rowStats = this.rowRenderer.render(
-            this.rowModel,
-            rowRange,
-            columnRange,
-            verticalScroll,
+        const rowStats = this.runValueProcessing(() =>
+            this.rowRenderer.render(
+                this.rowModel,
+                rowRange,
+                columnRange,
+                verticalScroll,
+            ),
         );
-        const headerStats = this.headerRenderer.render(columnRange);
+        const headerStats = this.headerRenderer.render(
+            columnRange,
+            this.stateModel.getSnapshot().sort,
+        );
 
         if (this.diagnostics) {
             const diagnostics: GridRenderDiagnostics = {
@@ -206,7 +257,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     private updateOverlay(): void {
-        if (this.rowModel.getRowCount() === 0) {
+        if (this.rowModel.getDisplayedRowCount() === 0) {
             this.dom.overlayNoRows.textContent = 'No rows to display';
             this.dom.overlayNoRows.parentElement?.classList.add('visible');
         } else {
@@ -215,18 +266,21 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     setRowData(rowData: readonly T[]): void {
-        this.assertActive();
-        this.rowMode = 'client';
-        this.rowModel.replaceSource(new ArrayRowSource(rowData));
+        this.assertCanMutate();
+        const nextRowModel = new ClientSideRowModel(rowData, this.rowIdGetter);
+        const sortModel = this.stateModel.getSnapshot().sort;
+        if (sortModel.length > 0) {
+            this.commitClientSortMapping(nextRowModel, sortModel, 'api');
+        }
+        this.rowModel = nextRowModel;
         this.updateOverlay();
         this.scheduleRender();
         this.emitMutation('api');
     }
 
     setRowSource(rowSource: RowSource<T>): void {
-        this.assertActive();
-        this.rowModel.replaceSource(rowSource);
-        this.rowMode = 'direct';
+        this.assertCanMutate();
+        const nextRowModel = new DirectRowModel(rowSource, this.rowIdGetter);
         const stateChange = this.stateModel.applyPatch({
             version: 1,
             sort: [],
@@ -234,13 +288,20 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             quickFilter: '',
             pagination: { enabled: false, page: 0, pageSize: 100 },
         });
+        this.rowModel = nextRowModel;
         this.updateOverlay();
         this.scheduleRender();
         this.emitMutation('api', stateChange);
     }
 
     refreshRows(): void {
-        this.assertActive();
+        this.assertCanMutate();
+        if (this.rowModel instanceof ClientSideRowModel) {
+            const sortModel = this.stateModel.getSnapshot().sort;
+            if (sortModel.length > 0) {
+                this.commitClientSortMapping(this.rowModel, sortModel, 'api');
+            }
+        }
         this.rowModel.invalidate();
         this.updateOverlay();
         this.scheduleRender();
@@ -253,11 +314,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     applyState(state: Readonly<GridStatePatch>): void {
-        this.assertActive();
-        const change = this.stateModel.applyPatch(state);
-        if (!change) return;
-        this.scheduleRender();
-        this.emitMutation('stateRestore', change);
+        this.applyStatePatch(state, 'stateRestore');
     }
 
     getSortModel(): SortModel {
@@ -305,16 +362,20 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     destroy(): void {
+        if (this.valueProcessing) {
+            throw new Error('Cannot mutate grid during value processing');
+        }
         if (this.destroyed) return;
         this.destroyed = true;
         this.dom.bodyViewport.removeEventListener('scroll', this.onScroll);
+        this.dom.headerRow.removeEventListener('click', this.onHeaderClick);
         this.resizeObserver.disconnect();
         if (this.rafId !== null) cancelAnimationFrame(this.rafId);
         this.eventService.destroy();
         this.rowRenderer.destroy();
         this.headerRenderer.destroy();
         this.rowPool.destroy();
-        this.container.innerHTML = '';
+        this.dom.gridContainer.remove();
     }
 
     private assertActive(): void {
@@ -323,12 +384,66 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         }
     }
 
-    private applyApiState(state: Readonly<GridStatePatch>): void {
+    private assertCanMutate(): void {
         this.assertActive();
-        const change = this.stateModel.applyPatch(state);
+        if (this.valueProcessing) {
+            throw new Error('Cannot mutate grid during value processing');
+        }
+    }
+
+    private runValueProcessing<R>(operation: () => R): R {
+        if (this.valueProcessing) {
+            throw new Error('Nested grid value processing is not supported');
+        }
+        this.valueProcessing = true;
+        try {
+            return operation();
+        } finally {
+            this.valueProcessing = false;
+        }
+    }
+
+    private applyApiState(state: Readonly<GridStatePatch>): void {
+        this.applyStatePatch(state, 'api');
+    }
+
+    private applyStatePatch(
+        state: Readonly<GridStatePatch>,
+        source: GridEventSource,
+    ): void {
+        this.assertCanMutate();
+        const change = this.stateModel.preparePatch(state);
         if (!change) return;
+
+        if (change.sortChanged && this.rowModel instanceof ClientSideRowModel) {
+            this.commitClientSortMapping(this.rowModel, change.state.sort, source);
+        }
+        this.stateModel.commitPrepared(change);
+        if (change.sortChanged) this.dom.bodyViewport.scrollTop = 0;
         this.scheduleRender();
-        this.emitMutation('api', change);
+        this.emitMutation(source, change);
+    }
+
+    private commitClientSortMapping(
+        rowModel: ClientSideRowModel<T>,
+        sortModel: SortModel,
+        source: GridEventSource,
+    ): void {
+        let mapping: Uint32Array | null;
+        try {
+            mapping = this.runValueProcessing(() =>
+                createClientSortMapping(
+                    rowModel,
+                    this.columnModel,
+                    this.valueService,
+                    sortModel,
+                ),
+            );
+        } catch (error) {
+            if (error instanceof GridValueError) this.emitValueError(error, source);
+            throw error;
+        }
+        rowModel.commitDisplayMapping(mapping, ++this.processingVersion);
     }
 
     private emitMutation(source: GridEventSource, change?: GridStateChange | null): void {
@@ -370,15 +485,15 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         events.push(Object.freeze({
             ...base,
             type: 'modelUpdated',
-            rowCount: this.rowModel.getRowCount(),
+            rowCount: this.rowModel.getDisplayedRowCount(),
         }));
         this.eventService.emitBatch(events);
     }
 
-    private emitValueError(error: GridValueError): void {
+    private emitValueError(error: GridValueError, source: GridEventSource = 'api'): void {
         const event: GridErrorEvent = Object.freeze({
             type: 'error',
-            source: 'api',
+            source,
             state: this.stateModel.getSnapshot(),
             transactionVersion: this.transactionVersion,
             modelVersion: this.modelVersion,
@@ -398,7 +513,13 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     private assertStateCompatible(state: Readonly<GridState>): void {
-        if (this.rowMode === 'client') return;
+        for (const item of state.sort) {
+            const column = this.columnModel.getColumnById(item.colId);
+            if (column && !column.isSortable) {
+                throw new Error(`Column "${item.colId}" is not sortable`);
+            }
+        }
+        if (this.rowModel instanceof ClientSideRowModel) return;
         const hasClientState =
             state.sort.length > 0 ||
             Object.keys(state.filters).length > 0 ||

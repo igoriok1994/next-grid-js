@@ -1,7 +1,7 @@
 import type { IndexRange, VerticalScrollState } from '../types';
 import type { ColumnModel } from './ColumnModel';
 import type { CellSlot, RowPool, RowSlot } from './RowPool';
-import type { RowModel } from './RowModel';
+import type { RenderableRowModel } from './RowModel';
 import type { ValueService } from './ValueService';
 
 export interface RowRenderStats {
@@ -18,6 +18,8 @@ export class RowRenderer<T extends Record<string, unknown>> {
         cellContentWrites: 0,
     };
     private canvasHeight = -1;
+    private activeRowModel: RenderableRowModel<T> | null = null;
+    private rowModelVersion = 0;
 
     constructor(
         private readonly pool: RowPool,
@@ -35,7 +37,7 @@ export class RowRenderer<T extends Record<string, unknown>> {
     }
 
     render(
-        rowModel: RowModel<T>,
+        rowModel: RenderableRowModel<T>,
         rowRange: IndexRange,
         columnRange: IndexRange,
         verticalScroll: VerticalScrollState,
@@ -43,22 +45,39 @@ export class RowRenderer<T extends Record<string, unknown>> {
         this.stats.rowLayoutWrites = 0;
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
+        if (this.activeRowModel !== rowModel) {
+            this.activeRowModel = rowModel;
+            this.rowModelVersion++;
+        }
         this.releaseRowsOutside(rowRange);
         if (rowRange.last < rowRange.first) return this.stats;
 
         const dataVersion = rowModel.getDataVersion();
-        for (let rowIndex = rowRange.first; rowIndex <= rowRange.last; rowIndex++) {
-            let slot = this.activeRows.get(rowIndex);
+        const mappingVersion = rowModel.getMappingVersion();
+        for (
+            let displayIndex = rowRange.first;
+            displayIndex <= rowRange.last;
+            displayIndex++
+        ) {
+            let slot = this.activeRows.get(displayIndex);
             if (!slot) {
                 slot = this.pool.acquireRow();
-                this.activeRows.set(rowIndex, slot);
+                this.activeRows.set(displayIndex, slot);
             }
 
-            if (this.bindRow(slot, rowIndex, verticalScroll)) {
+            const sourceIndex = rowModel.getSourceIndex(displayIndex) ?? displayIndex;
+            if (this.bindRow(slot, displayIndex, sourceIndex, verticalScroll)) {
                 this.stats.rowLayoutWrites++;
             }
-            const rowData = rowModel.getRow(rowIndex);
-            this.syncCells(slot, rowIndex, rowData, columnRange, dataVersion);
+            this.syncCells(
+                slot,
+                displayIndex,
+                sourceIndex,
+                rowModel.getRow(displayIndex),
+                columnRange,
+                dataVersion,
+                mappingVersion,
+            );
         }
         return this.stats;
     }
@@ -71,35 +90,50 @@ export class RowRenderer<T extends Record<string, unknown>> {
     }
 
     private releaseRowsOutside(range: IndexRange): void {
-        for (const [rowIndex, slot] of this.activeRows) {
-            if (rowIndex < range.first || rowIndex > range.last) {
-                this.activeRows.delete(rowIndex);
+        for (const [displayIndex, slot] of this.activeRows) {
+            if (displayIndex < range.first || displayIndex > range.last) {
+                this.activeRows.delete(displayIndex);
                 this.pool.releaseRow(slot);
             }
         }
     }
 
-    private bindRow(slot: RowSlot, rowIndex: number, verticalScroll: VerticalScrollState): boolean {
+    private bindRow(
+        slot: RowSlot,
+        displayIndex: number,
+        sourceIndex: number,
+        verticalScroll: VerticalScrollState,
+    ): boolean {
         const top =
-            rowIndex * this.rowHeight -
+            displayIndex * this.rowHeight -
             verticalScroll.logicalScrollTop +
             verticalScroll.physicalScrollTop;
-        if (slot.rowIndex === rowIndex && slot.top === top) return false;
+        if (
+            slot.displayIndex === displayIndex &&
+            slot.sourceIndex === sourceIndex &&
+            slot.top === top
+        ) {
+            return false;
+        }
 
-        slot.rowIndex = rowIndex;
+        slot.displayIndex = displayIndex;
+        slot.sourceIndex = sourceIndex;
         slot.top = top;
         slot.element.style.display = 'block';
         slot.element.style.transform = `translateY(${top}px) translateZ(0)`;
-        slot.element.dataset.rowIndex = String(rowIndex);
+        slot.element.dataset.rowIndex = String(displayIndex);
+        slot.element.dataset.sourceIndex = String(sourceIndex);
         return true;
     }
 
     private syncCells(
         slot: RowSlot,
-        rowIndex: number,
+        displayIndex: number,
+        sourceIndex: number,
         rowData: T | undefined,
         range: IndexRange,
         dataVersion: number,
+        mappingVersion: number,
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
             if (columnIndex < range.first || columnIndex > range.last) {
@@ -116,7 +150,16 @@ export class RowRenderer<T extends Record<string, unknown>> {
                 this.bindCellLayout(cell, columnIndex);
                 this.stats.cellLayoutWrites++;
             }
-            if (this.bindCellContent(cell, rowIndex, rowData, dataVersion)) {
+            if (
+                this.bindCellContent(
+                    cell,
+                    displayIndex,
+                    sourceIndex,
+                    rowData,
+                    dataVersion,
+                    mappingVersion,
+                )
+            ) {
                 this.stats.cellContentWrites++;
             }
         }
@@ -133,15 +176,19 @@ export class RowRenderer<T extends Record<string, unknown>> {
 
     private bindCellContent(
         cell: CellSlot,
-        rowIndex: number,
+        displayIndex: number,
+        sourceIndex: number,
         rowData: T | undefined,
         dataVersion: number,
+        mappingVersion: number,
     ): boolean {
         const hasData = rowData !== undefined;
         const column = this.columnModel.getColumns()[cell.columnIndex];
         if (
-            cell.rowIndex === rowIndex &&
+            cell.displayIndex === displayIndex &&
+            cell.rowModelVersion === this.rowModelVersion &&
             cell.dataVersion === dataVersion &&
+            cell.mappingVersion === mappingVersion &&
             cell.valueVersion === column.valueVersion &&
             cell.hasData === hasData
         ) {
@@ -150,10 +197,12 @@ export class RowRenderer<T extends Record<string, unknown>> {
 
         const content = rowData === undefined
             ? ''
-            : this.valueService.formatValue(column, rowData, rowIndex);
+            : this.valueService.formatValue(column, rowData, sourceIndex);
         cell.element.textContent = content;
-        cell.rowIndex = rowIndex;
+        cell.displayIndex = displayIndex;
+        cell.rowModelVersion = this.rowModelVersion;
         cell.dataVersion = dataVersion;
+        cell.mappingVersion = mappingVersion;
         cell.valueVersion = column.valueVersion;
         cell.hasData = hasData;
         return true;

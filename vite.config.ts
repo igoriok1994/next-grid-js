@@ -12,6 +12,7 @@ export default defineConfig({
       name: 'NextGrid',
       formats: ['es', 'umd'],
       fileName: (format) => `next-grid-js.${format === 'es' ? 'js' : 'umd.cjs'}`,
+      cssFileName: 'next-grid-js',
     },
   },
 });

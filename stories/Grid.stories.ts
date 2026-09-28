@@ -11,11 +11,41 @@ export default meta;
 type Story = StoryObj;
 
 const stressColumns = [
-    { key: 'id' as const, name: 'ID', width: 80 },
-    { key: 'name' as const, name: 'Name', width: 200 },
-    { key: 'email' as const, name: 'Email', width: 250 },
-    { key: 'value' as const, name: 'Value', width: 120 },
-    { key: 'status' as const, name: 'Status', width: 120 },
+    {
+        key: 'id' as const,
+        name: 'ID',
+        width: 80,
+        cellDataType: 'number' as const,
+        isSortable: true,
+    },
+    {
+        key: 'name' as const,
+        name: 'Name',
+        width: 200,
+        cellDataType: 'text' as const,
+        isSortable: true,
+    },
+    {
+        key: 'email' as const,
+        name: 'Email',
+        width: 250,
+        cellDataType: 'text' as const,
+        isSortable: true,
+    },
+    {
+        key: 'value' as const,
+        name: 'Value',
+        width: 120,
+        cellDataType: 'number' as const,
+        isSortable: true,
+    },
+    {
+        key: 'status' as const,
+        name: 'Status',
+        width: 120,
+        cellDataType: 'text' as const,
+        isSortable: true,
+    },
 ];
 
 function createGrid(rowCount: number, height = 500): HTMLElement {

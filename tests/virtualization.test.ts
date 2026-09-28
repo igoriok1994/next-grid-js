@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/core/ColumnModel.ts';
-import { ArrayRowSource, RowModel } from '../src/core/RowModel.ts';
+import { ClientSideRowModel, DirectRowModel } from '../src/core/RowModel.ts';
 import { ViewportModel } from '../src/core/ViewportModel.ts';
 
 interface TestRow extends Record<string, unknown> {
@@ -169,23 +169,89 @@ describe('ViewportModel', () => {
     });
 });
 
-describe('RowModel', () => {
-    test('adapts arrays and preserves stable IDs', () => {
+describe('Renderable row models', () => {
+    test('keeps client rows in an allocation-free identity view', () => {
         const rows: TestRow[] = [
             { id: 10, name: 'Ada', notes: '' },
             { id: 20, name: 'Linus', notes: '' },
         ];
-        const model = new RowModel(new ArrayRowSource(rows, (row) => String(row.id)));
+        const model = new ClientSideRowModel(rows, (row) => String(row.id));
 
-        assert.equal(model.getRowCount(), 2);
-        assert.deepEqual(model.getRowNode(1), { id: '20', data: rows[1], index: 1 });
+        assert.equal(model.getSourceRowCount(), 2);
+        assert.equal(model.getDisplayedRowCount(), 2);
+        assert.equal(model.isIdentityMapping(), true);
+        assert.deepEqual(model.getRowNode(1), {
+            id: '20',
+            data: rows[1],
+            displayIndex: 1,
+            sourceIndex: 1,
+        });
         assert.equal(model.getRow(-1), undefined);
         assert.equal(model.getRow(2), undefined);
+        assert.equal(model.getDataVersion(), 0);
+        assert.equal(model.getMappingVersion(), 0);
+        assert.equal(model.getAcceptedProcessingVersion(), 0);
     });
 
-    test('reads lazy rows without materializing the dataset', () => {
+    test('commits transformed mappings without copying row objects', () => {
+        const rows: TestRow[] = [
+            { id: 10, name: 'Ada', notes: '' },
+            { id: 20, name: 'Linus', notes: '' },
+            { id: 30, name: 'Grace', notes: '' },
+        ];
+        const model = new ClientSideRowModel(rows, (row) => String(row.id));
+
+        assert.equal(model.commitDisplayMapping(Uint32Array.of(2, 0), 1), true);
+        assert.equal(model.getDisplayedRowCount(), 2);
+        assert.equal(model.getRow(0), rows[2]);
+        assert.deepEqual(model.getRowNode(1), {
+            id: '10',
+            data: rows[0],
+            displayIndex: 1,
+            sourceIndex: 0,
+        });
+        assert.equal(model.getDataVersion(), 0);
+        assert.equal(model.getMappingVersion(), 1);
+        assert.equal(model.getAcceptedProcessingVersion(), 1);
+
+        assert.equal(model.commitDisplayMapping(Uint32Array.of(2, 0), 2), false);
+        assert.equal(model.getMappingVersion(), 1);
+        assert.equal(model.getAcceptedProcessingVersion(), 2);
+
+        assert.equal(model.commitDisplayMapping(null, 3), true);
+        assert.equal(model.isIdentityMapping(), true);
+        assert.equal(model.getDisplayedRowCount(), 3);
+        assert.equal(model.getMappingVersion(), 2);
+        assert.equal(model.getAcceptedProcessingVersion(), 3);
+    });
+
+    test('rejects invalid mappings atomically and ignores stale results', () => {
+        const rows: TestRow[] = [
+            { id: 10, name: 'Ada', notes: '' },
+            { id: 20, name: 'Linus', notes: '' },
+            { id: 30, name: 'Grace', notes: '' },
+        ];
+        const model = new ClientSideRowModel(rows);
+        model.commitDisplayMapping(Uint32Array.of(2, 0), 5);
+        const before = model.getRowNode(0);
+
+        assert.throws(
+            () => model.commitDisplayMapping(Uint32Array.of(0, 0), 6),
+            /duplicate source index 0/,
+        );
+        assert.throws(
+            () => model.commitDisplayMapping(Uint32Array.of(3), 6),
+            /source index 3.*out of range/,
+        );
+        assert.equal(model.commitDisplayMapping(Uint32Array.of(1), 4), false);
+        assert.deepEqual(model.getRowNode(0), before);
+        assert.equal(model.getMappingVersion(), 1);
+        assert.equal(model.getAcceptedProcessingVersion(), 5);
+    });
+
+    test('reads direct rows without materializing the dataset', () => {
         let reads = 0;
-        const model = new RowModel<TestRow>({
+        const model = new DirectRowModel<TestRow>({
             getRowCount: (): number => 1_000_000,
             getRow: (index): TestRow => {
                 reads++;
@@ -194,35 +260,35 @@ describe('RowModel', () => {
             getRowId: (row): string => String(row.id),
         });
 
-        assert.equal(model.getRowCount(), 1_000_000);
+        assert.equal(model.getSourceRowCount(), 1_000_000);
+        assert.equal(model.getDisplayedRowCount(), 1_000_000);
         assert.equal(reads, 0);
-        assert.equal(model.getRowNode(999_999)?.id, '999999');
+        assert.deepEqual(model.getRowNode(999_999), {
+            id: '999999',
+            data: { id: 999_999, name: 'Row 999999', notes: '' },
+            displayIndex: 999_999,
+            sourceIndex: 999_999,
+        });
         assert.equal(reads, 1);
     });
 
-    test('rejects invalid row counts and versions source replacement', () => {
+    test('rejects invalid direct row counts and versions invalidation', () => {
         assert.throws(
             () =>
-                new RowModel<TestRow>({
+                new DirectRowModel<TestRow>({
                     getRowCount: (): number => -1,
                     getRow: (): undefined => undefined,
                 }),
             /non-negative safe integer/,
         );
 
-        const model = new RowModel(new ArrayRowSource<TestRow>([]));
-        model.replaceSource(new ArrayRowSource<TestRow>([]));
-        assert.equal(model.getDataVersion(), 1);
-        assert.throws(
-            () => model.replaceSource({
-                getRowCount: (): number => -1,
-                getRow: (): undefined => undefined,
-            }),
-            /non-negative safe integer/,
-        );
-        assert.equal(model.getRowCount(), 0);
-        assert.equal(model.getDataVersion(), 1);
+        const model = new DirectRowModel<TestRow>({
+            getRowCount: (): number => 0,
+            getRow: (): undefined => undefined,
+        });
         model.invalidate();
-        assert.equal(model.getDataVersion(), 2);
+        assert.equal(model.getDataVersion(), 1);
+        assert.equal(model.getMappingVersion(), 0);
+        assert.equal(model.getAcceptedProcessingVersion(), 0);
     });
 });

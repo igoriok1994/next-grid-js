@@ -1,8 +1,10 @@
 export interface CellSlot {
     element: HTMLElement;
     columnIndex: number;
-    rowIndex: number;
+    displayIndex: number;
+    rowModelVersion: number;
     dataVersion: number;
+    mappingVersion: number;
     valueVersion: number;
     hasData: boolean;
 }
@@ -10,7 +12,8 @@ export interface CellSlot {
 export interface RowSlot {
     element: HTMLElement;
     inUse: boolean;
-    rowIndex: number;
+    displayIndex: number;
+    sourceIndex: number;
     top: number;
     activeCells: Map<number, CellSlot>;
     freeCells: CellSlot[];
@@ -66,10 +69,12 @@ export class RowPool {
         }
         slot.activeCells.clear();
         slot.inUse = false;
-        slot.rowIndex = -1;
+        slot.displayIndex = -1;
+        slot.sourceIndex = -1;
         slot.top = -1;
         slot.element.style.display = 'none';
         slot.element.removeAttribute('data-row-index');
+        slot.element.removeAttribute('data-source-index');
         this.freeRows.push(slot);
     }
 
@@ -135,7 +140,8 @@ export class RowPool {
         const slot: RowSlot = {
             element,
             inUse: false,
-            rowIndex: -1,
+            displayIndex: -1,
+            sourceIndex: -1,
             top: -1,
             activeCells: new Map(),
             freeCells: [],
@@ -155,8 +161,10 @@ export class RowPool {
             const cell: CellSlot = {
                 element,
                 columnIndex: -1,
-                rowIndex: -1,
+                displayIndex: -1,
+                rowModelVersion: -1,
                 dataVersion: -1,
+                mappingVersion: -1,
                 valueVersion: -1,
                 hasData: false,
             };
@@ -168,8 +176,10 @@ export class RowPool {
 
     private resetCell(cell: CellSlot): void {
         cell.columnIndex = -1;
-        cell.rowIndex = -1;
+        cell.displayIndex = -1;
+        cell.rowModelVersion = -1;
         cell.dataVersion = -1;
+        cell.mappingVersion = -1;
         cell.valueVersion = -1;
         cell.hasData = false;
         cell.element.className = 'grid-cell';

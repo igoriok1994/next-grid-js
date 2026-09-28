@@ -1,8 +1,8 @@
 import { Grid } from '../../src';
-import type { GridRenderDiagnostics } from '../../src';
+import type { ColumnDef, GridRenderDiagnostics, SortModel } from '../../src';
 import { ColumnModel } from '../../src/core/ColumnModel';
 import { HeaderRenderer } from '../../src/core/HeaderRenderer';
-import { ArrayRowSource, RowModel } from '../../src/core/RowModel';
+import { ClientSideRowModel } from '../../src/core/RowModel';
 import { RowPool } from '../../src/core/RowPool';
 import { RowRenderer } from '../../src/core/RowRenderer';
 import { ValueService } from '../../src/core/ValueService';
@@ -12,6 +12,12 @@ import type { Phase2Row } from '../fixtures/phase2Rows';
 
 interface TestRow extends Record<string, unknown> {
     index: number;
+}
+
+interface SortTestRow extends Record<string, unknown> {
+    index: number;
+    group: string;
+    score: number | null;
 }
 
 interface CheckResult {
@@ -91,7 +97,7 @@ function verifyRowPoolOwnership(): void {
     pool.ensureCapacity(container, 2, 2);
 
     const row = pool.acquireRow();
-    row.rowIndex = 4;
+    row.displayIndex = 4;
     const cell = pool.acquireCell(row, 7);
     cell.element.className = 'grid-cell dirty';
     cell.element.style.color = 'red';
@@ -113,7 +119,7 @@ function verifyRowPoolOwnership(): void {
     }
 
     const recycledRow = pool.acquireRow();
-    recycledRow.rowIndex = 5;
+    recycledRow.displayIndex = 5;
     const recycledCell = pool.acquireCell(recycledRow, 8);
     const stateWasReset =
         recycledRow === row &&
@@ -121,8 +127,10 @@ function verifyRowPoolOwnership(): void {
         recycledCell.element.className === 'grid-cell' &&
         recycledCell.element.style.color === '' &&
         recycledCell.element.textContent === '' &&
-        recycledCell.rowIndex === -1 &&
+        recycledCell.displayIndex === -1 &&
+        recycledCell.rowModelVersion === -1 &&
         recycledCell.dataVersion === -1 &&
+        recycledCell.mappingVersion === -1 &&
         recycledCell.valueVersion === -1;
 
     check(
@@ -162,27 +170,47 @@ function verifyHeaderPoolOwnership(): void {
             key: `column${index}`,
             name: `Column ${index}`,
             width: 80,
+            isSortable: true,
         })),
     );
     const renderer = new HeaderRenderer(model, headerRow);
     renderer.ensureCapacity(3);
-    renderer.render({ first: 0, last: 2 });
+    renderer.render(
+        { first: 0, last: 2 },
+        [{ colId: 'column0', direction: 'asc' }],
+    );
 
+    const sortedZero = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="0"]');
     const retainedOne = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="1"]');
     const retainedTwo = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="2"]');
-    const repeatedWrites = renderer.render({ first: 0, last: 2 }).bindingWrites;
-    const shiftedWrites = renderer.render({ first: 1, last: 3 }).bindingWrites;
+    const sortedStateBound =
+        sortedZero.dataset.sortDirection === 'asc' &&
+        sortedZero.dataset.sortPriority === '1';
+    const repeatedWrites = renderer.render(
+        { first: 0, last: 2 },
+        [{ colId: 'column0', direction: 'asc' }],
+    ).bindingWrites;
+    const shiftedWrites = renderer.render({ first: 1, last: 3 }, []).bindingWrites;
+    const recycledThree = getRequiredElement<HTMLElement>(
+        headerRow,
+        '[data-column-index="3"]',
+    );
 
     check(
-        'Header pool preserves retained bindings and reuses bounded slots',
-        repeatedWrites === 0 &&
+        'Header pool preserves bindings and resets recycled sort state',
+        sortedStateBound &&
+            repeatedWrites === 0 &&
             shiftedWrites === 2 &&
             renderer.getCapacity() === 3 &&
             renderer.getActiveCellCount() === 3 &&
             headerRow.querySelector('[data-column-index="1"]') === retainedOne &&
             headerRow.querySelector('[data-column-index="2"]') === retainedTwo &&
-            headerRow.querySelector('[data-column-index="3"]') !== null,
+            recycledThree === sortedZero &&
+            recycledThree.dataset.sortDirection === undefined &&
+            recycledThree.dataset.sortPriority === undefined &&
+            recycledThree.getAttribute('aria-sort') === null,
         {
+            sortedStateBound,
             repeatedWrites,
             shiftedWrites,
             capacity: renderer.getCapacity(),
@@ -655,12 +683,13 @@ async function verifyPublicStateAndEvents(): Promise<void> {
     const grid = new Grid<TestRow>({
         container: host,
         columnDefs: [
-            { key: 'index', colId: 'raw', width: 120 },
+            { key: 'index', colId: 'raw', width: 120, isSortable: true },
             {
                 key: 'index',
                 colId: 'display',
                 name: 'Display index',
                 width: 140,
+                isSortable: true,
                 formatter: ({ value }): string => `#${String(value)}`,
             },
         ],
@@ -919,7 +948,7 @@ function verifyFormatterFailurePreservesContent(): void {
             return `#${String(value)}`;
         },
     }]);
-    const rowModel = new RowModel(new ArrayRowSource<TestRow>([{ index: 7 }]));
+    const rowModel = new ClientSideRowModel<TestRow>([{ index: 7 }]);
     const pool = new RowPool();
     pool.ensureCapacity(bodyContent, 1, 1);
     const renderer = new RowRenderer(
@@ -962,6 +991,461 @@ function verifyFormatterFailurePreservesContent(): void {
     bodyContent.remove();
 }
 
+function verifyDestroyPreservesHostContent(): void {
+    const host = createHost(400, 220);
+    const preservedElement = document.createElement('div');
+    preservedElement.dataset.testOwner = 'application';
+    host.appendChild(preservedElement);
+
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{ key: 'index' }],
+        rowData: [{ index: 1 }],
+    });
+    grid.destroy();
+
+    check(
+        'Destroy removes only grid-owned DOM',
+        host.childElementCount === 1 &&
+            host.firstElementChild === preservedElement &&
+            host.querySelector('.grid-container') === null,
+        {
+            remainingChildren: host.childElementCount,
+            preserved: host.contains(preservedElement),
+        },
+    );
+    host.remove();
+}
+
+async function verifyScheduledValueErrorsAreContained(): Promise<void> {
+    const host = createHost(400, 220);
+    let shouldFail = false;
+    let errorCount = 0;
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{
+            key: 'index',
+            formatter: ({ value }): string => {
+                if (shouldFail) throw new Error('scheduled formatter exploded');
+                return `#${String(value)}`;
+            },
+        }],
+        rowData: [{ index: 7 }],
+        onError: (): void => {
+            errorCount++;
+        },
+    });
+    await settle();
+    const cell = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] .grid-cell[data-column-index="0"]',
+    );
+
+    shouldFail = true;
+    grid.refreshRows();
+    await settle();
+
+    check(
+        'Scheduled value errors stay inside the grid error channel',
+        errorCount === 1 && cell.textContent === '#7',
+        {
+            errorCount,
+            contentAfterFailure: cell.textContent ?? '',
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+function getDisplayedSourceOrder(host: ParentNode): string {
+    return Array.from(
+        host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]'),
+    )
+        .sort((left, right) => Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex))
+        .map((row) => row.dataset.sourceIndex ?? '')
+        .join(',');
+}
+
+function createSortRows(): readonly SortTestRow[] {
+    return [
+        { index: 0, group: 'b', score: 2 },
+        { index: 1, group: 'a', score: 2 },
+        { index: 2, group: 'a', score: 1 },
+        { index: 3, group: 'b', score: null },
+        { index: 4, group: 'a', score: 2 },
+    ];
+}
+
+function createSortColumns(): readonly ColumnDef<SortTestRow>[] {
+    return [
+        { key: 'index', width: 90 },
+        { key: 'group', width: 110, cellDataType: 'text', isSortable: true },
+        { key: 'score', width: 110, cellDataType: 'number', isSortable: true },
+    ] as const;
+}
+
+async function verifyApiSorting(): Promise<void> {
+    const host = createHost(360, 100);
+    const diagnostics: GridRenderDiagnostics[] = [];
+    const eventOrder: string[] = [];
+    const eventSources: string[] = [];
+    const grid = new Grid<SortTestRow>({
+        container: host,
+        columnDefs: createSortColumns(),
+        rowData: createSortRows(),
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
+        onSortChanged: (event): void => {
+            eventOrder.push(event.type);
+            eventSources.push(event.source);
+        },
+        onStateChanged: (event): void => {
+            eventOrder.push(event.type);
+        },
+        onModelUpdated: (event): void => {
+            eventOrder.push(event.type);
+        },
+    });
+    await settle();
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    const initialRows = host.querySelectorAll('.grid-row').length;
+    const initialCells = host.querySelectorAll('.grid-cell').length;
+    viewport.scrollTop = 52;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    grid.setSortModel([{ colId: 'score', direction: 'asc' }]);
+    await settle();
+    const apiOrder = getDisplayedSourceOrder(host);
+    const scoreHeader = getRequiredElement<HTMLElement>(
+        host,
+        '.grid-header-cell[data-column-index="2"]',
+    );
+    const eventCount = eventOrder.length;
+
+    grid.setSortModel([{ colId: 'score', direction: 'asc' }]);
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+    const repeatedFrame = getLastDiagnostic(diagnostics);
+
+    check(
+        'API sorting commits one stable mapping and deterministic events',
+        apiOrder === '2,0,1,4,3' &&
+            grid.getSortModel()[0]?.colId === 'score' &&
+            scoreHeader.dataset.sortDirection === 'asc' &&
+            scoreHeader.dataset.sortPriority === '1' &&
+            eventOrder.slice(0, 3).join(',') ===
+                'sortChanged,stateChanged,modelUpdated' &&
+            eventSources[0] === 'api' &&
+            eventOrder.length === eventCount &&
+            viewport.scrollTop === 0 &&
+            hasNoWrites(repeatedFrame) &&
+            host.querySelectorAll('.grid-row').length === initialRows &&
+            host.querySelectorAll('.grid-cell').length === initialCells,
+        {
+            apiOrder,
+            eventOrder: eventOrder.join(','),
+            eventSource: eventSources[0] ?? '',
+            repeatedWrites: JSON.stringify(repeatedFrame.writes),
+            scrollTop: viewport.scrollTop,
+            rows: initialRows,
+            cells: initialCells,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifySortFailureIsAtomic(): Promise<void> {
+    const host = createHost(360, 140);
+    let errorCount = 0;
+    const errorSources: string[] = [];
+    let modelUpdateCount = 0;
+    let failureMode: 'throw' | 'reenter' = 'throw';
+    const grid = new Grid<SortTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 90 },
+            {
+                key: 'score',
+                width: 110,
+                cellDataType: 'number',
+                isSortable: true,
+                comparator: (): number => {
+                    if (failureMode === 'reenter') {
+                        grid.setQuickFilter('nested mutation');
+                        return 0;
+                    }
+                    throw new Error('comparator exploded');
+                },
+            },
+        ],
+        rowData: createSortRows(),
+        onError: (event): void => {
+            errorCount++;
+            errorSources.push(event.source);
+        },
+        onModelUpdated: (): void => {
+            modelUpdateCount++;
+        },
+    });
+    await settle();
+    const beforeOrder = getDisplayedSourceOrder(host);
+    let thrownMessage = '';
+
+    try {
+        grid.setSortModel([{ colId: 'score', direction: 'asc' }]);
+    } catch (error) {
+        thrownMessage = error instanceof Error ? error.message : String(error);
+    }
+    await settle();
+
+    const scoreHeader = getRequiredElement<HTMLElement>(
+        host,
+        '.grid-header-cell[data-column-index="1"]',
+    );
+    scoreHeader.click();
+    await settle();
+
+    failureMode = 'reenter';
+    let reentrantMessage = '';
+    try {
+        grid.setSortModel([{ colId: 'score', direction: 'asc' }]);
+    } catch (error) {
+        reentrantMessage = error instanceof Error ? error.message : String(error);
+    }
+    await settle();
+
+    check(
+        'Sort callback failures stay contained and leave state and mapping unchanged',
+        beforeOrder === '0,1,2,3,4' &&
+            getDisplayedSourceOrder(host) === beforeOrder &&
+            grid.getSortModel().length === 0 &&
+            grid.getState().quickFilter === '' &&
+            errorCount === 3 &&
+            errorSources.join(',') === 'api,ui,api' &&
+            modelUpdateCount === 0 &&
+            thrownMessage.includes('comparator exploded') &&
+            reentrantMessage.includes('Cannot mutate grid during value processing'),
+        {
+            beforeOrder,
+            afterOrder: getDisplayedSourceOrder(host),
+            sortCount: grid.getSortModel().length,
+            errorCount,
+            errorSources: errorSources.join(','),
+            modelUpdateCount,
+            thrownMessage,
+            reentrantMessage,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifyHeaderSorting(): Promise<void> {
+    const host = createHost(360, 140);
+    const sortSources: string[] = [];
+    const grid = new Grid<SortTestRow>({
+        container: host,
+        columnDefs: createSortColumns(),
+        rowData: createSortRows(),
+        onSortChanged: (event): void => {
+            sortSources.push(event.source);
+        },
+    });
+    await settle();
+    const initialRows = host.querySelectorAll('.grid-row').length;
+    const initialCells = host.querySelectorAll('.grid-cell').length;
+    const groupHeader = getRequiredElement<HTMLElement>(
+        host,
+        '.grid-header-cell[data-column-index="1"]',
+    );
+    const scoreHeader = getRequiredElement<HTMLElement>(
+        host,
+        '.grid-header-cell[data-column-index="2"]',
+    );
+
+    scoreHeader.click();
+    await settle();
+    const singleOrder = getDisplayedSourceOrder(host);
+
+    groupHeader.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    await settle();
+    const multiOrder = getDisplayedSourceOrder(host);
+    const multiModel: SortModel = grid.getSortModel();
+    const multiStateBound =
+        scoreHeader.dataset.sortDirection === 'asc' &&
+        scoreHeader.dataset.sortPriority === '1' &&
+        groupHeader.dataset.sortDirection === 'asc' &&
+        groupHeader.dataset.sortPriority === '2';
+
+    groupHeader.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    await settle();
+    const descendingDirection = grid.getSortModel()[1]?.direction ?? '';
+    groupHeader.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    await settle();
+
+    check(
+        'Delegated header sorting matches API order and Shift-click priority',
+        singleOrder === '2,0,1,4,3' &&
+            multiOrder === '2,1,4,0,3' &&
+            multiModel.map((item) => item.colId).join(',') === 'score,group' &&
+            multiStateBound &&
+            descendingDirection === 'desc' &&
+            grid.getSortModel().map((item) => item.colId).join(',') === 'score' &&
+            sortSources.every((source) => source === 'ui') &&
+            sortSources.length === 4 &&
+            host.querySelectorAll('.grid-row').length === initialRows &&
+            host.querySelectorAll('.grid-cell').length === initialCells,
+        {
+            singleOrder,
+            multiOrder,
+            multiColumns: multiModel.map((item) => item.colId).join(','),
+            multiStateBound,
+            descendingDirection,
+            finalColumns: grid.getSortModel().map((item) => item.colId).join(','),
+            sortSources: sortSources.join(','),
+            rows: initialRows,
+            cells: initialCells,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+function verifyDisplayMappingRendering(): void {
+    const bodyContent = document.createElement('div');
+    fixture.appendChild(bodyContent);
+    const rows: TestRow[] = [{ index: 0 }, { index: 1 }, { index: 2 }];
+    const rowModel = new ClientSideRowModel(rows);
+    const pool = new RowPool();
+    pool.ensureCapacity(bodyContent, 3, 1);
+    const renderer = new RowRenderer(
+        pool,
+        new ColumnModel<TestRow>([{ key: 'index' }]),
+        new ValueService<TestRow>(),
+        bodyContent,
+        28,
+    );
+    const columnRange = { first: 0, last: 0 };
+    const verticalScroll = { logicalScrollTop: 0, physicalScrollTop: 0 };
+
+    renderer.render(
+        rowModel,
+        { first: 0, last: rowModel.getDisplayedRowCount() - 1 },
+        columnRange,
+        verticalScroll,
+    );
+    const allocatedRows = Array.from(bodyContent.querySelectorAll('.grid-row'));
+
+    rowModel.commitDisplayMapping(Uint32Array.of(2, 0), 1);
+    const mappedStats = renderer.render(
+        rowModel,
+        { first: 0, last: rowModel.getDisplayedRowCount() - 1 },
+        columnRange,
+        verticalScroll,
+    );
+    const displayedRows = Array.from(
+        bodyContent.querySelectorAll<HTMLElement>('.grid-row[style*="display: block"]'),
+    ).sort(
+        (left, right) => Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex),
+    );
+    const displayedValues = displayedRows.map(
+        (row) => row.querySelector<HTMLElement>('.grid-cell')?.textContent ?? '',
+    );
+    const sourceIndices = displayedRows.map((row) => row.dataset.sourceIndex ?? '');
+    const mappedContentWrites = mappedStats.cellContentWrites;
+    const repeatedStats = renderer.render(
+        rowModel,
+        { first: 0, last: rowModel.getDisplayedRowCount() - 1 },
+        columnRange,
+        verticalScroll,
+    );
+
+    check(
+        'Display mapping reorders rows without growing or rewriting the retained pool',
+        displayedValues.join(',') === '2,0' &&
+            sourceIndices.join(',') === '2,0' &&
+            mappedContentWrites === 2 &&
+            repeatedStats.cellContentWrites === 0 &&
+            pool.getRowCapacity() === 3 &&
+            allocatedRows.every((row) => bodyContent.contains(row)),
+        {
+            displayedValues: displayedValues.join(','),
+            sourceIndices: sourceIndices.join(','),
+            mappedContentWrites,
+            repeatedContentWrites: repeatedStats.cellContentWrites,
+            rowCapacity: pool.getRowCapacity(),
+        },
+    );
+
+    renderer.destroy();
+    pool.destroy();
+    bodyContent.remove();
+}
+
+async function verifyAtomicRowModelSwitching(): Promise<void> {
+    const host = createHost(400, 220);
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{ key: 'index', isSortable: true }],
+        rowData: [{ index: 1 }],
+    });
+    grid.setSortModel([{ colId: 'index', direction: 'asc' }]);
+
+    let invalidSourceBlocked = false;
+    try {
+        grid.setRowSource({
+            getRowCount: (): number => -1,
+            getRow: (): undefined => undefined,
+        });
+    } catch {
+        invalidSourceBlocked = true;
+    }
+    await settle();
+    const valueAfterFailure = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] .grid-cell',
+    ).textContent ?? '';
+    const sortAfterFailure = grid.getSortModel();
+
+    grid.setRowSource({
+        getRowCount: (): number => 1,
+        getRow: (): TestRow => ({ index: 2 }),
+    });
+    await settle();
+    const valueAfterSwitch = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] .grid-cell',
+    ).textContent ?? '';
+
+    check(
+        'Row-model switches validate before changing mode, state, or rendered data',
+        invalidSourceBlocked &&
+            valueAfterFailure === '1' &&
+            sortAfterFailure[0]?.direction === 'asc' &&
+            valueAfterSwitch === '2' &&
+            grid.getSortModel().length === 0,
+        {
+            invalidSourceBlocked,
+            valueAfterFailure,
+            sortAfterFailure: sortAfterFailure[0]?.direction ?? '',
+            valueAfterSwitch,
+            sortCountAfterSwitch: grid.getSortModel().length,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -973,6 +1457,13 @@ async function run(): Promise<void> {
         await verifyPublicStateAndEvents();
         verifyValueErrorLifecycle();
         verifyFormatterFailurePreservesContent();
+        verifyDestroyPreservesHostContent();
+        await verifyScheduledValueErrorsAreContained();
+        await verifyApiSorting();
+        await verifySortFailureIsAtomic();
+        await verifyHeaderSorting();
+        verifyDisplayMappingRendering();
+        await verifyAtomicRowModelSwitching();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {

@@ -102,6 +102,20 @@ describe('GridStateModel', () => {
         assert.equal(model.applyPatch({ version: 1, quickFilter: 'needle' }), null);
     });
 
+    test('prepares state changes without publishing them before commit', () => {
+        const model = createStateModel();
+        const before = model.getSnapshot();
+        const change = model.preparePatch({
+            version: 1,
+            sort: [{ colId: 'id', direction: 'asc' }],
+        });
+
+        assert.ok(change);
+        assert.deepEqual(model.getSnapshot(), before);
+        model.commitPrepared(change);
+        assert.deepEqual(model.getSnapshot().sort, [{ colId: 'id', direction: 'asc' }]);
+    });
+
     test('rejects invalid patches atomically', () => {
         const model = createStateModel({
             version: 1,

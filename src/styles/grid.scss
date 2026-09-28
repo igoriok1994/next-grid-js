@@ -81,6 +81,10 @@
         background: var(--next-grid-header-hover-bg, #e8e8e8);
     }
 
+    &[data-sortable='true'] {
+        cursor: pointer;
+    }
+
     &.sorted {
         color: var(--next-grid-header-sorted-text, #1a73e8);
     }
@@ -88,6 +92,40 @@
     &.locked {
         cursor: wait;
         opacity: 0.55;
+    }
+}
+
+.grid-header-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.grid-header-sort-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: 0 0 auto;
+    font-size: 10px;
+
+    &[hidden] {
+        display: none;
+    }
+
+    &::before {
+        width: 0;
+        height: 0;
+        border-right: 4px solid transparent;
+        border-left: 4px solid transparent;
+        content: '';
+    }
+
+    .sorted-asc &::before {
+        border-bottom: 6px solid currentColor;
+    }
+
+    .sorted-desc &::before {
+        border-top: 6px solid currentColor;
     }
 }
 

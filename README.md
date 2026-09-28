@@ -1,20 +1,28 @@
 # next-grid-js
 
-A framework-agnostic, ultra-high-performance TypeScript data grid prototype inspired by the architecture of ag-Grid. Engineered for raw speed, minimal bundle footprint, and extreme customizability.
+NextGrid is a framework-agnostic TypeScript data-grid project focused on bounded DOM usage, deterministic behavior, and a zero-runtime-dependency core. It is also a personal experiment in planning, implementing, and reviewing a non-trivial codebase with AI coding agents.
 
-## Key Features
+The project is under active development. The current implementation provides the virtualization foundation, client-data contracts, and synchronous sorting; later work adds filtering, pagination, column interaction, selection, editing, and remote row models.
 
-- **Zero-Dependency Core:** Built entirely on plain DOM API and vanilla TypeScript. No runtime framework overhead.
-- **Advanced Virtualization (Row Recycling):** Efficiently manages massive datasets (100k+ rows) by reuse and pooling a fixed number of DOM nodes. Zero layout thrashing during ultra-fast scrolling.
-- **Design Token Customization:** Fully styleable via native CSS Custom Properties (--next-grid-* variables) out-of-the-box.
-- **Column Management:** Column definitions with custom value getters, formatters, renderers, and interactive column resizing.
-- **Data Operations:** Server/Client-side sorting by column and flexible text filters per column.
-- **Selection Engine:** Built-in support for single or multiple row selection modes.
+## Current Capabilities
 
-## Tech Stack
+- Recycled row, cell, and header pools bounded by the visible viewport and overscan.
+- Vertical and horizontal virtualization with lazy access to million-row sources.
+- Client array and direct/lazy row-model strategies.
+- Typed column definitions with stable IDs, value getters, formatters, comparators, and data types.
+- Immutable grid state, typed events, display-to-source index mappings, and versioned invalidation.
+- Stable client-side single- and multi-column sorting through the API or recycled headers.
+- Themeable global SCSS styles based on `--next-grid-*` CSS custom properties.
+- Storybook stress scenarios plus Node and Playwright regression suites.
 
-- **Core:** TypeScript (Strict mode) & Vanilla DOM
-- **Bundler:** Vite (Library mode targeting ESM & UMD with explicit .d.ts compilation)
-- **Styles:** SASS / SCSS Modules (*.module.scss) for isolated encapsulation
-- **Sandbox & Tests:** Storybook for isolated component building and 100k+ row stress-testing
-- **Quality Control:** ESLint (Flat Config) & Prettier
+## Development
+
+```bash
+npm ci
+npm run dev
+npm run typecheck
+npm run lint
+npm test
+```
+
+See [the roadmap](./planning/roadmap.md) for completed work, active work packages, and planned capabilities.
