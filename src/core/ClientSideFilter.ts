@@ -1,0 +1,253 @@
+import type {
+    ColumnFilterModel,
+    ComparableFilterOperator,
+    FilterModel,
+    SimpleColumnFilterModel,
+    TextFilterOperator,
+} from '../types';
+import type { ColumnModel, NormalizedColumn } from './ColumnModel';
+import type { ClientSideRowModel } from './RowModel';
+import type { NormalizedFilterValue, ValueService } from './ValueService';
+
+interface CompiledSimpleFilter {
+    readonly type: SimpleColumnFilterModel['type'];
+    readonly operator: TextFilterOperator | ComparableFilterOperator | 'equals';
+    readonly value?: NormalizedFilterValue;
+    readonly valueTo?: NormalizedFilterValue;
+}
+
+interface CompiledColumnFilter<T> {
+    readonly column: Readonly<NormalizedColumn<T>>;
+    readonly model: Readonly<ColumnFilterModel>;
+    readonly operator?: 'and' | 'or';
+    readonly conditions: readonly CompiledSimpleFilter[];
+}
+
+export function assertFilterModelCompatible<T>(
+    columnModel: ColumnModel<T>,
+    filters: FilterModel,
+): void {
+    for (const [colId, model] of Object.entries(filters)) {
+        const column = columnModel.getColumnById(colId);
+        if (!column) throw new Error(`Unknown filter column "${colId}"`);
+        if (!column.isFilterable) throw new Error(`Column "${colId}" is not filterable`);
+        if (column.filterPredicate || column.cellDataType === 'auto') continue;
+
+        const modelType = getModelType(model, colId);
+        if (modelType !== column.cellDataType) {
+            throw new Error(
+                `Column "${colId}" requires a ${column.cellDataType} filter model`,
+            );
+        }
+    }
+}
+
+export function createClientFilterMapping<T extends Record<string, unknown>>(
+    rowModel: ClientSideRowModel<T>,
+    columnModel: ColumnModel<T>,
+    valueService: ValueService<T>,
+    filters: FilterModel,
+    quickFilter: string,
+): Uint32Array | null {
+    const tokens = quickFilter
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((token) => token.toLowerCase());
+    const hasColumnFilters = Object.keys(filters).length > 0;
+    if (!hasColumnFilters && tokens.length === 0) return null;
+
+    assertFilterModelCompatible(columnModel, filters);
+    try {
+        const compiledFilters = Object.entries(filters).map(([colId, model]) =>
+            compileColumnFilter(
+                requireColumn(columnModel, colId),
+                model,
+                valueService,
+            ),
+        );
+        const quickColumns = columnModel.getColumns().filter((column) => column.isFilterable);
+        const matches = new Uint32Array(rowModel.getSourceRowCount());
+        let matchCount = 0;
+
+        for (let sourceIndex = 0; sourceIndex < rowModel.getSourceRowCount(); sourceIndex++) {
+            const data = rowModel.getSourceRow(sourceIndex);
+            if (data === undefined) continue;
+            if (!compiledFilters.every((filter) =>
+                matchesColumnFilter(filter, data, sourceIndex, valueService))) {
+                continue;
+            }
+            if (!matchesQuickFilter(
+                tokens,
+                quickColumns,
+                data,
+                sourceIndex,
+                valueService,
+            )) {
+                continue;
+            }
+            matches[matchCount++] = sourceIndex;
+        }
+        return matches.slice(0, matchCount);
+    } catch (error) {
+        valueService.rethrowAsFilterError(error);
+    }
+}
+
+function getModelType(model: Readonly<ColumnFilterModel>, colId: string): SimpleColumnFilterModel['type'] {
+    if (model.type !== 'compound') return model.type;
+    const first = model.conditions[0];
+    if (!first) throw new Error(`Filter "${colId}" must contain conditions`);
+    return first.type;
+}
+
+function requireColumn<T>(
+    columnModel: ColumnModel<T>,
+    colId: string,
+): Readonly<NormalizedColumn<T>> {
+    const column = columnModel.getColumnById(colId);
+    if (!column) throw new Error(`Unknown filter column "${colId}"`);
+    return column;
+}
+
+function compileColumnFilter<T extends Record<string, unknown>>(
+    column: Readonly<NormalizedColumn<T>>,
+    model: Readonly<ColumnFilterModel>,
+    valueService: ValueService<T>,
+): CompiledColumnFilter<T> {
+    if (column.filterPredicate) {
+        return { column, model, conditions: [] };
+    }
+    const simpleModels = model.type === 'compound' ? model.conditions : [model];
+    const conditions = simpleModels.map((condition) =>
+        compileSimpleFilter(column, condition, valueService),
+    );
+    if (model.type === 'compound') {
+        return { column, model, operator: model.operator, conditions };
+    }
+    return { column, model, conditions };
+}
+
+function compileSimpleFilter<T extends Record<string, unknown>>(
+    column: Readonly<NormalizedColumn<T>>,
+    model: Readonly<SimpleColumnFilterModel>,
+    valueService: ValueService<T>,
+): CompiledSimpleFilter {
+    if (model.operator === 'blank' || model.operator === 'notBlank') {
+        return { type: model.type, operator: model.operator };
+    }
+    const value = valueService.normalizeFilterOperand(column, model.type, model.value);
+    if (model.operator !== 'inRange') {
+        return { type: model.type, operator: model.operator, value };
+    }
+    const valueTo = valueService.normalizeFilterOperand(column, model.type, model.valueTo);
+    if (compareValues(value, valueTo) > 0) {
+        throw new Error(`Filter "${column.colId}" lower bound must not exceed valueTo`);
+    }
+    return { type: model.type, operator: model.operator, value, valueTo };
+}
+
+function matchesColumnFilter<T extends Record<string, unknown>>(
+    filter: CompiledColumnFilter<T>,
+    data: T,
+    sourceIndex: number,
+    valueService: ValueService<T>,
+): boolean {
+    const value = valueService.getValue(filter.column, data, sourceIndex);
+    if (filter.column.filterPredicate) {
+        return valueService.matchesFilterPredicate(
+            filter.column,
+            data,
+            sourceIndex,
+            filter.model,
+            value,
+        );
+    }
+    if (filter.operator === 'and') {
+        return filter.conditions.every((condition) =>
+            matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService));
+    }
+    if (filter.operator === 'or') {
+        return filter.conditions.some((condition) =>
+            matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService));
+    }
+    const condition = filter.conditions[0];
+    return condition !== undefined &&
+        matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService);
+}
+
+function matchesSimpleFilter<T extends Record<string, unknown>>(
+    filter: CompiledSimpleFilter,
+    column: Readonly<NormalizedColumn<T>>,
+    value: unknown,
+    sourceIndex: number,
+    valueService: ValueService<T>,
+): boolean {
+    const blank = isBlankValue(value);
+    if (filter.operator === 'blank') return blank;
+    if (blank) return false;
+
+    const normalized = valueService.normalizeFilterCellValue(
+        column,
+        filter.type,
+        value,
+        sourceIndex,
+    );
+    if (filter.operator === 'notBlank') return true;
+    if (filter.value === undefined) return false;
+
+    const comparison = compareValues(normalized, filter.value);
+    switch (filter.operator) {
+        case 'contains':
+            return (normalized as string).includes(filter.value as string);
+        case 'notContains':
+            return !(normalized as string).includes(filter.value as string);
+        case 'equals':
+            return comparison === 0;
+        case 'notEqual':
+            return comparison !== 0;
+        case 'startsWith':
+            return (normalized as string).startsWith(filter.value as string);
+        case 'endsWith':
+            return (normalized as string).endsWith(filter.value as string);
+        case 'lessThan':
+            return comparison < 0;
+        case 'lessThanOrEqual':
+            return comparison <= 0;
+        case 'greaterThan':
+            return comparison > 0;
+        case 'greaterThanOrEqual':
+            return comparison >= 0;
+        case 'inRange':
+            return filter.valueTo !== undefined &&
+                comparison >= 0 &&
+                compareValues(normalized, filter.valueTo) <= 0;
+        default:
+            return false;
+    }
+}
+
+function matchesQuickFilter<T extends Record<string, unknown>>(
+    tokens: readonly string[],
+    columns: readonly Readonly<NormalizedColumn<T>>[],
+    data: T,
+    sourceIndex: number,
+    valueService: ValueService<T>,
+): boolean {
+    if (tokens.length === 0) return true;
+    const searchableText = columns.map((column) =>
+        valueService.getQuickFilterText(column, data, sourceIndex).toLowerCase(),
+    );
+    return tokens.every((token) => searchableText.some((text) => text.includes(token)));
+}
+
+function isBlankValue(value: unknown): boolean {
+    return value === null ||
+        value === undefined ||
+        (typeof value === 'string' && value.trim().length === 0);
+}
+
+function compareValues(left: NormalizedFilterValue, right: NormalizedFilterValue): number {
+    if (left === right) return 0;
+    return left < right ? -1 : 1;
+}

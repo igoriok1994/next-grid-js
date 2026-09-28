@@ -214,7 +214,7 @@ function cloneColumnFilterModel(
             return cloneDateFilter(model, colId);
         case 'boolean':
             return cloneBooleanFilter(model, colId);
-        case 'compound':
+        case 'compound': {
             assertKnownKeys(model, COMPOUND_FILTER_KEYS, `Filter "${colId}"`);
             if (model.operator !== 'and' && model.operator !== 'or') {
                 throw new Error(`Filter "${colId}" compound operator must be "and" or "or"`);
@@ -234,6 +234,7 @@ function cloneColumnFilterModel(
                 operator: model.operator,
                 conditions: Object.freeze(conditions),
             });
+        }
         default:
             throw new Error(`Filter "${colId}" has an unsupported type`);
     }

@@ -1,4 +1,10 @@
-import type { CellDataType, GridErrorOperation, SortDirection } from '../types';
+import type {
+    CellDataType,
+    ColumnFilterModel,
+    GridErrorOperation,
+    SimpleColumnFilterModel,
+    SortDirection,
+} from '../types';
 import type { NormalizedColumn } from './ColumnModel';
 
 export type NormalizedFilterValue = string | number | boolean;
@@ -123,6 +129,72 @@ export class ValueService<T extends Record<string, unknown>> {
                 return normalizeDateTimeFilterValue(value, column.colId);
         }
         throw createTypeError('filter', column.colId, [], column.cellDataType, value);
+    }
+
+    normalizeFilterOperand(
+        column: Readonly<NormalizedColumn<T>>,
+        filterType: SimpleColumnFilterModel['type'],
+        value: unknown,
+    ): NormalizedFilterValue {
+        return normalizeTypedFilterValue(filterType, value, column.colId, []);
+    }
+
+    normalizeFilterCellValue(
+        column: Readonly<NormalizedColumn<T>>,
+        filterType: SimpleColumnFilterModel['type'],
+        value: unknown,
+        sourceIndex: number,
+    ): NormalizedFilterValue {
+        return normalizeTypedFilterValue(filterType, value, column.colId, [sourceIndex]);
+    }
+
+    matchesFilterPredicate(
+        column: Readonly<NormalizedColumn<T>>,
+        data: T,
+        sourceIndex: number,
+        model: Readonly<ColumnFilterModel>,
+        value: unknown,
+    ): boolean {
+        const filterPredicate = column.filterPredicate;
+        if (!filterPredicate) {
+            throw new GridValueError(
+                'filter',
+                column.colId,
+                [sourceIndex],
+                'filterPredicate is not configured',
+            );
+        }
+        const result = this.invokeCallback('filter', column.colId, [sourceIndex], () =>
+            filterPredicate({
+                value,
+                data,
+                colId: column.colId,
+                sourceIndex,
+                model,
+            }),
+        );
+        if (typeof result !== 'boolean') {
+            throw new GridValueError(
+                'filter',
+                column.colId,
+                [sourceIndex],
+                'filterPredicate must return a boolean',
+            );
+        }
+        return result;
+    }
+
+    rethrowAsFilterError(error: unknown): never {
+        if (error instanceof GridValueError && error.operation !== 'filter') {
+            throw new GridValueError(
+                'filter',
+                error.colId,
+                error.sourceIndices,
+                error.message,
+                error,
+            );
+        }
+        throw error;
     }
 
     private formatResolvedValue(
@@ -279,6 +351,34 @@ function normalizeAutoFilterValue(value: unknown, colId: string): NormalizedFilt
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (isValidDate(value)) return value.getTime();
     throw createTypeError('filter', colId, [], 'auto-compatible primitive', value);
+}
+
+function normalizeTypedFilterValue(
+    filterType: SimpleColumnFilterModel['type'],
+    value: unknown,
+    colId: string,
+    sourceIndices: readonly number[],
+): NormalizedFilterValue {
+    if (filterType === 'text' && typeof value === 'string') return value.toLowerCase();
+    if (filterType === 'number' && typeof value === 'number' && Number.isFinite(value)) {
+        return value;
+    }
+    if (filterType === 'boolean' && typeof value === 'boolean') return value;
+    if (filterType === 'date') {
+        if (sourceIndices.length === 0) return normalizeDateFilterValue(value, colId);
+        if (isValidDate(value)) {
+            return Date.UTC(
+                value.getUTCFullYear(),
+                value.getUTCMonth(),
+                value.getUTCDate(),
+            );
+        }
+    }
+    if (filterType === 'dateTime') {
+        if (sourceIndices.length === 0) return normalizeDateTimeFilterValue(value, colId);
+        if (isValidDate(value)) return value.getTime();
+    }
+    throw createTypeError('filter', colId, sourceIndices, filterType, value);
 }
 
 function normalizeDateFilterValue(value: unknown, colId: string): number {
