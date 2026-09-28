@@ -20,6 +20,13 @@ interface SortTestRow extends Record<string, unknown> {
     score: number | null;
 }
 
+interface FilterTestRow extends Record<string, unknown> {
+    index: number;
+    group: string;
+    score: unknown;
+    label: string;
+}
+
 interface CheckResult {
     name: string;
     passed: boolean;
@@ -683,7 +690,13 @@ async function verifyPublicStateAndEvents(): Promise<void> {
     const grid = new Grid<TestRow>({
         container: host,
         columnDefs: [
-            { key: 'index', colId: 'raw', width: 120, isSortable: true },
+            {
+                key: 'index',
+                colId: 'raw',
+                width: 120,
+                isSortable: true,
+                isFilterable: true,
+            },
             {
                 key: 'index',
                 colId: 'display',
@@ -1446,6 +1459,475 @@ async function verifyAtomicRowModelSwitching(): Promise<void> {
     host.remove();
 }
 
+function createFilterRows(count: number): readonly FilterTestRow[] {
+    return Array.from({ length: count }, (_, index) => ({
+        index,
+        group: index % 2 === 0 ? 'alpha' : 'beta',
+        score: index * 10,
+        label: index === 17 || index === 18 ? `Blue ${index}` : `Red ${index}`,
+    }));
+}
+
+async function verifyFilteringPipelineAndEvents(): Promise<void> {
+    const host = createHost(540, 150);
+    const diagnostics: GridRenderDiagnostics[] = [];
+    const events: string[] = [];
+    const rowCounts: number[] = [];
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 150, cellDataType: 'number', isFilterable: true },
+            { key: 'group', width: 150, cellDataType: 'text', isFilterable: true },
+            {
+                key: 'score',
+                width: 170,
+                cellDataType: 'number',
+                isFilterable: true,
+                isSortable: true,
+            },
+            { key: 'label', width: 180, cellDataType: 'text', isFilterable: true },
+        ],
+        rowData: createFilterRows(20),
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
+        onFilterChanged: (event): void => {
+            events.push(event.type);
+        },
+        onSortChanged: (event): void => {
+            events.push(event.type);
+        },
+        onStateChanged: (event): void => {
+            events.push(event.type);
+        },
+        onModelUpdated: (event): void => {
+            events.push(event.type);
+            rowCounts.push(event.rowCount);
+        },
+    });
+    await settle();
+
+    const initialFrame = getLastDiagnostic(diagnostics);
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    viewport.scrollTop = 168;
+    viewport.scrollLeft = 70;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    grid.setFilterModel({
+        score: { type: 'number', operator: 'greaterThanOrEqual', value: 170 },
+    });
+    await settle();
+    const filterOrder = getDisplayedSourceOrder(host);
+    const scrollAfterFilter = `${viewport.scrollTop},${viewport.scrollLeft}`;
+
+    grid.setQuickFilter('  BLUE  ');
+    await settle();
+    const quickOrder = getDisplayedSourceOrder(host);
+
+    grid.setSortModel([{ colId: 'score', direction: 'desc' }]);
+    await settle();
+    const sortedOrder = getDisplayedSourceOrder(host);
+    const state = grid.getState();
+    const finalFrame = getLastDiagnostic(diagnostics);
+
+    check(
+        'Filtering API composes column, quick, and sort stages atomically',
+        filterOrder === '17,18,19' &&
+            quickOrder === '17,18' &&
+            sortedOrder === '18,17' &&
+            events.join(',') ===
+                'filterChanged,stateChanged,modelUpdated,' +
+                'filterChanged,stateChanged,modelUpdated,' +
+                'sortChanged,stateChanged,modelUpdated' &&
+            rowCounts.join(',') === '3,2,2' &&
+            state.quickFilter === 'BLUE' &&
+            state.sort[0]?.direction === 'desc' &&
+            Object.isFrozen(state) &&
+            Object.isFrozen(state.filters) &&
+            Object.isFrozen(state.filters.score) &&
+            JSON.parse(JSON.stringify(state)).filters.score.value === 170 &&
+            scrollAfterFilter === '0,70' &&
+            finalFrame.dom.allocatedRows === initialFrame.dom.allocatedRows &&
+            finalFrame.dom.allocatedCells === initialFrame.dom.allocatedCells,
+        {
+            filterOrder,
+            quickOrder,
+            sortedOrder,
+            events: events.join(','),
+            rowCounts: rowCounts.join(','),
+            quickFilter: state.quickFilter,
+            scrollAfterFilter,
+            initialRows: initialFrame.dom.allocatedRows,
+            finalRows: finalFrame.dom.allocatedRows,
+            initialCells: initialFrame.dom.allocatedCells,
+            finalCells: finalFrame.dom.allocatedCells,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifyFilteringDataLifecycle(): Promise<void> {
+    const host = createHost(500, 140);
+    let threshold = 10;
+    const rowCounts: number[] = [];
+    const rows = (count: number): readonly FilterTestRow[] =>
+        Array.from({ length: count }, (_, index) => ({
+            index,
+            group: 'group',
+            score: index,
+            label: `Row ${index}`,
+        }));
+    const activeFilter = {
+        score: { type: 'number' as const, operator: 'greaterThan' as const, value: 0 },
+    };
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 150 },
+            {
+                key: 'score',
+                width: 170,
+                cellDataType: 'number',
+                isFilterable: true,
+                isSortable: true,
+                filterPredicate: ({ value }): boolean => Number(value) > threshold,
+            },
+            { key: 'label', width: 300 },
+        ],
+        rowData: rows(40),
+        initialState: {
+            version: 1,
+            filters: activeFilter,
+            sort: [{ colId: 'score', direction: 'desc' }],
+        },
+        onModelUpdated: (event): void => {
+            rowCounts.push(event.rowCount);
+        },
+    });
+    await settle();
+    const initialFirst = getDisplayedSourceOrder(host).split(',')[0] ?? '';
+
+    grid.setRowData(rows(50));
+    await settle();
+    const replacedFirst = getDisplayedSourceOrder(host).split(',')[0] ?? '';
+
+    grid.setFilterModel({});
+    await settle();
+    const clearedFirst = getDisplayedSourceOrder(host).split(',')[0] ?? '';
+
+    grid.setFilterModel(activeFilter);
+    await settle();
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    viewport.scrollTop = 112;
+    viewport.scrollLeft = 50;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+    const countBeforeExternalChange = rowCounts.at(-1) ?? -1;
+
+    threshold = 30;
+    const countWithoutRefresh = rowCounts.at(-1) ?? -1;
+    grid.refreshRows();
+    await settle();
+    const countAfterRefresh = rowCounts.at(-1) ?? -1;
+
+    check(
+        'Filtering reapplies on initial state, row replacement, clear, and refresh',
+        initialFirst === '39' &&
+            replacedFirst === '49' &&
+            clearedFirst === '49' &&
+            rowCounts.slice(0, 3).join(',') === '39,50,39' &&
+            countBeforeExternalChange === 39 &&
+            countWithoutRefresh === 39 &&
+            countAfterRefresh === 19 &&
+            viewport.scrollTop === 112 &&
+            viewport.scrollLeft === 50,
+        {
+            initialFirst,
+            replacedFirst,
+            clearedFirst,
+            rowCounts: rowCounts.join(','),
+            countBeforeExternalChange,
+            countWithoutRefresh,
+            countAfterRefresh,
+            scrollTop: viewport.scrollTop,
+            scrollLeft: viewport.scrollLeft,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifyFilterFailuresAreAtomic(): Promise<void> {
+    const host = createHost(480, 140);
+    type FailureMode =
+        | 'idle'
+        | 'predicateThrow'
+        | 'predicateNonBoolean'
+        | 'valueGetter'
+        | 'formatter'
+        | 'quickText'
+        | 'incompatible'
+        | 'setFilterModel'
+        | 'setQuickFilter'
+        | 'refreshRows'
+        | 'destroy';
+    let mode: FailureMode = 'idle';
+    let errorCount = 0;
+    let mutationEventCount = 0;
+    const errorOperations: string[] = [];
+    const errorVersions: string[] = [];
+    const rows = createFilterRows(30);
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 140 },
+            {
+                key: 'score',
+                width: 170,
+                cellDataType: 'number',
+                isFilterable: true,
+                valueGetter: ({ data }): unknown => {
+                    if (mode === 'valueGetter') throw new Error('value getter failed');
+                    if (mode === 'incompatible') return 'not a number';
+                    return data.score;
+                },
+                formatter: ({ value }): string => {
+                    if (mode === 'formatter') throw new Error('formatter failed');
+                    return String(value);
+                },
+                quickFilterTextGetter: ({ formattedValue }): string => {
+                    if (mode === 'quickText') throw new Error('quick text failed');
+                    return formattedValue;
+                },
+                filterPredicate: (): boolean => {
+                    if (mode === 'predicateThrow') throw new Error('predicate failed');
+                    if (mode === 'predicateNonBoolean') {
+                        return 'invalid' as unknown as boolean;
+                    }
+                    if (mode === 'setFilterModel') grid.setFilterModel({});
+                    if (mode === 'setQuickFilter') grid.setQuickFilter('nested');
+                    if (mode === 'refreshRows') grid.refreshRows();
+                    if (mode === 'destroy') grid.destroy();
+                    return true;
+                },
+            },
+            { key: 'label', width: 260 },
+        ],
+        rowData: rows,
+        onError: (event): void => {
+            errorCount++;
+            errorOperations.push(event.operation ?? '');
+            errorVersions.push(`${event.transactionVersion}:${event.modelVersion}`);
+        },
+        onFilterChanged: (): void => {
+            mutationEventCount++;
+        },
+        onStateChanged: (): void => {
+            mutationEventCount++;
+        },
+        onModelUpdated: (): void => {
+            mutationEventCount++;
+        },
+    });
+    await settle();
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    viewport.scrollTop = 140;
+    viewport.scrollLeft = 30;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+    const expectedState = JSON.stringify(grid.getState());
+    const expectedOrder = getDisplayedSourceOrder(host);
+    const expectedScroll = `${viewport.scrollTop},${viewport.scrollLeft}`;
+    const failures: FailureMode[] = [
+        'predicateThrow',
+        'predicateNonBoolean',
+        'valueGetter',
+        'formatter',
+        'quickText',
+        'incompatible',
+        'setFilterModel',
+        'setQuickFilter',
+        'refreshRows',
+        'destroy',
+    ];
+    let allRejectedAtomically = true;
+
+    for (const [index, failureMode] of failures.entries()) {
+        mode = failureMode;
+        let threw = false;
+        try {
+            if (
+                failureMode === 'valueGetter' ||
+                failureMode === 'formatter' ||
+                failureMode === 'quickText' ||
+                failureMode === 'incompatible'
+            ) {
+                grid.setQuickFilter(`failure-${index}`);
+            } else {
+                grid.setFilterModel({
+                    score: { type: 'number', operator: 'greaterThan', value: 10 },
+                });
+            }
+        } catch {
+            threw = true;
+        }
+        await settle();
+        allRejectedAtomically =
+            allRejectedAtomically &&
+            threw &&
+            errorCount === index + 1 &&
+            mutationEventCount === 0 &&
+            JSON.stringify(grid.getState()) === expectedState &&
+            getDisplayedSourceOrder(host) === expectedOrder &&
+            `${viewport.scrollTop},${viewport.scrollLeft}` === expectedScroll;
+    }
+    mode = 'idle';
+
+    check(
+        'Filter callback, type, and reentrancy failures are fully atomic',
+        allRejectedAtomically &&
+            errorOperations.every((operation) => operation === 'filter') &&
+            errorVersions.every((version) => version === '0:0'),
+        {
+            allRejectedAtomically,
+            errorCount,
+            mutationEventCount,
+            errorOperations: errorOperations.join(','),
+            errorVersions: errorVersions.join(','),
+            statePreserved: JSON.stringify(grid.getState()) === expectedState,
+            orderPreserved: getDisplayedSourceOrder(host) === expectedOrder,
+            scrollPreserved: `${viewport.scrollTop},${viewport.scrollLeft}` === expectedScroll,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifyFilterOverlaysAndDirectMode(): Promise<void> {
+    const host = createHost(420, 150);
+    let modelUpdateCount = 0;
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 120 },
+            {
+                key: 'score',
+                width: 140,
+                cellDataType: 'number',
+                isFilterable: true,
+            },
+            { key: 'label', width: 200, cellDataType: 'text', isFilterable: false },
+        ],
+        rowData: [],
+        onModelUpdated: (): void => {
+            modelUpdateCount++;
+        },
+    });
+    await settle();
+    const overlay = getRequiredElement<HTMLElement>(host, '.grid-overlay-wrapper');
+    const emptyText = overlay.textContent?.trim() ?? '';
+
+    grid.setRowData([
+        { index: 0, group: 'a', score: 1, label: 'one' },
+        { index: 1, group: 'b', score: 2, label: 'two' },
+    ]);
+    grid.setFilterModel({
+        score: { type: 'number', operator: 'greaterThan', value: 100 },
+    });
+    await settle();
+    const noMatchText = overlay.textContent?.trim() ?? '';
+    const noMatchVisible = overlay.classList.contains('visible');
+
+    grid.setFilterModel({});
+    await settle();
+    const clearHidesOverlay = !overlay.classList.contains('visible');
+    const validationEvents = modelUpdateCount;
+    let nonFilterableRejected = false;
+    let incompatibleRejected = false;
+    try {
+        grid.setFilterModel({
+            label: { type: 'text', operator: 'contains', value: 'one' },
+        });
+    } catch {
+        nonFilterableRejected = true;
+    }
+    try {
+        grid.setFilterModel({
+            score: { type: 'text', operator: 'contains', value: '1' },
+        });
+    } catch {
+        incompatibleRejected = true;
+    }
+
+    grid.setRowSource({
+        getRowCount: (): number => 1,
+        getRow: (): FilterTestRow => ({
+            index: 7,
+            group: 'direct',
+            score: 7,
+            label: 'direct',
+        }),
+    });
+    await settle();
+    const eventsBeforeDirectFailures = modelUpdateCount;
+    const stateBeforeDirectFailures = JSON.stringify(grid.getState());
+    let directFilterRejected = false;
+    let directQuickRejected = false;
+    try {
+        grid.setFilterModel({
+            score: { type: 'number', operator: 'equals', value: 7 },
+        });
+    } catch {
+        directFilterRejected = true;
+    }
+    try {
+        grid.setQuickFilter('direct');
+    } catch {
+        directQuickRejected = true;
+    }
+    await settle();
+
+    check(
+        'Filter overlays distinguish source emptiness and reject direct-mode state',
+        emptyText === 'No rows to display' &&
+            noMatchText === 'No matching rows' &&
+            noMatchVisible &&
+            clearHidesOverlay &&
+            nonFilterableRejected &&
+            incompatibleRejected &&
+            modelUpdateCount === eventsBeforeDirectFailures &&
+            validationEvents === 3 &&
+            directFilterRejected &&
+            directQuickRejected &&
+            JSON.stringify(grid.getState()) === stateBeforeDirectFailures &&
+            getDisplayedSourceOrder(host) === '0',
+        {
+            emptyText,
+            noMatchText,
+            noMatchVisible,
+            clearHidesOverlay,
+            nonFilterableRejected,
+            incompatibleRejected,
+            validationEvents,
+            eventsBeforeDirectFailures,
+            finalModelUpdateCount: modelUpdateCount,
+            directFilterRejected,
+            directQuickRejected,
+            directStatePreserved: JSON.stringify(grid.getState()) === stateBeforeDirectFailures,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -1464,6 +1946,10 @@ async function run(): Promise<void> {
         await verifyHeaderSorting();
         verifyDisplayMappingRendering();
         await verifyAtomicRowModelSwitching();
+        await verifyFilteringPipelineAndEvents();
+        await verifyFilteringDataLifecycle();
+        await verifyFilterFailuresAreAtomic();
+        await verifyFilterOverlaysAndDirectMode();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {

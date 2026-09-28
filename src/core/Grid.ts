@@ -17,10 +17,9 @@ import type {
     ViewportSnapshot,
 } from '../types';
 import { ColumnModel } from './ColumnModel';
-import {
-    createClientSortMapping,
-    getNextSortModelForColumn,
-} from './ClientSideSort';
+import { createClientDataMapping } from './ClientDataPipeline.ts';
+import { assertFilterModelCompatible } from './ClientSideFilter.ts';
+import { getNextSortModelForColumn } from './ClientSideSort';
 import { DomBuilder } from './DomBuilder';
 import { GridEventService } from './GridEventService';
 import { normalizeGridOptions } from './GridOptionsModel';
@@ -102,8 +101,6 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         );
         this.headerRenderer = new HeaderRenderer(this.columnModel, this.dom.headerRow);
 
-        this.updateOverlay();
-
         this.onScroll = this.onScroll.bind(this);
         this.onHeaderClick = this.onHeaderClick.bind(this);
         this.dom.bodyViewport.addEventListener('scroll', this.onScroll, { passive: true });
@@ -113,10 +110,12 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.resizeObserver.observe(this.dom.bodyViewport);
 
         try {
-            const initialSort = this.stateModel.getSnapshot().sort;
-            if (initialSort.length > 0 && this.rowModel instanceof ClientSideRowModel) {
-                this.commitClientSortMapping(this.rowModel, initialSort, 'stateRestore');
+            const initialState = this.stateModel.getSnapshot();
+            if (this.rowModel instanceof ClientSideRowModel &&
+                isClientDataStateActive(initialState)) {
+                this.commitClientDataMapping(this.rowModel, initialState, 'stateRestore');
             }
+            this.updateOverlay();
             this.renderFrame();
         } catch (error) {
             this.destroy();
@@ -258,7 +257,12 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
 
     private updateOverlay(): void {
         if (this.rowModel.getDisplayedRowCount() === 0) {
-            this.dom.overlayNoRows.textContent = 'No rows to display';
+            const hasSourceRows =
+                this.rowModel instanceof ClientSideRowModel &&
+                this.rowModel.getSourceRowCount() > 0;
+            this.dom.overlayNoRows.textContent = hasSourceRows
+                ? 'No matching rows'
+                : 'No rows to display';
             this.dom.overlayNoRows.parentElement?.classList.add('visible');
         } else {
             this.dom.overlayNoRows.parentElement?.classList.remove('visible');
@@ -268,9 +272,9 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     setRowData(rowData: readonly T[]): void {
         this.assertCanMutate();
         const nextRowModel = new ClientSideRowModel(rowData, this.rowIdGetter);
-        const sortModel = this.stateModel.getSnapshot().sort;
-        if (sortModel.length > 0) {
-            this.commitClientSortMapping(nextRowModel, sortModel, 'api');
+        const state = this.stateModel.getSnapshot();
+        if (isClientDataStateActive(state)) {
+            this.commitClientDataMapping(nextRowModel, state, 'api');
         }
         this.rowModel = nextRowModel;
         this.updateOverlay();
@@ -297,9 +301,9 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     refreshRows(): void {
         this.assertCanMutate();
         if (this.rowModel instanceof ClientSideRowModel) {
-            const sortModel = this.stateModel.getSnapshot().sort;
-            if (sortModel.length > 0) {
-                this.commitClientSortMapping(this.rowModel, sortModel, 'api');
+            const state = this.stateModel.getSnapshot();
+            if (isClientDataStateActive(state)) {
+                this.commitClientDataMapping(this.rowModel, state, 'api');
             }
         }
         this.rowModel.invalidate();
@@ -415,28 +419,32 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         const change = this.stateModel.preparePatch(state);
         if (!change) return;
 
-        if (change.sortChanged && this.rowModel instanceof ClientSideRowModel) {
-            this.commitClientSortMapping(this.rowModel, change.state.sort, source);
+        if ((change.sortChanged || change.filterChanged) &&
+            this.rowModel instanceof ClientSideRowModel) {
+            this.commitClientDataMapping(this.rowModel, change.state, source);
         }
         this.stateModel.commitPrepared(change);
-        if (change.sortChanged) this.dom.bodyViewport.scrollTop = 0;
+        if (change.sortChanged || change.filterChanged) {
+            this.dom.bodyViewport.scrollTop = 0;
+        }
+        this.updateOverlay();
         this.scheduleRender();
         this.emitMutation(source, change);
     }
 
-    private commitClientSortMapping(
+    private commitClientDataMapping(
         rowModel: ClientSideRowModel<T>,
-        sortModel: SortModel,
+        state: Readonly<GridState>,
         source: GridEventSource,
     ): void {
         let mapping: Uint32Array | null;
         try {
             mapping = this.runValueProcessing(() =>
-                createClientSortMapping(
+                createClientDataMapping(
                     rowModel,
                     this.columnModel,
                     this.valueService,
-                    sortModel,
+                    state,
                 ),
             );
         } catch (error) {
@@ -513,6 +521,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     private assertStateCompatible(state: Readonly<GridState>): void {
+        assertFilterModelCompatible(this.columnModel, state.filters);
         for (const item of state.sort) {
             const column = this.columnModel.getColumnById(item.colId);
             if (column && !column.isSortable) {
@@ -553,4 +562,10 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             this.eventService.addEventListener('error', options.onError);
         }
     }
+}
+
+function isClientDataStateActive(state: Readonly<GridState>): boolean {
+    return state.sort.length > 0 ||
+        Object.keys(state.filters).length > 0 ||
+        state.quickFilter.length > 0;
 }
