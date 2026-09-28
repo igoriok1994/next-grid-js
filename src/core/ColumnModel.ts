@@ -2,6 +2,7 @@ import type {
     CellDataType,
     ColumnDef,
     ComparatorParams,
+    FilterPredicateParams,
     QuickFilterTextGetterParams,
     ValueFormatterParams,
     ValueGetterParams,
@@ -33,6 +34,7 @@ export interface NormalizedColumn<T> {
     readonly formatter?: (params: ValueFormatterParams<T>) => string;
     readonly comparator?: (params: ComparatorParams<T>) => number;
     readonly quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
+    readonly filterPredicate?: (params: FilterPredicateParams<T>) => boolean;
     readonly editor?: (value: unknown, row: T) => HTMLElement;
 }
 
@@ -73,11 +75,13 @@ export class ColumnModel<T> {
             const formatter = def.formatter;
             const comparator = def.comparator;
             const quickFilterTextGetter = def.quickFilterTextGetter;
+            const filterPredicate = def.filterPredicate;
             const editor = def.editor;
             assertOptionalFunction(valueGetter, colId, 'valueGetter');
             assertOptionalFunction(formatter, colId, 'formatter');
             assertOptionalFunction(comparator, colId, 'comparator');
             assertOptionalFunction(quickFilterTextGetter, colId, 'quickFilterTextGetter');
+            assertOptionalFunction(filterPredicate, colId, 'filterPredicate');
             assertOptionalFunction(editor, colId, 'editor');
 
             const column = Object.freeze({
@@ -94,6 +98,7 @@ export class ColumnModel<T> {
                 formatter,
                 comparator,
                 quickFilterTextGetter,
+                filterPredicate,
                 editor,
             });
             columnsById.set(colId, column);

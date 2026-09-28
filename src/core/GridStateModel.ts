@@ -147,7 +147,7 @@ function createState(
         version: 1,
         sort: cloneSortModel(value.sort, hasColumn),
         filters: cloneFilterModel(value.filters, hasColumn),
-        quickFilter: value.quickFilter,
+        quickFilter: normalizeQuickFilter(value.quickFilter),
         pagination: clonePaginationState(value.pagination),
     });
 }
@@ -219,17 +219,20 @@ function cloneColumnFilterModel(
             if (model.operator !== 'and' && model.operator !== 'or') {
                 throw new Error(`Filter "${colId}" compound operator must be "and" or "or"`);
             }
-            if (!Array.isArray(model.conditions) || model.conditions.length === 0) {
-                throw new Error(`Filter "${colId}" conditions must be a non-empty array`);
+            if (!Array.isArray(model.conditions) || model.conditions.length < 2) {
+                throw new Error(`Filter "${colId}" must contain at least two conditions`);
+            }
+            const conditions = model.conditions.map((condition) =>
+                cloneSimpleFilter(condition, colId),
+            );
+            const conditionType = conditions[0].type;
+            if (conditions.some((condition) => condition.type !== conditionType)) {
+                throw new Error(`Filter "${colId}" compound conditions must have the same type`);
             }
             return Object.freeze({
                 type: 'compound',
                 operator: model.operator,
-                conditions: Object.freeze(
-                    model.conditions.map((condition) =>
-                        cloneSimpleFilter(condition, colId),
-                    ),
-                ),
+                conditions: Object.freeze(conditions),
             });
         default:
             throw new Error(`Filter "${colId}" has an unsupported type`);
@@ -323,9 +326,21 @@ function assertComparableFilter(
         if (valueType === 'number' && !Number.isFinite(valueTo)) {
             throw new Error(`Filter "${colId}" inRange requires a finite number valueTo`);
         }
+        if (
+            valueType === 'number' &&
+            typeof value === 'number' &&
+            typeof valueTo === 'number' &&
+            value > valueTo
+        ) {
+            throw new Error(`Filter "${colId}" lower bound must not exceed valueTo`);
+        }
     } else if (valueTo !== undefined) {
         throw new Error(`Filter "${colId}" valueTo is only valid for inRange`);
     }
+}
+
+function normalizeQuickFilter(value: string): string {
+    return value.trim().replace(/\s+/g, ' ');
 }
 
 function assertFilterValue(

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { GridEventMap, GridStatePatch } from '../src/types.ts';
+import type {
+    ColumnDef,
+    FilterPredicateParams,
+    GridEventMap,
+    GridStatePatch,
+    SimpleColumnFilterModel,
+} from '../src/types.ts';
 import { ColumnModel } from '../src/core/ColumnModel.ts';
 import { GridEventService } from '../src/core/GridEventService.ts';
 import { GridStateModel } from '../src/core/GridStateModel.ts';
@@ -57,6 +63,36 @@ describe('Column identity', () => {
         assert.throws(
             () => new ColumnModel<TestRow>([{ key: 'id' }, { key: 'id' }]),
             /Duplicate column colId "id"/,
+        );
+    });
+
+    test('normalizes and validates the custom filter predicate contract', () => {
+        const filterPredicate = (params: FilterPredicateParams<TestRow>): boolean => {
+            return params.value === params.data.name &&
+                params.colId === 'displayName' &&
+                params.sourceIndex >= 0 &&
+                params.model.type === 'text';
+        };
+        const model = new ColumnModel<TestRow>([
+            {
+                key: 'name',
+                colId: 'displayName',
+                isFilterable: true,
+                filterPredicate,
+            },
+        ]);
+
+        assert.equal(model.getColumnById('displayName')?.filterPredicate, filterPredicate);
+        assert.throws(
+            () => new ColumnModel<TestRow>([
+                {
+                    key: 'name',
+                    filterPredicate: 42 as unknown as NonNullable<
+                        ColumnDef<TestRow>['filterPredicate']
+                    >,
+                },
+            ]),
+            /filterPredicate must be a function/,
         );
     });
 });
@@ -155,6 +191,106 @@ describe('GridStateModel', () => {
             /finite number valueTo/,
         );
         assert.deepEqual(model.getSnapshot(), before);
+    });
+
+    test('canonicalizes quick-filter whitespace before equality checks', () => {
+        const model = createStateModel({
+            version: 1,
+            quickFilter: '  Alpha\tBeta  ',
+        });
+
+        assert.equal(model.getSnapshot().quickFilter, 'Alpha Beta');
+        assert.equal(
+            model.applyPatch({ version: 1, quickFilter: 'Alpha   Beta' }),
+            null,
+        );
+    });
+
+    test('rejects malformed compound and range filters atomically', () => {
+        const model = createStateModel();
+        const before = model.getSnapshot();
+
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                filters: {
+                    id: {
+                        type: 'compound',
+                        operator: 'and',
+                        conditions: [
+                            { type: 'number', operator: 'equals', value: 1 },
+                        ],
+                    },
+                },
+            }),
+            /at least two conditions/,
+        );
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                filters: {
+                    id: {
+                        type: 'compound',
+                        operator: 'or',
+                        conditions: [
+                            { type: 'number', operator: 'equals', value: 1 },
+                            { type: 'text', operator: 'equals', value: '1' },
+                        ],
+                    },
+                },
+            }),
+            /same type/,
+        );
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                filters: {
+                    id: {
+                        type: 'number',
+                        operator: 'blank',
+                        valueTo: 2,
+                    },
+                },
+            }),
+            /valueTo is only valid for inRange/,
+        );
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                filters: {
+                    id: {
+                        type: 'number',
+                        operator: 'inRange',
+                        value: 5,
+                        valueTo: 2,
+                    },
+                },
+            }),
+            /lower bound must not exceed valueTo/,
+        );
+        assert.deepEqual(model.getSnapshot(), before);
+    });
+
+    test('clones and freezes compound filter inputs', () => {
+        const conditions: SimpleColumnFilterModel[] = [
+            { type: 'number', operator: 'greaterThan', value: 1 },
+            { type: 'number', operator: 'lessThan', value: 5 },
+        ];
+        const model = createStateModel({
+            version: 1,
+            filters: {
+                id: { type: 'compound', operator: 'and', conditions },
+            },
+        });
+
+        conditions[0] = { type: 'number', operator: 'equals', value: 99 };
+        const snapshot = model.getSnapshot();
+        const filter = snapshot.filters.id;
+        assert.equal(filter?.type, 'compound');
+        if (filter?.type !== 'compound') throw new Error('Expected compound filter');
+        assert.equal(filter.conditions[0].operator, 'greaterThan');
+        assert.ok(Object.isFrozen(filter.conditions));
+        assert.ok(Object.isFrozen(filter.conditions[0]));
     });
 });
 

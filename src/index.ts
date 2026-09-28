@@ -9,6 +9,7 @@ export type {
     ComparatorParams,
     CompoundColumnFilterModel,
     DateColumnFilterModel,
+    FilterPredicateParams,
     FilterChangedEvent,
     FilterModel,
     GridApi,

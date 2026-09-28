@@ -13,6 +13,14 @@ export interface QuickFilterTextGetterParams<T> extends ValueFormatterParams<T> 
     readonly formattedValue: string;
 }
 
+export interface FilterPredicateParams<T> {
+    readonly value: unknown;
+    readonly data: T;
+    readonly colId: string;
+    readonly sourceIndex: number;
+    readonly model: Readonly<ColumnFilterModel>;
+}
+
 export interface ComparatorParams<T> {
     readonly valueA: unknown;
     readonly valueB: unknown;
@@ -34,6 +42,7 @@ export interface ColumnDef<T = Record<string, unknown>> {
     formatter?: (params: ValueFormatterParams<T>) => string;
     comparator?: (params: ComparatorParams<T>) => number;
     quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
+    filterPredicate?: (params: FilterPredicateParams<T>) => boolean;
     editor?: (value: unknown, row: T) => HTMLElement;
 }
 
