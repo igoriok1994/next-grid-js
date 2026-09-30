@@ -13,8 +13,8 @@ import type {
     TextColumnFilterModel,
     TextFilterOperator,
 } from '../types';
+import { DEFAULT_PAGE_SIZE } from './ClientSidePagination.ts';
 
-const DEFAULT_PAGE_SIZE = 100;
 const PATCH_KEYS = new Set(['version', 'sort', 'filters', 'quickFilter', 'pagination']);
 const SORT_KEYS = new Set(['colId', 'direction']);
 const PAGINATION_KEYS = new Set(['enabled', 'page', 'pageSize']);
@@ -370,11 +370,11 @@ function clonePaginationState(
     if (typeof pagination.enabled !== 'boolean') {
         throw new Error('Grid state pagination enabled must be a boolean');
     }
-    if (!Number.isInteger(pagination.page) || pagination.page < 0) {
-        throw new Error('Grid state pagination page must be a non-negative integer');
+    if (!Number.isSafeInteger(pagination.page) || pagination.page < 0) {
+        throw new Error('Grid state pagination page must be a non-negative safe integer');
     }
-    if (!Number.isInteger(pagination.pageSize) || pagination.pageSize <= 0) {
-        throw new Error('Grid state pagination pageSize must be a positive integer');
+    if (!Number.isSafeInteger(pagination.pageSize) || pagination.pageSize <= 0) {
+        throw new Error('Grid state pagination pageSize must be a positive safe integer');
     }
     return Object.freeze({ ...pagination });
 }

@@ -173,7 +173,7 @@ describe('GridStateModel', () => {
                 version: 1,
                 pagination: { enabled: true, page: -1, pageSize: 25 },
             }),
-            /non-negative integer/,
+            /non-negative safe integer/,
         );
         assert.deepEqual(model.getSnapshot(), before);
         assert.throws(
@@ -191,6 +191,48 @@ describe('GridStateModel', () => {
             /finite number valueTo/,
         );
         assert.deepEqual(model.getSnapshot(), before);
+    });
+
+    test('requires safe pagination integers and accepts custom page sizes', () => {
+        const model = createStateModel();
+        const before = model.getSnapshot();
+        const unsafeInteger = Number.MAX_SAFE_INTEGER + 1;
+
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                pagination: { enabled: true, page: unsafeInteger, pageSize: 25 },
+            }),
+            /non-negative safe integer/,
+        );
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                pagination: { enabled: true, page: 0, pageSize: unsafeInteger },
+            }),
+            /positive safe integer/,
+        );
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                pagination: {
+                    enabled: true,
+                    page: 0,
+                    pageSize: 25,
+                    extra: true,
+                } as unknown as GridStatePatch['pagination'],
+            }),
+            /unknown property "extra"/,
+        );
+        assert.deepEqual(model.getSnapshot(), before);
+
+        const input = { enabled: true, page: 2, pageSize: 17 } as const;
+        const change = model.applyPatch({ version: 1, pagination: input });
+        assert.ok(change);
+        const snapshot = model.getSnapshot();
+        assert.deepEqual(snapshot.pagination, input);
+        assert.notEqual(snapshot.pagination, input);
+        assert.ok(Object.isFrozen(snapshot.pagination));
     });
 
     test('canonicalizes quick-filter whitespace before equality checks', () => {
