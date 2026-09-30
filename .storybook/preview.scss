@@ -36,3 +36,111 @@ body {
     justify-content: center;
     padding: 24px;
 }
+
+.next-grid-story {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    width: min(960px, calc(100vw - 48px));
+    height: min(620px, calc(100vh - 48px));
+    min-width: 0;
+    min-height: 360px;
+}
+
+.next-grid-story-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 10px;
+    padding: 0 0 12px;
+}
+
+.next-grid-story-control {
+    display: grid;
+    gap: 4px;
+    min-width: 120px;
+    font: 500 12px/1.3 system-ui, sans-serif;
+}
+
+.next-grid-story-control > span,
+.next-grid-story-status {
+    color: color-mix(in srgb, var(--next-grid-storybook-text) 70%, transparent);
+}
+
+.next-grid-story-control input,
+.next-grid-story-control select,
+.next-grid-story-toolbar button {
+    box-sizing: border-box;
+    min-height: 34px;
+    border: 1px solid color-mix(in srgb, var(--next-grid-storybook-text) 22%, transparent);
+    border-radius: 4px;
+    color: var(--next-grid-storybook-text);
+    background: color-mix(in srgb, var(--next-grid-storybook-bg) 88%, white);
+    font: 500 13px/1 system-ui, sans-serif;
+}
+
+.next-grid-story-control input,
+.next-grid-story-control select {
+    min-width: 120px;
+    padding: 0 9px;
+}
+
+.next-grid-story-control input[type='range'] {
+    width: 150px;
+    padding: 0;
+}
+
+.next-grid-story-control:has(input[type='range']) {
+    grid-template-columns: 1fr auto;
+}
+
+.next-grid-story-control:has(input[type='range']) > span {
+    grid-column: 1 / -1;
+}
+
+.next-grid-story-control output {
+    min-width: 2ch;
+    align-self: center;
+    font: 600 13px/1 system-ui, sans-serif;
+}
+
+.next-grid-story-toolbar button {
+    padding: 0 14px;
+    cursor: pointer;
+}
+
+.next-grid-story-toolbar button:hover {
+    border-color: color-mix(in srgb, var(--next-grid-storybook-text) 48%, transparent);
+}
+
+.next-grid-story-toolbar button[data-variant='primary'] {
+    border-color: #1f6f5f;
+    color: #fff;
+    background: #1f6f5f;
+}
+
+.next-grid-story-status {
+    margin-left: auto;
+    align-self: center;
+    font: 600 12px/1.3 system-ui, sans-serif;
+}
+
+.next-grid-story-host {
+    min-width: 0;
+    min-height: 0;
+}
+
+@media (max-width: 720px) {
+    #storybook-root {
+        padding: 12px;
+    }
+
+    .next-grid-story {
+        width: calc(100vw - 24px);
+        height: calc(100vh - 24px);
+    }
+
+    .next-grid-story-status {
+        width: 100%;
+        margin-left: 0;
+    }
+}
