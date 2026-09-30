@@ -7,6 +7,7 @@ export interface GridDom {
     bodyContent: HTMLElement;
     footerWrapper: HTMLElement;
     footer: HTMLElement;
+    overlayWrapper: HTMLElement;
     overlayNoRows: HTMLElement;
     overlayLoading: HTMLElement;
 }
@@ -88,6 +89,7 @@ export class DomBuilder {
             bodyContent,
             footerWrapper,
             footer,
+            overlayWrapper,
             overlayNoRows,
             overlayLoading,
         };

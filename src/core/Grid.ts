@@ -30,6 +30,8 @@ import { GridEventService } from './GridEventService';
 import { normalizeGridOptions } from './GridOptionsModel';
 import { GridStateModel, type GridStateChange } from './GridStateModel';
 import { HeaderRenderer } from './HeaderRenderer';
+import { resolveOverlayState } from './OverlayModel.ts';
+import { OverlayRenderer } from './OverlayRenderer.ts';
 import {
     ClientSideRowModel,
     DirectRowModel,
@@ -51,6 +53,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private readonly rowRenderer: RowRenderer<T>;
     private readonly headerRenderer: HeaderRenderer<T>;
     private readonly footerRenderer: FooterRenderer;
+    private readonly overlayRenderer: OverlayRenderer;
     private readonly resizeObserver: ResizeObserver;
     private readonly diagnostics?: GridDiagnosticsOptions;
     private readonly eventService = new GridEventService();
@@ -109,6 +112,11 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.footerRenderer = new FooterRenderer(
             this.dom.footerWrapper,
             this.dom.footer,
+        );
+        this.overlayRenderer = new OverlayRenderer(
+            this.dom.overlayWrapper,
+            this.dom.overlayNoRows,
+            this.dom.overlayLoading,
         );
 
         this.onScroll = this.onScroll.bind(this);
@@ -332,23 +340,13 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         };
     }
 
-    private updateOverlay(): void {
-        if (this.rowModel.getDisplayedRowCount() === 0) {
-            const hasSourceRows =
-                this.rowModel instanceof ClientSideRowModel &&
-                this.rowModel.getSourceRowCount() > 0;
-            this.dom.overlayNoRows.textContent = hasSourceRows
-                ? 'No matching rows'
-                : 'No rows to display';
-            this.dom.overlayNoRows.parentElement?.classList.add('visible');
-        } else {
-            this.dom.overlayNoRows.parentElement?.classList.remove('visible');
-        }
-    }
-
     private updatePresentation(state: Readonly<GridState> = this.stateModel.getSnapshot()): void {
         this.footerRenderer.render(state.pagination, this.rowModel.getTotalRowCount());
-        this.updateOverlay();
+        this.overlayRenderer.render(resolveOverlayState({
+            sourceRowCount: this.rowModel.getSourceRowCount(),
+            totalRowCount: this.rowModel.getTotalRowCount(),
+            rowCount: this.rowModel.getDisplayedRowCount(),
+        }));
     }
 
     setRowData(rowData: readonly T[]): void {
@@ -482,6 +480,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.rowRenderer.destroy();
         this.headerRenderer.destroy();
         this.footerRenderer.destroy();
+        this.overlayRenderer.destroy();
         this.rowPool.destroy();
         this.dom.gridContainer.remove();
     }

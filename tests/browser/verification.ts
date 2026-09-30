@@ -2322,6 +2322,80 @@ async function verifyFilterOverlaysAndDirectMode(): Promise<void> {
     host.remove();
 }
 
+async function verifyOverlayRendererLifecycle(): Promise<void> {
+    const host = createHost(420, 150);
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 120 },
+            { key: 'group', width: 140, cellDataType: 'text', isFilterable: true },
+        ],
+        rowData: [],
+        initialState: {
+            version: 1,
+            pagination: { enabled: true, page: 0, pageSize: 2 },
+        },
+    });
+    await settle();
+
+    const wrapper = getRequiredElement<HTMLElement>(host, '.grid-overlay-wrapper');
+    const noRows = getRequiredElement<HTMLElement>(host, '.grid-overlay-no-rows');
+    const loading = getRequiredElement<HTMLElement>(host, '.grid-overlay-loading');
+    const emptyState =
+        wrapper.classList.contains('visible') &&
+        wrapper.dataset.overlayState === 'empty' &&
+        noRows.textContent === 'No rows to display' &&
+        noRows.getAttribute('role') === 'status' &&
+        noRows.getAttribute('aria-live') === 'polite' &&
+        loading.textContent === '' &&
+        !loading.hasAttribute('role') &&
+        !loading.hasAttribute('aria-live');
+
+    grid.setRowData([
+        { index: 0, group: 'alpha', score: 0, label: 'Zero' },
+        { index: 1, group: 'beta', score: 1, label: 'One' },
+        { index: 2, group: 'alpha', score: 2, label: 'Two' },
+    ]);
+    grid.setFilterModel({
+        group: { type: 'text', operator: 'equals', value: 'missing' },
+    });
+    await settle();
+    const noMatchState =
+        wrapper.classList.contains('visible') &&
+        wrapper.dataset.overlayState === 'noMatch' &&
+        noRows.textContent === 'No matching rows' &&
+        loading.textContent === '';
+
+    grid.setFilterModel({});
+    grid.setPaginationState({ enabled: true, page: 1, pageSize: 2 });
+    await settle();
+    const hiddenOnShortPage =
+        getDisplayedSourceOrder(host) === '2' &&
+        !wrapper.classList.contains('visible') &&
+        wrapper.dataset.overlayState === 'hidden' &&
+        noRows.textContent === '' &&
+        loading.textContent === '' &&
+        !noRows.hasAttribute('role') &&
+        !noRows.hasAttribute('aria-live');
+
+    check(
+        'Overlay renderer binds semantic state and clears inactive slots',
+        emptyState && noMatchState && hiddenOnShortPage,
+        {
+            emptyState,
+            noMatchState,
+            hiddenOnShortPage,
+            finalOverlayState: wrapper.dataset.overlayState ?? '',
+            finalSourceOrder: getDisplayedSourceOrder(host),
+            noRowsText: noRows.textContent ?? '',
+            loadingText: loading.textContent ?? '',
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -2347,6 +2421,7 @@ async function run(): Promise<void> {
         await verifyPaginationClampAndModes();
         await verifyFilterFailuresAreAtomic();
         await verifyFilterOverlaysAndDirectMode();
+        await verifyOverlayRendererLifecycle();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {
