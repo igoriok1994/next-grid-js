@@ -4,10 +4,7 @@ import {
     assertFilterModelCompatible,
     createClientFilterMapping,
 } from '../src/core/ClientSideFilter.ts';
-import {
-    createClientDataMapping,
-    createClientDataView,
-} from '../src/core/ClientDataPipeline.ts';
+import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
 import { ColumnModel } from '../src/core/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/core/RowModel.ts';
 import { GridValueError, ValueService } from '../src/core/ValueService.ts';
@@ -486,12 +483,17 @@ describe('Client data pipeline', () => {
         quickFilter: string,
         sort: readonly { readonly colId: string; readonly direction: 'asc' | 'desc' }[],
     ): Uint32Array | null {
-        return createClientDataMapping(
+        return createClientDataView(
             new ClientSideRowModel(rows),
             new ColumnModel(columns),
             new ValueService<PipelineRow>(),
-            { filters, quickFilter, sort },
-        );
+            {
+                filters,
+                quickFilter,
+                sort,
+                pagination: { enabled: false, page: 0, pageSize: 100 },
+            },
+        ).view.mapping;
     }
 
     test('keeps the inactive pipeline allocation-free', () => {
@@ -551,7 +553,12 @@ describe('Client data pipeline', () => {
         }, '', []);
         assert.deepEqual(Array.from(identity ?? []), [0, 1, 2, 3]);
         const rowModel = new ClientSideRowModel(rows);
-        assert.equal(rowModel.commitDisplayMapping(identity, 1), false);
+        assert.equal(rowModel.commitDisplayView({
+            mapping: identity,
+            totalRowCount: rows.length,
+            windowStart: 0,
+            windowLength: rows.length,
+        }, 1), false);
         assert.equal(rowModel.isIdentityMapping(), true);
 
         const empty = runPipeline({

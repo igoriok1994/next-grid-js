@@ -21,7 +21,10 @@ function createStateModel(initialState?: Readonly<GridStatePatch>): GridStateMod
     return new GridStateModel(initialState, (colId) => columns.has(colId));
 }
 
-function createEventBase(): Omit<GridEventMap['modelUpdated'], 'type' | 'rowCount'> {
+function createEventBase(): Omit<
+    GridEventMap['modelUpdated'],
+    'type' | 'rowCount' | 'totalRowCount'
+> {
     const state = createStateModel().getSnapshot();
     return {
         source: 'api' as const,
@@ -357,6 +360,7 @@ describe('GridEventService', () => {
             ...base,
             type: 'modelUpdated',
             rowCount: 0,
+            totalRowCount: 0,
         };
         service.emitBatch([stateChanged, modelUpdated]);
         service.removeEventListener('stateChanged', second);
@@ -381,6 +385,7 @@ describe('GridEventService', () => {
             ...createEventBase(),
             type: 'modelUpdated',
             rowCount: 0,
+            totalRowCount: 0,
         };
         assert.throws(
             () => service.emitBatch([event]),

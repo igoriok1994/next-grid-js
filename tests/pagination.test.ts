@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
+import {
+    createClientDataView,
+    type ClientDataResult,
+} from '../src/core/ClientDataPipeline.ts';
 import {
     DEFAULT_PAGE_SIZE,
     PAGE_SIZE_OPTIONS,
@@ -180,7 +183,7 @@ describe('client data pagination pipeline', () => {
         { key: 'score', cellDataType: 'number', isSortable: true },
     ];
 
-    function createView(page: number, enabled = true) {
+    function createView(page: number, enabled = true): Readonly<ClientDataResult> {
         return createClientDataView(
             new ClientSideRowModel(rows),
             new ColumnModel(columns),

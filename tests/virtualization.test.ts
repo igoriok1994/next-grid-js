@@ -201,7 +201,12 @@ describe('Renderable row models', () => {
         ];
         const model = new ClientSideRowModel(rows, (row) => String(row.id));
 
-        assert.equal(model.commitDisplayMapping(Uint32Array.of(2, 0), 1), true);
+        assert.equal(model.commitDisplayView({
+            mapping: Uint32Array.of(2, 0),
+            totalRowCount: 2,
+            windowStart: 0,
+            windowLength: 2,
+        }, 1), true);
         assert.equal(model.getDisplayedRowCount(), 2);
         assert.equal(model.getRow(0), rows[2]);
         assert.deepEqual(model.getRowNode(1), {
@@ -214,11 +219,21 @@ describe('Renderable row models', () => {
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 1);
 
-        assert.equal(model.commitDisplayMapping(Uint32Array.of(2, 0), 2), false);
+        assert.equal(model.commitDisplayView({
+            mapping: Uint32Array.of(2, 0),
+            totalRowCount: 2,
+            windowStart: 0,
+            windowLength: 2,
+        }, 2), false);
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 2);
 
-        assert.equal(model.commitDisplayMapping(null, 3), true);
+        assert.equal(model.commitDisplayView({
+            mapping: null,
+            totalRowCount: 3,
+            windowStart: 0,
+            windowLength: 3,
+        }, 3), true);
         assert.equal(model.isIdentityMapping(), true);
         assert.equal(model.getDisplayedRowCount(), 3);
         assert.equal(model.getMappingVersion(), 2);
@@ -232,18 +247,38 @@ describe('Renderable row models', () => {
             { id: 30, name: 'Grace', notes: '' },
         ];
         const model = new ClientSideRowModel(rows);
-        model.commitDisplayMapping(Uint32Array.of(2, 0), 5);
+        model.commitDisplayView({
+            mapping: Uint32Array.of(2, 0),
+            totalRowCount: 2,
+            windowStart: 0,
+            windowLength: 2,
+        }, 5);
         const before = model.getRowNode(0);
 
         assert.throws(
-            () => model.commitDisplayMapping(Uint32Array.of(0, 0), 6),
+            () => model.commitDisplayView({
+                mapping: Uint32Array.of(0, 0),
+                totalRowCount: 2,
+                windowStart: 0,
+                windowLength: 2,
+            }, 6),
             /duplicate source index 0/,
         );
         assert.throws(
-            () => model.commitDisplayMapping(Uint32Array.of(3), 6),
+            () => model.commitDisplayView({
+                mapping: Uint32Array.of(3),
+                totalRowCount: 1,
+                windowStart: 0,
+                windowLength: 1,
+            }, 6),
             /source index 3.*out of range/,
         );
-        assert.equal(model.commitDisplayMapping(Uint32Array.of(1), 4), false);
+        assert.equal(model.commitDisplayView({
+            mapping: Uint32Array.of(1),
+            totalRowCount: 1,
+            windowStart: 0,
+            windowLength: 1,
+        }, 4), false);
         assert.deepEqual(model.getRowNode(0), before);
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 5);

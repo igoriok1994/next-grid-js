@@ -485,6 +485,10 @@ async function verifyRepeatedLifecycle(): Promise<void> {
     const observers: Array<{ disconnected: boolean }> = [];
     let scrollListenersAdded = 0;
     let scrollListenersRemoved = 0;
+    let footerClickListenersAdded = 0;
+    let footerClickListenersRemoved = 0;
+    let footerChangeListenersAdded = 0;
+    let footerChangeListenersRemoved = 0;
     let animationFramesRequested = 0;
     let animationFramesCancelled = 0;
     let diagnosticFrames = 0;
@@ -534,6 +538,10 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             ) {
                 scrollListenersAdded++;
             }
+            if (this instanceof HTMLElement && this.classList.contains('grid-footer')) {
+                if (type === 'click') footerClickListenersAdded++;
+                if (type === 'change') footerChangeListenersAdded++;
+            }
             originalAddEventListener.call(this, type, callback, options);
         };
         EventTarget.prototype.removeEventListener = function (
@@ -547,6 +555,10 @@ async function verifyRepeatedLifecycle(): Promise<void> {
                 this.classList.contains('grid-body-viewport')
             ) {
                 scrollListenersRemoved++;
+            }
+            if (this instanceof HTMLElement && this.classList.contains('grid-footer')) {
+                if (type === 'click') footerClickListenersRemoved++;
+                if (type === 'change') footerChangeListenersRemoved++;
             }
             originalRemoveEventListener.call(this, type, callback, options);
         };
@@ -586,6 +598,10 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             observers.every((observer) => observer.disconnected) &&
             scrollListenersAdded === 10 &&
             scrollListenersRemoved === 10 &&
+            footerClickListenersAdded === 10 &&
+            footerClickListenersRemoved === 10 &&
+            footerChangeListenersAdded === 10 &&
+            footerChangeListenersRemoved === 10 &&
             animationFramesRequested === 10 &&
             animationFramesCancelled === 10 &&
             diagnosticFrames === framesAtDestroy,
@@ -595,6 +611,10 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             disconnectedObservers: observers.filter((observer) => observer.disconnected).length,
             scrollListenersAdded,
             scrollListenersRemoved,
+            footerClickListenersAdded,
+            footerClickListenersRemoved,
+            footerChangeListenersAdded,
+            footerChangeListenersRemoved,
             animationFramesRequested,
             animationFramesCancelled,
             framesAtDestroy,
@@ -1358,7 +1378,12 @@ function verifyDisplayMappingRendering(): void {
     );
     const allocatedRows = Array.from(bodyContent.querySelectorAll('.grid-row'));
 
-    rowModel.commitDisplayMapping(Uint32Array.of(2, 0), 1);
+    rowModel.commitDisplayView({
+        mapping: Uint32Array.of(2, 0),
+        totalRowCount: 2,
+        windowStart: 0,
+        windowLength: 2,
+    }, 1);
     const mappedStats = renderer.render(
         rowModel,
         { first: 0, last: rowModel.getDisplayedRowCount() - 1 },
@@ -1663,6 +1688,375 @@ async function verifyFilteringDataLifecycle(): Promise<void> {
     host.remove();
 }
 
+async function verifyApiPagination(): Promise<void> {
+    const host = createHost(360, 150);
+    const diagnostics: GridRenderDiagnostics[] = [];
+    const events: string[] = [];
+    const modelCounts: string[] = [];
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 180, cellDataType: 'number' },
+            { key: 'group', width: 180, cellDataType: 'text', isFilterable: true },
+            {
+                key: 'score',
+                width: 180,
+                cellDataType: 'number',
+                isSortable: true,
+            },
+        ],
+        rowData: createFilterRows(12),
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
+        onSortChanged: (event): void => {
+            events.push(event.type);
+        },
+        onFilterChanged: (event): void => {
+            events.push(event.type);
+        },
+        onPaginationChanged: (event): void => {
+            events.push(event.type);
+        },
+        onStateChanged: (event): void => {
+            events.push(event.type);
+        },
+        onModelUpdated: (event): void => {
+            events.push(event.type);
+            modelCounts.push(`${event.rowCount}:${event.totalRowCount}`);
+        },
+    });
+    await settle();
+    const initialFrame = getLastDiagnostic(diagnostics);
+
+    grid.applyState({
+        version: 1,
+        filters: {
+            group: { type: 'text', operator: 'equals', value: 'alpha' },
+        },
+        sort: [{ colId: 'score', direction: 'desc' }],
+        pagination: { enabled: true, page: 1, pageSize: 2 },
+    });
+    await settle();
+
+    const state = grid.getState();
+    const finalFrame = getLastDiagnostic(diagnostics);
+    const footer = getRequiredElement<HTMLElement>(host, '.grid-footer');
+    const pageLabel = getRequiredElement<HTMLElement>(footer, '.grid-pagination-page');
+    const rangeLabel = getRequiredElement<HTMLElement>(footer, '.grid-pagination-range');
+
+    check(
+        'API pagination projects filtered and sorted rows through one retained view',
+        getDisplayedSourceOrder(host) === '6,4' &&
+            state.pagination.page === 1 &&
+            pageLabel.textContent === 'Page 2 of 3' &&
+            rangeLabel.textContent === 'Rows 3-4 of 6' &&
+            events.join(',') ===
+                'sortChanged,filterChanged,paginationChanged,stateChanged,modelUpdated' &&
+            modelCounts.join(',') === '2:6' &&
+            host.querySelectorAll('.grid-row').length === initialFrame.dom.allocatedRows &&
+            host.querySelectorAll('.grid-cell').length === initialFrame.dom.allocatedCells &&
+            finalFrame.dom.allocatedRows === initialFrame.dom.allocatedRows &&
+            finalFrame.dom.allocatedCells === initialFrame.dom.allocatedCells &&
+            getRequiredElement<HTMLElement>(host, '.grid-body-content').style.height === '52px',
+        {
+            sourceOrder: getDisplayedSourceOrder(host),
+            page: state.pagination.page,
+            pageLabel: pageLabel.textContent ?? '',
+            rangeLabel: rangeLabel.textContent ?? '',
+            events: events.join(','),
+            modelCounts: modelCounts.join(','),
+            initialRows: initialFrame.dom.allocatedRows,
+            finalRows: finalFrame.dom.allocatedRows,
+            canvasHeight: getRequiredElement<HTMLElement>(host, '.grid-body-content').style.height,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifyPaginationFooter(): Promise<void> {
+    const host = createHost(320, 110);
+    const eventLog: string[] = [];
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 360 },
+        ],
+        rowData: Array.from({ length: 9 }, (_, index) => ({ index })),
+        initialState: {
+            version: 1,
+            pagination: { enabled: true, page: 1, pageSize: 3 },
+        },
+        onPaginationChanged: (event): void => {
+            eventLog.push(`${event.type}:${event.source}:${event.transactionVersion}`);
+        },
+        onStateChanged: (event): void => {
+            eventLog.push(`${event.type}:${event.source}:${event.transactionVersion}`);
+        },
+        onModelUpdated: (event): void => {
+            eventLog.push(`${event.type}:${event.source}:${event.transactionVersion}`);
+        },
+    });
+    await settle();
+
+    const footer = getRequiredElement<HTMLElement>(host, '.grid-footer');
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    const first = getRequiredElement<HTMLButtonElement>(
+        footer,
+        '[data-pagination-action="first"]',
+    );
+    const previous = getRequiredElement<HTMLButtonElement>(
+        footer,
+        '[data-pagination-action="previous"]',
+    );
+    const next = getRequiredElement<HTMLButtonElement>(
+        footer,
+        '[data-pagination-action="next"]',
+    );
+    const last = getRequiredElement<HTMLButtonElement>(
+        footer,
+        '[data-pagination-action="last"]',
+    );
+    const pageSize = getRequiredElement<HTMLSelectElement>(
+        footer,
+        '.grid-pagination-page-size',
+    );
+    const initialOptions = Array.from(pageSize.options, (option) => option.value).join(',');
+
+    viewport.scrollTop = 30;
+    viewport.scrollLeft = 40;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+    first.click();
+    await settle();
+    const afterFirst = `${grid.getPaginationState().page}:${viewport.scrollTop}:${viewport.scrollLeft}`;
+    const eventsAfterFirst = eventLog.length;
+    previous.click();
+    await settle();
+    const disabledWasNoOp = eventLog.length === eventsAfterFirst;
+
+    last.click();
+    await settle();
+    const lastBoundary =
+        grid.getPaginationState().page === 2 && next.disabled && last.disabled;
+    previous.click();
+    await settle();
+    next.click();
+    await settle();
+
+    pageSize.value = '25';
+    pageSize.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    const pageLabel = getRequiredElement<HTMLElement>(footer, '.grid-pagination-page');
+    const rangeLabel = getRequiredElement<HTMLElement>(footer, '.grid-pagination-range');
+    const transactionGroups = eventLog.reduce<Record<string, number>>((groups, item) => {
+        const transaction = item.split(':')[2] ?? '';
+        groups[transaction] = (groups[transaction] ?? 0) + 1;
+        return groups;
+    }, {});
+    const eventOrderIsStable = Object.keys(transactionGroups).every((transaction) =>
+        eventLog
+            .filter((item) => item.endsWith(`:${transaction}`))
+            .map((item) => item.split(':')[0])
+            .join(',') === 'paginationChanged,stateChanged,modelUpdated',
+    );
+
+    check(
+        'Pagination footer delegates navigation and page-size changes atomically',
+        initialOptions === '3,25,50,100,250' &&
+            afterFirst === '0:0:40' &&
+            first.disabled &&
+            previous.disabled &&
+            disabledWasNoOp &&
+            lastBoundary &&
+            grid.getPaginationState().page === 0 &&
+            grid.getPaginationState().pageSize === 25 &&
+            pageLabel.textContent === 'Page 1 of 1' &&
+            rangeLabel.textContent === 'Rows 1-9 of 9' &&
+            Object.values(transactionGroups).every((count) => count === 3) &&
+            eventOrderIsStable &&
+            eventLog.every((item) => item.includes(':ui:')),
+        {
+            initialOptions,
+            afterFirst,
+            disabledWasNoOp,
+            lastBoundary,
+            finalPage: grid.getPaginationState().page,
+            finalPageSize: grid.getPaginationState().pageSize,
+            pageLabel: pageLabel.textContent ?? '',
+            rangeLabel: rangeLabel.textContent ?? '',
+            events: eventLog.join(','),
+            atomicTransactions: Object.values(transactionGroups).every((count) => count === 3),
+            eventOrderIsStable,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
+async function verifyPaginationClampAndModes(): Promise<void> {
+    const host = createHost(360, 140);
+    const diagnostics: GridRenderDiagnostics[] = [];
+    const events: string[] = [];
+    const grid = new Grid<FilterTestRow>({
+        container: host,
+        columnDefs: [
+            { key: 'index', width: 180 },
+            { key: 'group', width: 180, cellDataType: 'text', isFilterable: true },
+            { key: 'score', width: 180, cellDataType: 'number', isSortable: true, isFilterable: true },
+        ],
+        rowData: createFilterRows(30),
+        initialState: {
+            version: 1,
+            pagination: { enabled: true, page: 2, pageSize: 10 },
+        },
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
+        onFilterChanged: (event): void => {
+            events.push(event.type);
+        },
+        onSortChanged: (event): void => {
+            events.push(event.type);
+        },
+        onPaginationChanged: (event): void => {
+            events.push(event.type);
+        },
+        onStateChanged: (event): void => {
+            events.push(event.type);
+        },
+        onModelUpdated: (event): void => {
+            events.push(`${event.type}:${event.rowCount}:${event.totalRowCount}`);
+        },
+    });
+    await settle();
+    const initialPool = getLastDiagnostic(diagnostics).dom;
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    viewport.scrollTop = 100;
+    viewport.scrollLeft = 60;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    grid.setFilterModel({
+        group: { type: 'text', operator: 'equals', value: 'alpha' },
+    });
+    await settle();
+    const clampState = grid.getPaginationState();
+    const clampScroll = `${viewport.scrollTop}:${viewport.scrollLeft}`;
+    const clampEvents = events.splice(0).join(',');
+
+    grid.setFilterModel({});
+    await settle();
+    const clearPage = grid.getPaginationState().page;
+    grid.setSortModel([{ colId: 'score', direction: 'desc' }]);
+    await settle();
+    const sortPage = grid.getPaginationState().page;
+    events.splice(0);
+
+    grid.setPaginationState({ enabled: true, page: 2, pageSize: 10 });
+    events.splice(0);
+    grid.setRowData(createFilterRows(12));
+    await settle();
+    const dataClampEvents = events.splice(0).join(',');
+    const dataClampPage = grid.getPaginationState().page;
+    const canvasHeight = getRequiredElement<HTMLElement>(
+        host,
+        '.grid-body-content',
+    ).style.height;
+
+    const eventCountBeforeNoOp = events.length;
+    const frameCountBeforeNoOp = diagnostics.length;
+    const scrollBeforeNoOp = `${viewport.scrollTop}:${viewport.scrollLeft}`;
+    grid.setPaginationState({ enabled: true, page: 99, pageSize: 10 });
+    await settle();
+    const noOpPreserved =
+        events.length === eventCountBeforeNoOp &&
+        diagnostics.length === frameCountBeforeNoOp &&
+        `${viewport.scrollTop}:${viewport.scrollLeft}` === scrollBeforeNoOp;
+
+    grid.setFilterModel({
+        score: { type: 'number', operator: 'greaterThan', value: 999 },
+    });
+    await settle();
+    const footer = getRequiredElement<HTMLElement>(host, '.grid-footer');
+    const emptyState =
+        grid.getPaginationState().page === 0 &&
+        getRequiredElement<HTMLElement>(footer, '.grid-pagination-page').textContent ===
+            'Page 1 of 1' &&
+        getRequiredElement<HTMLElement>(footer, '.grid-pagination-range').textContent ===
+            '0 rows';
+
+    grid.setRowSource({
+        getRowCount: (): number => 1,
+        getRow: (): FilterTestRow => ({
+            index: 7,
+            group: 'direct',
+            score: 7,
+            label: 'direct',
+        }),
+    });
+    await settle();
+    const directState = grid.getState();
+    const directEventCount = events.length;
+    let directPaginationRejected = false;
+    try {
+        grid.setPaginationState({ enabled: true, page: 0, pageSize: 25 });
+    } catch {
+        directPaginationRejected = true;
+    }
+    await settle();
+    const finalPool = getLastDiagnostic(diagnostics).dom;
+
+    check(
+        'Pagination clamps atomically and preserves no-op and direct-mode invariants',
+        clampState.page === 1 &&
+            clampScroll === '0:60' &&
+            clampEvents ===
+                'filterChanged,paginationChanged,stateChanged,modelUpdated:5:15' &&
+            clearPage === 1 &&
+            sortPage === 1 &&
+            dataClampPage === 1 &&
+            dataClampEvents === 'paginationChanged,stateChanged,modelUpdated:2:12' &&
+            canvasHeight === '52px' &&
+            noOpPreserved &&
+            emptyState &&
+            !directState.pagination.enabled &&
+            directState.pagination.page === 0 &&
+            directState.pagination.pageSize === 100 &&
+            directPaginationRejected &&
+            events.length === directEventCount &&
+            finalPool.allocatedRows <= initialPool.allocatedRows + 2 &&
+            finalPool.allocatedCells <=
+                initialPool.allocatedCells + 2 * 3,
+        {
+            clampPage: clampState.page,
+            clampScroll,
+            clampEvents,
+            clearPage,
+            sortPage,
+            dataClampPage,
+            dataClampEvents,
+            canvasHeight,
+            noOpPreserved,
+            emptyState,
+            directPaginationEnabled: directState.pagination.enabled,
+            directPaginationRejected,
+            initialRows: initialPool.allocatedRows,
+            finalRows: finalPool.allocatedRows,
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function verifyFilterFailuresAreAtomic(): Promise<void> {
     const host = createHost(480, 140);
     type FailureMode =
@@ -1948,6 +2342,9 @@ async function run(): Promise<void> {
         await verifyAtomicRowModelSwitching();
         await verifyFilteringPipelineAndEvents();
         await verifyFilteringDataLifecycle();
+        await verifyApiPagination();
+        await verifyPaginationFooter();
+        await verifyPaginationClampAndModes();
         await verifyFilterFailuresAreAtomic();
         await verifyFilterOverlaysAndDirectMode();
         await verifyPhaseTwoBaseline();

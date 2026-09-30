@@ -1,10 +1,7 @@
 import type { GridState, PaginationState } from '../types';
 import type { ColumnModel } from './ColumnModel';
 import { createClientFilterMapping } from './ClientSideFilter.ts';
-import {
-    DEFAULT_PAGE_SIZE,
-    createPaginationProjection,
-} from './ClientSidePagination.ts';
+import { createPaginationProjection } from './ClientSidePagination.ts';
 import { sortClientMapping } from './ClientSideSort.ts';
 import type { ClientDisplayView, ClientSideRowModel } from './RowModel';
 import type { ValueService } from './ValueService';
@@ -39,22 +36,6 @@ export function createClientDataView<T extends Record<string, unknown>>(
         view,
         pagination: projection.pagination,
     });
-}
-
-export function createClientDataMapping<T extends Record<string, unknown>>(
-    rowModel: ClientSideRowModel<T>,
-    columnModel: ColumnModel<T>,
-    valueService: ValueService<T>,
-    state: Readonly<Pick<ClientDataState, 'filters' | 'quickFilter' | 'sort'>>,
-): Uint32Array | null {
-    return createClientDataView(rowModel, columnModel, valueService, {
-        ...state,
-        pagination: {
-            enabled: false,
-            page: 0,
-            pageSize: DEFAULT_PAGE_SIZE,
-        },
-    }).view.mapping;
 }
 
 function createBaseMapping<T extends Record<string, unknown>>(

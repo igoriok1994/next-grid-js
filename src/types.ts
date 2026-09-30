@@ -172,6 +172,7 @@ export interface StateChangedEvent extends GridEventBase {
 export interface ModelUpdatedEvent extends GridEventBase {
     readonly type: 'modelUpdated';
     readonly rowCount: number;
+    readonly totalRowCount: number;
 }
 
 export interface ProcessingChangedEvent extends GridEventBase {

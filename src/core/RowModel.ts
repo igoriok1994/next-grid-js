@@ -99,18 +99,6 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
         return this.displayMapping === null;
     }
 
-    commitDisplayMapping(
-        mapping: Uint32Array | null,
-        processingVersion: number,
-    ): boolean {
-        return this.commitDisplayView({
-            mapping,
-            totalRowCount: mapping?.length ?? this.rows.length,
-            windowStart: 0,
-            windowLength: mapping?.length ?? this.rows.length,
-        }, processingVersion);
-    }
-
     commitDisplayView(
         view: Readonly<ClientDisplayView>,
         processingVersion: number,

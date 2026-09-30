@@ -17,6 +17,11 @@
     --next-grid-text-secondary: #888888;
     --next-grid-shadow: 0 1px 6px rgba(0, 0, 0, 0.08);
     --next-grid-overlay-bg: rgba(255, 255, 255, 0.9);
+    --next-grid-footer-bg: #f7f7f7;
+    --next-grid-control-bg: #ffffff;
+    --next-grid-control-hover-bg: #e8f4ff;
+    --next-grid-control-border-color: #c7c7c7;
+    --next-grid-control-focus-color: #1a73e8;
 }
 
 @mixin next-grid-dark-tokens {
@@ -38,6 +43,11 @@
     --next-grid-text-secondary: #888888;
     --next-grid-shadow: none;
     --next-grid-overlay-bg: rgba(20, 20, 20, 0.9);
+    --next-grid-footer-bg: #272727;
+    --next-grid-control-bg: #202020;
+    --next-grid-control-hover-bg: #303030;
+    --next-grid-control-border-color: #444444;
+    --next-grid-control-focus-color: #5ba3ff;
 }
 
 .grid-container {
