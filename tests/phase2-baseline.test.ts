@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { describe, test } from 'node:test';
 import type { TestContext } from 'node:test';
+import type { GridState } from '../src/types.ts';
+import { createClientDataMapping } from '../src/core/ClientDataPipeline.ts';
+import { ColumnModel } from '../src/core/ColumnModel.ts';
+import { ClientSideRowModel } from '../src/core/RowModel.ts';
+import { ValueService } from '../src/core/ValueService.ts';
 import { createPhase2Rows } from './fixtures/phase2Rows.ts';
 import type { Phase2Row } from './fixtures/phase2Rows.ts';
 
@@ -11,6 +16,24 @@ interface BaselineMeasurement {
     p50Ms: number;
     p95Ms: number;
 }
+
+interface PipelineFixture {
+    readonly rows: readonly Phase2Row[];
+    readonly rowModel: ClientSideRowModel<Phase2Row>;
+    readonly columnModel: ColumnModel<Phase2Row>;
+    readonly valueService: ValueService<Phase2Row>;
+}
+
+const PIPELINE_STATE: Pick<GridState, 'filters' | 'quickFilter' | 'sort'> = {
+    filters: {
+        group: { type: 'text', operator: 'equals', value: 'beta' },
+    },
+    quickFilter: 'record 04',
+    sort: [
+        { colId: 'score', direction: 'asc' },
+        { colId: 'duplicateKey', direction: 'asc' },
+    ],
+};
 
 function compareNullableScore(left: Phase2Row, right: Phase2Row): number {
     const leftScore = left.score;
@@ -30,21 +53,30 @@ function compareNullableScore(left: Phase2Row, right: Phase2Row): number {
     return left.sourceIndex - right.sourceIndex;
 }
 
-function runReferencePipeline(rows: readonly Phase2Row[]): Uint32Array {
-    const indices = new Uint32Array(rows.length);
-    let matchedRows = 0;
+function createPipelineFixture(rows: readonly Phase2Row[]): PipelineFixture {
+    return {
+        rows,
+        rowModel: new ClientSideRowModel(rows, (row) => row.id),
+        columnModel: new ColumnModel<Phase2Row>([
+            { key: 'group', cellDataType: 'text', isFilterable: true },
+            { key: 'label', cellDataType: 'text', isFilterable: true },
+            { key: 'score', cellDataType: 'number', isSortable: true },
+            { key: 'duplicateKey', cellDataType: 'number', isSortable: true },
+        ]),
+        valueService: new ValueService<Phase2Row>(),
+    };
+}
 
-    for (let sourceIndex = 0; sourceIndex < rows.length; sourceIndex++) {
-        const row = rows[sourceIndex];
-        if (row.group === 'beta' || row.label.includes('042')) {
-            indices[matchedRows++] = sourceIndex;
-        }
-    }
-
-    const mapping = indices.slice(0, matchedRows);
-    mapping.sort((leftIndex, rightIndex) =>
-        compareNullableScore(rows[leftIndex], rows[rightIndex]),
+function runClientDataPipeline(fixture: PipelineFixture): Uint32Array {
+    const mapping = createClientDataMapping(
+        fixture.rowModel,
+        fixture.columnModel,
+        fixture.valueService,
+        PIPELINE_STATE,
     );
+    if (mapping === null) {
+        throw new Error('Active client-data pipeline must return a mapping');
+    }
     return mapping;
 }
 
@@ -53,14 +85,15 @@ function percentile(sortedValues: readonly number[], ratio: number): number {
     return sortedValues[index];
 }
 
-function measureReferencePipeline(rows: readonly Phase2Row[]): BaselineMeasurement {
-    for (let warmup = 0; warmup < 3; warmup++) runReferencePipeline(rows);
+function measureClientDataPipeline(rows: readonly Phase2Row[]): BaselineMeasurement {
+    const fixture = createPipelineFixture(rows);
+    for (let warmup = 0; warmup < 3; warmup++) runClientDataPipeline(fixture);
     const durations: number[] = [];
     let matchedRows = 0;
 
     for (let sample = 0; sample < 21; sample++) {
         const startedAt = performance.now();
-        matchedRows = runReferencePipeline(rows).length;
+        matchedRows = runClientDataPipeline(fixture).length;
         durations.push(performance.now() - startedAt);
     }
     durations.sort((left, right) => left - right);
@@ -106,15 +139,22 @@ describe('Phase 2 deterministic fixtures', () => {
     });
 });
 
-describe('Phase 2 reference main-thread baseline', () => {
-    test('filters into an index mapping and preserves stable source order', () => {
+describe('Phase 2 client-data pipeline baseline', () => {
+    test('filters into an index mapping and preserves stable source-row identity', () => {
         const rows = createPhase2Rows(10_000);
+        const fixture = createPipelineFixture(rows);
         const originalFirst = rows[0];
-        const mapping = runReferencePipeline(rows);
+        const mapping = runClientDataPipeline(fixture);
 
         assert.ok(mapping.length > 0);
         assert.equal(rows[0], originalFirst);
         assert.ok(mapping.every((sourceIndex) => sourceIndex < rows.length));
+        assert.ok(mapping.every((sourceIndex) =>
+            fixture.rowModel.getSourceRow(sourceIndex) === rows[sourceIndex]));
+        assert.ok(mapping.every((sourceIndex) => {
+            const row = rows[sourceIndex];
+            return row.group === 'beta' && row.label.toLowerCase().includes('04');
+        }));
         for (let index = 1; index < mapping.length; index++) {
             const previous = rows[mapping[index - 1]];
             const current = rows[mapping[index]];
@@ -123,8 +163,8 @@ describe('Phase 2 reference main-thread baseline', () => {
     });
 
     test('records 10k and 100k filter/sort diagnostics without timing thresholds', (context) => {
-        const tenThousand = measureReferencePipeline(createPhase2Rows(10_000));
-        const hundredThousand = measureReferencePipeline(createPhase2Rows(100_000));
+        const tenThousand = measureClientDataPipeline(createPhase2Rows(10_000));
+        const hundredThousand = measureClientDataPipeline(createPhase2Rows(100_000));
 
         assert.ok(tenThousand.matchedRows > 0);
         assert.ok(hundredThousand.matchedRows > tenThousand.matchedRows);
