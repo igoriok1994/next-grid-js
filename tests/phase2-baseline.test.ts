@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { describe, test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { GridState } from '../src/types.ts';
-import { createClientDataMapping } from '../src/core/ClientDataPipeline.ts';
+import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
 import { ColumnModel } from '../src/core/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/core/RowModel.ts';
 import { ValueService } from '../src/core/ValueService.ts';
@@ -24,7 +24,10 @@ interface PipelineFixture {
     readonly valueService: ValueService<Phase2Row>;
 }
 
-const PIPELINE_STATE: Pick<GridState, 'filters' | 'quickFilter' | 'sort'> = {
+const PIPELINE_STATE: Pick<
+    GridState,
+    'filters' | 'quickFilter' | 'sort' | 'pagination'
+> = {
     filters: {
         group: { type: 'text', operator: 'equals', value: 'beta' },
     },
@@ -33,6 +36,7 @@ const PIPELINE_STATE: Pick<GridState, 'filters' | 'quickFilter' | 'sort'> = {
         { colId: 'score', direction: 'asc' },
         { colId: 'duplicateKey', direction: 'asc' },
     ],
+    pagination: { enabled: false, page: 0, pageSize: 100 },
 };
 
 function compareNullableScore(left: Phase2Row, right: Phase2Row): number {
@@ -68,12 +72,12 @@ function createPipelineFixture(rows: readonly Phase2Row[]): PipelineFixture {
 }
 
 function runClientDataPipeline(fixture: PipelineFixture): Uint32Array {
-    const mapping = createClientDataMapping(
+    const mapping = createClientDataView(
         fixture.rowModel,
         fixture.columnModel,
         fixture.valueService,
         PIPELINE_STATE,
-    );
+    ).view.mapping;
     if (mapping === null) {
         throw new Error('Active client-data pipeline must return a mapping');
     }

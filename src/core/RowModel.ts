@@ -6,10 +6,18 @@ const MAX_CLIENT_ROW_COUNT = 0xffff_ffff;
 
 export interface RenderableRowModel<T> {
     getDisplayedRowCount(): number;
+    getTotalRowCount(): number;
     getSourceIndex(displayIndex: number): number | undefined;
     getRow(displayIndex: number): T | undefined;
     getDataVersion(): number;
     getMappingVersion(): number;
+}
+
+export interface ClientDisplayView {
+    readonly mapping: Uint32Array | null;
+    readonly totalRowCount: number;
+    readonly windowStart: number;
+    readonly windowLength: number;
 }
 
 export class ClientSideRowModel<T> implements RenderableRowModel<T> {
@@ -17,6 +25,9 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
     private mappingVersion = 0;
     private acceptedProcessingVersion = 0;
     private displayMapping: Uint32Array | null = null;
+    private totalRowCount: number;
+    private windowStart = 0;
+    private windowLength: number;
     private readonly rows: readonly T[];
     private readonly rowIdGetter?: RowIdGetter<T>;
 
@@ -31,6 +42,8 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
         }
         this.rows = rows;
         this.rowIdGetter = rowIdGetter;
+        this.totalRowCount = rows.length;
+        this.windowLength = rows.length;
     }
 
     getSourceRowCount(): number {
@@ -38,7 +51,11 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
     }
 
     getDisplayedRowCount(): number {
-        return this.displayMapping?.length ?? this.rows.length;
+        return this.windowLength;
+    }
+
+    getTotalRowCount(): number {
+        return this.totalRowCount;
     }
 
     getSourceRow(sourceIndex: number): T | undefined {
@@ -86,24 +103,71 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
         mapping: Uint32Array | null,
         processingVersion: number,
     ): boolean {
+        return this.commitDisplayView({
+            mapping,
+            totalRowCount: mapping?.length ?? this.rows.length,
+            windowStart: 0,
+            windowLength: mapping?.length ?? this.rows.length,
+        }, processingVersion);
+    }
+
+    commitDisplayView(
+        view: Readonly<ClientDisplayView>,
+        processingVersion: number,
+    ): boolean {
         this.assertProcessingVersion(processingVersion);
         if (processingVersion < this.acceptedProcessingVersion) return false;
 
-        const nextMapping = this.normalizeMapping(mapping);
-        const mappingChanged = !mappingsEqual(this.displayMapping, nextMapping);
+        const nextMapping = this.normalizeMapping(view.mapping);
+        const expectedTotalRowCount = nextMapping?.length ?? this.rows.length;
         if (
-            processingVersion === this.acceptedProcessingVersion &&
-            mappingChanged
+            !Number.isSafeInteger(view.totalRowCount) ||
+            view.totalRowCount < 0
+        ) {
+            throw new Error('Display view total row count must be a non-negative safe integer');
+        }
+        if (view.totalRowCount !== expectedTotalRowCount) {
+            const basis = nextMapping === null
+                ? `source row count ${this.rows.length}`
+                : `mapping length ${nextMapping.length}`;
+            throw new Error(
+                `Display view total row count ${view.totalRowCount} does not match ${basis}`,
+            );
+        }
+        if (
+            !Number.isSafeInteger(view.windowStart) ||
+            !Number.isSafeInteger(view.windowLength) ||
+            view.windowStart < 0 ||
+            view.windowLength < 0 ||
+            view.windowStart > view.totalRowCount ||
+            view.windowLength > view.totalRowCount - view.windowStart
         ) {
             throw new Error(
-                `Processing version ${processingVersion} was already accepted with a different mapping`,
+                `Display view window ${view.windowStart}:${view.windowLength} is out of range for ${view.totalRowCount} rows`,
+            );
+        }
+
+        const viewChanged =
+            !mappingsEqual(this.displayMapping, nextMapping) ||
+            this.totalRowCount !== view.totalRowCount ||
+            this.windowStart !== view.windowStart ||
+            this.windowLength !== view.windowLength;
+        if (
+            processingVersion === this.acceptedProcessingVersion &&
+            viewChanged
+        ) {
+            throw new Error(
+                `Processing version ${processingVersion} was already accepted with a different display view`,
             );
         }
 
         this.acceptedProcessingVersion = processingVersion;
-        if (!mappingChanged) return false;
+        if (!viewChanged) return false;
 
         this.displayMapping = nextMapping;
+        this.totalRowCount = view.totalRowCount;
+        this.windowStart = view.windowStart;
+        this.windowLength = view.windowLength;
         this.mappingVersion++;
         return true;
     }
@@ -120,7 +184,8 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
         ) {
             return undefined;
         }
-        return this.displayMapping?.[displayIndex] ?? displayIndex;
+        const baseDisplayIndex = this.windowStart + displayIndex;
+        return this.displayMapping?.[baseDisplayIndex] ?? baseDisplayIndex;
     }
 
     private normalizeMapping(mapping: Uint32Array | null): Uint32Array | null {
@@ -171,6 +236,10 @@ export class DirectRowModel<T> implements RenderableRowModel<T> {
     }
 
     getDisplayedRowCount(): number {
+        return this.getSourceRowCount();
+    }
+
+    getTotalRowCount(): number {
         return this.getSourceRowCount();
     }
 

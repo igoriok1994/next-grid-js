@@ -4,7 +4,10 @@ import {
     assertFilterModelCompatible,
     createClientFilterMapping,
 } from '../src/core/ClientSideFilter.ts';
-import { createClientDataMapping } from '../src/core/ClientDataPipeline.ts';
+import {
+    createClientDataMapping,
+    createClientDataView,
+} from '../src/core/ClientDataPipeline.ts';
 import { ColumnModel } from '../src/core/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/core/RowModel.ts';
 import { GridValueError, ValueService } from '../src/core/ValueService.ts';
@@ -514,6 +517,32 @@ describe('Client data pipeline', () => {
             }, 'ta', [{ colId: 'score', direction: 'desc' }]) ?? []),
             [3, 1],
         );
+    });
+
+    test('composes the page window after the filtered and sorted mapping', () => {
+        const result = createClientDataView(
+            new ClientSideRowModel(rows),
+            new ColumnModel(columns),
+            new ValueService<PipelineRow>(),
+            {
+                filters: {
+                    group: { type: 'text', operator: 'equals', value: 'x' },
+                },
+                quickFilter: '',
+                sort: [{ colId: 'score', direction: 'desc' }],
+                pagination: { enabled: true, page: 1, pageSize: 2 },
+            },
+        );
+
+        assert.deepEqual(Array.from(result.view.mapping ?? []), [3, 0, 1]);
+        assert.deepEqual(result.pagination, {
+            enabled: true,
+            page: 1,
+            pageSize: 2,
+        });
+        assert.equal(result.view.totalRowCount, 3);
+        assert.equal(result.view.windowStart, 2);
+        assert.equal(result.view.windowLength, 1);
     });
 
     test('distinguishes identity candidates, empty mappings, and retained sorting', () => {

@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { PaginationState } from '../src/types.ts';
+import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
 import {
     DEFAULT_PAGE_SIZE,
     PAGE_SIZE_OPTIONS,
     createPaginationProjection,
 } from '../src/core/ClientSidePagination.ts';
+import { ColumnModel } from '../src/core/ColumnModel.ts';
+import { ClientSideRowModel } from '../src/core/RowModel.ts';
+import { ValueService } from '../src/core/ValueService.ts';
+import type { ColumnDef, PaginationState } from '../src/types.ts';
 
 function pagination(
     enabled: boolean,
@@ -80,5 +84,161 @@ describe('client pagination projection', () => {
                 /total row count must be a non-negative safe integer/i,
             );
         }
+    });
+});
+
+describe('client row-model page windows', () => {
+    interface WindowRow extends Record<string, unknown> {
+        id: number;
+    }
+
+    const rows: readonly WindowRow[] = Array.from(
+        { length: 6 },
+        (_, id): WindowRow => ({ id }),
+    );
+
+    test('translates page-local display indices through identity and transformed views', () => {
+        const model = new ClientSideRowModel(rows, (row) => String(row.id));
+
+        assert.equal(model.commitDisplayView({
+            mapping: null,
+            totalRowCount: 6,
+            windowStart: 2,
+            windowLength: 2,
+        }, 1), true);
+        assert.equal(model.getTotalRowCount(), 6);
+        assert.equal(model.getDisplayedRowCount(), 2);
+        assert.equal(model.isIdentityMapping(), true);
+        assert.equal(model.getSourceIndex(0), 2);
+        assert.equal(model.getRow(1), rows[3]);
+        assert.deepEqual(model.getRowNode(1), {
+            id: '3',
+            data: rows[3],
+            displayIndex: 1,
+            sourceIndex: 3,
+        });
+
+        assert.equal(model.commitDisplayView({
+            mapping: Uint32Array.of(5, 3, 1),
+            totalRowCount: 3,
+            windowStart: 1,
+            windowLength: 2,
+        }, 2), true);
+        assert.equal(model.getTotalRowCount(), 3);
+        assert.equal(model.getDisplayedRowCount(), 2);
+        assert.equal(model.getSourceIndex(0), 3);
+        assert.equal(model.getSourceIndex(1), 1);
+    });
+
+    test('commits views idempotently and rejects invalid candidates atomically', () => {
+        const model = new ClientSideRowModel(rows);
+        const view = {
+            mapping: Uint32Array.of(5, 3, 1),
+            totalRowCount: 3,
+            windowStart: 1,
+            windowLength: 2,
+        };
+
+        assert.equal(model.commitDisplayView(view, 1), true);
+        assert.equal(model.commitDisplayView(view, 2), false);
+        assert.equal(model.getMappingVersion(), 1);
+        assert.equal(model.getAcceptedProcessingVersion(), 2);
+        const before = model.getRowNode(0);
+
+        assert.throws(() => model.commitDisplayView({
+            ...view,
+            totalRowCount: 2,
+        }, 3), /total row count 2.*mapping length 3/i);
+        assert.throws(() => model.commitDisplayView({
+            ...view,
+            windowStart: 2,
+            windowLength: 2,
+        }, 3), /window.*out of range/i);
+        assert.deepEqual(model.getRowNode(0), before);
+        assert.equal(model.getMappingVersion(), 1);
+        assert.equal(model.getAcceptedProcessingVersion(), 2);
+    });
+});
+
+describe('client data pagination pipeline', () => {
+    interface PipelineRow extends Record<string, unknown> {
+        id: number;
+        group: string;
+        score: number;
+    }
+
+    const rows: readonly PipelineRow[] = [
+        { id: 0, group: 'x', score: 2 },
+        { id: 1, group: 'x', score: 1 },
+        { id: 2, group: 'y', score: 4 },
+        { id: 3, group: 'x', score: 3 },
+        { id: 4, group: 'x', score: 6 },
+        { id: 5, group: 'x', score: 5 },
+    ];
+    const columns: readonly ColumnDef<PipelineRow>[] = [
+        { key: 'group', cellDataType: 'text', isFilterable: true },
+        { key: 'score', cellDataType: 'number', isSortable: true },
+    ];
+
+    function createView(page: number, enabled = true) {
+        return createClientDataView(
+            new ClientSideRowModel(rows),
+            new ColumnModel(columns),
+            new ValueService<PipelineRow>(),
+            {
+                filters: {
+                    group: { type: 'text', operator: 'equals', value: 'x' },
+                },
+                quickFilter: '',
+                sort: [{ colId: 'score', direction: 'desc' }],
+                pagination: { enabled, page, pageSize: 2 },
+            },
+        );
+    }
+
+    test('applies pagination after filtering and sorting without slicing the mapping', () => {
+        const result = createView(1);
+
+        assert.deepEqual(Array.from(result.view.mapping ?? []), [4, 5, 3, 0, 1]);
+        assert.deepEqual(result.view, {
+            mapping: result.view.mapping,
+            totalRowCount: 5,
+            windowStart: 2,
+            windowLength: 2,
+        });
+        assert.deepEqual(result.pagination, {
+            enabled: true,
+            page: 1,
+            pageSize: 2,
+        });
+        assert.ok(Object.isFrozen(result));
+        assert.ok(Object.isFrozen(result.view));
+    });
+
+    test('clamps late pages and preserves full identity views when disabled', () => {
+        const clamped = createView(99);
+        assert.equal(clamped.pagination.page, 2);
+        assert.equal(clamped.view.windowStart, 4);
+        assert.equal(clamped.view.windowLength, 1);
+
+        const disabled = createClientDataView(
+            new ClientSideRowModel(rows),
+            new ColumnModel(columns),
+            new ValueService<PipelineRow>(),
+            {
+                filters: {},
+                quickFilter: '',
+                sort: [],
+                pagination: { enabled: false, page: 5, pageSize: 2 },
+            },
+        );
+        assert.equal(disabled.view.mapping, null);
+        assert.deepEqual(disabled.view, {
+            mapping: null,
+            totalRowCount: 6,
+            windowStart: 0,
+            windowLength: 6,
+        });
+        assert.equal(disabled.pagination.page, 0);
     });
 });
