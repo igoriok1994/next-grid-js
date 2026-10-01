@@ -32,6 +32,7 @@ body {
 
 #storybook-root {
     display: flex;
+    box-sizing: border-box;
     align-items: center;
     justify-content: center;
     padding: 24px;
@@ -40,7 +41,7 @@ body {
 .next-grid-story {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
-    width: min(960px, calc(100vw - 48px));
+    width: min(960px, 100%);
     height: min(620px, calc(100vh - 48px));
     min-width: 0;
     min-height: 360px;
@@ -135,7 +136,7 @@ body {
     }
 
     .next-grid-story {
-        width: calc(100vw - 24px);
+        width: 100%;
         height: calc(100vh - 24px);
     }
 
