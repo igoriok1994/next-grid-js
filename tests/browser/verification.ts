@@ -493,6 +493,7 @@ async function verifyRepeatedLifecycle(): Promise<void> {
     let animationFramesCancelled = 0;
     let diagnosticFrames = 0;
     let cleanCycles = 0;
+    let activeSurfaceCycles = 0;
 
     class TrackingResizeObserver implements ResizeObserver {
         disconnected = false;
@@ -568,13 +569,22 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             const grid = new Grid<TestRow>({
                 container: host,
                 columnDefs: [{ key: 'index', width: 100 }],
-                rowData: [{ index: cycle }],
+                rowData: [],
+                initialState: {
+                    version: 1,
+                    pagination: { enabled: true, page: 0, pageSize: 25 },
+                },
                 diagnostics: {
                     onFrame: (): void => {
                         diagnosticFrames++;
                     },
                 },
             });
+            const footerWrapper = getRequiredElement<HTMLElement>(host, '.grid-footer-wrapper');
+            const overlayWrapper = getRequiredElement<HTMLElement>(host, '.grid-overlay-wrapper');
+            if (!footerWrapper.hidden && overlayWrapper.dataset.overlayState === 'empty') {
+                activeSurfaceCycles++;
+            }
             grid.destroy();
             if (host.childElementCount === 0) cleanCycles++;
             host.remove();
@@ -594,6 +604,7 @@ async function verifyRepeatedLifecycle(): Promise<void> {
     check(
         'Repeated destroy releases DOM, observers, listeners, and pending frames',
         cleanCycles === 10 &&
+            activeSurfaceCycles === 10 &&
             observers.length === 10 &&
             observers.every((observer) => observer.disconnected) &&
             scrollListenersAdded === 10 &&
@@ -607,6 +618,7 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             diagnosticFrames === framesAtDestroy,
         {
             cleanCycles,
+            activeSurfaceCycles,
             observers: observers.length,
             disconnectedObservers: observers.filter((observer) => observer.disconnected).length,
             scrollListenersAdded,
@@ -1804,6 +1816,7 @@ async function verifyPaginationFooter(): Promise<void> {
     await settle();
 
     const footer = getRequiredElement<HTMLElement>(host, '.grid-footer');
+    const footerWrapper = getRequiredElement<HTMLElement>(host, '.grid-footer-wrapper');
     const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
     const first = getRequiredElement<HTMLButtonElement>(
         footer,
@@ -1826,6 +1839,25 @@ async function verifyPaginationFooter(): Promise<void> {
         '.grid-pagination-page-size',
     );
     const initialOptions = Array.from(pageSize.options, (option) => option.value).join(',');
+    const hostRect = host.getBoundingClientRect();
+    const footerRect = footer.getBoundingClientRect();
+    const footerFitsHost =
+        footerWrapper.scrollWidth <= footerWrapper.clientWidth &&
+        footer.scrollWidth <= footer.clientWidth &&
+        footerRect.left >= hostRect.left &&
+        footerRect.right <= hostRect.right;
+    const footerMutations: MutationRecord[] = [];
+    const footerObserver = new MutationObserver((records) => footerMutations.push(...records));
+    footerObserver.observe(footerWrapper, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+    });
+    grid.refreshRows();
+    await settle();
+    footerObserver.disconnect();
+    eventLog.length = 0;
 
     viewport.scrollTop = 30;
     viewport.scrollLeft = 40;
@@ -1868,6 +1900,8 @@ async function verifyPaginationFooter(): Promise<void> {
     check(
         'Pagination footer delegates navigation and page-size changes atomically',
         initialOptions === '3,25,50,100,250' &&
+            footerFitsHost &&
+            footerMutations.length === 0 &&
             afterFirst === '0:0:40' &&
             first.disabled &&
             previous.disabled &&
@@ -1882,6 +1916,10 @@ async function verifyPaginationFooter(): Promise<void> {
             eventLog.every((item) => item.includes(':ui:')),
         {
             initialOptions,
+            footerFitsHost,
+            footerMutations: footerMutations.length,
+            footerClientWidth: footer.clientWidth,
+            footerScrollWidth: footer.scrollWidth,
             afterFirst,
             disabledWasNoOp,
             lastBoundary,

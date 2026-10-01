@@ -215,6 +215,35 @@ describe('GridStateModel', () => {
             }),
             /positive safe integer/,
         );
+        for (const page of [-1, 0.5]) {
+            assert.throws(
+                () => model.applyPatch({
+                    version: 1,
+                    pagination: { enabled: true, page, pageSize: 25 },
+                }),
+                /non-negative safe integer/,
+            );
+        }
+        for (const pageSize of [-1, 0, 0.5]) {
+            assert.throws(
+                () => model.applyPatch({
+                    version: 1,
+                    pagination: { enabled: true, page: 0, pageSize },
+                }),
+                /positive safe integer/,
+            );
+        }
+        assert.throws(
+            () => model.applyPatch({
+                version: 1,
+                pagination: {
+                    enabled: 'yes',
+                    page: 0,
+                    pageSize: 25,
+                } as unknown as GridStatePatch['pagination'],
+            }),
+            /enabled must be a boolean/,
+        );
         assert.throws(
             () => model.applyPatch({
                 version: 1,

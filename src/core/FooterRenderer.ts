@@ -59,23 +59,23 @@ export class FooterRenderer {
             return;
         }
 
-        this.wrapper.hidden = !pagination.enabled;
+        setHidden(this.wrapper, !pagination.enabled);
         const pageCount = Math.max(1, Math.ceil(totalRowCount / pagination.pageSize));
         const atFirstPage = pagination.page === 0;
         const atLastPage = pagination.page >= pageCount - 1;
         const navigationDisabled = totalRowCount === 0;
-        this.firstButton.disabled = navigationDisabled || atFirstPage;
-        this.previousButton.disabled = navigationDisabled || atFirstPage;
-        this.nextButton.disabled = navigationDisabled || atLastPage;
-        this.lastButton.disabled = navigationDisabled || atLastPage;
+        setDisabled(this.firstButton, navigationDisabled || atFirstPage);
+        setDisabled(this.previousButton, navigationDisabled || atFirstPage);
+        setDisabled(this.nextButton, navigationDisabled || atLastPage);
+        setDisabled(this.lastButton, navigationDisabled || atLastPage);
 
-        this.pageLabel.textContent = `Page ${pagination.page + 1} of ${pageCount}`;
+        setText(this.pageLabel, `Page ${pagination.page + 1} of ${pageCount}`);
         if (totalRowCount === 0) {
-            this.rangeLabel.textContent = '0 rows';
+            setText(this.rangeLabel, '0 rows');
         } else {
             const firstRow = pagination.page * pagination.pageSize + 1;
             const lastRow = Math.min(totalRowCount, firstRow + pagination.pageSize - 1);
-            this.rangeLabel.textContent = `Rows ${firstRow}-${lastRow} of ${totalRowCount}`;
+            setText(this.rangeLabel, `Rows ${firstRow}-${lastRow} of ${totalRowCount}`);
         }
 
         const sizes = PAGE_SIZE_OPTIONS.includes(pagination.pageSize)
@@ -86,7 +86,8 @@ export class FooterRenderer {
             this.pageSizeSelect.replaceChildren(...sizes.map(createPageSizeOption));
             this.optionKey = optionKey;
         }
-        this.pageSizeSelect.value = String(pagination.pageSize);
+        const pageSize = String(pagination.pageSize);
+        if (this.pageSizeSelect.value !== pageSize) this.pageSizeSelect.value = pageSize;
     }
 
     destroy(): void {
@@ -131,4 +132,16 @@ function createText(className: string): HTMLSpanElement {
     const element = document.createElement('span');
     element.className = className;
     return element;
+}
+
+function setHidden(element: HTMLElement, hidden: boolean): void {
+    if (element.hidden !== hidden) element.hidden = hidden;
+}
+
+function setDisabled(element: HTMLButtonElement, disabled: boolean): void {
+    if (element.disabled !== disabled) element.disabled = disabled;
+}
+
+function setText(element: HTMLElement, text: string): void {
+    if (element.textContent !== text) element.textContent = text;
 }

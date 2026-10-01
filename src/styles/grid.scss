@@ -182,6 +182,7 @@
 
 .grid-footer-wrapper {
     flex-shrink: 0;
+    container-type: inline-size;
 
     &[hidden] {
         display: none;
@@ -206,6 +207,10 @@
     min-width: 0;
     align-items: center;
     gap: 4px;
+}
+
+.grid-pagination-summary {
+    justify-content: flex-end;
 }
 
 .grid-pagination-page,
@@ -253,7 +258,28 @@
     padding: 0 6px;
 }
 
-@media (max-width: 420px) {
+@container (max-width: 420px) {
+    .grid-footer {
+        gap: 4px;
+        padding-inline: 4px;
+    }
+
+    .grid-pagination-navigation,
+    .grid-pagination-summary {
+        gap: 2px;
+    }
+
+    .grid-pagination-page {
+        min-width: 70px;
+    }
+
+    .grid-pagination-page-size {
+        min-width: 50px;
+        padding-inline: 4px;
+    }
+}
+
+@container (max-width: 340px) {
     .grid-footer {
         flex-wrap: wrap;
     }

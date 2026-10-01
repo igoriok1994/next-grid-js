@@ -218,11 +218,37 @@ describe('client data pagination pipeline', () => {
         assert.ok(Object.isFrozen(result.view));
     });
 
-    test('clamps late pages and preserves full identity views when disabled', () => {
+    test('clamps late pages and preserves allocation-free identity views', () => {
         const clamped = createView(99);
         assert.equal(clamped.pagination.page, 2);
         assert.equal(clamped.view.windowStart, 4);
         assert.equal(clamped.view.windowLength, 1);
+
+        const identityModel = new ClientSideRowModel(rows);
+        const enabled = createClientDataView(
+            identityModel,
+            new ColumnModel(columns),
+            new ValueService<PipelineRow>(),
+            {
+                filters: {},
+                quickFilter: '',
+                sort: [],
+                pagination: { enabled: true, page: 1, pageSize: 2 },
+            },
+        );
+        assert.equal(enabled.view.mapping, null);
+        assert.deepEqual(enabled.view, {
+            mapping: null,
+            totalRowCount: 6,
+            windowStart: 2,
+            windowLength: 2,
+        });
+        identityModel.commitDisplayView(enabled.view, 1);
+        assert.equal(identityModel.isIdentityMapping(), true);
+        assert.deepEqual(
+            [identityModel.getSourceIndex(0), identityModel.getSourceIndex(1)],
+            [2, 3],
+        );
 
         const disabled = createClientDataView(
             new ClientSideRowModel(rows),
