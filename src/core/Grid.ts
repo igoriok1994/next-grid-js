@@ -24,21 +24,21 @@ import {
 import { assertFilterModelCompatible } from '../data/client/ClientSideFilter.ts';
 import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
 import { getNextSortModelForColumn } from '../data/client/ClientSideSort';
-import { DomBuilder } from './DomBuilder';
-import { FooterRenderer } from './FooterRenderer.ts';
+import { DomBuilder } from '../rendering/DomBuilder';
+import { FooterRenderer } from '../rendering/FooterRenderer.ts';
 import { GridEventService } from './GridEventService';
 import { normalizeGridOptions } from './GridOptionsModel';
 import { GridStateModel, type GridStateChange } from './GridStateModel';
-import { HeaderRenderer } from './HeaderRenderer';
-import { resolveOverlayState } from './OverlayModel.ts';
-import { OverlayRenderer } from './OverlayRenderer.ts';
+import { HeaderRenderer } from '../rendering/HeaderRenderer';
+import { resolveOverlayState } from '../rendering/OverlayModel.ts';
+import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
 import {
     ClientSideRowModel,
     DirectRowModel,
 } from '../model/RowModel';
-import { RowPool } from './RowPool';
-import { RowRenderer } from './RowRenderer';
-import { ViewportModel } from './ViewportModel';
+import { RowPool } from '../rendering/RowPool';
+import { RowRenderer } from '../rendering/RowRenderer';
+import { ViewportModel } from '../rendering/ViewportModel';
 import { GridValueError, ValueService } from '../model/ValueService';
 
 export class Grid<T extends Record<string, unknown>> implements GridApi<T> {

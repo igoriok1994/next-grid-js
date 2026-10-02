@@ -4,7 +4,7 @@ import {
     resolveOverlayState,
     type OverlayInput,
     type OverlayKind,
-} from '../src/core/OverlayModel.ts';
+} from '../src/rendering/OverlayModel.ts';
 
 function input(overrides: Partial<OverlayInput> = {}): OverlayInput {
     return {
