@@ -1,8 +1,8 @@
 import type { IndexRange, VerticalScrollState } from '../types';
-import type { ColumnModel } from './ColumnModel';
+import type { ColumnModel } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot } from './RowPool';
-import type { RenderableRowModel } from './RowModel';
-import type { ValueService } from './ValueService';
+import type { RenderableRowModel } from '../model/RowModel';
+import type { ValueService } from '../model/ValueService';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;

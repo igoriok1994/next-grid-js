@@ -1,5 +1,5 @@
 import type { IndexRange, VerticalScrollState, ViewportSnapshot } from '../types';
-import type { ColumnModel } from './ColumnModel';
+import type { ColumnModel } from '../model/ColumnModel';
 
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
 const DEFAULT_MAX_PHYSICAL_HEIGHT = 16_000_000;

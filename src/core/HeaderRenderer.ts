@@ -1,5 +1,5 @@
 import type { IndexRange, SortDirection, SortModel } from '../types';
-import type { ColumnModel } from './ColumnModel';
+import type { ColumnModel } from '../model/ColumnModel';
 
 interface HeaderSlot {
     element: HTMLElement;

@@ -4,9 +4,9 @@ import { describe, test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { GridState } from '../src/types.ts';
 import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
-import { ColumnModel } from '../src/core/ColumnModel.ts';
-import { ClientSideRowModel } from '../src/core/RowModel.ts';
-import { ValueService } from '../src/core/ValueService.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
+import { ClientSideRowModel } from '../src/model/RowModel.ts';
+import { ValueService } from '../src/model/ValueService.ts';
 import { createPhase2Rows } from './fixtures/phase2Rows.ts';
 import type { Phase2Row } from './fixtures/phase2Rows.ts';
 

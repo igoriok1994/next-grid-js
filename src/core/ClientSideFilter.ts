@@ -5,9 +5,9 @@ import type {
     SimpleColumnFilterModel,
     TextFilterOperator,
 } from '../types';
-import type { ColumnModel, NormalizedColumn } from './ColumnModel';
-import type { ClientSideRowModel } from './RowModel';
-import type { NormalizedFilterValue, ValueService } from './ValueService';
+import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
+import type { ClientSideRowModel } from '../model/RowModel';
+import type { NormalizedFilterValue, ValueService } from '../model/ValueService';
 
 interface CompiledSimpleFilter {
     readonly type: SimpleColumnFilterModel['type'];

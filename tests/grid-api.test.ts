@@ -7,7 +7,7 @@ import type {
     GridStatePatch,
     SimpleColumnFilterModel,
 } from '../src/types.ts';
-import { ColumnModel } from '../src/core/ColumnModel.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { GridEventService } from '../src/core/GridEventService.ts';
 import { GridStateModel } from '../src/core/GridStateModel.ts';
 

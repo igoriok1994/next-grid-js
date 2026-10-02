@@ -16,7 +16,7 @@ import type {
     SortModel,
     ViewportSnapshot,
 } from '../types';
-import { ColumnModel } from './ColumnModel';
+import { ColumnModel } from '../model/ColumnModel';
 import {
     createClientDataView,
     type ClientDataResult,
@@ -35,11 +35,11 @@ import { OverlayRenderer } from './OverlayRenderer.ts';
 import {
     ClientSideRowModel,
     DirectRowModel,
-} from './RowModel';
+} from '../model/RowModel';
 import { RowPool } from './RowPool';
 import { RowRenderer } from './RowRenderer';
 import { ViewportModel } from './ViewportModel';
-import { GridValueError, ValueService } from './ValueService';
+import { GridValueError, ValueService } from '../model/ValueService';
 
 export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private readonly container: HTMLElement;

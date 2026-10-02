@@ -1,11 +1,11 @@
 import { Grid } from '../../src';
 import type { ColumnDef, GridRenderDiagnostics, SortModel } from '../../src';
-import { ColumnModel } from '../../src/core/ColumnModel';
+import { ColumnModel } from '../../src/model/ColumnModel';
 import { HeaderRenderer } from '../../src/core/HeaderRenderer';
-import { ClientSideRowModel } from '../../src/core/RowModel';
+import { ClientSideRowModel } from '../../src/model/RowModel';
 import { RowPool } from '../../src/core/RowPool';
 import { RowRenderer } from '../../src/core/RowRenderer';
-import { ValueService } from '../../src/core/ValueService';
+import { ValueService } from '../../src/model/ValueService';
 import '../../src/styles/grid.scss';
 import { createPhase2Rows } from '../fixtures/phase2Rows';
 import type { Phase2Row } from '../fixtures/phase2Rows';

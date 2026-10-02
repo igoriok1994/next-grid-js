@@ -8,9 +8,9 @@ import type {
     ValueFormatterParams,
     ValueGetterParams,
 } from '../src/types.ts';
-import { ColumnModel } from '../src/core/ColumnModel.ts';
-import type { NormalizedColumn } from '../src/core/ColumnModel.ts';
-import { GridValueError, ValueService } from '../src/core/ValueService.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
+import type { NormalizedColumn } from '../src/model/ColumnModel.ts';
+import { GridValueError, ValueService } from '../src/model/ValueService.ts';
 
 interface ValueRow extends Record<string, unknown> {
     value: unknown;

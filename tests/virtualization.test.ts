@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { ColumnModel } from '../src/core/ColumnModel.ts';
-import { ClientSideRowModel, DirectRowModel } from '../src/core/RowModel.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
+import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { ViewportModel } from '../src/core/ViewportModel.ts';
 
 interface TestRow extends Record<string, unknown> {

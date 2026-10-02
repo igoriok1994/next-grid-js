@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { ColumnModel } from '../src/core/ColumnModel.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
 import {
     createClientSortMapping,
     getNextSortModelForColumn,
     sortClientMapping,
 } from '../src/core/ClientSideSort.ts';
-import { ClientSideRowModel } from '../src/core/RowModel.ts';
-import { ValueService } from '../src/core/ValueService.ts';
+import { ClientSideRowModel } from '../src/model/RowModel.ts';
+import { ValueService } from '../src/model/ValueService.ts';
 import type { SortModel } from '../src/types.ts';
 
 interface SortRow extends Record<string, unknown> {
