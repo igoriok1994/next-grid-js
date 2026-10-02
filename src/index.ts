@@ -49,4 +49,4 @@ export type {
     ValueGetterParams,
     ViewportSnapshot,
 } from './types';
-export { Grid } from './core/Grid';
+export { Grid } from './grid/Grid';

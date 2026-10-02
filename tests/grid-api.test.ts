@@ -8,8 +8,8 @@ import type {
     SimpleColumnFilterModel,
 } from '../src/types.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
-import { GridEventService } from '../src/core/GridEventService.ts';
-import { GridStateModel } from '../src/core/GridStateModel.ts';
+import { GridEventService } from '../src/grid/GridEventService.ts';
+import { GridStateModel } from '../src/grid/GridStateModel.ts';
 
 interface TestRow extends Record<string, unknown> {
     id: number;
