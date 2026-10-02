@@ -3,8 +3,8 @@ import { describe, test } from 'node:test';
 import {
     assertFilterModelCompatible,
     createClientFilterMapping,
-} from '../src/core/ClientSideFilter.ts';
-import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
+} from '../src/data/client/ClientSideFilter.ts';
+import { createClientDataView } from '../src/data/client/ClientDataPipeline.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { GridValueError, ValueService } from '../src/model/ValueService.ts';

@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { describe, test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { GridState } from '../src/types.ts';
-import { createClientDataView } from '../src/core/ClientDataPipeline.ts';
+import { createClientDataView } from '../src/data/client/ClientDataPipeline.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';

@@ -1,4 +1,4 @@
-import type { PaginationState } from '../types';
+import type { PaginationState } from '../../types';
 
 export const DEFAULT_PAGE_SIZE = 100;
 export const PAGE_SIZE_OPTIONS: readonly number[] = Object.freeze([25, 50, 100, 250]);

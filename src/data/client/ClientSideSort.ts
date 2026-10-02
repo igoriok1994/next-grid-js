@@ -1,7 +1,7 @@
-import type { SortModel } from '../types';
-import type { ColumnModel } from '../model/ColumnModel';
-import type { ClientSideRowModel } from '../model/RowModel';
-import type { ValueService } from '../model/ValueService';
+import type { SortModel } from '../../types';
+import type { ColumnModel } from '../../model/ColumnModel';
+import type { ClientSideRowModel } from '../../model/RowModel';
+import type { ValueService } from '../../model/ValueService';
 
 export function createClientSortMapping<T extends Record<string, unknown>>(
     rowModel: ClientSideRowModel<T>,

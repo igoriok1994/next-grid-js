@@ -4,10 +4,10 @@ import type {
     FilterModel,
     SimpleColumnFilterModel,
     TextFilterOperator,
-} from '../types';
-import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
-import type { ClientSideRowModel } from '../model/RowModel';
-import type { NormalizedFilterValue, ValueService } from '../model/ValueService';
+} from '../../types';
+import type { ColumnModel, NormalizedColumn } from '../../model/ColumnModel';
+import type { ClientSideRowModel } from '../../model/RowModel';
+import type { NormalizedFilterValue, ValueService } from '../../model/ValueService';
 
 interface CompiledSimpleFilter {
     readonly type: SimpleColumnFilterModel['type'];

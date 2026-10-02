@@ -5,7 +5,7 @@ import {
     createClientSortMapping,
     getNextSortModelForColumn,
     sortClientMapping,
-} from '../src/core/ClientSideSort.ts';
+} from '../src/data/client/ClientSideSort.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import type { SortModel } from '../src/types.ts';

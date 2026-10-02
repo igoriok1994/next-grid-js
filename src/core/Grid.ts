@@ -20,10 +20,10 @@ import { ColumnModel } from '../model/ColumnModel';
 import {
     createClientDataView,
     type ClientDataResult,
-} from './ClientDataPipeline.ts';
-import { assertFilterModelCompatible } from './ClientSideFilter.ts';
-import { DEFAULT_PAGE_SIZE } from './ClientSidePagination.ts';
-import { getNextSortModelForColumn } from './ClientSideSort';
+} from '../data/client/ClientDataPipeline.ts';
+import { assertFilterModelCompatible } from '../data/client/ClientSideFilter.ts';
+import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
+import { getNextSortModelForColumn } from '../data/client/ClientSideSort';
 import { DomBuilder } from './DomBuilder';
 import { FooterRenderer } from './FooterRenderer.ts';
 import { GridEventService } from './GridEventService';

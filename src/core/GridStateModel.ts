@@ -13,7 +13,7 @@ import type {
     TextColumnFilterModel,
     TextFilterOperator,
 } from '../types';
-import { DEFAULT_PAGE_SIZE } from './ClientSidePagination.ts';
+import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
 
 const PATCH_KEYS = new Set(['version', 'sort', 'filters', 'quickFilter', 'pagination']);
 const SORT_KEYS = new Set(['colId', 'direction']);

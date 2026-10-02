@@ -1,10 +1,10 @@
-import type { GridState, PaginationState } from '../types';
-import type { ColumnModel } from '../model/ColumnModel';
+import type { GridState, PaginationState } from '../../types';
+import type { ColumnModel } from '../../model/ColumnModel';
 import { createClientFilterMapping } from './ClientSideFilter.ts';
 import { createPaginationProjection } from './ClientSidePagination.ts';
 import { sortClientMapping } from './ClientSideSort.ts';
-import type { ClientDisplayView, ClientSideRowModel } from '../model/RowModel';
-import type { ValueService } from '../model/ValueService';
+import type { ClientDisplayView, ClientSideRowModel } from '../../model/RowModel';
+import type { ValueService } from '../../model/ValueService';
 
 type ClientDataState = Pick<
     GridState,

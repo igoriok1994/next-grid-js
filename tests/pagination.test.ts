@@ -3,12 +3,12 @@ import { describe, test } from 'node:test';
 import {
     createClientDataView,
     type ClientDataResult,
-} from '../src/core/ClientDataPipeline.ts';
+} from '../src/data/client/ClientDataPipeline.ts';
 import {
     DEFAULT_PAGE_SIZE,
     PAGE_SIZE_OPTIONS,
     createPaginationProjection,
-} from '../src/core/ClientSidePagination.ts';
+} from '../src/data/client/ClientSidePagination.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';

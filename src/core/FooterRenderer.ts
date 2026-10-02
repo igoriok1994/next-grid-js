@@ -1,5 +1,5 @@
 import type { PaginationState } from '../types';
-import { PAGE_SIZE_OPTIONS } from './ClientSidePagination.ts';
+import { PAGE_SIZE_OPTIONS } from '../data/client/ClientSidePagination.ts';
 
 type PaginationAction = 'first' | 'previous' | 'next' | 'last';
 
