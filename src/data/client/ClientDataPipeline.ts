@@ -5,6 +5,11 @@ import { createPaginationProjection } from './ClientSidePagination.ts';
 import { sortClientMapping } from './ClientSideSort.ts';
 import type { ClientDisplayView, ClientSideRowModel } from '../../model/RowModel';
 import type { ValueService } from '../../model/ValueService';
+import {
+    isKernelEligible,
+    prepareClientData,
+} from './ClientProcessingPreparation.ts';
+import { processClientData } from './ClientProcessingKernel.ts';
 
 type ClientDataState = Pick<
     GridState,
@@ -14,15 +19,29 @@ type ClientDataState = Pick<
 export interface ClientDataResult {
     readonly view: Readonly<ClientDisplayView>;
     readonly pagination: Readonly<PaginationState>;
+    readonly processingPath: 'identity' | 'kernel' | 'fallback';
 }
 
-export function createClientDataView<T extends Record<string, unknown>>(
+export function createClientDataView<T extends object>(
     rowModel: ClientSideRowModel<T>,
     columnModel: ColumnModel<T>,
     valueService: ValueService<T>,
     state: Readonly<ClientDataState>,
 ): Readonly<ClientDataResult> {
-    const mapping = createBaseMapping(rowModel, columnModel, valueService, state);
+    const hasOperations =
+        Object.keys(state.filters).length > 0 ||
+        state.quickFilter.length > 0 ||
+        state.sort.length > 0;
+    let processingPath: ClientDataResult['processingPath'] = 'identity';
+    let mapping: Uint32Array | null = null;
+    if (hasOperations && isKernelEligible(columnModel, state)) {
+        const prepared = prepareClientData(rowModel, columnModel, valueService, state);
+        mapping = processClientData(prepared, state);
+        processingPath = 'kernel';
+    } else if (hasOperations) {
+        mapping = createBaseMapping(rowModel, columnModel, valueService, state);
+        processingPath = 'fallback';
+    }
     const totalRowCount = mapping?.length ?? rowModel.getSourceRowCount();
     const projection = createPaginationProjection(totalRowCount, state.pagination);
     const view: Readonly<ClientDisplayView> = Object.freeze({
@@ -35,10 +54,11 @@ export function createClientDataView<T extends Record<string, unknown>>(
     return Object.freeze({
         view,
         pagination: projection.pagination,
+        processingPath,
     });
 }
 
-function createBaseMapping<T extends Record<string, unknown>>(
+function createBaseMapping<T extends object>(
     rowModel: ClientSideRowModel<T>,
     columnModel: ColumnModel<T>,
     valueService: ValueService<T>,

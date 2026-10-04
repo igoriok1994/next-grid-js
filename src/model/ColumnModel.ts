@@ -20,7 +20,7 @@ const CELL_DATA_TYPES = new Set<CellDataType>([
     'dateTime',
 ]);
 
-export interface NormalizedColumn<T> {
+export interface NormalizedColumn<T extends object> {
     readonly colId: string;
     readonly key: keyof T & string;
     readonly name: string;
@@ -38,7 +38,7 @@ export interface NormalizedColumn<T> {
     readonly editor?: (value: unknown, row: T) => HTMLElement;
 }
 
-export class ColumnModel<T> {
+export class ColumnModel<T extends object> {
     private readonly columns: readonly Readonly<NormalizedColumn<T>>[];
     private readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
     private readonly offsets: readonly number[];

@@ -1,19 +1,19 @@
 export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
 
-export interface ValueGetterParams<T> {
+export interface ValueGetterParams<T extends object> {
     readonly data: T;
     readonly colId: string;
 }
 
-export interface ValueFormatterParams<T> extends ValueGetterParams<T> {
+export interface ValueFormatterParams<T extends object> extends ValueGetterParams<T> {
     readonly value: unknown;
 }
 
-export interface QuickFilterTextGetterParams<T> extends ValueFormatterParams<T> {
+export interface QuickFilterTextGetterParams<T extends object> extends ValueFormatterParams<T> {
     readonly formattedValue: string;
 }
 
-export interface FilterPredicateParams<T> {
+export interface FilterPredicateParams<T extends object> {
     readonly value: unknown;
     readonly data: T;
     readonly colId: string;
@@ -21,7 +21,7 @@ export interface FilterPredicateParams<T> {
     readonly model: Readonly<ColumnFilterModel>;
 }
 
-export interface ComparatorParams<T> {
+export interface ComparatorParams<T extends object> {
     readonly valueA: unknown;
     readonly valueB: unknown;
     readonly dataA: T;
@@ -29,7 +29,7 @@ export interface ComparatorParams<T> {
     readonly colId: string;
 }
 
-export interface ColumnDef<T = Record<string, unknown>> {
+export interface ColumnDef<T extends object = Record<string, unknown>> {
     key: keyof T & string;
     colId?: string;
     name?: string;
@@ -213,7 +213,7 @@ export interface GridEventMap {
 export type GridEventType = keyof GridEventMap;
 export type GridEventListener<K extends GridEventType> = (event: GridEventMap[K]) => void;
 
-export interface RowNode<T = Record<string, unknown>> {
+export interface RowNode<T extends object = Record<string, unknown>> {
     id: string;
     data: T;
     displayIndex: number;
@@ -269,13 +269,13 @@ export interface GridDiagnosticsOptions {
     onFrame(diagnostics: Readonly<GridRenderDiagnostics>): void;
 }
 
-export interface RowSource<T = Record<string, unknown>> {
+export interface RowSource<T extends object = Record<string, unknown>> {
     getRowCount(): number;
     getRow(index: number): T | undefined;
     getRowId?(row: T, index: number): string;
 }
 
-export interface GridApi<T = Record<string, unknown>> {
+export interface GridApi<T extends object = Record<string, unknown>> {
     setRowData(rowData: readonly T[]): void;
     setRowSource(rowSource: RowSource<T>): void;
     refreshRows(): void;
@@ -299,7 +299,7 @@ export interface GridApi<T = Record<string, unknown>> {
     destroy(): void;
 }
 
-interface GridOptionsBase<T> {
+interface GridOptionsBase<T extends object> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
     rowHeight?: number;
@@ -317,15 +317,15 @@ interface GridOptionsBase<T> {
     onError?: GridEventListener<'error'>;
 }
 
-type ArrayGridData<T> = {
+type ArrayGridData<T extends object> = {
     rowData?: readonly T[];
     rowSource?: never;
 };
 
-type SourceGridData<T> = {
+type SourceGridData<T extends object> = {
     rowData?: never;
     rowSource: RowSource<T>;
 };
 
-export type GridOptions<T = Record<string, unknown>> = GridOptionsBase<T> &
+export type GridOptions<T extends object = Record<string, unknown>> = GridOptionsBase<T> &
     (ArrayGridData<T> | SourceGridData<T>);

@@ -100,7 +100,7 @@ export const LiveResize: Story = {
     },
 };
 
-interface LazyRow extends Record<string, unknown> {
+interface LazyRow {
     index: number;
 }
 

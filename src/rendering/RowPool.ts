@@ -7,6 +7,7 @@ export interface CellSlot {
     mappingVersion: number;
     valueVersion: number;
     hasData: boolean;
+    errorIdentity: string | null;
 }
 
 export interface RowSlot {
@@ -167,6 +168,7 @@ export class RowPool {
                 mappingVersion: -1,
                 valueVersion: -1,
                 hasData: false,
+                errorIdentity: null,
             };
             slot.freeCells.push(cell);
             fragment.appendChild(element);
@@ -182,8 +184,10 @@ export class RowPool {
         cell.mappingVersion = -1;
         cell.valueVersion = -1;
         cell.hasData = false;
+        cell.errorIdentity = null;
         cell.element.className = 'grid-cell';
         cell.element.textContent = '';
+        cell.element.removeAttribute('aria-invalid');
         cell.element.removeAttribute('style');
         cell.element.style.display = 'none';
         cell.element.removeAttribute('data-column-index');

@@ -38,7 +38,7 @@ export class GridValueError extends Error {
     }
 }
 
-export class ValueService<T extends Record<string, unknown>> {
+export class ValueService<T extends object> {
     getValue(
         column: Readonly<NormalizedColumn<T>>,
         data: T,
@@ -107,6 +107,46 @@ export class ValueService<T extends Record<string, unknown>> {
 
         const ascending = column.comparator
             ? this.invokeComparator(column, valueA, valueB, dataA, dataB, sourceIndices)
+            : compareBuiltIn(column.cellDataType, valueA, valueB);
+        return direction === 'asc' ? ascending : -ascending;
+    }
+
+    prepareSortValue(
+        column: Readonly<NormalizedColumn<T>>,
+        data: T,
+        sourceIndex: number,
+    ): unknown {
+        const value = this.getValue(column, data, sourceIndex);
+        this.assertCellValue(column, value, 'sort', [sourceIndex]);
+        return value;
+    }
+
+    comparePreparedSortValues(
+        column: Readonly<NormalizedColumn<T>>,
+        valueA: unknown,
+        valueB: unknown,
+        dataA: T,
+        dataB: T,
+        sourceIndexA: number,
+        sourceIndexB: number,
+        direction: SortDirection,
+    ): number {
+        const blankA = valueA === null || valueA === undefined;
+        const blankB = valueB === null || valueB === undefined;
+        if (blankA || blankB) {
+            if (blankA === blankB) return 0;
+            return blankA ? 1 : -1;
+        }
+
+        const ascending = column.comparator
+            ? this.invokeComparator(
+                column,
+                valueA,
+                valueB,
+                dataA,
+                dataB,
+                [sourceIndexA, sourceIndexB],
+            )
             : compareBuiltIn(column.cellDataType, valueA, valueB);
         return direction === 'asc' ? ascending : -ascending;
     }

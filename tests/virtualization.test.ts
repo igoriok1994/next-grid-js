@@ -4,7 +4,7 @@ import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { ViewportModel } from '../src/rendering/ViewportModel.ts';
 
-interface TestRow extends Record<string, unknown> {
+interface TestRow {
     id: number;
     name: string;
     notes: string;

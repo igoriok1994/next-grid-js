@@ -1,0 +1,83 @@
+import { getNextSortModelForColumn } from '../data/client/ClientSideSort.ts';
+import type { SortModel } from '../types.ts';
+
+export interface HeaderSortCommand {
+    readonly type: 'setSort';
+    readonly sort: SortModel;
+}
+
+interface HeaderColumnTarget {
+    readonly colId: string;
+    readonly isSortable: boolean;
+}
+
+export interface HeaderInteractionControllerOptions {
+    readonly root: HTMLElement;
+    readonly isClientSide: () => boolean;
+    readonly getColumn: (columnIndex: number) => HeaderColumnTarget | undefined;
+    readonly getSortModel: () => SortModel;
+    readonly onCommand: (command: HeaderSortCommand) => void;
+}
+
+export class HeaderInteractionController {
+    private readonly root: HTMLElement;
+    private readonly options: HeaderInteractionControllerOptions;
+    private destroyed = false;
+
+    constructor(options: HeaderInteractionControllerOptions) {
+        this.root = options.root;
+        this.options = options;
+        this.root.addEventListener('click', this.onClick);
+    }
+
+    destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.root.removeEventListener('click', this.onClick);
+    }
+
+    private readonly onClick = (event: MouseEvent): void => {
+        if (!this.options.isClientSide()) return;
+        const headerCell = closestTarget(event.target, '.grid-header-cell');
+        if (!headerCell || !this.root.contains(headerCell as Node)) return;
+
+        const columnIndex = Number(readDatasetValue(headerCell, 'columnIndex'));
+        if (!Number.isInteger(columnIndex) || columnIndex < 0) return;
+        const column = this.options.getColumn(columnIndex);
+        if (!column?.isSortable) return;
+
+        this.options.onCommand({
+            type: 'setSort',
+            sort: getNextSortModelForColumn(
+                this.options.getSortModel(),
+                column.colId,
+                event.shiftKey,
+            ),
+        });
+    };
+}
+
+interface ClosestTarget {
+    closest(selector: string): unknown;
+}
+
+function closestTarget(target: EventTarget | null, selector: string): object | null {
+    const candidate = target as unknown as Partial<ClosestTarget> | null;
+    if (!isObject(candidate) || typeof candidate.closest !== 'function') {
+        return null;
+    }
+    const match = candidate.closest(selector);
+    return isObject(match) ? match : null;
+}
+
+function readDatasetValue(target: object, key: string): string | undefined {
+    const dataset = Reflect.get(target, 'dataset');
+    if (!isObject(dataset)) return undefined;
+    const value = Reflect.get(dataset, key);
+    return typeof value === 'string' ? value : undefined;
+}
+
+function isObject(value: unknown): value is object {
+    return typeof value === 'object' && value !== null;
+}
+

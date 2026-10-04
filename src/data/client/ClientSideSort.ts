@@ -3,7 +3,13 @@ import type { ColumnModel } from '../../model/ColumnModel';
 import type { ClientSideRowModel } from '../../model/RowModel';
 import type { ValueService } from '../../model/ValueService';
 
-export function createClientSortMapping<T extends Record<string, unknown>>(
+interface PreparedSortRow<T extends object> {
+    readonly sourceIndex: number;
+    readonly data: T | undefined;
+    readonly values: readonly unknown[];
+}
+
+export function createClientSortMapping<T extends object>(
     rowModel: ClientSideRowModel<T>,
     columnModel: ColumnModel<T>,
     valueService: ValueService<T>,
@@ -18,7 +24,7 @@ export function createClientSortMapping<T extends Record<string, unknown>>(
     return sortClientMapping(mapping, rowModel, columnModel, valueService, sortModel);
 }
 
-export function sortClientMapping<T extends Record<string, unknown>>(
+export function sortClientMapping<T extends object>(
     mapping: Uint32Array,
     rowModel: ClientSideRowModel<T>,
     columnModel: ColumnModel<T>,
@@ -36,17 +42,34 @@ export function sortClientMapping<T extends Record<string, unknown>>(
         return { column, direction: item.direction };
     });
 
-    mapping.sort((sourceIndexA, sourceIndexB) => {
-        const dataA = rowModel.getSourceRow(sourceIndexA);
-        const dataB = rowModel.getSourceRow(sourceIndexB);
+    const preparedRows: PreparedSortRow<T>[] = Array.from(mapping, (sourceIndex) => {
+        const data = rowModel.getSourceRow(sourceIndex);
+        return {
+            sourceIndex,
+            data,
+            values: data === undefined
+                ? []
+                : sortColumns.map(({ column }) =>
+                    valueService.prepareSortValue(column, data, sourceIndex)),
+        };
+    });
+
+    preparedRows.sort((left, right) => {
+        const sourceIndexA = left.sourceIndex;
+        const sourceIndexB = right.sourceIndex;
+        const dataA = left.data;
+        const dataB = right.data;
         if (dataA === undefined || dataB === undefined) {
             if (dataA === dataB) return sourceIndexA - sourceIndexB;
             return dataA === undefined ? 1 : -1;
         }
 
-        for (const { column, direction } of sortColumns) {
-            const comparison = valueService.compareRows(
+        for (let sortIndex = 0; sortIndex < sortColumns.length; sortIndex++) {
+            const { column, direction } = sortColumns[sortIndex];
+            const comparison = valueService.comparePreparedSortValues(
                 column,
+                left.values[sortIndex],
+                right.values[sortIndex],
                 dataA,
                 dataB,
                 sourceIndexA,
@@ -57,6 +80,9 @@ export function sortClientMapping<T extends Record<string, unknown>>(
         }
         return sourceIndexA - sourceIndexB;
     });
+    for (let index = 0; index < preparedRows.length; index++) {
+        mapping[index] = preparedRows[index].sourceIndex;
+    }
     return mapping;
 }
 

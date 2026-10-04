@@ -4,9 +4,9 @@ const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
 
-type RowIdGetter<T> = (row: T, index: number) => string;
+type RowIdGetter<T extends object> = (row: T, index: number) => string;
 
-interface NormalizedGridOptionsBase<T> {
+interface NormalizedGridOptionsBase<T extends object> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
     rowHeight: number;
@@ -16,21 +16,21 @@ interface NormalizedGridOptionsBase<T> {
     diagnostics?: GridDiagnosticsOptions;
 }
 
-type NormalizedClientGridOptions<T> = NormalizedGridOptionsBase<T> & {
+type NormalizedClientGridOptions<T extends object> = NormalizedGridOptionsBase<T> & {
     rowMode: 'client';
     rowData: readonly T[];
 };
 
-type NormalizedDirectGridOptions<T> = NormalizedGridOptionsBase<T> & {
+type NormalizedDirectGridOptions<T extends object> = NormalizedGridOptionsBase<T> & {
     rowMode: 'direct';
     rowSource: RowSource<T>;
 };
 
-export type NormalizedGridOptions<T> =
+export type NormalizedGridOptions<T extends object> =
     | NormalizedClientGridOptions<T>
     | NormalizedDirectGridOptions<T>;
 
-export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGridOptions<T> {
+export function normalizeGridOptions<T extends object>(options: GridOptions<T>): NormalizedGridOptions<T> {
     assertOptionsRecord(options);
     if (!isHtmlElement(options.container)) {
         throw new Error('Grid options container must be an HTMLElement');

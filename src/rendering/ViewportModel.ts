@@ -66,7 +66,7 @@ export class ViewportModel {
         };
     }
 
-    getColumnRange<T>(columnModel: ColumnModel<T>): IndexRange {
+    getColumnRange<T extends object>(columnModel: ColumnModel<T>): IndexRange {
         return columnModel.getVisibleRange(
             this.snapshot.scrollLeft,
             this.snapshot.width,

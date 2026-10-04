@@ -88,6 +88,10 @@ export class GridStateModel {
         return cloneState(this.state);
     }
 
+    getCommittedState(): Readonly<GridState> {
+        return this.state;
+    }
+
     preparePatch(patch: Readonly<GridStatePatch>): GridStateChange | null {
         assertRecord(patch, 'Grid state patch');
         assertKnownKeys(patch, PATCH_KEYS, 'Grid state patch');
@@ -194,7 +198,7 @@ function cloneFilterModel(
 ): FilterModel {
     assertRecord(filters, 'Grid state filters');
     const entries = Object.entries(filters)
-        .sort(([left], [right]) => left.localeCompare(right))
+        .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
         .map(([colId, model]) => {
             if (colId.trim().length === 0) throw new Error('Filter colId must be non-empty');
             if (!hasColumn(colId)) throw new Error(`Unknown filter column "${colId}"`);

@@ -9,7 +9,7 @@ import type {
     SortModel,
 } from '../src';
 
-interface FilterStoryRow extends Record<string, unknown> {
+interface FilterStoryRow {
     id: number;
     name: string;
     department: string;

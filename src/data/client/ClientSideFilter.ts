@@ -16,7 +16,7 @@ interface CompiledSimpleFilter {
     readonly valueTo?: NormalizedFilterValue;
 }
 
-interface CompiledColumnFilter<T> {
+interface CompiledColumnFilter<T extends object> {
     readonly column: Readonly<NormalizedColumn<T>>;
     readonly model: Readonly<ColumnFilterModel>;
     readonly operator?: 'and' | 'or';
@@ -28,7 +28,7 @@ interface QuickFilterScratch {
     readonly rowGenerationByColumn: Uint32Array;
 }
 
-export function assertFilterModelCompatible<T>(
+export function assertFilterModelCompatible<T extends object>(
     columnModel: ColumnModel<T>,
     filters: FilterModel,
 ): void {
@@ -47,7 +47,7 @@ export function assertFilterModelCompatible<T>(
     }
 }
 
-export function createClientFilterMapping<T extends Record<string, unknown>>(
+export function createClientFilterMapping<T extends object>(
     rowModel: ClientSideRowModel<T>,
     columnModel: ColumnModel<T>,
     valueService: ValueService<T>,
@@ -113,7 +113,7 @@ function getModelType(model: Readonly<ColumnFilterModel>, colId: string): Simple
     return first.type;
 }
 
-function requireColumn<T>(
+function requireColumn<T extends object>(
     columnModel: ColumnModel<T>,
     colId: string,
 ): Readonly<NormalizedColumn<T>> {
@@ -122,7 +122,7 @@ function requireColumn<T>(
     return column;
 }
 
-function compileColumnFilter<T extends Record<string, unknown>>(
+function compileColumnFilter<T extends object>(
     column: Readonly<NormalizedColumn<T>>,
     model: Readonly<ColumnFilterModel>,
     valueService: ValueService<T>,
@@ -140,7 +140,7 @@ function compileColumnFilter<T extends Record<string, unknown>>(
     return { column, model, conditions };
 }
 
-function compileSimpleFilter<T extends Record<string, unknown>>(
+function compileSimpleFilter<T extends object>(
     column: Readonly<NormalizedColumn<T>>,
     model: Readonly<SimpleColumnFilterModel>,
     valueService: ValueService<T>,
@@ -159,7 +159,7 @@ function compileSimpleFilter<T extends Record<string, unknown>>(
     return { type: model.type, operator: model.operator, value, valueTo };
 }
 
-function matchesColumnFilter<T extends Record<string, unknown>>(
+function matchesColumnFilter<T extends object>(
     filter: CompiledColumnFilter<T>,
     data: T,
     sourceIndex: number,
@@ -188,7 +188,7 @@ function matchesColumnFilter<T extends Record<string, unknown>>(
         matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService);
 }
 
-function matchesSimpleFilter<T extends Record<string, unknown>>(
+function matchesSimpleFilter<T extends object>(
     filter: CompiledSimpleFilter,
     column: Readonly<NormalizedColumn<T>>,
     value: unknown,
@@ -239,7 +239,7 @@ function matchesSimpleFilter<T extends Record<string, unknown>>(
     }
 }
 
-function matchesQuickFilter<T extends Record<string, unknown>>(
+function matchesQuickFilter<T extends object>(
     tokens: readonly string[],
     columns: readonly Readonly<NormalizedColumn<T>>[],
     data: T,

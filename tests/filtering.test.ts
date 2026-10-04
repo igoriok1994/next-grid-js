@@ -15,7 +15,7 @@ import type {
     FilterPredicateParams,
 } from '../src/types.ts';
 
-function getMapping<T extends Record<string, unknown>>(
+function getMapping<T extends object>(
     rows: readonly T[],
     columnDefs: readonly ColumnDef<T>[],
     filters: FilterModel = {},
@@ -33,7 +33,7 @@ function getMapping<T extends Record<string, unknown>>(
     return mapping === null ? null : Array.from(mapping);
 }
 
-interface TextRow extends Record<string, unknown> {
+interface TextRow {
     value: string | null | undefined;
 }
 
@@ -73,7 +73,7 @@ describe('Client-side column filters', () => {
     });
 
     test('evaluates every comparable operator for numbers, UTC dates, and date-times', () => {
-        interface ComparableRow extends Record<string, unknown> {
+        interface ComparableRow {
             number: number | null;
             date: Date | null;
             dateTime: Date | null;
@@ -142,7 +142,7 @@ describe('Client-side column filters', () => {
     });
 
     test('evaluates boolean equality and distinguishes false from blank', () => {
-        interface BooleanRow extends Record<string, unknown> {
+        interface BooleanRow {
             active: boolean | null;
         }
         const rows: readonly BooleanRow[] = [
@@ -175,7 +175,7 @@ describe('Client-side column filters', () => {
     });
 
     test('combines columns with AND and compound conditions with their declared operator', () => {
-        interface CombinedRow extends Record<string, unknown> {
+        interface CombinedRow {
             name: string;
             score: number;
         }
@@ -220,7 +220,7 @@ describe('Client-side column filters', () => {
     });
 
     test('validates filter capability, model compatibility, and normalized ranges', () => {
-        interface ValidationRow extends Record<string, unknown> {
+        interface ValidationRow {
             value: string;
             other: number;
         }
@@ -338,7 +338,7 @@ describe('Client-side column filters', () => {
     });
 
     test('validates nonblank auto values against the active model but treats whitespace as blank', () => {
-        interface AutoRow extends Record<string, unknown> {
+        interface AutoRow {
             mixed: unknown;
         }
         const columns: readonly ColumnDef<AutoRow>[] = [
@@ -368,7 +368,7 @@ describe('Client-side column filters', () => {
 
 describe('Custom filter predicates', () => {
     test('replace built-in evaluation and receive complete immutable context', () => {
-        interface PredicateRow extends Record<string, unknown> {
+        interface PredicateRow {
             score: number;
         }
         const rows: readonly PredicateRow[] = [
@@ -407,7 +407,7 @@ describe('Custom filter predicates', () => {
     });
 
     test('wrap thrown and non-boolean predicate results as contextual filter errors', () => {
-        interface PredicateRow extends Record<string, unknown> {
+        interface PredicateRow {
             score: number;
         }
         const rows: readonly PredicateRow[] = [{ score: 1 }];
@@ -443,7 +443,7 @@ describe('Custom filter predicates', () => {
 });
 
 describe('Client-side quick filter', () => {
-    interface QuickRow extends Record<string, unknown> {
+    interface QuickRow {
         name: string;
         code: string;
         alias: string;
@@ -589,7 +589,7 @@ describe('Client-side quick filter', () => {
 });
 
 describe('Client data pipeline', () => {
-    interface PipelineRow extends Record<string, unknown> {
+    interface PipelineRow {
         name: string;
         group: string;
         score: number;

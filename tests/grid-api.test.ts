@@ -13,7 +13,7 @@ import { GridEventService } from '../src/grid/GridEventService.ts';
 import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 
-interface TestRow extends Record<string, unknown> {
+interface TestRow {
     id: number;
     name: string;
 }
@@ -185,6 +185,49 @@ describe('GridStateModel', () => {
         assert.ok(Object.isFrozen(first.filters));
         assert.ok(Object.isFrozen(first.filters.id));
         assert.ok(Object.isFrozen(first.pagination));
+    });
+
+    test('keeps one frozen committed state while public snapshots stay detached', () => {
+        const model = createStateModel({
+            version: 1,
+            quickFilter: 'active',
+        });
+
+        const firstCommitted = model.getCommittedState();
+        const secondCommitted = model.getCommittedState();
+        const publicSnapshot = model.getSnapshot();
+
+        assert.equal(firstCommitted, secondCommitted);
+        assert.notEqual(firstCommitted, publicSnapshot);
+        assert.ok(Object.isFrozen(firstCommitted));
+        assert.ok(Object.isFrozen(firstCommitted.sort));
+        assert.ok(Object.isFrozen(firstCommitted.filters));
+        assert.ok(Object.isFrozen(firstCommitted.pagination));
+
+        model.applyPatch({ version: 1, quickFilter: 'next' });
+        assert.notEqual(model.getCommittedState(), firstCommitted);
+        assert.equal(firstCommitted.quickFilter, 'active');
+    });
+
+    test('canonicalizes filter keys with ordinal ordering without localeCompare', () => {
+        const originalLocaleCompare = String.prototype.localeCompare;
+        String.prototype.localeCompare = (): never => {
+            throw new Error('localeCompare must not be used for canonical state');
+        };
+
+        try {
+            const model = new GridStateModel({
+                version: 1,
+                filters: {
+                    z: { type: 'text', operator: 'equals', value: 'last' },
+                    A: { type: 'text', operator: 'equals', value: 'first' },
+                },
+            }, (colId) => colId === 'A' || colId === 'z');
+
+            assert.deepEqual(Object.keys(model.getSnapshot().filters), ['A', 'z']);
+        } finally {
+            String.prototype.localeCompare = originalLocaleCompare;
+        }
     });
 
     test('applies valid patches and reports changed feature groups', () => {

@@ -16,17 +16,17 @@ import '../../src/styles/grid.scss';
 import { createPhase2Rows } from '../fixtures/phase2Rows';
 import type { Phase2Row } from '../fixtures/phase2Rows';
 
-interface TestRow extends Record<string, unknown> {
+interface TestRow {
     index: number;
 }
 
-interface SortTestRow extends Record<string, unknown> {
+interface SortTestRow {
     index: number;
     group: string;
     score: number | null;
 }
 
-interface FilterTestRow extends Record<string, unknown> {
+interface FilterTestRow {
     index: number;
     group: string;
     score: unknown;
@@ -1099,53 +1099,75 @@ async function verifyPhaseTwoBaseline(): Promise<void> {
     host.remove();
 }
 
-function verifyValueErrorLifecycle(): void {
+function verifyInitialValueErrorContainment(): void {
     const host = createHost(400, 220);
-    let errorOperation = '';
-    let errorColumn = '';
-    let errorSourceIndex = -1;
-    let thrownMessage = '';
-
-    try {
-        new Grid<TestRow>({
-            container: host,
-            columnDefs: [{
+    const errors: string[] = [];
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [
+            {
                 key: 'index',
                 colId: 'broken-display',
                 formatter: (): never => {
                     throw new Error('formatter exploded');
                 },
-            }],
-            rowData: [{ index: 1 }],
-            onError: (event): void => {
-                errorOperation = event.operation ?? '';
-                errorColumn = event.colId ?? '';
-                errorSourceIndex = event.sourceIndices?.[0] ?? -1;
             },
-        });
-    } catch (error) {
-        thrownMessage = error instanceof Error ? error.message : String(error);
-    }
+            {
+                key: 'index',
+                colId: 'broken-value',
+                valueGetter: (): never => {
+                    throw new Error('getter exploded');
+                },
+            },
+            { key: 'index', colId: 'healthy-display' },
+        ],
+        rowData: [{ index: 1 }],
+        onError: (event): void => {
+            errors.push([
+                event.operation ?? '',
+                event.colId ?? '',
+                event.sourceIndices?.[0] ?? -1,
+            ].join(':'));
+        },
+    });
+    const formatterCell = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] .grid-cell[data-column-index="0"]',
+    );
+    const getterCell = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] .grid-cell[data-column-index="1"]',
+    );
+    const healthyCell = getRequiredElement<HTMLElement>(
+        host,
+        '[data-row-index="0"] .grid-cell[data-column-index="2"]',
+    );
 
     check(
-        'Value callback errors emit context and clean failed construction',
-        errorOperation === 'formatter' &&
-            errorColumn === 'broken-display' &&
-            errorSourceIndex === 0 &&
-            thrownMessage.includes('formatter exploded') &&
-            host.childElementCount === 0,
+        'Initial value errors stay inside their cells while healthy bindings continue',
+        errors.join(',') ===
+            'formatter:broken-display:0,valueGetter:broken-value:0' &&
+            formatterCell.textContent === '' &&
+            formatterCell.classList.contains('grid-cell-error') &&
+            formatterCell.getAttribute('aria-invalid') === 'true' &&
+            !formatterCell.hasAttribute('title') &&
+            getterCell.textContent === '' &&
+            getterCell.classList.contains('grid-cell-error') &&
+            getterCell.getAttribute('aria-invalid') === 'true' &&
+            healthyCell.textContent === '1' &&
+            !healthyCell.classList.contains('grid-cell-error'),
         {
-            errorOperation,
-            errorColumn,
-            errorSourceIndex,
-            thrownMessage,
-            remainingChildren: host.childElementCount,
+            errors: errors.join(','),
+            formatterError: formatterCell.classList.contains('grid-cell-error'),
+            getterError: getterCell.classList.contains('grid-cell-error'),
+            healthyContent: healthyCell.textContent ?? '',
         },
     );
+    grid.destroy();
     host.remove();
 }
 
-function verifyFormatterFailurePreservesContent(): void {
+function verifyFormatterFailureClearsAndRecoversCell(): void {
     const bodyContent = document.createElement('div');
     fixture.appendChild(bodyContent);
     let shouldFail = false;
@@ -1175,22 +1197,26 @@ function verifyFormatterFailurePreservesContent(): void {
     const contentBeforeFailure = cell.textContent ?? '';
     shouldFail = true;
     rowModel.invalidate();
-    let errorMessage = '';
-    try {
-        renderer.render(rowModel, rowRange, columnRange, verticalScroll);
-    } catch (error) {
-        errorMessage = error instanceof Error ? error.message : String(error);
-    }
+    const failed = renderer.render(rowModel, rowRange, columnRange, verticalScroll);
+    shouldFail = false;
+    rowModel.invalidate();
+    const recovered = renderer.render(rowModel, rowRange, columnRange, verticalScroll);
 
     check(
-        'Formatter failure preserves the last committed cell content',
+        'Formatter failure clears stale content and a later bind recovers the cell',
         contentBeforeFailure === '#7' &&
+            failed.errors.length === 1 &&
+            failed.errors[0]?.message.includes('formatter exploded') === true &&
+            recovered.errors.length === 0 &&
             cell.textContent === '#7' &&
-            errorMessage.includes('formatter exploded'),
+            !cell.classList.contains('grid-cell-error') &&
+            !cell.hasAttribute('aria-invalid'),
         {
             contentBeforeFailure,
-            contentAfterFailure: cell.textContent ?? '',
-            errorMessage,
+            failedErrors: failed.errors.length,
+            recoveredErrors: recovered.errors.length,
+            contentAfterRecovery: cell.textContent ?? '',
+            errorClassAfterRecovery: cell.classList.contains('grid-cell-error'),
         },
     );
 
@@ -1252,13 +1278,54 @@ async function verifyScheduledValueErrorsAreContained(): Promise<void> {
     shouldFail = true;
     grid.refreshRows();
     await settle();
+    const failedContent = cell.textContent ?? '';
+    const failedClass = cell.classList.contains('grid-cell-error');
+    const failedAria = cell.getAttribute('aria-invalid') ?? '';
+    const failedStyle = getComputedStyle(cell);
+    const errorBackground = failedStyle.backgroundColor;
+    const errorOutlineStyle = failedStyle.outlineStyle;
+    host.classList.add('next-grid-theme-dark');
+    const darkErrorBackground = getComputedStyle(cell).backgroundColor;
+
+    host.querySelector('.grid-body-viewport')?.dispatchEvent(new Event('scroll'));
+    await settle();
+    const deduplicatedCount = errorCount;
+
+    shouldFail = false;
+    grid.refreshRows();
+    await settle();
+    const recoveredContent = cell.textContent ?? '';
+    const recoveredClass = cell.classList.contains('grid-cell-error');
+
+    shouldFail = true;
+    grid.refreshRows();
+    await settle();
 
     check(
-        'Scheduled value errors stay inside the grid error channel',
-        errorCount === 1 && cell.textContent === '#7',
+        'Scheduled value errors clear, deduplicate, recover, and report future failures',
+        failedContent === '' &&
+            failedClass &&
+            failedAria === 'true' &&
+            errorBackground !== 'rgba(0, 0, 0, 0)' &&
+            darkErrorBackground !== errorBackground &&
+            errorOutlineStyle !== 'none' &&
+            deduplicatedCount === 1 &&
+            recoveredContent === '#7' &&
+            !recoveredClass &&
+            errorCount === 2 &&
+            cell.textContent === '' &&
+            cell.classList.contains('grid-cell-error'),
         {
             errorCount,
-            contentAfterFailure: cell.textContent ?? '',
+            deduplicatedCount,
+            failedContent,
+            failedClass,
+            failedAria,
+            errorBackground,
+            darkErrorBackground,
+            errorOutlineStyle,
+            recoveredContent,
+            recoveredClass,
         },
     );
 
@@ -2633,8 +2700,8 @@ async function run(): Promise<void> {
         await verifyDataUpdates();
         await verifyPublicStateAndEvents();
         verifyEventMutationReentrancy();
-        verifyValueErrorLifecycle();
-        verifyFormatterFailurePreservesContent();
+        verifyInitialValueErrorContainment();
+        verifyFormatterFailureClearsAndRecoversCell();
         verifyDestroyPreservesHostContent();
         await verifyScheduledValueErrorsAreContained();
         await verifyApiSorting();

@@ -1,6 +1,6 @@
 export type Phase2Group = 'alpha' | 'beta' | 'gamma' | 'delta';
 
-export interface Phase2Row extends Record<string, unknown> {
+export interface Phase2Row {
     id: string;
     sourceIndex: number;
     duplicateKey: number;

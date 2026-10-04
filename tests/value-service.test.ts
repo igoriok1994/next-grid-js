@@ -12,7 +12,7 @@ import { ColumnModel } from '../src/model/ColumnModel.ts';
 import type { NormalizedColumn } from '../src/model/ColumnModel.ts';
 import { GridValueError, ValueService } from '../src/model/ValueService.ts';
 
-interface ValueRow extends Record<string, unknown> {
+interface ValueRow {
     value: unknown;
     label: string;
 }

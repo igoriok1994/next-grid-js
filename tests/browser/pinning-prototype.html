@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>NextGrid sticky pinning prototype</title>
+        <style>
+            :root {
+                font-family: Arial, sans-serif;
+                color: #1d2939;
+                background: #f5f7fa;
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            body {
+                margin: 0;
+                padding: 24px;
+            }
+
+            .prototype-viewport {
+                position: relative;
+                width: min(760px, calc(100vw - 48px));
+                height: 420px;
+                overflow: auto;
+                border: 1px solid #98a2b3;
+                background: #ffffff;
+            }
+
+            .prototype-content {
+                position: relative;
+            }
+
+            .prototype-header,
+            .prototype-row {
+                display: flex;
+                width: 100%;
+            }
+
+            .prototype-header {
+                position: sticky;
+                top: 0;
+                z-index: 4;
+                height: 36px;
+                background: #e4e7ec;
+            }
+
+            .prototype-row {
+                position: absolute;
+                top: 0;
+                left: 0;
+                height: 32px;
+                background: #ffffff;
+            }
+
+            .prototype-row:nth-child(even) {
+                background: #f9fafb;
+            }
+
+            .prototype-cell {
+                display: flex;
+                align-items: center;
+                height: 100%;
+                padding: 0 10px;
+                overflow: hidden;
+                border-right: 1px solid #d0d5dd;
+                border-bottom: 1px solid #eaecf0;
+                white-space: nowrap;
+            }
+
+            .prototype-cell-center {
+                position: absolute;
+                top: 0;
+                width: 120px;
+            }
+
+            .prototype-pinned-left,
+            .prototype-pinned-right {
+                position: sticky;
+                z-index: 2;
+                flex: 0 0 auto;
+                background: inherit;
+            }
+
+            .prototype-pinned-left {
+                left: 0;
+                width: 140px;
+                box-shadow: 1px 0 #98a2b3;
+            }
+
+            .prototype-pinned-right {
+                right: 0;
+                width: 160px;
+                margin-left: auto;
+                box-shadow: -1px 0 #98a2b3;
+            }
+
+            .prototype-header .prototype-cell {
+                border-bottom-color: #98a2b3;
+                font-weight: 600;
+            }
+
+            .prototype-header .prototype-pinned-left,
+            .prototype-header .prototype-pinned-right {
+                z-index: 5;
+                background: #e4e7ec;
+            }
+
+            [data-testid='prototype-ready'] {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                overflow: hidden;
+                clip-path: inset(50%);
+            }
+        </style>
+    </head>
+    <body>
+        <div id="prototype" class="prototype-viewport" aria-label="Sticky pinning prototype"></div>
+        <span data-testid="prototype-ready">loading</span>
+        <script type="module" src="./pinning-prototype.ts"></script>
+    </body>
+</html>
+

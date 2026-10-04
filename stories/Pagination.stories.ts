@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/html-vite';
 import { Grid } from '../src';
 import type { ColumnDef, GridApi, GridStatePatch } from '../src';
 
-interface PaginationRow extends Record<string, unknown> {
+interface PaginationRow {
     id: number;
     name: string;
     department: string;

@@ -1,10 +1,11 @@
 import type { RowNode, RowSource } from '../types';
 
-type RowIdGetter<T> = (row: T, sourceIndex: number) => string;
+type RowIdGetter<T extends object> = (row: T, sourceIndex: number) => string;
 
 const MAX_CLIENT_ROW_COUNT = 0xffff_ffff;
 
-export interface RenderableRowModel<T> {
+export interface RenderableRowModel<T extends object> {
+    getSourceRowCount(): number;
     getDisplayedRowCount(): number;
     getTotalRowCount(): number;
     getSourceIndex(displayIndex: number): number | undefined;
@@ -22,7 +23,7 @@ export interface ClientDisplayView {
 
 type DisplayMappingOwnership = 'borrowed' | 'owned';
 
-export class ClientSideRowModel<T> implements RenderableRowModel<T> {
+export class ClientSideRowModel<T extends object> implements RenderableRowModel<T> {
     private dataVersion = 0;
     private mappingVersion = 0;
     private acceptedProcessingVersion = 0;
@@ -223,7 +224,7 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
     }
 }
 
-export class DirectRowModel<T> implements RenderableRowModel<T> {
+export class DirectRowModel<T extends object> implements RenderableRowModel<T> {
     private dataVersion = 0;
     private readonly source: RowSource<T>;
     private readonly rowIdGetter?: RowIdGetter<T>;
@@ -292,7 +293,7 @@ export class DirectRowModel<T> implements RenderableRowModel<T> {
     }
 }
 
-function assertValidRowCount<T>(source: RowSource<T>): number {
+function assertValidRowCount<T extends object>(source: RowSource<T>): number {
     const count = source.getRowCount();
     if (!Number.isSafeInteger(count) || count < 0) {
         throw new Error('Row source count must be a non-negative safe integer');

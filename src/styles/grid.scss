@@ -178,6 +178,13 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+
+    &.grid-cell-error {
+        color: var(--next-grid-cell-error-text, #8a1f17);
+        background: var(--next-grid-cell-error-bg, #fff1f0);
+        outline: 1px solid var(--next-grid-cell-error-outline, #d93025);
+        outline-offset: -1px;
+    }
 }
 
 .grid-footer-wrapper {

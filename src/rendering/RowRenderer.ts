@@ -2,7 +2,7 @@ import type { IndexRange, VerticalScrollState } from '../types';
 import type { ColumnModel } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot } from './RowPool';
 import type { RenderableRowModel } from '../model/RowModel';
-import type { ValueService } from '../model/ValueService';
+import { GridValueError, type ValueService } from '../model/ValueService';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -10,7 +10,11 @@ export interface RowRenderStats {
     cellContentWrites: number;
 }
 
-export class RowRenderer<T extends Record<string, unknown>> {
+export interface RowRenderResult extends RowRenderStats {
+    readonly errors: readonly GridValueError[];
+}
+
+export class RowRenderer<T extends object> {
     private readonly activeRows = new Map<number, RowSlot>();
     private readonly stats: RowRenderStats = {
         rowLayoutWrites: 0,
@@ -41,7 +45,8 @@ export class RowRenderer<T extends Record<string, unknown>> {
         rowRange: IndexRange,
         columnRange: IndexRange,
         verticalScroll: VerticalScrollState,
-    ): Readonly<RowRenderStats> {
+    ): Readonly<RowRenderResult> {
+        const errors: GridValueError[] = [];
         this.stats.rowLayoutWrites = 0;
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
@@ -50,7 +55,7 @@ export class RowRenderer<T extends Record<string, unknown>> {
             this.rowModelVersion++;
         }
         this.releaseRowsOutside(rowRange);
-        if (rowRange.last < rowRange.first) return this.stats;
+        if (rowRange.last < rowRange.first) return this.createResult(errors);
 
         const dataVersion = rowModel.getDataVersion();
         const mappingVersion = rowModel.getMappingVersion();
@@ -77,9 +82,10 @@ export class RowRenderer<T extends Record<string, unknown>> {
                 columnRange,
                 dataVersion,
                 mappingVersion,
+                errors,
             );
         }
-        return this.stats;
+        return this.createResult(errors);
     }
 
     destroy(): void {
@@ -134,6 +140,7 @@ export class RowRenderer<T extends Record<string, unknown>> {
         range: IndexRange,
         dataVersion: number,
         mappingVersion: number,
+        errors: GridValueError[],
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
             if (columnIndex < range.first || columnIndex > range.last) {
@@ -150,16 +157,30 @@ export class RowRenderer<T extends Record<string, unknown>> {
                 this.bindCellLayout(cell, columnIndex);
                 this.stats.cellLayoutWrites++;
             }
-            if (
-                this.bindCellContent(
+            try {
+                if (this.bindCellContent(
                     cell,
                     displayIndex,
                     sourceIndex,
                     rowData,
                     dataVersion,
                     mappingVersion,
-                )
-            ) {
+                )) {
+                    this.stats.cellContentWrites++;
+                }
+            } catch (error) {
+                if (!(error instanceof GridValueError)) throw error;
+                if (this.bindCellError(
+                    cell,
+                    error,
+                    displayIndex,
+                    sourceIndex,
+                    rowData !== undefined,
+                    dataVersion,
+                    mappingVersion,
+                )) {
+                    errors.push(error);
+                }
                 this.stats.cellContentWrites++;
             }
         }
@@ -199,6 +220,7 @@ export class RowRenderer<T extends Record<string, unknown>> {
             ? ''
             : this.valueService.formatValue(column, rowData, sourceIndex);
         cell.element.textContent = content;
+        this.clearCellError(cell);
         cell.displayIndex = displayIndex;
         cell.rowModelVersion = this.rowModelVersion;
         cell.dataVersion = dataVersion;
@@ -206,5 +228,55 @@ export class RowRenderer<T extends Record<string, unknown>> {
         cell.valueVersion = column.valueVersion;
         cell.hasData = hasData;
         return true;
+    }
+
+    private bindCellError(
+        cell: CellSlot,
+        error: GridValueError,
+        displayIndex: number,
+        sourceIndex: number,
+        hasData: boolean,
+        dataVersion: number,
+        mappingVersion: number,
+    ): boolean {
+        const column = this.columnModel.getColumns()[cell.columnIndex];
+        const identity = [
+            error.operation,
+            error.colId,
+            sourceIndex,
+            dataVersion,
+            mappingVersion,
+            column.valueVersion,
+            error.message,
+        ].join('\u0000');
+        const changed = cell.errorIdentity !== identity;
+
+        cell.element.textContent = '';
+        cell.element.classList.add('grid-cell-error');
+        cell.element.setAttribute('aria-invalid', 'true');
+        cell.displayIndex = displayIndex;
+        cell.rowModelVersion = this.rowModelVersion;
+        cell.dataVersion = dataVersion;
+        cell.mappingVersion = mappingVersion;
+        cell.valueVersion = column.valueVersion;
+        cell.hasData = hasData;
+        cell.errorIdentity = identity;
+        return changed;
+    }
+
+    private clearCellError(cell: CellSlot): void {
+        if (cell.errorIdentity === null) return;
+        cell.errorIdentity = null;
+        cell.element.classList.remove('grid-cell-error');
+        cell.element.removeAttribute('aria-invalid');
+    }
+
+    private createResult(errors: readonly GridValueError[]): Readonly<RowRenderResult> {
+        return Object.freeze({
+            rowLayoutWrites: this.stats.rowLayoutWrites,
+            cellLayoutWrites: this.stats.cellLayoutWrites,
+            cellContentWrites: this.stats.cellContentWrites,
+            errors: Object.freeze([...errors]),
+        });
     }
 }

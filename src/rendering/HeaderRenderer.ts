@@ -15,7 +15,7 @@ export interface HeaderRenderStats {
     bindingWrites: number;
 }
 
-export class HeaderRenderer<T> {
+export class HeaderRenderer<T extends object> {
     private readonly activeCells = new Map<number, HeaderSlot>();
     private readonly freeCells: HeaderSlot[] = [];
     private readonly slots: HeaderSlot[] = [];

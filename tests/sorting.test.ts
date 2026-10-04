@@ -10,7 +10,7 @@ import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import type { SortModel } from '../src/types.ts';
 
-interface SortRow extends Record<string, unknown> {
+interface SortRow {
     id: string;
     group: string;
     score: number | null;
@@ -95,6 +95,89 @@ describe('Client-side sorting', () => {
             ]),
             [2, 1, 4, 0, 3],
         );
+    });
+
+    test('resolves each mapped row once per active sort column before sorting', () => {
+        let groupReads = 0;
+        let scoreReads = 0;
+        const rowModel = new ClientSideRowModel(rows);
+        const columnModel = new ColumnModel<SortRow>([
+            {
+                key: 'group',
+                isSortable: true,
+                cellDataType: 'text',
+                valueGetter: ({ data }): string => {
+                    groupReads++;
+                    return data.group;
+                },
+            },
+            {
+                key: 'score',
+                isSortable: true,
+                cellDataType: 'number',
+                valueGetter: ({ data }): number | null => {
+                    scoreReads++;
+                    return data.score;
+                },
+            },
+        ]);
+        const mapping = Uint32Array.of(4, 2, 0);
+
+        sortClientMapping(
+            mapping,
+            rowModel,
+            columnModel,
+            new ValueService<SortRow>(),
+            [
+                { colId: 'score', direction: 'asc' },
+                { colId: 'group', direction: 'asc' },
+            ],
+        );
+
+        assert.equal(scoreReads, mapping.length);
+        assert.equal(groupReads, mapping.length);
+        assert.deepEqual(Array.from(mapping), [2, 4, 0]);
+    });
+
+    test('passes prepared values and original rows to custom comparators', () => {
+        let getterReads = 0;
+        const comparisons: [string, string, string, string][] = [];
+        const rowModel = new ClientSideRowModel(rows);
+        const columnModel = new ColumnModel<SortRow>([
+            {
+                key: 'id',
+                colId: 'displayId',
+                isSortable: true,
+                valueGetter: ({ data }): string => {
+                    getterReads++;
+                    return data.id.toUpperCase();
+                },
+                comparator: ({ valueA, valueB, dataA, dataB }): number => {
+                    comparisons.push([
+                        String(valueA),
+                        String(valueB),
+                        dataA.id,
+                        dataB.id,
+                    ]);
+                    return String(valueA) < String(valueB) ? -1 : 1;
+                },
+            },
+        ]);
+        const mapping = Uint32Array.of(2, 0, 1);
+
+        sortClientMapping(
+            mapping,
+            rowModel,
+            columnModel,
+            new ValueService<SortRow>(),
+            [{ colId: 'displayId', direction: 'asc' }],
+        );
+
+        assert.equal(getterReads, mapping.length);
+        assert.ok(comparisons.length > 0);
+        assert.ok(comparisons.every(([valueA, valueB, dataA, dataB]) =>
+            valueA === dataA.toUpperCase() && valueB === dataB.toUpperCase()));
+        assert.deepEqual(Array.from(mapping), [0, 1, 2]);
     });
 
     test('cycles normal and additive header sort models deterministically', () => {

@@ -1,4 +1,4 @@
-export interface StressRow extends Record<string, unknown> {
+export interface StressRow {
     id: number;
     name: string;
     email: string;

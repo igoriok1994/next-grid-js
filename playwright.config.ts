@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
     testDir: './tests/browser',
     testMatch: '**/*.spec.ts',
+    testIgnore: ['**/kernel-benchmark.spec.ts', '**/pinning-prototype.spec.ts'],
     fullyParallel: false,
     forbidOnly: Boolean(process.env.CI),
     retries: process.env.CI ? 2 : 0,

@@ -91,7 +91,7 @@ describe('client pagination projection', () => {
 });
 
 describe('client row-model page windows', () => {
-    interface WindowRow extends Record<string, unknown> {
+    interface WindowRow {
         id: number;
     }
 
@@ -164,7 +164,7 @@ describe('client row-model page windows', () => {
 });
 
 describe('client data pagination pipeline', () => {
-    interface PipelineRow extends Record<string, unknown> {
+    interface PipelineRow {
         id: number;
         group: string;
         score: number;
