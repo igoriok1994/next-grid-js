@@ -176,8 +176,8 @@ export interface ModelUpdatedEvent extends GridEventBase {
 }
 
 /**
- * Reserved for WP8 asynchronous processor integration. The synchronous pipeline
- * does not emit this event.
+ * Reserved for future asynchronous processing, including the deferred Phase 10
+ * Worker candidate. The synchronous pipeline does not emit this event.
  */
 export interface ProcessingChangedEvent extends GridEventBase {
     readonly type: 'processingChanged';
