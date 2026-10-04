@@ -1,5 +1,11 @@
 import { Grid } from '../../src';
-import type { ColumnDef, GridRenderDiagnostics, SortModel } from '../../src';
+import type {
+    ColumnDef,
+    GridEventMap,
+    GridEventType,
+    GridRenderDiagnostics,
+    SortModel,
+} from '../../src';
 import { ColumnModel } from '../../src/model/ColumnModel';
 import { HeaderRenderer } from '../../src/rendering/HeaderRenderer';
 import { ClientSideRowModel } from '../../src/model/RowModel';
@@ -848,6 +854,117 @@ async function verifyPublicStateAndEvents(): Promise<void> {
         },
     );
 
+    host.remove();
+}
+
+function verifyEventMutationReentrancy(): void {
+    const host = createHost(400, 220);
+    const eventOrder: string[] = [];
+    const transactionVersions: number[] = [];
+    let nestedMutationMessage = '';
+    let firstAggregateSize = 0;
+    let destroyAggregateSize = 0;
+    let trailingListenerCalls = 0;
+    let laterCommandSucceeded = false;
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{
+            key: 'index',
+            width: 120,
+            cellDataType: 'number',
+            isSortable: true,
+            isFilterable: true,
+        }],
+        rowData: [{ index: 2 }, { index: 1 }],
+    });
+
+    const recordEvent = (event: GridEventMap[GridEventType]): void => {
+        eventOrder.push(`${event.type}:${event.transactionVersion}`);
+        transactionVersions.push(event.transactionVersion);
+    };
+    const reenter = (event: GridEventMap['sortChanged']): void => {
+        recordEvent(event);
+        try {
+            grid.setQuickFilter('nested');
+        } catch (error) {
+            nestedMutationMessage = error instanceof Error ? error.message : String(error);
+            throw error;
+        }
+    };
+    grid.addEventListener('sortChanged', reenter);
+    grid.addEventListener('filterChanged', recordEvent);
+    grid.addEventListener('stateChanged', recordEvent);
+    grid.addEventListener('modelUpdated', recordEvent);
+
+    try {
+        grid.setSortModel([{ colId: 'index', direction: 'asc' }]);
+    } catch (error) {
+        if (error instanceof AggregateError) firstAggregateSize = error.errors.length;
+    }
+    grid.removeEventListener('sortChanged', reenter);
+
+    const destroyFromListener = (): void => grid.destroy();
+    const throwFromListener = (): never => {
+        throw new Error('listener exploded');
+    };
+    const trailingListener = (): void => {
+        trailingListenerCalls++;
+    };
+    grid.addEventListener('modelUpdated', destroyFromListener);
+    grid.addEventListener('modelUpdated', throwFromListener);
+    grid.addEventListener('modelUpdated', trailingListener);
+
+    try {
+        grid.setQuickFilter('after-dispatch');
+    } catch (error) {
+        if (error instanceof AggregateError) destroyAggregateSize = error.errors.length;
+    }
+
+    let gridUsable = true;
+    try {
+        grid.getState();
+    } catch {
+        gridUsable = false;
+    }
+    if (gridUsable) {
+        grid.removeEventListener('modelUpdated', destroyFromListener);
+        grid.removeEventListener('modelUpdated', throwFromListener);
+        grid.removeEventListener('modelUpdated', trailingListener);
+        try {
+            grid.setQuickFilter('later');
+            laterCommandSucceeded = grid.getState().quickFilter === 'later';
+        } catch {
+            laterCommandSucceeded = false;
+        }
+    }
+
+    const versionsMonotonic = transactionVersions.every(
+        (version, index) => index === 0 || version >= transactionVersions[index - 1],
+    );
+    const firstBatch = eventOrder.slice(0, 3).join(',');
+    check(
+        'Event dispatch rejects reentrant mutations and preserves transaction order',
+        nestedMutationMessage.includes('Cannot mutate grid during event dispatch') &&
+            firstAggregateSize === 1 &&
+            firstBatch === 'sortChanged:1,stateChanged:1,modelUpdated:1' &&
+            versionsMonotonic &&
+            destroyAggregateSize === 2 &&
+            trailingListenerCalls === 1 &&
+            gridUsable &&
+            laterCommandSucceeded,
+        {
+            nestedMutationMessage,
+            firstAggregateSize,
+            firstBatch,
+            versionsMonotonic,
+            destroyAggregateSize,
+            trailingListenerCalls,
+            gridUsable,
+            laterCommandSucceeded,
+        },
+    );
+
+    if (gridUsable) grid.destroy();
     host.remove();
 }
 
@@ -2443,6 +2560,7 @@ async function run(): Promise<void> {
         await verifyCustomRowHeight();
         await verifyDataUpdates();
         await verifyPublicStateAndEvents();
+        verifyEventMutationReentrancy();
         verifyValueErrorLifecycle();
         verifyFormatterFailurePreservesContent();
         verifyDestroyPreservesHostContent();

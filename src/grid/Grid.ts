@@ -65,6 +65,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     private frame = 0;
     private headerOffset = -1;
     private valueProcessing = false;
+    private eventDispatchDepth = 0;
     private destroyed = false;
 
     constructor(options: GridOptions<T>) {
@@ -465,6 +466,9 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
     }
 
     destroy(): void {
+        if (this.eventDispatchDepth > 0) {
+            throw new Error('Cannot mutate grid during event dispatch');
+        }
         if (this.valueProcessing) {
             throw new Error('Cannot mutate grid during value processing');
         }
@@ -495,6 +499,9 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
         this.assertActive();
         if (this.valueProcessing) {
             throw new Error('Cannot mutate grid during value processing');
+        }
+        if (this.eventDispatchDepth > 0) {
+            throw new Error('Cannot mutate grid during event dispatch');
         }
     }
 
@@ -618,7 +625,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             rowCount: this.rowModel.getDisplayedRowCount(),
             totalRowCount: this.rowModel.getTotalRowCount(),
         }));
-        this.eventService.emitBatch(events);
+        this.emitEvents(events);
     }
 
     private emitValueError(error: GridValueError, source: GridEventSource = 'api'): void {
@@ -634,12 +641,21 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             sourceIndices: error.sourceIndices,
         });
         try {
-            this.eventService.emitBatch([event]);
+            this.emitEvents([event]);
         } catch (listenerError) {
             throw new AggregateError(
                 [error, listenerError],
                 'Grid value processing and error listener delivery failed',
             );
+        }
+    }
+
+    private emitEvents(events: readonly GridEventMap[GridEventType][]): void {
+        this.eventDispatchDepth++;
+        try {
+            this.eventService.emitBatch(events);
+        } finally {
+            this.eventDispatchDepth--;
         }
     }
 
