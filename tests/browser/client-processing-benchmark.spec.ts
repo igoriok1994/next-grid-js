@@ -123,6 +123,11 @@ test('records the complete synchronous client-processing matrix', async ({ page 
             ),
     ).toBe(true);
     expect(
+        report.cases
+            .filter((item) => item.workload === 'unchanged')
+            .every((item) => item.responsiveness.longestMainThreadTask === 0),
+    ).toBe(true);
+    expect(
         report.cases.some(
             (item) =>
                 item.rowCount === 100_000 &&

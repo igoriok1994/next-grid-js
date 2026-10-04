@@ -260,11 +260,20 @@ async function measureCase(
     const sampleCount = temperature === 'cold' ? 1 : REPETITIONS;
     const durationsMs: number[] = [];
     const longTasks: number[] = [];
+    const measurementStartedAt = performance.now();
+    let measurementEndedAt = Number.POSITIVE_INFINITY;
+    const recordLongTasks = (entries: readonly PerformanceEntry[]): void => {
+        for (const entry of entries) {
+            if (entry.startTime >= measurementStartedAt && entry.startTime <= measurementEndedAt) {
+                longTasks.push(entry.duration);
+            }
+        }
+    };
     const observer =
         typeof PerformanceObserver === 'undefined'
             ? null
             : new PerformanceObserver((list) => {
-                  for (const entry of list.getEntries()) longTasks.push(entry.duration);
+                  recordLongTasks(list.getEntries());
               });
     observer?.observe({ entryTypes: ['longtask'] });
     let matchedRows = 0;
@@ -277,10 +286,11 @@ async function measureCase(
         matchedRows = result.matchedRows;
         parity &&= result.parity;
     }
+    measurementEndedAt = performance.now();
     const callbackCounts = operation.getCallbackCounts();
     const commandCounts = operation.getCommandCounts();
     await nextTask();
-    for (const entry of observer?.takeRecords() ?? []) longTasks.push(entry.duration);
+    recordLongTasks(observer?.takeRecords() ?? []);
     observer?.disconnect();
     const diagnostics = operation.collectDiagnostics();
     const frameInterval = await measureFrameInterval(operation.run);
