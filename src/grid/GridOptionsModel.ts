@@ -31,6 +31,14 @@ export type NormalizedGridOptions<T> =
     | NormalizedDirectGridOptions<T>;
 
 export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGridOptions<T> {
+    assertOptionsRecord(options);
+    if (!isHtmlElement(options.container)) {
+        throw new Error('Grid options container must be an HTMLElement');
+    }
+    if (!Array.isArray(options.columnDefs)) {
+        throw new Error('Grid options columnDefs must be an array');
+    }
+
     const hasRowData = options.rowData !== undefined;
     const hasRowSource = options.rowSource !== undefined;
 
@@ -59,6 +67,21 @@ export function normalizeGridOptions<T>(options: GridOptions<T>): NormalizedGrid
     return hasRowSource
         ? { ...common, rowMode: 'direct', rowSource: options.rowSource }
         : { ...common, rowMode: 'client', rowData: options.rowData ?? [] };
+}
+
+function assertOptionsRecord(value: unknown): asserts value is Record<PropertyKey, unknown> {
+    if (typeof value !== 'object' || value === null) {
+        throw new Error('Grid options must be an object');
+    }
+}
+
+function isHtmlElement(value: unknown): value is HTMLElement {
+    if (typeof value !== 'object' || value === null) return false;
+    const ownerDocument = (value as { readonly ownerDocument?: Document | null }).ownerDocument;
+    const owningWindow = ownerDocument?.defaultView;
+    return owningWindow !== undefined &&
+        owningWindow !== null &&
+        value instanceof owningWindow.HTMLElement;
 }
 
 function assertPositiveNumber(value: number, name: string): void {

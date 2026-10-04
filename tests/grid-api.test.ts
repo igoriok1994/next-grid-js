@@ -4,11 +4,13 @@ import type {
     ColumnDef,
     FilterPredicateParams,
     GridEventMap,
+    GridOptions,
     GridStatePatch,
     SimpleColumnFilterModel,
 } from '../src/types.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
+import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 
 interface TestRow extends Record<string, unknown> {
@@ -33,6 +35,60 @@ function createEventBase(): Omit<
         modelVersion: 1,
     };
 }
+
+function createForeignRealmContainer(): HTMLElement {
+    class ForeignHTMLElement {}
+    const container = new ForeignHTMLElement();
+    Object.defineProperty(container, 'ownerDocument', {
+        value: { defaultView: { HTMLElement: ForeignHTMLElement } },
+    });
+    return container as unknown as HTMLElement;
+}
+
+describe('Grid options normalization', () => {
+    test('rejects invalid required options with descriptive errors', () => {
+        assert.throws(
+            () => normalizeGridOptions(null as unknown as GridOptions<TestRow>),
+            /Grid options must be an object/,
+        );
+        assert.throws(
+            () => normalizeGridOptions(42 as unknown as GridOptions<TestRow>),
+            /Grid options must be an object/,
+        );
+        assert.throws(
+            () => normalizeGridOptions({
+                container: null,
+                columnDefs: [],
+            } as unknown as GridOptions<TestRow>),
+            /Grid options container must be an HTMLElement/,
+        );
+        assert.throws(
+            () => normalizeGridOptions({
+                container: {},
+                columnDefs: [],
+            } as unknown as GridOptions<TestRow>),
+            /Grid options container must be an HTMLElement/,
+        );
+        assert.throws(
+            () => normalizeGridOptions({
+                container: createForeignRealmContainer(),
+                columnDefs: {},
+            } as unknown as GridOptions<TestRow>),
+            /Grid options columnDefs must be an array/,
+        );
+    });
+
+    test('accepts a container through its owning realm', () => {
+        const container = createForeignRealmContainer();
+        const normalized = normalizeGridOptions<TestRow>({
+            container,
+            columnDefs: [{ key: 'id' }],
+        });
+
+        assert.equal(normalized.container, container);
+        assert.deepEqual(normalized.columnDefs, [{ key: 'id' }]);
+    });
+});
 
 describe('Column identity', () => {
     test('uses key by default and accepts explicit IDs for duplicate keys', () => {

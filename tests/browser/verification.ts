@@ -2551,6 +2551,31 @@ async function verifyOverlayRendererLifecycle(): Promise<void> {
     host.remove();
 }
 
+function verifyCrossRealmContainer(): void {
+    const iframe = document.createElement('iframe');
+    fixture.appendChild(iframe);
+    const frameDocument = iframe.contentDocument;
+    if (!frameDocument) throw new Error('Expected same-origin iframe document');
+    const container = frameDocument.createElement('div');
+    frameDocument.body.appendChild(container);
+
+    const grid = new Grid<TestRow>({
+        container,
+        columnDefs: [{ key: 'index', width: 100 }],
+        rowData: [{ index: 1 }],
+    });
+    const rootCreated = container.querySelector('.grid-container') !== null;
+    grid.destroy();
+    const cleanedUp = container.childElementCount === 0;
+
+    check(
+        'Grid accepts a container from another same-origin realm',
+        rootCreated && cleanedUp,
+        { rootCreated, cleanedUp },
+    );
+    iframe.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -2578,6 +2603,7 @@ async function run(): Promise<void> {
         await verifyFilterFailuresAreAtomic();
         await verifyFilterOverlaysAndDirectMode();
         await verifyOverlayRendererLifecycle();
+        verifyCrossRealmContainer();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {
