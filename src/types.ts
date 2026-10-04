@@ -175,6 +175,10 @@ export interface ModelUpdatedEvent extends GridEventBase {
     readonly totalRowCount: number;
 }
 
+/**
+ * Reserved for WP8 asynchronous processor integration. The synchronous pipeline
+ * does not emit this event.
+ */
 export interface ProcessingChangedEvent extends GridEventBase {
     readonly type: 'processingChanged';
     readonly isProcessing: boolean;

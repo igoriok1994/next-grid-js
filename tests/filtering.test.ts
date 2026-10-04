@@ -261,6 +261,55 @@ describe('Client-side column filters', () => {
             }),
             /lower bound must not exceed valueTo/,
         );
+        for (const invalidDate of ['2025-02-29', '2025-04-31']) {
+            assert.throws(
+                () => getMapping(rows, [
+                    { key: 'value', cellDataType: 'date', isFilterable: true },
+                ], {
+                    value: { type: 'date', operator: 'equals', value: invalidDate },
+                }),
+                /expected date/,
+            );
+        }
+        for (const invalidDateTime of [
+            '2026-09-25',
+            '2025-02-29T10:00:00Z',
+            '2025-04-31T10:00:00Z',
+            '2025-01-01T24:00:00Z',
+            '2025-01-01T10:60:00Z',
+            '2025-01-01T10:00:60Z',
+            '2025-01-01T10:00:00+24:00',
+        ]) {
+            assert.throws(
+                () => getMapping(rows, [
+                    { key: 'value', cellDataType: 'dateTime', isFilterable: true },
+                ], {
+                    value: {
+                        type: 'dateTime',
+                        operator: 'equals',
+                        value: invalidDateTime,
+                    },
+                }),
+                /expected dateTime/,
+            );
+        }
+        assert.doesNotThrow(() => getMapping([{ value: new Date('2024-02-29T12:00:00Z') }], [
+            { key: 'value', cellDataType: 'date', isFilterable: true },
+        ], {
+            value: { type: 'date', operator: 'equals', value: '2024-02-29' },
+        }));
+        for (const validDateTime of [
+            '2026-09-25T10:11:12Z',
+            '2026-09-25T12:11:12+02:00',
+        ]) {
+            assert.doesNotThrow(() => getMapping([{
+                value: new Date('2026-09-25T10:11:12Z'),
+            }], [
+                { key: 'value', cellDataType: 'dateTime', isFilterable: true },
+            ], {
+                value: { type: 'dateTime', operator: 'equals', value: validDateTime },
+            }));
+        }
         assert.throws(
             () => getMapping(rows, [
                 { key: 'value', cellDataType: 'dateTime', isFilterable: true },

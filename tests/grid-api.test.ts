@@ -71,6 +71,13 @@ describe('Grid options normalization', () => {
         );
         assert.throws(
             () => normalizeGridOptions({
+                container: { ownerDocument: { defaultView: {} } },
+                columnDefs: [],
+            } as unknown as GridOptions<TestRow>),
+            /Grid options container must be an HTMLElement/,
+        );
+        assert.throws(
+            () => normalizeGridOptions({
                 container: createForeignRealmContainer(),
                 columnDefs: {},
             } as unknown as GridOptions<TestRow>),
@@ -404,14 +411,18 @@ describe('GridStateModel', () => {
     test('rejects malformed and reversed date filters atomically', () => {
         const invalidFilters: readonly [GridStatePatch['filters'], RegExp][] = [
             [{ id: { type: 'date', operator: 'equals', value: '2025-02-29' } }, /valid date/],
+            [{ id: { type: 'date', operator: 'equals', value: '2025-04-31' } }, /valid date/],
             [{ id: { type: 'dateTime', operator: 'equals', value: '2026-09-25' } }, /valid dateTime/],
-            [{
-                id: {
-                    type: 'dateTime',
-                    operator: 'equals',
-                    value: '2025-01-01T24:00:00Z',
-                },
-            }, /valid dateTime/],
+            ...[
+                '2025-02-29T10:00:00Z',
+                '2025-04-31T10:00:00Z',
+                '2025-01-01T24:00:00Z',
+                '2025-01-01T10:60:00Z',
+                '2025-01-01T10:00:60Z',
+                '2025-01-01T10:00:00+24:00',
+            ].map((value): [GridStatePatch['filters'], RegExp] => [{
+                id: { type: 'dateTime', operator: 'equals', value },
+            }, /valid dateTime/]),
             [{
                 id: {
                     type: 'date',
@@ -439,6 +450,15 @@ describe('GridStateModel', () => {
                 expectedMessage,
             );
             assert.deepEqual(model.getSnapshot(), before);
+        }
+
+        for (const filters of [
+            { id: { type: 'date', operator: 'equals', value: '2024-02-29' } },
+            { id: { type: 'dateTime', operator: 'equals', value: '2026-09-25T10:11:12Z' } },
+            { id: { type: 'dateTime', operator: 'equals', value: '2026-09-25T12:11:12+02:00' } },
+        ] as const) {
+            const model = createStateModel();
+            assert.ok(model.preparePatch({ version: 1, filters }));
         }
     });
 

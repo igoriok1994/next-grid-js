@@ -482,6 +482,52 @@ async function verifyMaterializedRows(): Promise<void> {
     host.remove();
 }
 
+async function verifyDeepScrollDataShrink(): Promise<void> {
+    const host = createHost(400, 240);
+    const grid = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{ key: 'index', width: 120 }],
+        rowData: Array.from({ length: 10_000 }, (_, index) => ({ index })),
+    });
+    await settle();
+
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    const bodyContent = getRequiredElement<HTMLElement>(host, '.grid-body-content');
+    viewport.scrollTop = viewport.scrollHeight;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    grid.setRowData([{ index: 0 }, { index: 1 }]);
+    await nextFrame();
+
+    const renderedRows = Array.from(
+        host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]'),
+    ).sort((left, right) =>
+        Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex));
+    const renderedIndices = renderedRows.map((row) => Number(row.dataset.rowIndex));
+    const transforms = renderedRows.map((row) => row.style.transform);
+    const passed =
+        viewport.scrollTop === 0 &&
+        bodyContent.style.height === '52px' &&
+        renderedIndices.join(',') === '0,1' &&
+        transforms[0]?.includes('translateY(0px)') === true &&
+        transforms[1]?.includes('translateY(26px)') === true;
+
+    check(
+        'Deep-scroll data shrink clamps and renders in one frame',
+        passed,
+        {
+            scrollTop: viewport.scrollTop,
+            canvasHeight: bodyContent.style.height,
+            renderedIndices: renderedIndices.join(','),
+            transforms: transforms.join(','),
+        },
+    );
+
+    grid.destroy();
+    host.remove();
+}
+
 async function verifyRepeatedLifecycle(): Promise<void> {
     const originalResizeObserver = window.ResizeObserver;
     const originalRequestAnimationFrame = window.requestAnimationFrame;
@@ -2582,6 +2628,7 @@ async function run(): Promise<void> {
         verifyHeaderPoolOwnership();
         await verifyLargeGrid();
         await verifyMaterializedRows();
+        await verifyDeepScrollDataShrink();
         await verifyCustomRowHeight();
         await verifyDataUpdates();
         await verifyPublicStateAndEvents();

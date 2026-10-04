@@ -79,9 +79,8 @@ function isHtmlElement(value: unknown): value is HTMLElement {
     if (typeof value !== 'object' || value === null) return false;
     const ownerDocument = (value as { readonly ownerDocument?: Document | null }).ownerDocument;
     const owningWindow = ownerDocument?.defaultView;
-    return owningWindow !== undefined &&
-        owningWindow !== null &&
-        value instanceof owningWindow.HTMLElement;
+    const elementConstructor = owningWindow?.HTMLElement;
+    return typeof elementConstructor === 'function' && value instanceof elementConstructor;
 }
 
 function assertPositiveNumber(value: number, name: string): void {

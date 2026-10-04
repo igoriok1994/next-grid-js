@@ -17,6 +17,15 @@ const columns = [
 ];
 
 describe('ColumnModel', () => {
+    test('returns constructor-computed total widths', () => {
+        assert.equal(new ColumnModel<TestRow>([]).getTotalWidth(), 0);
+        assert.equal(
+            new ColumnModel<TestRow>([{ key: 'id', width: 42 }]).getTotalWidth(),
+            42,
+        );
+        assert.equal(new ColumnModel<TestRow>(columns).getTotalWidth(), 225);
+    });
+
     test('calculates boundary-exclusive visible columns', () => {
         const model = new ColumnModel<TestRow>(columns);
 

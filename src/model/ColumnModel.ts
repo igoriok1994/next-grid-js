@@ -42,6 +42,7 @@ export class ColumnModel<T> {
     private readonly columns: readonly Readonly<NormalizedColumn<T>>[];
     private readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
     private readonly offsets: readonly number[];
+    private readonly totalWidth: number;
 
     constructor(columnDefs: readonly ColumnDef<T>[], defaultColDef?: Partial<ColumnDef<T>>) {
         const columnsById = new Map<string, Readonly<NormalizedColumn<T>>>();
@@ -113,6 +114,7 @@ export class ColumnModel<T> {
             acc += col.width;
         }
         this.offsets = Object.freeze(offsets);
+        this.totalWidth = acc;
     }
 
     getColumns(): readonly Readonly<NormalizedColumn<T>>[] {
@@ -132,7 +134,7 @@ export class ColumnModel<T> {
     }
 
     getTotalWidth(): number {
-        return this.columns.reduce((sum, col) => sum + col.width, 0);
+        return this.totalWidth;
     }
 
     getColumnCount(): number {
