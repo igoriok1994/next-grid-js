@@ -3,7 +3,6 @@ import baseConfig from './playwright.config.ts';
 
 export default defineConfig({
     ...baseConfig,
-    testMatch: '**/kernel-benchmark.spec.ts',
+    testMatch: '**/client-processing-benchmark.spec.ts',
     testIgnore: [],
 });
-
