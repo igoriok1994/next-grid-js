@@ -29,6 +29,8 @@ test('records the complete synchronous client-processing matrix', async ({ page 
 
     expect(report.fixtureId).toBe('wp8-deterministic-v1');
     expect(report.warmups).toBe(2);
+    expect(report.ownedMemoryExclusions).toHaveLength(3);
+    expect(report.responsivenessScope).toContain('stage diagnostics excluded');
     expect(report.cases).toHaveLength(60);
     expect(new Set(report.cases.map((item) => item.rowCount))).toEqual(new Set([10_000, 100_000]));
     expect(new Set(report.cases.map((item) => item.workload))).toEqual(new Set(WORKLOADS));
@@ -85,6 +87,48 @@ test('records the complete synchronous client-processing matrix', async ({ page 
             (item) =>
                 item.processingPath === 'fallback' &&
                 Object.values(item.callbackCounts).some((count) => count > 0),
+        ),
+    ).toBe(true);
+    expect(report.attributionVersion).toBe(1);
+    expect(
+        report.cases.every((item) =>
+            Object.values(item.stageDurationsMs).every((duration) => duration >= 0),
+        ),
+    ).toBe(true);
+    expect(
+        report.cases.every((item) =>
+            Object.values(item.responsiveness).every((duration) => duration >= 0),
+        ),
+    ).toBe(true);
+    expect(
+        report.cases.every((item) => Object.values(item.ownedBytes).every((bytes) => bytes >= 0)),
+    ).toBe(true);
+    expect(
+        report.cases.every((item) =>
+            Object.values(item.commandCounts).every((count) => count >= 0),
+        ),
+    ).toBe(true);
+    expect(report.structuralAssertions).toEqual({
+        identityAllocationFree: true,
+        unchangedCommandIsNoOp: true,
+        failedCandidatePreservesAcceptedMapping: true,
+    });
+    expect(
+        report.cases
+            .filter((item) => item.workload === 'unchanged')
+            .every(
+                (item) =>
+                    Object.values(item.callbackCounts).every((count) => count === 0) &&
+                    Object.values(item.commandCounts).every((count) => count === 0),
+            ),
+    ).toBe(true);
+    expect(
+        report.cases.some(
+            (item) =>
+                item.rowCount === 100_000 &&
+                item.workload === 'pagination-only' &&
+                item.temperature === 'warm' &&
+                item.callbackCounts.filterPredicate > 0,
         ),
     ).toBe(true);
     console.log(`NEXT_GRID_PROCESSING_BENCHMARK=${JSON.stringify(report)}`);
