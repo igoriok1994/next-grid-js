@@ -23,6 +23,11 @@ interface CompiledColumnFilter<T> {
     readonly conditions: readonly CompiledSimpleFilter[];
 }
 
+interface QuickFilterScratch {
+    readonly textByColumn: (string | undefined)[];
+    readonly rowGenerationByColumn: Uint32Array;
+}
+
 export function assertFilterModelCompatible<T>(
     columnModel: ColumnModel<T>,
     filters: FilterModel,
@@ -67,6 +72,12 @@ export function createClientFilterMapping<T extends Record<string, unknown>>(
             ),
         );
         const quickColumns = columnModel.getColumns().filter((column) => column.isFilterable);
+        const quickFilterScratch: QuickFilterScratch | null = tokens.length === 0
+            ? null
+            : {
+                textByColumn: new Array<string | undefined>(quickColumns.length),
+                rowGenerationByColumn: new Uint32Array(quickColumns.length),
+            };
         const matches = new Uint32Array(rowModel.getSourceRowCount());
         let matchCount = 0;
 
@@ -83,6 +94,7 @@ export function createClientFilterMapping<T extends Record<string, unknown>>(
                 data,
                 sourceIndex,
                 valueService,
+                quickFilterScratch,
             )) {
                 continue;
             }
@@ -233,12 +245,31 @@ function matchesQuickFilter<T extends Record<string, unknown>>(
     data: T,
     sourceIndex: number,
     valueService: ValueService<T>,
+    scratch: QuickFilterScratch | null,
 ): boolean {
     if (tokens.length === 0) return true;
-    const searchableText = columns.map((column) =>
-        valueService.getQuickFilterText(column, data, sourceIndex).toLowerCase(),
-    );
-    return tokens.every((token) => searchableText.some((text) => text.includes(token)));
+    if (scratch === null) return false;
+
+    const rowGeneration = sourceIndex + 1;
+    for (const token of tokens) {
+        let tokenMatched = false;
+        for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
+            let text = scratch.textByColumn[columnIndex];
+            if (scratch.rowGenerationByColumn[columnIndex] !== rowGeneration) {
+                text = valueService
+                    .getQuickFilterText(columns[columnIndex], data, sourceIndex)
+                    .toLowerCase();
+                scratch.textByColumn[columnIndex] = text;
+                scratch.rowGenerationByColumn[columnIndex] = rowGeneration;
+            }
+            if (text?.includes(token)) {
+                tokenMatched = true;
+                break;
+            }
+        }
+        if (!tokenMatched) return false;
+    }
+    return true;
 }
 
 function isBlankValue(value: unknown): boolean {

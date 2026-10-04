@@ -429,6 +429,63 @@ describe('Client-side quick filter', () => {
         assert.equal(getMapping(rows, columns, {}, ' \t '), null);
     });
 
+    test('evaluates columns lazily and reuses text between tokens', () => {
+        const countingRows: readonly QuickRow[] = [{
+            name: 'Alpha',
+            code: 'Beta',
+            alias: '',
+            hidden: '',
+        }];
+        let nameCalls = 0;
+        let codeCalls = 0;
+        const countingColumns: readonly ColumnDef<QuickRow>[] = [
+            {
+                key: 'name',
+                isFilterable: true,
+                quickFilterTextGetter: ({ value }): string => {
+                    nameCalls++;
+                    return String(value);
+                },
+            },
+            {
+                key: 'code',
+                isFilterable: true,
+                quickFilterTextGetter: ({ value }): string => {
+                    codeCalls++;
+                    return String(value);
+                },
+            },
+        ];
+
+        assert.deepEqual(getMapping(countingRows, countingColumns, {}, 'alpha'), [0]);
+        assert.equal(nameCalls, 1);
+        assert.equal(codeCalls, 0);
+
+        nameCalls = 0;
+        codeCalls = 0;
+        assert.deepEqual(getMapping(countingRows, countingColumns, {}, 'missing'), []);
+        assert.equal(nameCalls, 1);
+        assert.equal(codeCalls, 1);
+
+        nameCalls = 0;
+        codeCalls = 0;
+        assert.deepEqual(getMapping(countingRows, countingColumns, {}, 'alpha beta'), [0]);
+        assert.equal(nameCalls, 1);
+        assert.equal(codeCalls, 1);
+    });
+
+    test('keeps Unicode casing and duplicate-token semantics', () => {
+        assert.deepEqual(
+            getMapping(
+                [{ name: 'Ärger', code: '', alias: '', hidden: '' }],
+                columns,
+                {},
+                'ÄRGER ärger',
+            ),
+            [0],
+        );
+    });
+
     test('returns no matches when tokens exist but no columns are filterable', () => {
         assert.deepEqual(
             getMapping(rows, [{ key: 'name', cellDataType: 'text' }], {}, 'alpha'),
@@ -463,6 +520,21 @@ describe('Client-side quick filter', () => {
             (error: unknown) => error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.message.includes('format exploded'),
+        );
+        assert.throws(
+            () => getMapping(rows, [{
+                key: 'name',
+                cellDataType: 'text',
+                isFilterable: true,
+                quickFilterTextGetter: (): string => {
+                    throw new Error('quick text exploded');
+                },
+            }], {}, 'alpha'),
+            (error: unknown) => error instanceof GridValueError &&
+                error.operation === 'filter' &&
+                error.colId === 'name' &&
+                error.sourceIndices[0] === 0 &&
+                error.message.includes('quick text exploded'),
         );
     });
 });
