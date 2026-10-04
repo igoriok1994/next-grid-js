@@ -20,6 +20,8 @@ export interface ClientDisplayView {
     readonly windowLength: number;
 }
 
+type DisplayMappingOwnership = 'borrowed' | 'owned';
+
 export class ClientSideRowModel<T> implements RenderableRowModel<T> {
     private dataVersion = 0;
     private mappingVersion = 0;
@@ -28,6 +30,7 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
     private totalRowCount: number;
     private windowStart = 0;
     private windowLength: number;
+    private readonly mappingValidationBits: Uint8Array;
     private readonly rows: readonly T[];
     private readonly rowIdGetter?: RowIdGetter<T>;
 
@@ -42,6 +45,7 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
         }
         this.rows = rows;
         this.rowIdGetter = rowIdGetter;
+        this.mappingValidationBits = new Uint8Array(Math.ceil(rows.length / 8));
         this.totalRowCount = rows.length;
         this.windowLength = rows.length;
     }
@@ -102,11 +106,13 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
     commitDisplayView(
         view: Readonly<ClientDisplayView>,
         processingVersion: number,
+        ownership: DisplayMappingOwnership = 'borrowed',
     ): boolean {
         this.assertProcessingVersion(processingVersion);
+        this.assertMappingOwnership(ownership);
         if (processingVersion < this.acceptedProcessingVersion) return false;
 
-        const nextMapping = this.normalizeMapping(view.mapping);
+        const nextMapping = this.normalizeMapping(view.mapping, ownership);
         const expectedTotalRowCount = nextMapping?.length ?? this.rows.length;
         if (
             !Number.isSafeInteger(view.totalRowCount) ||
@@ -176,10 +182,13 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
         return this.displayMapping?.[baseDisplayIndex] ?? baseDisplayIndex;
     }
 
-    private normalizeMapping(mapping: Uint32Array | null): Uint32Array | null {
+    private normalizeMapping(
+        mapping: Uint32Array | null,
+        ownership: DisplayMappingOwnership,
+    ): Uint32Array | null {
         if (mapping === null) return null;
 
-        const seen = new Set<number>();
+        this.mappingValidationBits.fill(0);
         let identity = mapping.length === this.rows.length;
         for (let displayIndex = 0; displayIndex < mapping.length; displayIndex++) {
             const sourceIndex = mapping[displayIndex];
@@ -188,19 +197,28 @@ export class ClientSideRowModel<T> implements RenderableRowModel<T> {
                     `Display mapping source index ${sourceIndex} at display index ${displayIndex} is out of range for ${this.rows.length} rows`,
                 );
             }
-            if (seen.has(sourceIndex)) {
+            const byteIndex = sourceIndex >>> 3;
+            const bitMask = 1 << (sourceIndex & 7);
+            if ((this.mappingValidationBits[byteIndex] & bitMask) !== 0) {
                 throw new Error(`Display mapping contains duplicate source index ${sourceIndex}`);
             }
-            seen.add(sourceIndex);
+            this.mappingValidationBits[byteIndex] |= bitMask;
             if (sourceIndex !== displayIndex) identity = false;
         }
 
-        return identity ? null : new Uint32Array(mapping);
+        if (identity) return null;
+        return ownership === 'owned' ? mapping : new Uint32Array(mapping);
     }
 
     private assertProcessingVersion(version: number): void {
         if (!Number.isSafeInteger(version) || version < 0) {
             throw new Error('Processing version must be a non-negative safe integer');
+        }
+    }
+
+    private assertMappingOwnership(ownership: DisplayMappingOwnership): void {
+        if (ownership !== 'borrowed' && ownership !== 'owned') {
+            throw new Error(`Unknown display mapping ownership: ${String(ownership)}`);
         }
     }
 }

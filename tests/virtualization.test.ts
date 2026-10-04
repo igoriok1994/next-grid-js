@@ -240,6 +240,35 @@ describe('Renderable row models', () => {
         assert.equal(model.getAcceptedProcessingVersion(), 3);
     });
 
+    test('copies borrowed mappings and consumes explicitly owned mappings', () => {
+        const rows: TestRow[] = [
+            { id: 10, name: 'Ada', notes: '' },
+            { id: 20, name: 'Linus', notes: '' },
+            { id: 30, name: 'Grace', notes: '' },
+        ];
+        const borrowedModel = new ClientSideRowModel(rows);
+        const borrowedMapping = Uint32Array.of(2, 0);
+        borrowedModel.commitDisplayView({
+            mapping: borrowedMapping,
+            totalRowCount: 2,
+            windowStart: 0,
+            windowLength: 2,
+        }, 1);
+        borrowedMapping[0] = 1;
+        assert.equal(borrowedModel.getSourceIndex(0), 2);
+
+        const ownedModel = new ClientSideRowModel(rows);
+        const ownedMapping = Uint32Array.of(2, 0);
+        ownedModel.commitDisplayView({
+            mapping: ownedMapping,
+            totalRowCount: 2,
+            windowStart: 0,
+            windowLength: 2,
+        }, 1, 'owned');
+        ownedMapping[0] = 1;
+        assert.equal(ownedModel.getSourceIndex(0), 1);
+    });
+
     test('rejects invalid mappings atomically and ignores stale results', () => {
         const rows: TestRow[] = [
             { id: 10, name: 'Ada', notes: '' },

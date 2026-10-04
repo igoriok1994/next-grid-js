@@ -150,7 +150,11 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
                         initialState = clampChange.state;
                     }
                 }
-                this.rowModel.commitDisplayView(result.view, ++this.processingVersion);
+                this.rowModel.commitDisplayView(
+                    result.view,
+                    ++this.processingVersion,
+                    'owned',
+                );
             }
             this.updatePresentation(initialState);
             this.renderFrame();
@@ -361,7 +365,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
                 version: 1,
                 pagination: result.pagination,
             });
-        nextRowModel.commitDisplayView(result.view, ++this.processingVersion);
+        nextRowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (stateChange) {
             this.stateModel.commitPrepared(stateChange);
         }
@@ -402,7 +406,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
                     pagination: result.pagination,
                 });
             }
-            this.rowModel.commitDisplayView(result.view, ++this.processingVersion);
+            this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
             if (stateChange) this.stateModel.commitPrepared(stateChange);
         }
         this.rowModel.invalidate();
@@ -551,6 +555,7 @@ export class Grid<T extends Record<string, unknown>> implements GridApi<T> {
             this.rowModel.commitDisplayView(
                 clientResult.view,
                 ++this.processingVersion,
+                'owned',
             );
         }
 
