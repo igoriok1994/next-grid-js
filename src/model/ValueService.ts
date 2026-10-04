@@ -6,6 +6,10 @@ import type {
     SortDirection,
 } from '../types';
 import type { NormalizedColumn } from './ColumnModel';
+import {
+    normalizeDateFilterOperand,
+    normalizeDateTimeFilterOperand,
+} from './BuiltInValueSemantics.ts';
 
 export type NormalizedFilterValue = string | number | boolean;
 
@@ -382,61 +386,19 @@ function normalizeTypedFilterValue(
 }
 
 function normalizeDateFilterValue(value: unknown, colId: string): number {
-    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    try {
+        return normalizeDateFilterOperand(value);
+    } catch {
         throw createTypeError('filter', colId, [], 'date', value);
     }
-    const timestamp = Date.parse(`${value}T00:00:00.000Z`);
-    if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== value) {
-        throw createTypeError('filter', colId, [], 'date', value);
-    }
-    return timestamp;
 }
 
 function normalizeDateTimeFilterValue(value: unknown, colId: string): number {
-    if (typeof value !== 'string') {
+    try {
+        return normalizeDateTimeFilterOperand(value);
+    } catch {
         throw createTypeError('filter', colId, [], 'dateTime', value);
     }
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value);
-    if (!match) {
-        throw createTypeError('filter', colId, [], 'dateTime', value);
-    }
-
-    const [, yearText, monthText, dayText, hourText, minuteText, secondText,
-        , offsetHourText, offsetMinuteText] = match;
-    const year = Number(yearText);
-    const month = Number(monthText);
-    const day = Number(dayText);
-    const hour = Number(hourText);
-    const minute = Number(minuteText);
-    const second = Number(secondText ?? 0);
-    const offsetHour = Number(offsetHourText ?? 0);
-    const offsetMinute = Number(offsetMinuteText ?? 0);
-    if (
-        !isValidCalendarDate(year, month, day) ||
-        hour > 23 ||
-        minute > 59 ||
-        second > 59 ||
-        offsetHour > 23 ||
-        offsetMinute > 59
-    ) {
-        throw createTypeError('filter', colId, [], 'dateTime', value);
-    }
-
-    const timestamp = Date.parse(value);
-    if (!Number.isFinite(timestamp)) {
-        throw createTypeError('filter', colId, [], 'dateTime', value);
-    }
-    return timestamp;
-}
-
-function isValidCalendarDate(year: number, month: number, day: number): boolean {
-    if (month < 1 || month > 12 || day < 1) return false;
-    const daysInMonth = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    return day <= daysInMonth[month - 1];
-}
-
-function isLeapYear(year: number): boolean {
-    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 }
 
 function isValidDate(value: unknown): value is Date {

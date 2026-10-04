@@ -345,6 +345,47 @@ describe('GridStateModel', () => {
         assert.deepEqual(model.getSnapshot(), before);
     });
 
+    test('rejects malformed and reversed date filters atomically', () => {
+        const invalidFilters: readonly [GridStatePatch['filters'], RegExp][] = [
+            [{ id: { type: 'date', operator: 'equals', value: '2025-02-29' } }, /valid date/],
+            [{ id: { type: 'dateTime', operator: 'equals', value: '2026-09-25' } }, /valid dateTime/],
+            [{
+                id: {
+                    type: 'dateTime',
+                    operator: 'equals',
+                    value: '2025-01-01T24:00:00Z',
+                },
+            }, /valid dateTime/],
+            [{
+                id: {
+                    type: 'date',
+                    operator: 'inRange',
+                    value: '2026-12-31',
+                    valueTo: '2026-01-01',
+                },
+            }, /lower bound must not exceed valueTo/],
+            [{
+                id: {
+                    type: 'dateTime',
+                    operator: 'inRange',
+                    value: '2026-01-01T01:00:00+02:00',
+                    valueTo: '2025-12-31T22:30:00Z',
+                },
+            }, /lower bound must not exceed valueTo/],
+        ];
+
+        for (const [filters, expectedMessage] of invalidFilters) {
+            const model = createStateModel();
+            const before = model.getSnapshot();
+
+            assert.throws(
+                () => model.preparePatch({ version: 1, filters }),
+                expectedMessage,
+            );
+            assert.deepEqual(model.getSnapshot(), before);
+        }
+    });
+
     test('clones and freezes compound filter inputs', () => {
         const conditions: SimpleColumnFilterModel[] = [
             { type: 'number', operator: 'greaterThan', value: 1 },

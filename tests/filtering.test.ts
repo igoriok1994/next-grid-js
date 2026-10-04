@@ -273,6 +273,19 @@ describe('Client-side column filters', () => {
             }),
             /expected dateTime/,
         );
+        assert.throws(
+            () => getMapping(rows, [
+                { key: 'value', cellDataType: 'dateTime', isFilterable: true },
+            ], {
+                value: {
+                    type: 'dateTime',
+                    operator: 'inRange',
+                    value: '2026-01-01T01:00:00+02:00',
+                    valueTo: '2025-12-31T22:30:00Z',
+                },
+            }),
+            /lower bound must not exceed valueTo/,
+        );
     });
 
     test('validates nonblank auto values against the active model but treats whitespace as blank', () => {

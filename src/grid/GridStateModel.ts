@@ -14,6 +14,10 @@ import type {
     TextFilterOperator,
 } from '../types';
 import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
+import {
+    normalizeDateFilterOperand,
+    normalizeDateTimeFilterOperand,
+} from '../model/BuiltInValueSemantics.ts';
 
 const PATCH_KEYS = new Set(['version', 'sort', 'filters', 'quickFilter', 'pagination']);
 const SORT_KEYS = new Set(['colId', 'direction']);
@@ -278,7 +282,37 @@ function cloneDateFilter(
 ): Readonly<DateColumnFilterModel> {
     assertKnownKeys(model, RANGE_FILTER_KEYS, `Filter "${colId}"`);
     assertComparableFilter(model.operator, model.value, model.valueTo, 'string', colId);
+    assertNormalizedDateFilter(model, colId);
     return Object.freeze(createRangeFilter(model));
+}
+
+function assertNormalizedDateFilter(
+    model: Readonly<DateColumnFilterModel>,
+    colId: string,
+): void {
+    if (model.operator === 'blank' || model.operator === 'notBlank') return;
+    const normalize = model.type === 'date'
+        ? normalizeDateFilterOperand
+        : normalizeDateTimeFilterOperand;
+    const value = normalizeStateDateOperand(normalize, model.value, model.type, colId);
+    if (model.operator !== 'inRange') return;
+    const valueTo = normalizeStateDateOperand(normalize, model.valueTo, model.type, colId);
+    if (value > valueTo) {
+        throw new Error(`Filter "${colId}" lower bound must not exceed valueTo`);
+    }
+}
+
+function normalizeStateDateOperand(
+    normalize: (value: unknown) => number,
+    value: unknown,
+    type: DateColumnFilterModel['type'],
+    colId: string,
+): number {
+    try {
+        return normalize(value);
+    } catch {
+        throw new Error(`Filter "${colId}" requires a valid ${type} value`);
+    }
 }
 
 function cloneBooleanFilter(
