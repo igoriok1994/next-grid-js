@@ -4,3 +4,5 @@ storybook-static/
 .idea/
 playwright-report/
 test-results/
+/agent_sandbox/
+agent_sandbox/*
