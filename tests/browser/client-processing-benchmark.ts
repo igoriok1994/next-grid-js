@@ -3,17 +3,17 @@ import {
     isKernelEligible,
     prepareClientData,
 } from '../../src/data/client/ClientProcessingPreparation.ts';
-import { processClientData } from '../../src/data/client/ClientProcessingKernel.ts';
-import { createClientFilterMapping } from '../../src/data/client/ClientSideFilter.ts';
 import { createPaginationProjection } from '../../src/data/client/ClientSidePagination.ts';
-import { createClientSortMapping } from '../../src/data/client/ClientSideSort.ts';
-import { GridCommandPipeline } from '../../src/grid/GridCommandPipeline.ts';
+import {
+    GridCommandPipeline,
+    type GridCommandVersions,
+} from '../../src/grid/GridCommandPipeline.ts';
 import { GridEventService } from '../../src/grid/GridEventService.ts';
 import { GridStateModel } from '../../src/grid/GridStateModel.ts';
 import { ColumnModel } from '../../src/model/ColumnModel.ts';
-import { ClientSideRowModel } from '../../src/model/RowModel.ts';
+import { ClientSideRowModel, type ClientDisplayView } from '../../src/model/RowModel.ts';
 import { ValueService } from '../../src/model/ValueService.ts';
-import type { ColumnDef, GridEventType, GridState } from '../../src/types.ts';
+import type { ColumnDef, GridEventMap, GridEventType, GridState } from '../../src/types.ts';
 
 interface BenchmarkRow {
     id: number;
@@ -47,27 +47,27 @@ export interface CallbackCounts {
 }
 
 export interface StageDurations {
-    readonly eligibility: number;
-    readonly preparation: number;
-    readonly columnFilter: number;
-    readonly quickFilter: number;
-    readonly sort: number;
-    readonly pagination: number;
-    readonly mappingCommit: number;
-    readonly commandCommit: number;
-    readonly renderSchedule: number;
+    readonly eligibility: number | null;
+    readonly preparation: number | null;
+    readonly columnFilter: number | null;
+    readonly quickFilter: number | null;
+    readonly sort: number | null;
+    readonly pagination: number | null;
+    readonly mappingCommit: number | null;
+    readonly commandCommit: number | null;
+    readonly renderSchedule: number | null;
 }
 
 export interface ResponsivenessMeasurements {
-    readonly longestMainThreadTask: number;
+    readonly longestMainThreadTask: number | null;
     readonly frameInterval: number;
     readonly inputDelay: number;
 }
 
 export interface OwnedBytes {
-    readonly preparedValues: number;
+    readonly preparedValuePayloadEstimate: number;
     readonly presence: number;
-    readonly candidateMapping: number;
+    readonly candidateMapping: number | null;
     readonly acceptedMapping: number;
     readonly retained: number;
 }
@@ -118,18 +118,22 @@ export interface BenchmarkCaseResult {
 
 export interface ClientProcessingBenchmarkReport {
     readonly fixtureId: 'wp8-deterministic-v1';
-    readonly attributionVersion: 1;
+    readonly attributionVersion: 2;
     readonly userAgent: string;
     readonly viewport: string;
     readonly repetitions: number;
     readonly warmups: number;
     readonly ownedMemoryExclusions: readonly string[];
     readonly responsivenessScope: string;
+    readonly measurementNotes: readonly string[];
     readonly cases: readonly Readonly<BenchmarkCaseResult>[];
     readonly structuralAssertions: Readonly<{
         identityAllocationFree: boolean;
         unchangedCommandIsNoOp: boolean;
         failedCandidatePreservesAcceptedMapping: boolean;
+        validationRejectsCorruption: boolean;
+        refreshChangesResult: boolean;
+        longTaskOverlapCorrect: boolean;
     }>;
 }
 
@@ -139,12 +143,38 @@ interface OperationResult {
 }
 
 interface BenchmarkOperation {
-    run(): OperationResult;
+    prepare(): void;
+    run(): void;
+    validate(): OperationResult;
     resetCallbackCounts(): void;
     getCallbackCounts(): Readonly<CallbackCounts>;
     resetCommandCounts(): void;
     getCommandCounts(): Readonly<CommandCounts>;
     collectDiagnostics(): Readonly<CaseDiagnostics>;
+}
+
+interface CommandSnapshot {
+    readonly state: Readonly<GridState>;
+    readonly view: Readonly<ClientDisplayView>;
+    readonly versions: Readonly<GridCommandVersions>;
+    readonly dataVersion: number;
+    readonly mappingVersion: number;
+    readonly acceptedVersion: number;
+    readonly rowModel: ClientSideRowModel<BenchmarkRow>;
+}
+
+interface CommandObservation extends Omit<CommandSnapshot, 'rowModel'> {
+    readonly rowModelReplaced: boolean;
+    readonly mappingReferencePreserved: boolean;
+    readonly callbackCounts: Readonly<CallbackCounts>;
+    readonly commandCounts: Readonly<CommandCounts>;
+    readonly trace: readonly string[];
+    readonly eventMetadataValid: boolean;
+}
+
+interface CommandBenchmarkOperation extends BenchmarkOperation {
+    getObservation(): CommandObservation;
+    getExpectation(): CommandObservation;
 }
 
 declare global {
@@ -212,7 +242,7 @@ async function runBenchmark(): Promise<ClientProcessingBenchmarkReport> {
 
     const report: ClientProcessingBenchmarkReport = Object.freeze({
         fixtureId: FIXTURE_ID,
-        attributionVersion: 1,
+        attributionVersion: 2,
         userAgent: navigator.userAgent,
         viewport: `${window.innerWidth}x${window.innerHeight}`,
         repetitions: REPETITIONS,
@@ -221,8 +251,19 @@ async function runBenchmark(): Promise<ClientProcessingBenchmarkReport> {
             'JavaScript object and array overhead',
             'engine allocator and garbage-collector overhead',
             'source row objects owned by the caller',
+            'transient scratch buffers and unobserved peak allocations',
+            'row-model mapping-validation buffers; retained reports mapping bytes only',
         ]),
-        responsivenessScope: 'per-case measured samples; stage diagnostics excluded',
+        responsivenessScope:
+            'tasks overlapping isolated samples; validation and stage diagnostics excluded',
+        measurementNotes: Object.freeze([
+            'Cold is one first operation on a fresh fixture, not cold JIT; no cold percentile is reported.',
+            'Warm has two warmups and ten measured samples. Callback/hook totals cover measured samples only.',
+            'Counters add diagnostic overhead. Frame interval/input delay are proxies, not Grid FPS.',
+            'Prepared value payload is an estimate of referenced values, not exclusively owned allocation.',
+            'Candidate/accepted may alias. Command candidate allocation and commit/scheduler stages are unavailable.',
+            'Correctness uses independent fixtures after all timing/probes; references do not precede cold timing.',
+        ]),
         cases: Object.freeze(cases),
         structuralAssertions: Object.freeze({
             identityAllocationFree: cases
@@ -236,6 +277,12 @@ async function runBenchmark(): Promise<ClientProcessingBenchmarkReport> {
                         Object.values(item.commandCounts).every((count) => count === 0),
                 ),
             failedCandidatePreservesAcceptedMapping: verifyFailedCandidatePreservesView(),
+            validationRejectsCorruption:
+                verifyValidatorSensitivity() && verifyDataCallbackSensitivity(),
+            refreshChangesResult: verifyRefreshChangesResult(),
+            longTaskOverlapCorrect:
+                overlapsSample({ startTime: 9, duration: 80 }, 10, 89) &&
+                !overlapsSample({ startTime: 0, duration: 5 }, 10, 89),
         }),
     });
     results.textContent = JSON.stringify(report);
@@ -250,51 +297,92 @@ async function measureCase(
     processingPath: BenchmarkProcessingPath,
     createOperation: () => BenchmarkOperation,
 ): Promise<BenchmarkCaseResult> {
-    const operation = createOperation();
-    if (temperature === 'warm') {
-        for (let index = 0; index < WARMUPS; index++) operation.run();
-    }
-    operation.resetCallbackCounts();
-    operation.resetCommandCounts();
-
     const sampleCount = temperature === 'cold' ? 1 : REPETITIONS;
     const durationsMs: number[] = [];
     const longTasks: number[] = [];
-    const measurementStartedAt = performance.now();
-    let measurementEndedAt = Number.POSITIVE_INFINITY;
-    const recordLongTasks = (entries: readonly PerformanceEntry[]): void => {
-        for (const entry of entries) {
-            if (entry.startTime >= measurementStartedAt && entry.startTime <= measurementEndedAt) {
-                longTasks.push(entry.duration);
-            }
+    const callbackCounts = createCallbackCounts();
+    const commandCounts = createCommandCounts();
+    const supportsLongTasks =
+        typeof PerformanceObserver !== 'undefined' &&
+        PerformanceObserver.supportedEntryTypes.includes('longtask');
+
+    let operation = createOperation();
+
+    // Warmup phase for warm runs
+    if (temperature === 'warm') {
+        for (let index = 0; index < WARMUPS; index++) runPrepared(operation);
+    }
+
+    for (let index = 0; index < sampleCount; index++) {
+        if (temperature === 'cold' && index > 0) {
+            operation = createOperation(); // independent fixture for each cold sample
         }
-    };
-    const observer =
-        typeof PerformanceObserver === 'undefined'
+
+        operation.prepare();
+        operation.resetCallbackCounts();
+        operation.resetCommandCounts();
+
+        const entries: PerformanceEntry[] = [];
+        const observer = !supportsLongTasks
             ? null
             : new PerformanceObserver((list) => {
-                  recordLongTasks(list.getEntries());
+                  entries.push(...list.getEntries());
               });
-    observer?.observe({ entryTypes: ['longtask'] });
-    let matchedRows = 0;
-    let parity = true;
-    for (let index = 0; index < sampleCount; index++) {
-        await nextTask();
+        observer?.observe({ entryTypes: ['longtask'] });
+
+        await nextTask(); // flush task queue
+
         const startedAt = performance.now();
-        const result = operation.run();
-        durationsMs.push(performance.now() - startedAt);
-        matchedRows = result.matchedRows;
-        parity &&= result.parity;
+        operation.run();
+        const endedAt = performance.now();
+
+        durationsMs.push(endedAt - startedAt);
+
+        await nextTask();
+        const records = observer?.takeRecords() ?? [];
+        entries.push(...records);
+        observer?.disconnect();
+        for (const entry of entries) {
+            if (overlapsSample(entry, startedAt, endedAt)) longTasks.push(entry.duration);
+        }
+        addCounts(callbackCounts, operation.getCallbackCounts());
+        addCounts(commandCounts, operation.getCommandCounts());
     }
-    measurementEndedAt = performance.now();
-    const callbackCounts = operation.getCallbackCounts();
-    const commandCounts = operation.getCommandCounts();
-    await nextTask();
-    recordLongTasks(observer?.takeRecords() ?? []);
-    observer?.disconnect();
-    const diagnostics = operation.collectDiagnostics();
-    const frameInterval = await measureFrameInterval(operation.run);
-    const inputDelay = await measureInputDelay(operation.run);
+
+    // Diagnostics pass (done on a warmed up or fresh fixture as appropriate)
+    const diagnosticsOperation = createOperation();
+    if (temperature === 'warm') {
+        for (let i = 0; i < WARMUPS; i++) runPrepared(diagnosticsOperation);
+    }
+    const diagnostics = diagnosticsOperation.collectDiagnostics();
+
+    // Responsiveness probes
+    const frameOperation = createOperation();
+    if (temperature === 'warm') {
+        for (let i = 0; i < WARMUPS; i++) runPrepared(frameOperation);
+    }
+    frameOperation.prepare();
+    const frameInterval = await measureFrameInterval(frameOperation.run);
+
+    const inputOperation = createOperation();
+    if (temperature === 'warm') {
+        for (let i = 0; i < WARMUPS; i++) runPrepared(inputOperation);
+    }
+    inputOperation.prepare();
+    const inputDelay = await measureInputDelay(inputOperation.run);
+
+    const correctnessOperation = createOperation();
+    let parity = true;
+    let matchedRows = 0;
+    for (let index = 0; index < (temperature === 'warm' ? WARMUPS + sampleCount : 1); index++) {
+        correctnessOperation.prepare();
+        correctnessOperation.resetCallbackCounts();
+        correctnessOperation.resetCommandCounts();
+        correctnessOperation.run();
+        const result = correctnessOperation.validate();
+        parity &&= result.parity;
+        matchedRows = result.matchedRows;
+    }
 
     return Object.freeze({
         rowCount,
@@ -304,15 +392,15 @@ async function measureCase(
         matchedRows,
         parity,
         durationsMs: Object.freeze(durationsMs),
-        callbackCounts,
+        callbackCounts: freezeCallbackCounts(callbackCounts),
         stageDurationsMs: diagnostics.stageDurationsMs,
         responsiveness: Object.freeze({
-            longestMainThreadTask: Math.max(0, ...longTasks),
+            longestMainThreadTask: supportsLongTasks ? Math.max(0, ...longTasks) : null,
             frameInterval,
             inputDelay,
         }),
         ownedBytes: diagnostics.ownedBytes,
-        commandCounts,
+        commandCounts: freezeCommandCounts(commandCounts),
     });
 }
 
@@ -320,33 +408,48 @@ function createDataOperation(
     rows: readonly BenchmarkRow[],
     workload: BenchmarkWorkload,
     requestedPath: 'kernel' | 'fallback',
+    callbackCounts = createCallbackCounts(),
+    valueService = new ValueService<BenchmarkRow>(),
 ): BenchmarkOperation {
     const state = createState(workload);
-    const callbackCounts = createCallbackCounts();
     const columns = new ColumnModel<BenchmarkRow>(
         createColumns(requestedPath === 'fallback', callbackCounts),
     );
     const rowModel = new ClientSideRowModel(rows);
-    const valueService = new ValueService<BenchmarkRow>();
     const referencePath = requestedPath === 'kernel' ? 'fallback' : 'kernel';
-    const reference = createClientDataView(
-        new ClientSideRowModel(rows),
-        new ColumnModel(createColumns(referencePath === 'fallback', createCallbackCounts())),
-        new ValueService<BenchmarkRow>(),
-        state,
-    );
     let processingVersion = 0;
+    let expectedCallbackCounts: Readonly<CallbackCounts> | null = null;
 
+    let lastResult: ReturnType<typeof createClientDataView> | null = null;
     return {
-        run: (): OperationResult => {
-            const result = createClientDataView(rowModel, columns, valueService, state);
-            rowModel.commitDisplayView(result.view, ++processingVersion, 'owned');
+        prepare: () => undefined,
+        run: (): void => {
+            lastResult = createClientDataView(rowModel, columns, valueService, state);
+            rowModel.commitDisplayView(lastResult.view, ++processingVersion, 'owned');
+        },
+        validate: (): OperationResult => {
             const expectedPath = workload === 'identity' ? 'identity' : requestedPath;
+            if (expectedCallbackCounts === null) {
+                expectedCallbackCounts = expectedFixtureCallbackCounts(
+                    rows,
+                    workload,
+                    requestedPath === 'fallback',
+                );
+            }
+            const reference = createClientDataView(
+                new ClientSideRowModel(rows),
+                new ColumnModel(
+                    createColumns(referencePath === 'fallback', createCallbackCounts()),
+                ),
+                new ValueService<BenchmarkRow>(),
+                state,
+            );
             return {
-                matchedRows: result.view.totalRowCount,
+                matchedRows: rowModel.getTotalRowCount(),
                 parity:
-                    result.processingPath === expectedPath &&
-                    mappingsEqual(result.view.mapping, reference.view.mapping),
+                    lastResult?.processingPath === expectedPath &&
+                    viewsEqual(readClientView(rowModel), reference.view) &&
+                    JSON.stringify(callbackCounts) === JSON.stringify(expectedCallbackCounts),
             };
         },
         resetCallbackCounts: (): void => resetCallbackCounts(callbackCounts),
@@ -360,11 +463,25 @@ function createDataOperation(
 function createCommandOperation(
     rows: readonly BenchmarkRow[],
     workload: BenchmarkWorkload,
-): BenchmarkOperation {
+): CommandBenchmarkOperation {
+    const replacementRows =
+        workload === 'source-replacement'
+            ? rows.map((row) => ({
+                  ...row,
+                  score: row.score === null ? 1 : null,
+                  name: `${row.name} replaced`,
+              }))
+            : rows;
+    let activeRows = rows;
+    let nextRows = rows;
+    let shifted = false;
+    const getName = (row: BenchmarkRow): string =>
+        shifted && row.id % 2 === 0 ? 'hidden' : row.name;
     const callbackCounts = createCallbackCounts();
     const commandCounts = createCommandCounts();
-    let renderScheduleDuration = 0;
-    const columnModel = new ColumnModel<BenchmarkRow>(createColumns(true, callbackCounts));
+    const trace: string[] = [];
+    const events: GridEventMap[GridEventType][] = [];
+    const columnModel = new ColumnModel<BenchmarkRow>(createColumns(true, callbackCounts, getName));
     const stateModel = new GridStateModel(
         {
             ...createState('combined'),
@@ -381,8 +498,10 @@ function createCommandOperation(
         'modelUpdated',
         'error',
     ] as const satisfies readonly GridEventType[]) {
-        eventService.addEventListener(eventType, () => {
+        eventService.addEventListener(eventType, (event) => {
             commandCounts.events++;
+            trace.push(event.type);
+            events.push(event);
         });
     }
     const pipeline = new GridCommandPipeline({
@@ -394,90 +513,408 @@ function createCommandOperation(
         hooks: {
             resetScrollTop: (): void => {
                 commandCounts.scrollResets++;
+                trace.push('resetScrollTop');
             },
             updatePresentation: (): void => {
                 commandCounts.presentationUpdates++;
+                trace.push('updatePresentation');
             },
             scheduleRender: (): void => {
-                const startedAt = performance.now();
                 commandCounts.renderSchedules++;
-                renderScheduleDuration += performance.now() - startedAt;
+                trace.push('scheduleRender');
             },
             onRowModelChanged: (): void => {
                 commandCounts.rowModelReplacements++;
+                trace.push('onRowModelChanged');
             },
         },
     });
     pipeline.initialize();
-    resetCallbackCounts(callbackCounts);
-    resetCommandCounts(commandCounts);
+    let before = captureCommandSnapshot(pipeline, stateModel);
+    let requestedState = before.state;
 
-    return {
-        run: (): OperationResult => {
-            runCommand(pipeline, stateModel, rows, workload);
+    const getExpectation = (): CommandObservation => {
+        const referenceCounts = createCallbackCounts();
+        const reference = createClientDataView(
+            new ClientSideRowModel(nextRows),
+            new ColumnModel(createColumns(true, referenceCounts, getName)),
+            new ValueService<BenchmarkRow>(),
+            requestedState,
+        );
+        const mutation = workload !== 'unchanged';
+        const replaced = workload === 'source-replacement';
+        const changedView = !viewsEqual(before.view, reference.view);
+        const state = { ...requestedState, pagination: reference.pagination };
+        const expectedTrace =
+            workload === 'unchanged'
+                ? []
+                : workload === 'pagination-only'
+                  ? [
+                        'resetScrollTop',
+                        'updatePresentation',
+                        'scheduleRender',
+                        'paginationChanged',
+                        'stateChanged',
+                        'modelUpdated',
+                    ]
+                  : [
+                        ...(replaced ? ['onRowModelChanged'] : []),
+                        'updatePresentation',
+                        'scheduleRender',
+                        'modelUpdated',
+                    ];
+        return {
+            state,
+            view: reference.view,
+            versions: {
+                transactionVersion: before.versions.transactionVersion + Number(mutation),
+                modelVersion: before.versions.modelVersion + Number(mutation),
+                processingVersion: before.versions.processingVersion + Number(mutation),
+            },
+            dataVersion: replaced ? 0 : before.dataVersion + Number(workload === 'refresh'),
+            mappingVersion: replaced ? 1 : before.mappingVersion + Number(changedView),
+            acceptedVersion: before.acceptedVersion + Number(mutation),
+            rowModelReplaced: replaced,
+            mappingReferencePreserved: !changedView && !replaced,
+            callbackCounts: expectedFixtureCallbackCounts(nextRows, workload, true, getName),
+            commandCounts: {
+                scrollResets: Number(workload === 'pagination-only'),
+                presentationUpdates: Number(mutation),
+                renderSchedules: Number(mutation),
+                events: workload === 'pagination-only' ? 3 : Number(mutation),
+                rowModelReplacements: Number(replaced),
+            },
+            trace: expectedTrace,
+            eventMetadataValid: true,
+        };
+    };
+    const getObservation = (): CommandObservation => {
+        const snapshot = captureCommandSnapshot(pipeline, stateModel);
+        return {
+            ...snapshot,
+            rowModelReplaced: snapshot.rowModel !== before.rowModel,
+            mappingReferencePreserved: snapshot.view.mapping === before.view.mapping,
+            callbackCounts: freezeCallbackCounts(callbackCounts),
+            commandCounts: freezeCommandCounts(commandCounts),
+            trace: [...trace],
+            eventMetadataValid: events.every(
+                (event) =>
+                    event.source === 'api' &&
+                    statesEqual(event.state, requestedState) &&
+                    event.transactionVersion === before.versions.transactionVersion + 1 &&
+                    event.modelVersion === before.versions.modelVersion + 1,
+            ),
+        };
+    };
+
+    const operation: CommandBenchmarkOperation = {
+        prepare: (): void => {
+            before = captureCommandSnapshot(pipeline, stateModel);
+            requestedState =
+                workload === 'pagination-only'
+                    ? {
+                          ...before.state,
+                          pagination: {
+                              ...before.state.pagination,
+                              page: before.state.pagination.page === 0 ? 1 : 0,
+                          },
+                      }
+                    : before.state;
+            if (workload === 'refresh') shifted = !shifted;
+            nextRows =
+                workload === 'source-replacement'
+                    ? activeRows === rows
+                        ? replacementRows
+                        : rows
+                    : activeRows;
+        },
+        run: (): void => {
+            switch (workload) {
+                case 'unchanged':
+                case 'pagination-only':
+                    pipeline.applyStatePatch(requestedState, 'api');
+                    break;
+                case 'refresh':
+                    pipeline.refreshRows();
+                    break;
+                case 'source-replacement':
+                    pipeline.setRowData(nextRows);
+                    activeRows = nextRows;
+                    break;
+                default:
+                    throw new Error(`Unsupported command benchmark workload "${workload}"`);
+            }
+        },
+        validate: (): OperationResult => {
+            const observed = getObservation();
             return {
-                matchedRows: pipeline.getRowModel().getTotalRowCount(),
-                parity: true,
+                matchedRows: observed.view.totalRowCount,
+                parity: commandObservationsEqual(observed, getExpectation()),
             };
         },
         resetCallbackCounts: (): void => resetCallbackCounts(callbackCounts),
         getCallbackCounts: (): Readonly<CallbackCounts> => freezeCallbackCounts(callbackCounts),
         resetCommandCounts: (): void => {
             resetCommandCounts(commandCounts);
-            renderScheduleDuration = 0;
+            trace.length = 0;
+            events.length = 0;
         },
         getCommandCounts: (): Readonly<CommandCounts> => freezeCommandCounts(commandCounts),
         collectDiagnostics: (): Readonly<CaseDiagnostics> => {
-            renderScheduleDuration = 0;
-            const startedAt = performance.now();
-            runCommand(pipeline, stateModel, rows, workload);
-            const commandCommit = performance.now() - startedAt;
-            const totalRows = pipeline.getRowModel().getTotalRowCount();
-            const mappingBytes = totalRows * Uint32Array.BYTES_PER_ELEMENT;
+            runPrepared(operation);
+            const mappingBytes = readClientView(pipeline.getRowModel()).mapping?.byteLength ?? 0;
             return Object.freeze({
-                stageDurationsMs: freezeStageDurations({
-                    commandCommit,
-                    renderSchedule: renderScheduleDuration,
-                }),
+                stageDurationsMs: freezeStageDurations({}),
                 ownedBytes: freezeOwnedBytes({
-                    candidateMapping: mappingBytes,
+                    candidateMapping: workload === 'unchanged' ? 0 : null,
                     acceptedMapping: mappingBytes,
                     retained: mappingBytes,
                 }),
             });
         },
+        getObservation,
+        getExpectation,
+    };
+    return operation;
+}
+
+function readClientView(
+    rowModel: ReturnType<GridCommandPipeline<BenchmarkRow>['getRowModel']>,
+): Readonly<ClientDisplayView> {
+    if (!(rowModel instanceof ClientSideRowModel))
+        throw new Error('Benchmark requires a client row model');
+    // Test-only inspection: fail loudly if the private ownership contract changes.
+    const mapping: unknown = Reflect.get(rowModel, 'displayMapping');
+    const start: unknown = Reflect.get(rowModel, 'windowStart');
+    if (
+        (mapping !== null && !(mapping instanceof Uint32Array)) ||
+        typeof start !== 'number' ||
+        !Number.isSafeInteger(start)
+    ) {
+        throw new Error('Unsupported client row-model inspection contract');
+    }
+    return {
+        mapping,
+        windowStart: start,
+        windowLength: rowModel.getDisplayedRowCount(),
+        totalRowCount: rowModel.getTotalRowCount(),
     };
 }
 
-function runCommand(
+function captureCommandSnapshot(
     pipeline: GridCommandPipeline<BenchmarkRow>,
-    stateModel: GridStateModel,
+    state: GridStateModel,
+): CommandSnapshot {
+    const rowModel = pipeline.getRowModel();
+    if (!(rowModel instanceof ClientSideRowModel))
+        throw new Error('Benchmark requires a client row model');
+    return {
+        rowModel,
+        state: state.getSnapshot(),
+        view: readClientView(rowModel),
+        versions: pipeline.getVersions(),
+        dataVersion: rowModel.getDataVersion(),
+        mappingVersion: rowModel.getMappingVersion(),
+        acceptedVersion: rowModel.getAcceptedProcessingVersion(),
+    };
+}
+
+function commandObservationsEqual(
+    actual: CommandObservation,
+    expected: CommandObservation,
+): boolean {
+    return (
+        statesEqual(actual.state, expected.state) &&
+        viewsEqual(actual.view, expected.view) &&
+        JSON.stringify(actual.versions) === JSON.stringify(expected.versions) &&
+        actual.dataVersion === expected.dataVersion &&
+        actual.mappingVersion === expected.mappingVersion &&
+        actual.acceptedVersion === expected.acceptedVersion &&
+        actual.rowModelReplaced === expected.rowModelReplaced &&
+        actual.mappingReferencePreserved === expected.mappingReferencePreserved &&
+        JSON.stringify(actual.callbackCounts) === JSON.stringify(expected.callbackCounts) &&
+        JSON.stringify(actual.commandCounts) === JSON.stringify(expected.commandCounts) &&
+        JSON.stringify(actual.trace) === JSON.stringify(expected.trace) &&
+        actual.eventMetadataValid
+    );
+}
+
+function statesEqual(left: Readonly<GridState>, right: Readonly<GridState>): boolean {
+    return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function viewsEqual(
+    left: Readonly<ClientDisplayView>,
+    right: Readonly<ClientDisplayView>,
+): boolean {
+    return (
+        left.totalRowCount === right.totalRowCount &&
+        left.windowStart === right.windowStart &&
+        left.windowLength === right.windowLength &&
+        mappingsEqual(left.mapping, right.mapping)
+    );
+}
+
+function verifyValidatorSensitivity(): boolean {
+    const operation = createCommandOperation(createRows(2048), 'pagination-only');
+    operation.prepare();
+    operation.resetCallbackCounts();
+    operation.resetCommandCounts();
+    if (operation.validate().parity) return false; // Ignoring the requested page must fail.
+    operation.run();
+    const actual = operation.getObservation();
+    const expected = operation.getExpectation();
+    if (!commandObservationsEqual(actual, expected) || !actual.view.mapping) return false;
+    const corrupted = actual.view.mapping.slice();
+    [corrupted[0], corrupted[1]] = [corrupted[1], corrupted[0]];
+    return [
+        { ...actual, view: { ...actual.view, mapping: corrupted } },
+        { ...actual, view: { ...actual.view, windowStart: 0 } },
+        {
+            ...actual,
+            state: { ...actual.state, pagination: { ...actual.state.pagination, page: 0 } },
+        },
+        { ...actual, versions: { ...actual.versions, transactionVersion: 0 } },
+        { ...actual, mappingVersion: actual.mappingVersion + 1 },
+        { ...actual, trace: [...actual.trace].reverse() },
+        { ...actual, commandCounts: { ...actual.commandCounts, renderSchedules: 0 } },
+        { ...actual, callbackCounts: { ...actual.callbackCounts, filterPredicate: 0 } },
+        { ...actual, eventMetadataValid: false },
+    ].every((bad) => !commandObservationsEqual(bad, expected));
+}
+
+function verifyRefreshChangesResult(): boolean {
+    const operation = createCommandOperation(createRows(2048), 'refresh');
+    const before = operation.getObservation().view;
+    operation.prepare();
+    operation.resetCallbackCounts();
+    operation.resetCommandCounts();
+    operation.run();
+    const after = operation.getObservation();
+    return (
+        operation.validate().parity &&
+        !viewsEqual(before, after.view) &&
+        !commandObservationsEqual({ ...after, view: before }, operation.getExpectation())
+    );
+}
+
+function verifyDataCallbackSensitivity(): boolean {
+    const rows = createRows(256);
+    for (const workload of [
+        'identity',
+        'filter',
+        'quick-filter',
+        'sort',
+        'multi-sort',
+        'combined',
+    ] as const) {
+        for (const path of ['kernel', 'fallback'] as const) {
+            const counts = createCallbackCounts();
+            const operation = createDataOperation(rows, workload, path, counts);
+            operation.run();
+            if (!operation.validate().parity) return false;
+            for (const key of Object.keys(counts) as (keyof CallbackCounts)[]) {
+                const original = counts[key];
+                counts[key] = original + 1;
+                if (operation.validate().parity) return false;
+                if (original > 0) {
+                    counts[key] = original - 1;
+                    if (operation.validate().parity) return false;
+                }
+                counts[key] = original;
+            }
+        }
+    }
+    const valueService = new ValueService<BenchmarkRow>();
+    const readQuickText = valueService.getQuickFilterText.bind(valueService);
+    valueService.getQuickFilterText = (...args): string => {
+        readQuickText(...args);
+        return readQuickText(...args);
+    };
+    const duplicateReads = createDataOperation(
+        rows,
+        'quick-filter',
+        'fallback',
+        createCallbackCounts(),
+        valueService,
+    );
+    duplicateReads.run();
+    if (duplicateReads.validate().parity) return false;
+    return true;
+}
+
+// Fixture-specific oracle: no pipeline, ValueService, or fixture callbacks are invoked.
+function expectedFixtureCallbackCounts(
     rows: readonly BenchmarkRow[],
     workload: BenchmarkWorkload,
-): void {
-    switch (workload) {
-        case 'unchanged':
-            pipeline.applyStatePatch(stateModel.getSnapshot(), 'api');
-            return;
-        case 'pagination-only': {
-            const current = stateModel.getCommittedState().pagination;
-            pipeline.applyStatePatch(
-                {
-                    version: 1,
-                    pagination: { ...current, page: current.page === 0 ? 1 : 0 },
-                },
-                'api',
-            );
-            return;
+    callbacks: boolean,
+    getName: (row: BenchmarkRow) => string = (row) => row.name,
+): Readonly<CallbackCounts> {
+    const counts = createCallbackCounts();
+    if (!callbacks || workload === 'identity' || workload === 'unchanged')
+        return freezeCallbackCounts(counts);
+
+    const combined = !['filter', 'quick-filter', 'sort', 'multi-sort'].includes(workload);
+    const filtered = combined || workload === 'filter';
+    const searched = combined || workload === 'quick-filter';
+    const sorted = combined || workload === 'sort' || workload === 'multi-sort';
+    const secondarySort = combined || workload === 'multi-sort';
+    const candidates = rows.filter((row) => {
+        if (filtered) {
+            counts.filterPredicate++;
+            if (!row.active) return false;
         }
-        case 'refresh':
-            pipeline.refreshRows();
-            return;
-        case 'source-replacement':
-            pipeline.setRowData(rows);
-            return;
-        default:
-            throw new Error(`Unsupported command benchmark workload "${workload}"`);
+        if (!searched) return true;
+        counts.valueGetter++;
+        counts.formatter++;
+        const name = getName(row).toLowerCase();
+        // Only name and active are searchable; boolean text matches neither token.
+        const matches = name.includes('group') && name.includes('1');
+        if (!matches) counts.quickFilterTextGetter++;
+        return matches;
+    });
+    if (sorted) {
+        // Native Array.sort defines comparison frequency for this browser, not grid code.
+        candidates.sort((left, right) => {
+            let scoreOrder: number;
+            if (left.score === null || right.score === null) {
+                scoreOrder = left.score === right.score ? 0 : left.score === null ? 1 : -1;
+            } else {
+                counts.comparator++;
+                scoreOrder = left.score - right.score;
+            }
+            if (scoreOrder !== 0) return scoreOrder;
+            if (secondarySort) {
+                counts.comparator++;
+                const dateOrder = right.created.getTime() - left.created.getTime();
+                if (dateOrder !== 0) return dateOrder;
+            }
+            return left.id - right.id;
+        });
+    }
+    return freezeCallbackCounts(counts);
+}
+
+function overlapsSample(
+    entry: Pick<PerformanceEntry, 'startTime' | 'duration'>,
+    start: number,
+    end: number,
+): boolean {
+    return entry.startTime < end && entry.startTime + entry.duration > start;
+}
+
+function runPrepared(operation: Pick<BenchmarkOperation, 'prepare' | 'run'>): void {
+    operation.prepare();
+    operation.run();
+}
+
+function addCounts<T extends object>(total: T, sample: Readonly<T>): void {
+    for (const key of Object.keys(total) as (keyof T)[]) {
+        const left = total[key];
+        const right = sample[key];
+        if (typeof left !== 'number' || typeof right !== 'number')
+            throw new Error('Expected numeric counters');
+        total[key] = (left + right) as T[keyof T];
     }
 }
 
@@ -498,12 +935,9 @@ function collectDataDiagnostics(
         state.sort.length > 0;
 
     const eligibilityMeasurement = measureSync(() => isKernelEligible(columnModel, state));
-    let preparation = 0;
-    let columnFilter = 0;
-    let quickFilter = 0;
-    let sort = 0;
-    let preparedValues = 0;
-    let presence = 0;
+    let preparation: number | null = null;
+    let preparedValues: number = 0;
+    let presence: number = 0;
 
     if (hasOperations && requestedPath === 'kernel') {
         const preparationMeasurement = measureSync(() =>
@@ -513,66 +947,26 @@ function collectDataDiagnostics(
         const prepared = preparationMeasurement.value;
         presence = prepared.rowPresent.byteLength;
         preparedValues = Math.max(0, prepared.ownedBytes - presence);
-
-        if (Object.keys(state.filters).length > 0) {
-            columnFilter = measureSync(() =>
-                processClientData(prepared, {
-                    ...state,
-                    quickFilter: '',
-                    sort: [],
-                }),
-            ).duration;
-        }
-        if (state.quickFilter.length > 0) {
-            quickFilter = measureSync(() =>
-                processClientData(prepared, {
-                    ...state,
-                    filters: {},
-                    sort: [],
-                }),
-            ).duration;
-        }
-        if (state.sort.length > 0) {
-            sort = measureSync(() =>
-                processClientData(prepared, {
-                    ...state,
-                    filters: {},
-                    quickFilter: '',
-                }),
-            ).duration;
-        }
-    } else if (hasOperations) {
-        if (Object.keys(state.filters).length > 0) {
-            columnFilter = measureSync(() =>
-                createClientFilterMapping(rowModel, columnModel, valueService, state.filters, ''),
-            ).duration;
-        }
-        if (state.quickFilter.length > 0) {
-            quickFilter = measureSync(() =>
-                createClientFilterMapping(
-                    rowModel,
-                    columnModel,
-                    valueService,
-                    {},
-                    state.quickFilter,
-                ),
-            ).duration;
-        }
-        if (state.sort.length > 0) {
-            sort = measureSync(() =>
-                createClientSortMapping(rowModel, columnModel, valueService, state.sort),
-            ).duration;
-        }
     }
+
+    // We cannot accurately measure individual columnFilter/quickFilter/sort stages
+    // without copying production pipeline logic or modifying src to expose them.
+    // As per WP8 instructions, mark them as unavailable (null) instead of running microbenchmarks.
+    const columnFilter: number | null = null;
+    const quickFilter: number | null = null;
+    const sort: number | null = null;
 
     const result = createClientDataView(rowModel, columnModel, valueService, state);
     const pagination = measureSync(() =>
         createPaginationProjection(result.view.totalRowCount, state.pagination),
     ).duration;
+
     const mappingCommit = measureSync(() =>
         rowModel.commitDisplayView(result.view, 1, 'owned'),
     ).duration;
-    const mappingBytes = result.view.mapping?.byteLength ?? 0;
+
+    const mappingBytes = result.view.mapping?.byteLength ?? null;
+    const acceptedBytes = mappingBytes; // They are aliased
 
     return Object.freeze({
         stageDurationsMs: freezeStageDurations({
@@ -585,11 +979,11 @@ function collectDataDiagnostics(
             mappingCommit,
         }),
         ownedBytes: freezeOwnedBytes({
-            preparedValues,
+            preparedValuePayloadEstimate: preparedValues,
             presence,
-            candidateMapping: mappingBytes,
-            acceptedMapping: mappingBytes,
-            retained: mappingBytes,
+            candidateMapping: mappingBytes ?? 0,
+            acceptedMapping: acceptedBytes ?? 0,
+            retained: acceptedBytes ?? 0,
         }),
     });
 }
@@ -615,16 +1009,34 @@ function verifyFailedCandidatePreservesView(): boolean {
         },
         (colId) => columnModel.hasColumn(colId),
     );
+    const effects: string[] = [];
+    const eventService = new GridEventService();
+    for (const type of [
+        'error',
+        'sortChanged',
+        'filterChanged',
+        'paginationChanged',
+        'stateChanged',
+        'modelUpdated',
+    ] as const) {
+        eventService.addEventListener(type, (event) => effects.push(event.type));
+    }
     const pipeline = new GridCommandPipeline({
         rowModel: new ClientSideRowModel(rows),
         stateModel,
         columnModel,
         valueService: new ValueService<BenchmarkRow>(),
-        eventService: new GridEventService(),
+        eventService,
         hooks: {
-            resetScrollTop: (): void => undefined,
-            updatePresentation: (): void => undefined,
-            scheduleRender: (): void => undefined,
+            resetScrollTop: (): void => {
+                effects.push('resetScrollTop');
+            },
+            updatePresentation: (): void => {
+                effects.push('updatePresentation');
+            },
+            scheduleRender: (): void => {
+                effects.push('scheduleRender');
+            },
         },
     });
     pipeline.initialize();
@@ -632,12 +1044,16 @@ function verifyFailedCandidatePreservesView(): boolean {
     if (!(rowModel instanceof ClientSideRowModel)) return false;
     const acceptedVersion = rowModel.getAcceptedProcessingVersion();
     const mappingVersion = rowModel.getMappingVersion();
-    const firstIndices = Array.from(
-        { length: Math.min(16, rowModel.getDisplayedRowCount()) },
-        (_, index) => rowModel.getSourceIndex(index),
+    const acceptedState = stateModel.getSnapshot();
+    const versions = pipeline.getVersions();
+    const dataVersion = rowModel.getDataVersion();
+    const acceptedView = readClientView(rowModel);
+    const firstIndices = Array.from({ length: rowModel.getDisplayedRowCount() }, (_, index) =>
+        rowModel.getSourceIndex(index),
     );
 
     failComparison = true;
+    effects.length = 0;
     try {
         pipeline.applyStatePatch(
             {
@@ -647,10 +1063,18 @@ function verifyFailedCandidatePreservesView(): boolean {
             'api',
         );
         return false;
-    } catch {
+    } catch (e) {
+        if (!(e instanceof Error) || !e.message.includes('injected benchmark failure'))
+            return false;
         return (
             rowModel.getAcceptedProcessingVersion() === acceptedVersion &&
             rowModel.getMappingVersion() === mappingVersion &&
+            rowModel.getDataVersion() === dataVersion &&
+            statesEqual(stateModel.getSnapshot(), acceptedState) &&
+            JSON.stringify(pipeline.getVersions()) === JSON.stringify(versions) &&
+            viewsEqual(readClientView(rowModel), acceptedView) &&
+            readClientView(rowModel).mapping === acceptedView.mapping &&
+            JSON.stringify(effects) === JSON.stringify(['error']) &&
             firstIndices.every(
                 (sourceIndex, index) => rowModel.getSourceIndex(index) === sourceIndex,
             )
@@ -666,23 +1090,23 @@ function measureSync<T>(operation: () => T): { readonly duration: number; readon
 
 function freezeStageDurations(values: Partial<StageDurations>): Readonly<StageDurations> {
     return Object.freeze({
-        eligibility: values.eligibility ?? 0,
-        preparation: values.preparation ?? 0,
-        columnFilter: values.columnFilter ?? 0,
-        quickFilter: values.quickFilter ?? 0,
-        sort: values.sort ?? 0,
-        pagination: values.pagination ?? 0,
-        mappingCommit: values.mappingCommit ?? 0,
-        commandCommit: values.commandCommit ?? 0,
-        renderSchedule: values.renderSchedule ?? 0,
+        eligibility: values.eligibility ?? null,
+        preparation: values.preparation ?? null,
+        columnFilter: values.columnFilter ?? null,
+        quickFilter: values.quickFilter ?? null,
+        sort: values.sort ?? null,
+        pagination: values.pagination ?? null,
+        mappingCommit: values.mappingCommit ?? null,
+        commandCommit: values.commandCommit ?? null,
+        renderSchedule: values.renderSchedule ?? null,
     });
 }
 
 function freezeOwnedBytes(values: Partial<OwnedBytes>): Readonly<OwnedBytes> {
     return Object.freeze({
-        preparedValues: values.preparedValues ?? 0,
+        preparedValuePayloadEstimate: values.preparedValuePayloadEstimate ?? 0,
         presence: values.presence ?? 0,
-        candidateMapping: values.candidateMapping ?? 0,
+        candidateMapping: values.candidateMapping === undefined ? 0 : values.candidateMapping,
         acceptedMapping: values.acceptedMapping ?? 0,
         retained: values.retained ?? 0,
     });
@@ -743,6 +1167,7 @@ function createRows(count: number): readonly BenchmarkRow[] {
 function createColumns(
     callbacks: boolean,
     counts: MutableCallbackCounts,
+    getName: (row: BenchmarkRow) => string = (row) => row.name,
 ): readonly ColumnDef<BenchmarkRow>[] {
     return [
         {
@@ -752,7 +1177,7 @@ function createColumns(
             valueGetter: callbacks
                 ? ({ data }): string => {
                       counts.valueGetter++;
-                      return data.name;
+                      return getName(data);
                   }
                 : undefined,
             formatter: callbacks
