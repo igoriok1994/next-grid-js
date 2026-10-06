@@ -61,6 +61,7 @@ export class GridCommandPipeline<T extends object> {
     private processingVersion = 0;
     private valueProcessing = false;
     private eventDispatchDepth = 0;
+    private destroyed = false;
 
     constructor(options: GridCommandPipelineOptions<T>) {
         this.rowModel = options.rowModel;
@@ -239,22 +240,29 @@ export class GridCommandPipeline<T extends object> {
     }
 
     emitValueError(error: GridValueError, source: GridEventSource = 'api'): void {
-        const event: GridErrorEvent = Object.freeze({
+        this.emitValueErrors([error], source);
+    }
+
+    emitValueErrors(errors: readonly GridValueError[], source: GridEventSource = 'api'): void {
+        if (errors.length === 0) return;
+        // A failing listener must not suppress later, already-deduplicated cell errors.
+        const state = this.stateModel.getSnapshot();
+        const events: readonly GridErrorEvent[] = errors.map((error) => Object.freeze({
             type: 'error',
             source,
-            state: this.stateModel.getSnapshot(),
+            state,
             transactionVersion: this.transactionVersion,
             modelVersion: this.modelVersion,
             message: error.message,
             operation: error.operation,
             colId: error.colId,
             sourceIndices: error.sourceIndices,
-        });
+        }));
         try {
-            this.emitEvents([event]);
+            this.emitEvents(events);
         } catch (listenerError) {
             throw new AggregateError(
-                [error, listenerError],
+                [...errors, listenerError],
                 'Grid value processing and error listener delivery failed',
             );
         }
@@ -267,6 +275,14 @@ export class GridCommandPipeline<T extends object> {
         if (this.valueProcessing) {
             throw new Error('Cannot mutate grid during value processing');
         }
+    }
+
+    destroy(): void {
+        this.assertCanDestroy();
+        if (this.destroyed) return;
+        this.destroyed = true;
+        // Release source rows, accepted mappings, and validation buffers even if Grid is retained.
+        this.replaceRowModel(new ClientSideRowModel<T>([]));
     }
 
     private finishMutation(
@@ -285,6 +301,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private assertCanMutate(): void {
+        if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();
         if (this.valueProcessing) {
             throw new Error('Cannot mutate grid during value processing');

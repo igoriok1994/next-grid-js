@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { Grid } from '../src';
+import { createStoryGrid } from './lifecycle';
+import { createPhase2StressColumns, createPhase2StressRows } from '../tests/fixtures/phase2Stress';
+import type { Phase2StressRow } from '../tests/fixtures/phase2Stress';
 import type { StressRow } from './utils';
 import { generateRows } from './utils';
 
@@ -52,7 +54,7 @@ function createGrid(rowCount: number, height = 500): HTMLElement {
     const wrapper = document.createElement('div');
     wrapper.style.cssText = `width: 900px; height: ${height}px;`;
 
-    new Grid<StressRow>({
+    createStoryGrid<StressRow>({
         container: wrapper,
         columnDefs: stressColumns,
         rowData: generateRows(rowCount),
@@ -75,7 +77,7 @@ export const CustomRowHeight: Story = {
     render: () => {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'width: 900px; height: 500px;';
-        new Grid<StressRow>({
+        createStoryGrid<StressRow>({
             container: wrapper,
             columnDefs: stressColumns,
             rowData: generateRows(1_000),
@@ -91,7 +93,7 @@ export const LiveResize: Story = {
         const wrapper = document.createElement('div');
         wrapper.style.cssText =
             'width: 640px; height: 360px; min-width: 320px; min-height: 220px; max-width: 100%; resize: both; overflow: hidden;';
-        new Grid<StressRow>({
+        createStoryGrid<StressRow>({
             container: wrapper,
             columnDefs: stressColumns,
             rowData: generateRows(10_000),
@@ -125,7 +127,7 @@ export const LazyMillion: Story = {
     render: () => {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'width: 900px; height: 500px;';
-        new Grid<LazyRow>({
+        createStoryGrid<LazyRow>({
             container: wrapper,
             columnDefs: wideCols.slice(0, 20),
             rowSource: lazyMillionRows,
@@ -139,11 +141,98 @@ export const Wide: Story = {
     render: () => {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'width: 900px; height: 500px;';
-        new Grid<LazyRow>({
+        createStoryGrid<LazyRow>({
             container: wrapper,
             columnDefs: wideCols,
             rowSource: lazyMillionRows,
         });
         return wrapper;
+    },
+};
+
+export const ClientWide: Story = {
+    name: 'Client Stress (100k rows x 1000 columns)',
+    render: () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.cssText = 'width: min(900px, 100%); height: 500px;';
+        createStoryGrid<Phase2StressRow>({
+            container: wrapper,
+            columnDefs: createPhase2StressColumns(),
+            rowData: createPhase2StressRows(),
+            initialState: {
+                version: 1,
+                filters: { 'column-1': { type: 'text', operator: 'equals', value: 'keep' } },
+                sort: [
+                    { colId: 'column-2', direction: 'desc' },
+                    { colId: 'column-0', direction: 'asc' },
+                ],
+                pagination: { enabled: true, page: 0, pageSize: 250 },
+            },
+        });
+        return wrapper;
+    },
+};
+
+export const MultiSort: Story = {
+    name: 'Multi Sort',
+    render: () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.cssText = 'width: min(900px, 100%); height: 500px;';
+        createStoryGrid<StressRow>({
+            container: wrapper,
+            columnDefs: stressColumns,
+            rowData: generateRows(100),
+            initialState: {
+                version: 1,
+                sort: [
+                    { colId: 'status', direction: 'asc' },
+                    { colId: 'id', direction: 'desc' },
+                ],
+            },
+        });
+        return wrapper;
+    },
+};
+
+export const CellError: Story = {
+    name: 'Cell Error Recovery',
+    render: () => {
+        const root = document.createElement('section');
+        root.className = 'next-grid-story';
+        const toolbar = document.createElement('div');
+        toolbar.className = 'next-grid-story-toolbar';
+        const host = document.createElement('div');
+        host.className = 'next-grid-story-host';
+        root.append(toolbar, host);
+        let fail = true;
+        const grid = createStoryGrid<StressRow>({
+            container: host,
+            rowData: generateRows(100),
+            columnDefs: stressColumns.map((column) =>
+                column.key === 'name'
+                    ? {
+                          ...column,
+                          formatter: ({ value, data }): string => {
+                              if (fail && data.id === 1)
+                                  throw new Error('Example formatter failure');
+                              return String(value);
+                          },
+                      }
+                    : column,
+            ),
+        });
+        for (const [label, failing] of [
+            ['Recover', false],
+            ['Fail', true],
+        ] as const) {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.addEventListener('click', () => {
+                fail = failing;
+                grid.refreshRows();
+            });
+            toolbar.append(button);
+        }
+        return root;
     },
 };

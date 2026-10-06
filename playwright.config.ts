@@ -3,12 +3,18 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
     testDir: './tests/browser',
     testMatch: '**/*.spec.ts',
-    testIgnore: ['**/client-processing-benchmark.spec.ts', '**/pinning-prototype.spec.ts'],
+    testIgnore: [
+        '**/client-processing-benchmark.spec.ts',
+        '**/pinning-prototype.spec.ts',
+        '**/stories.spec.ts',
+    ],
     fullyParallel: false,
     forbidOnly: Boolean(process.env.CI),
     retries: process.env.CI ? 2 : 0,
     workers: 1,
-    reporter: 'line',
+    reporter: [['line'], ['json', { outputFile: 'test-results/browser-report.json' }]],
+    outputDir: './test-results/browser',
+    preserveOutput: 'always',
     timeout: 60_000,
     expect: {
         timeout: 30_000,

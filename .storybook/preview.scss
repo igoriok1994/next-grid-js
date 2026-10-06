@@ -38,6 +38,13 @@ body {
     padding: 24px;
 }
 
+body.sb-main-centered #storybook-root {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+
 .next-grid-story {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
@@ -59,7 +66,9 @@ body {
     display: grid;
     gap: 4px;
     min-width: 120px;
-    font: 500 12px/1.3 system-ui, sans-serif;
+    font:
+        500 12px/1.3 system-ui,
+        sans-serif;
 }
 
 .next-grid-story-control > span,
@@ -76,7 +85,9 @@ body {
     border-radius: 4px;
     color: var(--next-grid-storybook-text);
     background: color-mix(in srgb, var(--next-grid-storybook-bg) 88%, white);
-    font: 500 13px/1 system-ui, sans-serif;
+    font:
+        500 13px/1 system-ui,
+        sans-serif;
 }
 
 .next-grid-story-control input,
@@ -101,7 +112,9 @@ body {
 .next-grid-story-control output {
     min-width: 2ch;
     align-self: center;
-    font: 600 13px/1 system-ui, sans-serif;
+    font:
+        600 13px/1 system-ui,
+        sans-serif;
 }
 
 .next-grid-story-toolbar button {
@@ -122,7 +135,9 @@ body {
 .next-grid-story-status {
     margin-left: auto;
     align-self: center;
-    font: 600 12px/1.3 system-ui, sans-serif;
+    font:
+        600 12px/1.3 system-ui,
+        sans-serif;
 }
 
 .next-grid-story-host {

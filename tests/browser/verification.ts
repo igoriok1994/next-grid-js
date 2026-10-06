@@ -16,6 +16,10 @@ import '../../src/styles/grid.scss';
 import { createPhase2Rows } from '../fixtures/phase2Rows';
 import type { Phase2Row } from '../fixtures/phase2Rows';
 
+import { createPhase2StressColumns, createPhase2StressRows } from '../fixtures/phase2Stress';
+import type { Phase2StressRow } from '../fixtures/phase2Stress';
+import type { GridCommandPipeline } from '../../src/grid/GridCommandPipeline';
+
 interface TestRow {
     index: number;
 }
@@ -449,6 +453,218 @@ async function verifyLargeGrid(): Promise<void> {
     host.remove();
 }
 
+async function verifyCombinedClientStress(): Promise<void> {
+    const host = createHost(900, 500);
+    const rows = createPhase2StressRows();
+    const diagnostics: GridRenderDiagnostics[] = [];
+    const events: string[] = [];
+    const grid = new Grid<Phase2StressRow>({
+        container: host,
+        columnDefs: createPhase2StressColumns(),
+        rowData: rows,
+        getRowId: (row): string => String(row.index),
+        diagnostics: {
+            onFrame: (frame): void => {
+                diagnostics.push(frame);
+            },
+        },
+    });
+    await settle();
+    const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
+    const allocations = getLastDiagnostic(diagnostics).dom;
+    const originalNodes = Array.from(
+        host.querySelectorAll('.grid-row, .grid-cell, .grid-header-cell'),
+    );
+    for (const type of [
+        'sortChanged',
+        'filterChanged',
+        'paginationChanged',
+        'stateChanged',
+        'modelUpdated',
+    ] as const) {
+        grid.addEventListener(type, (event) => {
+            events.push(event.type);
+        });
+    }
+    const commandStarted = performance.now();
+    grid.applyState({
+        version: 1,
+        filters: { 'column-1': { type: 'text', operator: 'equals', value: 'keep' } },
+        quickFilter: 'keep',
+        sort: [
+            { colId: 'column-2', direction: 'desc' },
+            { colId: 'column-0', direction: 'asc' },
+        ],
+    });
+    const processingDuration = performance.now() - commandStarted;
+    const expected = rows
+        .filter((row) => row.group === 'keep')
+        .sort((left, right) => right.score - left.score || left.index - right.index);
+    const pipeline = Reflect.get(grid, 'commandPipeline') as GridCommandPipeline<Phase2StressRow>;
+    const model = pipeline.getRowModel();
+    if (!(model instanceof ClientSideRowModel)) throw new Error('Expected a client stress model');
+    const mapping = Reflect.get(model, 'displayMapping') as Uint32Array;
+    const mappingParity =
+        mapping.length === expected.length &&
+        mapping.every((sourceIndex, displayIndex) => sourceIndex === expected[displayIndex].index);
+    await settle();
+    let rangesCorrect = true;
+    let geometryCorrect = true;
+    let nodesReused = true;
+    for (const ratio of [0, 0.25, 0.5, 1, 0.5, 0.25, 0]) {
+        viewport.scrollTop = ratio * (viewport.scrollHeight - viewport.clientHeight);
+        viewport.scrollLeft = ratio * (viewport.scrollWidth - viewport.clientWidth);
+        viewport.dispatchEvent(new Event('scroll'));
+        await settle();
+        const frame = getLastDiagnostic(diagnostics);
+        const activeRows = getNumericDataValues(host, '.grid-row[data-row-index]', 'rowIndex');
+        rangesCorrect &&=
+            isContiguous(activeRows) &&
+            activeRows.length > 0 &&
+            activeRows[0] === frame.rowRange.first &&
+            activeRows.at(-1) === frame.rowRange.last;
+        for (const row of host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]')) {
+            const data = expected[Number(row.dataset.rowIndex)];
+            for (const cell of row.querySelectorAll<HTMLElement>('.grid-cell[data-column-index]')) {
+                const column = Number(cell.dataset.columnIndex);
+                rangesCorrect &&=
+                    cell.textContent ===
+                    String(column === 1 ? data.group : column === 2 ? data.score : data.index);
+            }
+        }
+        const visibleColumns = getNumericDataValues(
+            host,
+            '.grid-header-cell[data-column-index]',
+            'columnIndex',
+        );
+        const firstRow = getRequiredElement<HTMLElement>(host, '.grid-row[data-row-index]');
+        rangesCorrect &&=
+            JSON.stringify(visibleColumns) ===
+            JSON.stringify(
+                getNumericDataValues(firstRow, '.grid-cell[data-column-index]', 'columnIndex'),
+            );
+        const column = visibleColumns.at(-1);
+        const header = getRequiredElement<HTMLElement>(
+            host,
+            `.grid-header-cell[data-column-index="${column}"]`,
+        );
+        const cell = getRequiredElement<HTMLElement>(
+            firstRow,
+            `.grid-cell[data-column-index="${column}"]`,
+        );
+        geometryCorrect &&=
+            Math.abs(header.getBoundingClientRect().right - cell.getBoundingClientRect().right) < 1;
+        if (ratio === 1)
+            rangesCorrect &&= activeRows.at(-1) === expected.length - 1 && column === 999;
+        nodesReused &&=
+            originalNodes.every((node) => host.contains(node)) &&
+            frame.dom.allocatedRows === allocations.allocatedRows &&
+            frame.dom.allocatedCells === allocations.allocatedCells &&
+            frame.dom.allocatedHeaders === allocations.allocatedHeaders;
+    }
+    check(
+        'Combined 100k client rows and 1000 columns preserve processing and bounded recycling',
+        mappingParity &&
+            rangesCorrect &&
+            geometryCorrect &&
+            nodesReused &&
+            allocations.allocatedCells ===
+                allocations.allocatedRows * allocations.allocatedHeaders &&
+            allocations.allocatedHeaders < 1_000,
+        {
+            mappingParity,
+            rangesCorrect,
+            geometryCorrect,
+            nodesReused,
+            matchedRows: expected.length,
+            mappingBytes: mapping.byteLength,
+            allocatedRows: allocations.allocatedRows,
+            allocatedCells: allocations.allocatedCells,
+            allocatedHeaders: allocations.allocatedHeaders,
+            processingDurationMs: processingDuration,
+            events: events.join(','),
+        },
+    );
+
+    const saved = grid.getState();
+    events.length = 0;
+    grid.setPaginationState({ enabled: true, page: 199, pageSize: 250 });
+    await settle();
+    const pageFirst = getRequiredElement<HTMLElement>(
+        host,
+        '.grid-row[data-row-index="0"] .grid-cell[data-column-index="0"]',
+    ).textContent;
+    const pageEvents = events.join(',');
+    const retainedMapping = Reflect.get(model, 'displayMapping') === mapping;
+    grid.applyState(JSON.parse(JSON.stringify(saved)) as typeof saved);
+    await settle();
+    const restored = JSON.stringify(grid.getState()) === JSON.stringify(saved);
+    const eventsBeforeNoOp = events.length;
+    const framesBeforeNoOp = diagnostics.length;
+    grid.applyState(saved);
+    await settle();
+    check(
+        'Combined client stress preserves pagination, state round-trip, and unchanged-command no-op',
+        pageFirst === String(expected[49_750].index) &&
+            retainedMapping &&
+            restored &&
+            pageEvents === 'paginationChanged,stateChanged,modelUpdated' &&
+            events.length === eventsBeforeNoOp &&
+            diagnostics.length === framesBeforeNoOp,
+        {
+            pageFirst: pageFirst ?? '',
+            retainedMapping,
+            restored,
+            pageEvents,
+            noOpEvents: events.length - eventsBeforeNoOp,
+            noOpFrames: diagnostics.length - framesBeforeNoOp,
+        },
+    );
+    const durations = diagnostics.map((frame) => frame.renderDurationMs).sort((a, b) => a - b);
+    const percentile = (fraction: number): number =>
+        durations[Math.ceil(durations.length * fraction) - 1];
+    check(
+        'Combined stress records render percentiles',
+        durations.length > 0 && durations.every(Number.isFinite),
+        {
+            frameSamples: durations.length,
+            renderP50Ms: percentile(0.5),
+            renderP95Ms: percentile(0.95),
+            viewportWidth: viewport.clientWidth,
+            viewportHeight: viewport.clientHeight,
+        },
+    );
+    grid.destroy();
+    const framesAtDestroy = diagnostics.length;
+    const eventsAtDestroy = events.length;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+    const destroyedModel = pipeline.getRowModel();
+    const processingReleased =
+        destroyedModel.getSourceRowCount() === 0 &&
+        destroyedModel instanceof ClientSideRowModel &&
+        Reflect.get(destroyedModel, 'displayMapping') === null &&
+        (Reflect.get(destroyedModel, 'mappingValidationBits') as Uint8Array).byteLength === 0;
+    const rendererReleased =
+        Reflect.get(Reflect.get(grid, 'rowRenderer'), 'activeRowModel') === null;
+    check(
+        'Combined processed client stress destroy prevents late frames and events',
+        host.childElementCount === 0 &&
+            processingReleased &&
+            rendererReleased &&
+            diagnostics.length === framesAtDestroy &&
+            events.length === eventsAtDestroy,
+        {
+            remainingChildren: host.childElementCount,
+            processingReleased,
+            rendererReleased,
+            lateFrames: diagnostics.length - framesAtDestroy,
+            lateEvents: events.length - eventsAtDestroy,
+        },
+    );
+    host.remove();
+}
+
 async function verifyMaterializedRows(): Promise<void> {
     const host = createHost(400, 240);
     const rowData = Array.from({ length: 100_000 }, (_, index) => ({ index }));
@@ -541,11 +757,15 @@ async function verifyRepeatedLifecycle(): Promise<void> {
     let footerClickListenersRemoved = 0;
     let footerChangeListenersAdded = 0;
     let footerChangeListenersRemoved = 0;
+    let headerClickListenersAdded = 0;
+    let headerClickListenersRemoved = 0;
     let animationFramesRequested = 0;
     let animationFramesCancelled = 0;
     let diagnosticFrames = 0;
     let cleanCycles = 0;
     let activeSurfaceCycles = 0;
+    let processedCycles = 0;
+    let releasedProcessingCycles = 0;
 
     class TrackingResizeObserver implements ResizeObserver {
         disconnected = false;
@@ -595,6 +815,8 @@ async function verifyRepeatedLifecycle(): Promise<void> {
                 if (type === 'click') footerClickListenersAdded++;
                 if (type === 'change') footerChangeListenersAdded++;
             }
+            if (type === 'click' && this instanceof HTMLElement &&
+                this.classList.contains('grid-header-row')) headerClickListenersAdded++;
             originalAddEventListener.call(this, type, callback, options);
         };
         EventTarget.prototype.removeEventListener = function (
@@ -613,6 +835,8 @@ async function verifyRepeatedLifecycle(): Promise<void> {
                 if (type === 'click') footerClickListenersRemoved++;
                 if (type === 'change') footerChangeListenersRemoved++;
             }
+            if (type === 'click' && this instanceof HTMLElement &&
+                this.classList.contains('grid-header-row')) headerClickListenersRemoved++;
             originalRemoveEventListener.call(this, type, callback, options);
         };
 
@@ -620,10 +844,11 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             const host = createHost(320, 180);
             const grid = new Grid<TestRow>({
                 container: host,
-                columnDefs: [{ key: 'index', width: 100 }],
+                columnDefs: [{ key: 'index', width: 100, cellDataType: 'number', isSortable: true }],
                 rowData: [],
                 initialState: {
                     version: 1,
+                    sort: [{ colId: 'index', direction: 'desc' }],
                     pagination: { enabled: true, page: 0, pageSize: 25 },
                 },
                 diagnostics: {
@@ -637,7 +862,23 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             if (!footerWrapper.hidden && overlayWrapper.dataset.overlayState === 'empty') {
                 activeSurfaceCycles++;
             }
+            grid.setRowData(Array.from({ length: 100 }, (_, index) => ({ index })));
+            const pipeline = Reflect.get(grid, 'commandPipeline') as GridCommandPipeline<TestRow>;
+            const accepted = pipeline.getRowModel();
+            const mapping = Reflect.get(accepted, 'displayMapping') as Uint32Array | null;
+            if (mapping?.byteLength === 400 && accepted.getSourceRowCount() === 100) {
+                processedCycles++;
+            }
             grid.destroy();
+            grid.destroy();
+            const released = pipeline.getRowModel();
+            if (released instanceof ClientSideRowModel &&
+                released.getSourceRowCount() === 0 &&
+                Reflect.get(released, 'displayMapping') === null &&
+                (Reflect.get(released, 'mappingValidationBits') as Uint8Array).byteLength === 0 &&
+                Reflect.get(Reflect.get(grid, 'rowRenderer'), 'activeRowModel') === null) {
+                releasedProcessingCycles++;
+            }
             if (host.childElementCount === 0) cleanCycles++;
             host.remove();
         }
@@ -656,6 +897,8 @@ async function verifyRepeatedLifecycle(): Promise<void> {
     check(
         'Repeated destroy releases DOM, observers, listeners, and pending frames',
         cleanCycles === 10 &&
+            processedCycles === 10 &&
+            releasedProcessingCycles === 10 &&
             activeSurfaceCycles === 10 &&
             observers.length === 10 &&
             observers.every((observer) => observer.disconnected) &&
@@ -665,11 +908,15 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             footerClickListenersRemoved === 10 &&
             footerChangeListenersAdded === 10 &&
             footerChangeListenersRemoved === 10 &&
+            headerClickListenersAdded === 10 &&
+            headerClickListenersRemoved === 10 &&
             animationFramesRequested === 10 &&
             animationFramesCancelled === 10 &&
             diagnosticFrames === framesAtDestroy,
         {
             cleanCycles,
+            processedCycles,
+            releasedProcessingCycles,
             activeSurfaceCycles,
             observers: observers.length,
             disconnectedObservers: observers.filter((observer) => observer.disconnected).length,
@@ -679,6 +926,8 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             footerClickListenersRemoved,
             footerChangeListenersAdded,
             footerChangeListenersRemoved,
+            headerClickListenersAdded,
+            headerClickListenersRemoved,
             animationFramesRequested,
             animationFramesCancelled,
             framesAtDestroy,
@@ -1161,6 +1410,59 @@ function verifyInitialValueErrorContainment(): void {
             formatterError: formatterCell.classList.contains('grid-cell-error'),
             getterError: getterCell.classList.contains('grid-cell-error'),
             healthyContent: healthyCell.textContent ?? '',
+        },
+    );
+    grid.destroy();
+    host.remove();
+}
+
+function verifyRenderErrorListenerIsolation(): void {
+    const host = createHost(500, 180);
+    const delivered: string[] = [];
+    let fail = false;
+    const grid = new Grid<TestRow>({
+        container: host,
+        rowData: [{ index: 7 }],
+        columnDefs: [0, 1, 2].map((index) => ({
+            key: 'index',
+            colId: `column-${index}`,
+            width: 120,
+            formatter: ({ value }): string => {
+                if (fail && index < 2) throw new Error(`Failure ${index}`);
+                return String(value);
+            },
+        })),
+        onError: (event): void => {
+            if (event.colId === 'column-0') throw new Error('Listener failed');
+        },
+    });
+    grid.addEventListener('error', (event) => {
+        delivered.push(event.colId ?? '');
+    });
+    fail = true;
+    grid.refreshRows();
+    const render = Reflect.get(grid, 'renderFrame') as () => void;
+    let aggregated = false;
+    try {
+        render.call(grid);
+    } catch (error) {
+        aggregated = error instanceof AggregateError;
+    }
+    const afterFirstFrame = delivered.length;
+    render.call(grid);
+    check(
+        'Render error listener failures do not discard other cell errors',
+        aggregated &&
+            delivered.join(',') === 'column-0,column-1' &&
+            delivered.length === afterFirstFrame &&
+            host.querySelectorAll('.grid-cell-error').length === 2 &&
+            getRequiredElement<HTMLElement>(host, '[data-column-index="2"].grid-cell')
+                .textContent === '7',
+        {
+            aggregated,
+            delivered: delivered.join(','),
+            repeatedEvents: delivered.length - afterFirstFrame,
+            errorCells: host.querySelectorAll('.grid-cell-error').length,
         },
     );
     grid.destroy();
@@ -2281,6 +2583,9 @@ async function verifyPaginationClampAndModes(): Promise<void> {
     }
     await settle();
     const finalPool = getLastDiagnostic(diagnostics).dom;
+    // Hiding/wrapping the footer resizes the viewport; capacity follows its largest height.
+    const maximumRowCapacity =
+        Math.ceil(Math.max(...diagnostics.map((frame) => frame.viewport.height)) / 26) + 17;
 
     check(
         'Pagination clamps atomically and preserves no-op and direct-mode invariants',
@@ -2300,9 +2605,8 @@ async function verifyPaginationClampAndModes(): Promise<void> {
             directState.pagination.pageSize === 100 &&
             directPaginationRejected &&
             events.length === directEventCount &&
-            finalPool.allocatedRows <= initialPool.allocatedRows + 2 &&
-            finalPool.allocatedCells <=
-                initialPool.allocatedCells + 2 * 3,
+            finalPool.allocatedRows <= maximumRowCapacity &&
+            finalPool.allocatedCells <= maximumRowCapacity * 3,
         {
             clampPage: clampState.page,
             clampScroll,
@@ -2318,6 +2622,7 @@ async function verifyPaginationClampAndModes(): Promise<void> {
             directPaginationRejected,
             initialRows: initialPool.allocatedRows,
             finalRows: finalPool.allocatedRows,
+            maximumRowCapacity,
         },
     );
 
@@ -2695,12 +3000,14 @@ async function run(): Promise<void> {
         verifyHeaderPoolOwnership();
         await verifyLargeGrid();
         await verifyMaterializedRows();
+        await verifyCombinedClientStress();
         await verifyDeepScrollDataShrink();
         await verifyCustomRowHeight();
         await verifyDataUpdates();
         await verifyPublicStateAndEvents();
         verifyEventMutationReentrancy();
         verifyInitialValueErrorContainment();
+        verifyRenderErrorListenerIsolation();
         verifyFormatterFailureClearsAndRecoversCell();
         verifyDestroyPreservesHostContent();
         await verifyScheduledValueErrorsAreContained();

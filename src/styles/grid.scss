@@ -198,6 +198,7 @@
 
 .grid-footer {
     display: flex;
+    flex-wrap: wrap;
     min-height: var(--next-grid-footer-height, 36px);
     align-items: center;
     justify-content: space-between;
@@ -211,6 +212,7 @@
 .grid-pagination-navigation,
 .grid-pagination-summary {
     display: flex;
+    flex-shrink: 0;
     min-width: 0;
     align-items: center;
     gap: 4px;
@@ -283,12 +285,6 @@
     .grid-pagination-page-size {
         min-width: 50px;
         padding-inline: 4px;
-    }
-}
-
-@container (max-width: 340px) {
-    .grid-footer {
-        flex-wrap: wrap;
     }
 
     .grid-pagination-summary {

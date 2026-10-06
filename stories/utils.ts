@@ -11,7 +11,7 @@ export function generateRows(count: number): StressRow[] {
         id: i + 1,
         name: `User ${i + 1}`,
         email: `user${i + 1}@example.com`,
-        value: Math.round(Math.random() * 10000),
+        value: (i * 7919) % 10001,
         status: i % 3 === 0 ? 'active' : i % 3 === 1 ? 'inactive' : 'pending',
     }));
 }

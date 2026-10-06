@@ -68,6 +68,65 @@ function createHarness(
 }
 
 describe('GridCommandPipeline', () => {
+    test('delivers all cell errors before aggregating listener failures', () => {
+        const { pipeline, eventService, events } = createHarness();
+        const delivered: string[] = [];
+        const errors = [
+            new GridValueError('formatter', 'id', [0], 'First cell failed'),
+            new GridValueError('valueGetter', 'score', [0], 'Second cell failed'),
+        ];
+        const listenerFailure = new Error('Listener failed');
+        eventService.addEventListener('error', (event) => {
+            if (event.colId === 'id') throw listenerFailure;
+        });
+        eventService.addEventListener('error', (event) => {
+            delivered.push(event.colId ?? '');
+            assert.throws(() => pipeline.refreshRows(), /event dispatch/);
+        });
+        assert.throws(() => pipeline.emitValueErrors(errors), (error: unknown) => {
+            assert.ok(error instanceof AggregateError);
+            assert.deepEqual(error.errors.slice(0, 2), errors);
+            const listeners = error.errors[2] as AggregateError;
+            assert.deepEqual(listeners.errors, [listenerFailure]);
+            return true;
+        });
+        assert.deepEqual(delivered, ['id', 'score']);
+        assert.deepEqual(events, ['error:0:0', 'error:0:0']);
+        events.length = 0;
+        pipeline.emitValueErrors([]);
+        assert.deepEqual(events, []);
+    });
+
+    test('destroy releases the accepted row model without emitting or scheduling work', () => {
+        for (const direct of [false, true]) {
+            const { pipeline, events } = createHarness();
+            if (direct) {
+                pipeline.setRowSource({
+                    getRowCount: () => rows.length,
+                    getRow: (index) => rows[index],
+                });
+            } else {
+                pipeline.applyStatePatch(
+                    {
+                        version: 1,
+                        sort: [{ colId: 'score', direction: 'desc' }],
+                    },
+                    'api',
+                );
+            }
+            const accepted = pipeline.getRowModel();
+            const versions = pipeline.getVersions();
+            events.length = 0;
+            pipeline.destroy();
+            pipeline.destroy();
+            assert.notEqual(pipeline.getRowModel(), accepted);
+            assert.equal(pipeline.getRowModel().getSourceRowCount(), 0);
+            assert.deepEqual(pipeline.getVersions(), versions);
+            assert.deepEqual(events, []);
+            assert.throws(() => pipeline.refreshRows(), /destroyed/);
+        }
+    });
+
     test('applies state atomically and preserves render and event order', () => {
         const { pipeline, events } = createHarness();
 

@@ -93,6 +93,7 @@ export class RowRenderer<T extends object> {
             this.pool.releaseRow(slot);
         }
         this.activeRows.clear();
+        this.activeRowModel = null;
     }
 
     private releaseRowsOutside(range: IndexRange): void {

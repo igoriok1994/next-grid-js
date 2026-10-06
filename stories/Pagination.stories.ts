@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { Grid } from '../src';
+import { createStoryGrid } from './lifecycle';
 import type { ColumnDef, GridApi, GridStatePatch } from '../src';
 
 interface PaginationRow {
@@ -157,7 +157,7 @@ function createGrid(
         shell.status.value =
             `Page ${page + 1} | ${rowCount} shown | ${totalRowCount} matched`;
     };
-    const grid = new Grid<PaginationRow>({
+    const grid = createStoryGrid<PaginationRow>({
         container: shell.gridHost,
         columnDefs: COLUMNS,
         rowData,

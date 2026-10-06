@@ -11,7 +11,7 @@ interface VerificationReport {
     readonly results: readonly CheckResult[];
 }
 
-test('passes the complete browser regression suite', async ({ page }) => {
+test('passes the complete browser regression suite', async ({ page }, testInfo) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
@@ -27,7 +27,19 @@ test('passes the complete browser regression suite', async ({ page }) => {
         .join('\n');
 
     expect(pageErrors, `Uncaught page errors:\n${pageErrors.join('\n')}`).toEqual([]);
-    expect(report.results).toHaveLength(41);
+    await testInfo.attach('phase-2-browser-gate.json', {
+        body: JSON.stringify(
+            {
+                browser: await page.evaluate(() => navigator.userAgent),
+                viewport: page.viewportSize(),
+                ...report,
+            },
+            null,
+            2,
+        ),
+        contentType: 'application/json',
+    });
+    expect(report.results).toHaveLength(46);
     expect(failedChecks, failureDetails).toEqual([]);
     expect(report.passed).toBe(true);
 });

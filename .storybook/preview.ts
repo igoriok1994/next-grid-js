@@ -1,8 +1,10 @@
 import type { Preview } from '@storybook/html-vite';
 import { nextGridDarkTheme, normalizeNextGridTheme } from './theme';
 import './preview.scss';
+import { prepareStoryGrids, renderStoryGrids } from '../stories/lifecycle';
 
 const preview: Preview = {
+    beforeEach: (context): (() => void) => prepareStoryGrids(context.id),
     decorators: [
         (Story, context): ReturnType<typeof Story> => {
             const theme = normalizeNextGridTheme(context.globals.theme);
@@ -10,7 +12,7 @@ const preview: Preview = {
             root.classList.toggle('next-grid-theme-light', theme === 'light');
             root.classList.toggle('next-grid-theme-dark', theme === 'dark');
             root.dataset.nextGridTheme = theme;
-            return Story();
+            return renderStoryGrids(context.id, Story);
         },
     ],
     globalTypes: {

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { Grid } from '../src';
+import { createStoryGrid } from './lifecycle';
 import type {
     ColumnDef,
     FilterModel,
@@ -267,7 +267,7 @@ function createGrid(
     columnDefs: readonly ColumnDef<FilterStoryRow>[],
     initialState?: Readonly<GridStatePatch>,
 ): GridApi<FilterStoryRow> {
-    const grid = new Grid<FilterStoryRow>({
+    const grid = createStoryGrid<FilterStoryRow>({
         container: shell.gridHost,
         columnDefs,
         rowData: ROWS,

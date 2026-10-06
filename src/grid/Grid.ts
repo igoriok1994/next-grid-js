@@ -272,7 +272,7 @@ export class Grid<T extends object> implements GridApi<T> {
             };
             this.diagnostics.onFrame(diagnostics);
         }
-        for (const error of rowStats.errors) this.commandPipeline.emitValueError(error);
+        this.commandPipeline.emitValueErrors(rowStats.errors);
     }
 
     private captureViewport(): ViewportSnapshot {
@@ -371,6 +371,7 @@ export class Grid<T extends object> implements GridApi<T> {
         if (this.rafId !== null) cancelAnimationFrame(this.rafId);
         this.eventService.destroy();
         this.rowRenderer.destroy();
+        this.commandPipeline.destroy();
         this.headerRenderer.destroy();
         this.footerRenderer.destroy();
         this.overlayRenderer.destroy();
