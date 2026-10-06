@@ -147,15 +147,10 @@ test('records the complete synchronous client-processing matrix', async ({ page 
             ),
     ).toBe(true);
 
-    expect(
-        report.cases.some(
-            (item) =>
-                item.rowCount === 100_000 &&
-                item.workload === 'pagination-only' &&
-                item.temperature === 'warm' &&
-                item.callbackCounts.filterPredicate > 0,
-        ),
-    ).toBe(true);
+    for (const item of report.cases.filter((item) => item.workload === 'pagination-only')) {
+        expect(Object.values(item.callbackCounts).every((count) => count === 0)).toBe(true);
+        expect(item.ownedBytes.candidateMapping).toBeNull();
+    }
     console.log(`NEXT_GRID_PROCESSING_BENCHMARK=${JSON.stringify(report)}`);
     await testInfo.attach('client-processing-report.json', {
         body: JSON.stringify(report, null, 2),

@@ -1,5 +1,8 @@
 import { createClientDataView, type ClientDataResult } from '../data/client/ClientDataPipeline.ts';
-import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
+import {
+    DEFAULT_PAGE_SIZE,
+    createPaginationProjection,
+} from '../data/client/ClientSidePagination.ts';
 import { ColumnModel } from '../model/ColumnModel.ts';
 import {
     ClientSideRowModel,
@@ -176,27 +179,44 @@ export class GridCommandPipeline<T extends object> {
 
         let change = requestedChange;
         if (this.rowModel instanceof ClientSideRowModel) {
-            const clientResult = this.createClientView(
-                this.rowModel,
-                requestedChange.state,
-                source,
-            );
-            if (!paginationStatesEqual(
-                requestedChange.state.pagination,
-                clientResult.pagination,
-            )) {
-                const clampedChange = this.stateModel.preparePatch({
-                    ...requestedChange.state,
-                    pagination: clientResult.pagination,
-                });
-                if (!clampedChange) return;
-                change = clampedChange;
+            const paginationOnly =
+                requestedChange.paginationChanged &&
+                !requestedChange.sortChanged &&
+                !requestedChange.filterChanged;
+            if (paginationOnly) {
+                const projection = createPaginationProjection(
+                    this.rowModel.getTotalRowCount(),
+                    requestedChange.state.pagination,
+                );
+                const normalizedChange = this.normalizePaginationChange(
+                    requestedChange,
+                    projection.pagination,
+                );
+                if (!normalizedChange) return;
+                change = normalizedChange;
+                this.rowModel.commitPaginationWindow(
+                    projection.windowStart,
+                    projection.windowLength,
+                    ++this.processingVersion,
+                );
+            } else {
+                const result = this.createClientView(
+                    this.rowModel,
+                    requestedChange.state,
+                    source,
+                );
+                const normalizedChange = this.normalizePaginationChange(
+                    requestedChange,
+                    result.pagination,
+                );
+                if (!normalizedChange) return;
+                change = normalizedChange;
+                this.rowModel.commitDisplayView(
+                    result.view,
+                    ++this.processingVersion,
+                    'owned',
+                );
             }
-            this.rowModel.commitDisplayView(
-                clientResult.view,
-                ++this.processingVersion,
-                'owned',
-            );
         }
 
         this.stateModel.commitPrepared(change);
@@ -294,6 +314,19 @@ export class GridCommandPipeline<T extends object> {
         }
     }
 
+    private normalizePaginationChange(
+        requestedChange: GridStateChange,
+        pagination: Readonly<GridState['pagination']>,
+    ): GridStateChange | null {
+        if (paginationStatesEqual(requestedChange.state.pagination, pagination)) {
+            return requestedChange;
+        }
+        return this.stateModel.preparePatch({
+            ...requestedChange.state,
+            pagination,
+        });
+    }
+
     private emitMutation(source: GridEventSource, change?: GridStateChange | null): void {
         const transactionVersion = ++this.transactionVersion;
         const modelVersion = ++this.modelVersion;
@@ -353,4 +386,3 @@ function paginationStatesEqual(
         left.page === right.page &&
         left.pageSize === right.pageSize;
 }
-

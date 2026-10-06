@@ -94,6 +94,260 @@ describe('GridCommandPipeline', () => {
         });
     });
 
+    test('reuses accepted processing for pagination-only state changes', () => {
+        let valueGetterCalls = 0;
+        let comparatorCalls = 0;
+        let predicateCalls = 0;
+        const { pipeline, events } = createHarness([
+            {
+                key: 'id',
+                cellDataType: 'number',
+                isFilterable: true,
+                filterPredicate: ({ value }): boolean => {
+                    predicateCalls++;
+                    return Number(value) >= 1;
+                },
+            },
+            {
+                key: 'score',
+                cellDataType: 'number',
+                isSortable: true,
+                valueGetter: ({ data }): number => {
+                    valueGetterCalls++;
+                    return data.score;
+                },
+                comparator: ({ valueA, valueB }): number => {
+                    comparatorCalls++;
+                    return Number(valueA) - Number(valueB);
+                },
+            },
+        ]);
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                filters: { id: { type: 'number', operator: 'greaterThanOrEqual', value: 1 } },
+                sort: [{ colId: 'score', direction: 'asc' }],
+                pagination: { enabled: true, page: 0, pageSize: 1 },
+            },
+            'api',
+        );
+        const rowModel = pipeline.getRowModel();
+        assert.ok(rowModel instanceof ClientSideRowModel);
+        const acceptedMapping = Reflect.get(rowModel, 'displayMapping') as Uint32Array;
+        const mappingVersion = rowModel.getMappingVersion();
+        const acceptedVersion = rowModel.getAcceptedProcessingVersion();
+        valueGetterCalls = 0;
+        comparatorCalls = 0;
+        predicateCalls = 0;
+        events.length = 0;
+
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                pagination: { enabled: true, page: 1, pageSize: 1 },
+            },
+            'api',
+        );
+
+        assert.deepEqual(
+            { valueGetterCalls, comparatorCalls, predicateCalls },
+            { valueGetterCalls: 0, comparatorCalls: 0, predicateCalls: 0 },
+        );
+        assert.equal(Reflect.get(rowModel, 'displayMapping'), acceptedMapping);
+        assert.equal(rowModel.getMappingVersion(), mappingVersion + 1);
+        assert.equal(rowModel.getAcceptedProcessingVersion(), acceptedVersion + 1);
+        assert.equal(rowModel.getSourceIndex(0), 0);
+        assert.deepEqual(events, [
+            'reset',
+            'presentation',
+            'schedule',
+            'paginationChanged:2:2',
+            'stateChanged:2:2',
+            'modelUpdated:2:2',
+        ]);
+        assert.deepEqual(pipeline.getVersions(), {
+            transactionVersion: 2,
+            modelVersion: 2,
+            processingVersion: 3,
+        });
+
+        const pageMappingVersion = rowModel.getMappingVersion();
+        const pageAcceptedVersion = rowModel.getAcceptedProcessingVersion();
+        valueGetterCalls = 0;
+        comparatorCalls = 0;
+        predicateCalls = 0;
+        events.length = 0;
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                pagination: { enabled: true, page: 0, pageSize: 2 },
+            },
+            'api',
+        );
+
+        assert.deepEqual(
+            { valueGetterCalls, comparatorCalls, predicateCalls },
+            { valueGetterCalls: 0, comparatorCalls: 0, predicateCalls: 0 },
+        );
+        assert.equal(Reflect.get(rowModel, 'displayMapping'), acceptedMapping);
+        assert.equal(rowModel.getMappingVersion(), pageMappingVersion + 1);
+        assert.equal(rowModel.getAcceptedProcessingVersion(), pageAcceptedVersion + 1);
+        assert.deepEqual(events, [
+            'reset',
+            'presentation',
+            'schedule',
+            'paginationChanged:3:3',
+            'stateChanged:3:3',
+            'modelUpdated:3:3',
+        ]);
+    });
+
+    test('clamps pagination-only no-ops without processing or side effects', () => {
+        let comparatorCalls = 0;
+        const { pipeline, events } = createHarness([
+            { key: 'id' },
+            {
+                key: 'score',
+                cellDataType: 'number',
+                isSortable: true,
+                comparator: ({ valueA, valueB }): number => {
+                    comparatorCalls++;
+                    return Number(valueA) - Number(valueB);
+                },
+            },
+        ]);
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'score', direction: 'asc' }],
+                pagination: { enabled: true, page: 1, pageSize: 2 },
+            },
+            'api',
+        );
+        const rowModel = pipeline.getRowModel();
+        assert.ok(rowModel instanceof ClientSideRowModel);
+        const acceptedMapping = Reflect.get(rowModel, 'displayMapping');
+        const mappingVersion = rowModel.getMappingVersion();
+        const acceptedVersion = rowModel.getAcceptedProcessingVersion();
+        const versions = pipeline.getVersions();
+        comparatorCalls = 0;
+        events.length = 0;
+
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                pagination: { enabled: true, page: 99, pageSize: 2 },
+            },
+            'api',
+        );
+
+        assert.equal(comparatorCalls, 0);
+        assert.equal(Reflect.get(rowModel, 'displayMapping'), acceptedMapping);
+        assert.equal(rowModel.getMappingVersion(), mappingVersion);
+        assert.equal(rowModel.getAcceptedProcessingVersion(), acceptedVersion);
+        assert.deepEqual(pipeline.getVersions(), versions);
+        assert.deepEqual(events, []);
+    });
+
+    test('commits pagination state when the accepted display window is unchanged', () => {
+        let comparatorCalls = 0;
+        const { pipeline, events } = createHarness([
+            { key: 'id' },
+            {
+                key: 'score',
+                cellDataType: 'number',
+                isSortable: true,
+                comparator: ({ valueA, valueB }): number => {
+                    comparatorCalls++;
+                    return Number(valueA) - Number(valueB);
+                },
+            },
+        ]);
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'score', direction: 'asc' }],
+            },
+            'api',
+        );
+        const rowModel = pipeline.getRowModel();
+        assert.ok(rowModel instanceof ClientSideRowModel);
+        const acceptedMapping = Reflect.get(rowModel, 'displayMapping');
+        const mappingVersion = rowModel.getMappingVersion();
+        const acceptedVersion = rowModel.getAcceptedProcessingVersion();
+        comparatorCalls = 0;
+        events.length = 0;
+
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                pagination: { enabled: true, page: 0, pageSize: 100 },
+            },
+            'api',
+        );
+
+        assert.equal(comparatorCalls, 0);
+        assert.equal(Reflect.get(rowModel, 'displayMapping'), acceptedMapping);
+        assert.equal(rowModel.getMappingVersion(), mappingVersion);
+        assert.equal(rowModel.getAcceptedProcessingVersion(), acceptedVersion + 1);
+        assert.deepEqual(events, [
+            'reset',
+            'presentation',
+            'schedule',
+            'paginationChanged:2:2',
+            'stateChanged:2:2',
+            'modelUpdated:2:2',
+        ]);
+        assert.deepEqual(pipeline.getVersions(), {
+            transactionVersion: 2,
+            modelVersion: 2,
+            processingVersion: 3,
+        });
+    });
+
+    test('keeps mixed processing changes and explicit refreshes on the full path', () => {
+        let comparatorCalls = 0;
+        const { pipeline } = createHarness([
+            { key: 'id' },
+            {
+                key: 'score',
+                cellDataType: 'number',
+                isSortable: true,
+                comparator: ({ valueA, valueB }): number => {
+                    comparatorCalls++;
+                    return Number(valueA) - Number(valueB);
+                },
+            },
+        ]);
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'score', direction: 'asc' }],
+                pagination: { enabled: true, page: 0, pageSize: 1 },
+            },
+            'api',
+        );
+        comparatorCalls = 0;
+
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'score', direction: 'desc' }],
+                pagination: { enabled: true, page: 1, pageSize: 1 },
+            },
+            'api',
+        );
+        assert.ok(comparatorCalls > 0);
+
+        comparatorCalls = 0;
+        pipeline.refreshRows();
+        assert.ok(comparatorCalls > 0);
+
+        comparatorCalls = 0;
+        pipeline.setRowData([...rows]);
+        assert.ok(comparatorCalls > 0);
+    });
+
     test('replaces rows and refreshes through one versioned mutation path', () => {
         const { pipeline, events } = createHarness();
         pipeline.setRowData([{ id: 4, score: 40 }]);
@@ -189,4 +443,3 @@ describe('GridCommandPipeline', () => {
         assert.match(String(reentrantError), /Cannot mutate grid during event dispatch/);
     });
 });
-

@@ -129,18 +129,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
                 `Display view total row count ${view.totalRowCount} does not match ${basis}`,
             );
         }
-        if (
-            !Number.isSafeInteger(view.windowStart) ||
-            !Number.isSafeInteger(view.windowLength) ||
-            view.windowStart < 0 ||
-            view.windowLength < 0 ||
-            view.windowStart > view.totalRowCount ||
-            view.windowLength > view.totalRowCount - view.windowStart
-        ) {
-            throw new Error(
-                `Display view window ${view.windowStart}:${view.windowLength} is out of range for ${view.totalRowCount} rows`,
-            );
-        }
+        this.assertDisplayWindow(view.windowStart, view.windowLength, view.totalRowCount);
 
         const viewChanged =
             !mappingsEqual(this.displayMapping, nextMapping) ||
@@ -163,6 +152,32 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
         this.totalRowCount = view.totalRowCount;
         this.windowStart = view.windowStart;
         this.windowLength = view.windowLength;
+        this.mappingVersion++;
+        return true;
+    }
+
+    commitPaginationWindow(
+        windowStart: number,
+        windowLength: number,
+        processingVersion: number,
+    ): boolean {
+        this.assertProcessingVersion(processingVersion);
+        if (processingVersion < this.acceptedProcessingVersion) return false;
+        this.assertDisplayWindow(windowStart, windowLength, this.totalRowCount);
+
+        const viewChanged =
+            this.windowStart !== windowStart ||
+            this.windowLength !== windowLength;
+        if (processingVersion === this.acceptedProcessingVersion && viewChanged) {
+            throw new Error(
+                `Processing version ${processingVersion} was already accepted with a different display view`,
+            );
+        }
+
+        this.acceptedProcessingVersion = processingVersion;
+        if (!viewChanged) return false;
+        this.windowStart = windowStart;
+        this.windowLength = windowLength;
         this.mappingVersion++;
         return true;
     }
@@ -214,6 +229,25 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     private assertProcessingVersion(version: number): void {
         if (!Number.isSafeInteger(version) || version < 0) {
             throw new Error('Processing version must be a non-negative safe integer');
+        }
+    }
+
+    private assertDisplayWindow(
+        windowStart: number,
+        windowLength: number,
+        totalRowCount: number,
+    ): void {
+        if (
+            !Number.isSafeInteger(windowStart) ||
+            !Number.isSafeInteger(windowLength) ||
+            windowStart < 0 ||
+            windowLength < 0 ||
+            windowStart > totalRowCount ||
+            windowLength > totalRowCount - windowStart
+        ) {
+            throw new Error(
+                `Display view window ${windowStart}:${windowLength} is out of range for ${totalRowCount} rows`,
+            );
         }
     }
 

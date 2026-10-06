@@ -161,6 +161,54 @@ describe('client row-model page windows', () => {
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 2);
     });
+    test('commits pagination windows without reading or replacing the accepted mapping', () => {
+        const model = new ClientSideRowModel(rows);
+        const mapping = Uint32Array.of(5, 3, 1);
+        model.commitDisplayView(
+            {
+                mapping,
+                totalRowCount: 3,
+                windowStart: 0,
+                windowLength: 1,
+            },
+            1,
+            'owned',
+        );
+        const unreadableMapping = new Proxy(mapping, {
+            get(): never {
+                throw new Error('Accepted mapping must not be read by pagination commit');
+            },
+        });
+        Reflect.set(model, 'displayMapping', unreadableMapping);
+
+        assert.equal(model.commitPaginationWindow(1, 2, 2), true);
+        assert.equal(Reflect.get(model, 'displayMapping'), unreadableMapping);
+        assert.equal(model.getDisplayedRowCount(), 2);
+        assert.equal(model.getMappingVersion(), 2);
+        assert.equal(model.getAcceptedProcessingVersion(), 2);
+    });
+
+    test('handles identity and empty windows and rejects invalid changes atomically', () => {
+        const identityModel = new ClientSideRowModel(rows);
+        assert.equal(identityModel.commitPaginationWindow(2, 2, 1), true);
+        assert.equal(identityModel.isIdentityMapping(), true);
+        assert.equal(identityModel.getSourceIndex(0), 2);
+
+        const emptyModel = new ClientSideRowModel<WindowRow>([]);
+        assert.equal(emptyModel.commitPaginationWindow(0, 0, 1), false);
+        assert.equal(emptyModel.getMappingVersion(), 0);
+        assert.equal(emptyModel.getAcceptedProcessingVersion(), 1);
+
+        const before = identityModel.getRowNode(0);
+        assert.throws(() => identityModel.commitPaginationWindow(5, 2, 2), /window.*out of range/i);
+        assert.deepEqual(identityModel.getRowNode(0), before);
+        assert.equal(identityModel.getMappingVersion(), 1);
+        assert.equal(identityModel.getAcceptedProcessingVersion(), 1);
+        assert.throws(
+            () => identityModel.commitPaginationWindow(3, 2, 1),
+            /already accepted with a different display view/i,
+        );
+    });
 });
 
 describe('client data pagination pipeline', () => {

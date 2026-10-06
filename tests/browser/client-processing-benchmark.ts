@@ -575,8 +575,12 @@ function createCommandOperation(
             mappingVersion: replaced ? 1 : before.mappingVersion + Number(changedView),
             acceptedVersion: before.acceptedVersion + Number(mutation),
             rowModelReplaced: replaced,
-            mappingReferencePreserved: !changedView && !replaced,
-            callbackCounts: expectedFixtureCallbackCounts(nextRows, workload, true, getName),
+            mappingReferencePreserved:
+                workload === 'pagination-only' || (!changedView && !replaced),
+            callbackCounts:
+                workload === 'pagination-only'
+                    ? createCallbackCounts()
+                    : expectedFixtureCallbackCounts(nextRows, workload, true, getName),
             commandCounts: {
                 scrollResets: Number(workload === 'pagination-only'),
                 presentationUpdates: Number(mutation),
@@ -778,7 +782,13 @@ function verifyValidatorSensitivity(): boolean {
         { ...actual, mappingVersion: actual.mappingVersion + 1 },
         { ...actual, trace: [...actual.trace].reverse() },
         { ...actual, commandCounts: { ...actual.commandCounts, renderSchedules: 0 } },
-        { ...actual, callbackCounts: { ...actual.callbackCounts, filterPredicate: 0 } },
+        {
+            ...actual,
+            callbackCounts: {
+                ...actual.callbackCounts,
+                filterPredicate: actual.callbackCounts.filterPredicate + 1,
+            },
+        },
         { ...actual, eventMetadataValid: false },
     ].every((bad) => !commandObservationsEqual(bad, expected));
 }
