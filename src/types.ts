@@ -29,22 +29,71 @@ export interface ComparatorParams<T extends object> {
     readonly colId: string;
 }
 
-export interface ColumnDef<T extends object = Record<string, unknown>> {
-    key: keyof T & string;
-    colId?: string;
+export type ColumnPin = 'start' | 'end' | null;
+
+export interface ColumnGroupDef {
+    readonly groupId: string;
+    readonly name?: string;
+    readonly children: readonly (string | ColumnGroupDef)[];
+}
+
+export interface ColumnStateItem {
+    readonly colId: string;
+    readonly width: number;
+    readonly isVisible: boolean;
+    readonly pinned: ColumnPin;
+    readonly flex: number | null;
+}
+
+export interface ColumnState {
+    readonly version: 1;
+    readonly columns: readonly Readonly<ColumnStateItem>[];
+}
+
+export type ColumnStateItemPatch = Readonly<Pick<ColumnStateItem, 'colId'> &
+    Partial<Omit<ColumnStateItem, 'colId'>>>;
+
+export interface ColumnStatePatch {
+    readonly version: 1;
+    readonly columns?: readonly ColumnStateItemPatch[];
+    readonly applyOrder?: boolean;
+}
+
+export interface BaseColumnDef<T extends object = Record<string, unknown>> {
     name?: string;
     width?: number;
+    minWidth?: number;
+    maxWidth?: number;
+    flex?: number | null;
+    pinned?: ColumnPin;
+    isVisible?: boolean;
+    isMovable?: boolean;
     cellDataType?: CellDataType;
     isSortable?: boolean;
     isResizable?: boolean;
     isFilterable?: boolean;
-    valueGetter?: (params: ValueGetterParams<T>) => unknown;
     formatter?: (params: ValueFormatterParams<T>) => string;
     comparator?: (params: ComparatorParams<T>) => number;
     quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
     filterPredicate?: (params: FilterPredicateParams<T>) => boolean;
     editor?: (value: unknown, row: T) => HTMLElement;
 }
+
+export interface DataColumnDef<T extends object> extends BaseColumnDef<T> {
+    key: keyof T & string;
+    colId?: string;
+    valueGetter?: (params: ValueGetterParams<T>) => unknown;
+}
+
+export interface ComputedColumnDef<T extends object> extends BaseColumnDef<T> {
+    key?: never;
+    colId: string;
+    valueGetter: (params: ValueGetterParams<T>) => unknown;
+}
+
+export type ColumnDef<T extends object = Record<string, unknown>> =
+    | DataColumnDef<T>
+    | ComputedColumnDef<T>;
 
 export type SortDirection = 'asc' | 'desc';
 
@@ -123,7 +172,7 @@ export interface PaginationState {
     readonly pageSize: number;
 }
 
-export interface GridState {
+export interface LegacyGridState {
     readonly version: 1;
     readonly sort: SortModel;
     readonly filters: FilterModel;
@@ -131,13 +180,25 @@ export interface GridState {
     readonly pagination: Readonly<PaginationState>;
 }
 
-export interface GridStatePatch {
+export interface LegacyGridStatePatch {
     readonly version: 1;
     readonly sort?: SortModel;
     readonly filters?: FilterModel;
     readonly quickFilter?: string;
     readonly pagination?: Readonly<PaginationState>;
 }
+
+export interface GridState extends Omit<LegacyGridState, 'version'> {
+    readonly version: 2;
+    readonly columns: Readonly<ColumnState>;
+}
+
+export interface CurrentGridStatePatch extends Omit<LegacyGridStatePatch, 'version'> {
+    readonly version: 2;
+    readonly columns?: Readonly<ColumnState>;
+}
+
+export type GridStatePatch = CurrentGridStatePatch | LegacyGridStatePatch;
 
 export type GridEventSource = 'api' | 'ui' | 'stateRestore';
 
@@ -146,6 +207,13 @@ export interface GridEventBase {
     readonly state: Readonly<GridState>;
     readonly transactionVersion: number;
     readonly modelVersion: number;
+    readonly layoutVersion: number;
+}
+
+export interface ColumnStateChangedEvent extends GridEventBase {
+    readonly type: 'columnStateChanged';
+    readonly columns: Readonly<ColumnState>;
+    readonly previousColumns: Readonly<ColumnState>;
 }
 
 export interface SortChangedEvent extends GridEventBase {
@@ -201,6 +269,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    columnStateChanged: ColumnStateChangedEvent;
     sortChanged: SortChangedEvent;
     filterChanged: FilterChangedEvent;
     paginationChanged: PaginationChangedEvent;
@@ -281,6 +350,16 @@ export interface GridApi<T extends object = Record<string, unknown>> {
     refreshRows(): void;
     getState(): Readonly<GridState>;
     applyState(state: Readonly<GridStatePatch>): void;
+    getColumnState(): Readonly<ColumnState>;
+    applyColumnState(state: Readonly<ColumnState>): void;
+    applyColumnStatePatch(patch: Readonly<ColumnStatePatch>): void;
+    resetColumnState(): void;
+    setColumnWidth(colId: string, width: number): void;
+    setColumnVisibility(colId: string, isVisible: boolean): void;
+    moveColumn(colId: string, targetIndex: number): void;
+    setColumnFlex(colId: string, flex: number | null): void;
+    sizeColumnsToFit(colIds?: readonly string[]): void;
+    autoSizeColumns(colIds: readonly string[]): void;
     getSortModel(): SortModel;
     setSortModel(model: SortModel): void;
     getFilterModel(): FilterModel;
@@ -288,20 +367,16 @@ export interface GridApi<T extends object = Record<string, unknown>> {
     setQuickFilter(value: string): void;
     getPaginationState(): Readonly<PaginationState>;
     setPaginationState(state: Readonly<PaginationState>): void;
-    addEventListener<K extends GridEventType>(
-        type: K,
-        listener: GridEventListener<K>,
-    ): void;
-    removeEventListener<K extends GridEventType>(
-        type: K,
-        listener: GridEventListener<K>,
-    ): void;
+    addEventListener<K extends GridEventType>(type: K, listener: GridEventListener<K>): void;
+    removeEventListener<K extends GridEventType>(type: K, listener: GridEventListener<K>): void;
     destroy(): void;
 }
 
 interface GridOptionsBase<T extends object> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
+    defaultColDef?: Readonly<BaseColumnDef<T>>;
+    columnGroups?: readonly ColumnGroupDef[];
     rowHeight?: number;
     rowOverscan?: number;
     columnOverscan?: number;
@@ -309,6 +384,7 @@ interface GridOptionsBase<T extends object> {
     diagnostics?: GridDiagnosticsOptions;
     initialState?: Readonly<GridStatePatch>;
     onSortChanged?: GridEventListener<'sortChanged'>;
+    onColumnStateChanged?: GridEventListener<'columnStateChanged'>;
     onFilterChanged?: GridEventListener<'filterChanged'>;
     onPaginationChanged?: GridEventListener<'paginationChanged'>;
     onStateChanged?: GridEventListener<'stateChanged'>;

@@ -6,6 +6,8 @@ export default defineConfig({
     testIgnore: [
         '**/client-processing-benchmark.spec.ts',
         '**/pinning-prototype.spec.ts',
+        '**/pinned-surfaces.spec.ts',
+        '**/column-engine.spec.ts',
         '**/stories.spec.ts',
     ],
     fullyParallel: false,

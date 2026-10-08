@@ -195,3 +195,33 @@ test('switching stories releases the previous grid observer', async ({ page }) =
         'same-document',
     );
 });
+
+for (const theme of ['light', 'dark']) {
+    test(`column controls, full restore and responsive sizing work in ${theme} theme`, async ({ page }, testInfo) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await openStory(page, 'grid-columns--interactive', theme);
+        await expect(page.getByRole('separator', { name: 'Resize Quantity' })).toHaveCount(0);
+        await page.getByRole('button', { name: 'Save state', exact: true }).click();
+        await page.getByRole('checkbox', { name: 'Total', exact: true }).uncheck();
+        await expect(page.locator('.grid-header-cell[data-column-id="total"]')).toHaveCount(0);
+        await page.getByRole('button', { name: 'Move Product', exact: true }).press('ArrowLeft');
+        await expect(page.locator('.grid-header-cell[data-column-id="name"]')).toHaveCSS('left', '0px');
+        await page.getByRole('button', { name: 'Restore', exact: true }).click();
+        await expect(page.getByRole('checkbox', { name: 'Total', exact: true })).toBeChecked();
+        await expect(page.locator('.grid-header-cell[data-column-id="id"]')).toHaveCSS('left', '0px');
+        await page.getByRole('button', { name: 'Fit', exact: true }).click();
+        await expect(page.getByRole('combobox', { name: 'Product width' })).toHaveValue('fixed');
+        await expect(page.getByRole('status')).toBeEmpty();
+        await page.getByRole('button', { name: 'Autosize', exact: true }).click();
+        await expect(page.getByRole('status')).toBeEmpty();
+        await expect(page.locator('.grid-column-measurement')).toHaveCount(0);
+        await testInfo.attach(`columns-${theme}.png`, { body: await page.screenshot(), contentType: 'image/png' });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await expect.poll(() => page.locator('.grid-container').evaluate((node) => node.getBoundingClientRect().right)).toBeLessThanOrEqual(375);
+        await page.getByRole('button', { name: 'Fit', exact: true }).click();
+        await expect(page.getByRole('status')).toBeEmpty();
+        await testInfo.attach(`columns-${theme}-mobile.png`, { body: await page.screenshot(), contentType: 'image/png' });
+        expect(errors).toEqual([]);
+    });
+}

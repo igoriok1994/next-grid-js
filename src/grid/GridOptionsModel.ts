@@ -1,4 +1,4 @@
-import type { ColumnDef, GridDiagnosticsOptions, GridOptions, RowSource } from '../types';
+import type { BaseColumnDef, ColumnDef, GridDiagnosticsOptions, GridOptions, RowSource } from '../types';
 
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
@@ -9,6 +9,7 @@ type RowIdGetter<T extends object> = (row: T, index: number) => string;
 interface NormalizedGridOptionsBase<T extends object> {
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
+    defaultColDef?: Readonly<BaseColumnDef<T>>;
     rowHeight: number;
     rowOverscan: number;
     columnOverscan: number;
@@ -38,6 +39,9 @@ export function normalizeGridOptions<T extends object>(options: GridOptions<T>):
     if (!Array.isArray(options.columnDefs)) {
         throw new Error('Grid options columnDefs must be an array');
     }
+    if (options.columnGroups !== undefined) {
+        throw new Error('Column groups are unavailable until WP9');
+    }
 
     const hasRowData = options.rowData !== undefined;
     const hasRowSource = options.rowSource !== undefined;
@@ -57,6 +61,7 @@ export function normalizeGridOptions<T extends object>(options: GridOptions<T>):
     const common: NormalizedGridOptionsBase<T> = {
         container: options.container,
         columnDefs: options.columnDefs,
+        defaultColDef: options.defaultColDef,
         rowHeight,
         rowOverscan,
         columnOverscan,

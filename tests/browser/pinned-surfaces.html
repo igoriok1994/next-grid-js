@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>NextGrid separate surfaces prototype</title>
+        <style>
+            body {
+                margin: 20px;
+                font: 13px sans-serif;
+            }
+            #surfaces {
+                width: 900px;
+                height: 480px;
+                border: 1px solid #777;
+                box-sizing: border-box;
+            }
+            #surfaces .grid-container {
+                height: 100%;
+                display: flex;
+                flex-direction: column;
+            }
+            #surfaces .grid-header-wrapper {
+                height: 36px;
+                flex: 0 0 36px;
+            }
+            #surfaces .grid-header,
+            #surfaces .grid-body {
+                display: grid;
+                grid-template-columns: 0px minmax(0, 1fr) 0px;
+                height: 100%;
+            }
+            #surfaces .grid-body-wrapper {
+                flex: 1;
+                min-height: 0;
+            }
+            #surfaces .grid-header-viewport,
+            #surfaces .grid-header-pinned-left,
+            #surfaces .grid-header-pinned-right,
+            #surfaces .grid-body-pinned-left,
+            #surfaces .grid-body-pinned-right {
+                position: relative;
+                overflow: hidden;
+            }
+            #surfaces .grid-header-content,
+            #surfaces .pin-content {
+                position: absolute;
+                inset-inline-start: 0;
+                top: 0;
+            }
+            #surfaces .grid-header-row {
+                position: relative;
+                height: 36px;
+            }
+            #surfaces .grid-body-viewport {
+                overflow: auto;
+                min-width: 0;
+                position: relative;
+                scrollbar-gutter: stable;
+            }
+            #surfaces .grid-body-content {
+                position: relative;
+            }
+            #surfaces .grid-row {
+                position: absolute;
+                top: 0;
+                width: 100%;
+                height: 32px;
+            }
+            #surfaces .grid-cell,
+            #surfaces .grid-header-cell {
+                position: absolute;
+                top: 0;
+                height: 100%;
+                box-sizing: border-box;
+                border-inline-end: 1px solid #aaa;
+                border-bottom: 1px solid #ccc;
+                padding: 4px;
+                overflow: hidden;
+                white-space: nowrap;
+            }
+            #surfaces .grid-header-cell {
+                background: #eee;
+            }
+            #surfaces .grid-body-pinned-left,
+            #surfaces .grid-body-pinned-right {
+                background: #edf4ed;
+            }
+            #surfaces .grid-footer-wrapper {
+                flex: 0 0 32px;
+                height: 32px;
+            }
+            [data-testid='surfaces-ready'] {
+                margin-top: 8px;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="surfaces"></div>
+        <div data-testid="surfaces-ready">loading</div>
+        <script type="module" src="./pinned-surfaces.ts"></script>
+    </body>
+</html>

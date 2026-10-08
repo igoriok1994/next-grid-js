@@ -4,8 +4,10 @@ import type {
     ComparableFilterOperator,
     DateColumnFilterModel,
     FilterModel,
-    GridState,
-    GridStatePatch,
+    LegacyGridState as GridState,
+    LegacyGridStatePatch as GridStatePatch,
+    GridStatePatch as GridStateInput,
+    ColumnState,
     NumberColumnFilterModel,
     PaginationState,
     SimpleColumnFilterModel,
@@ -26,6 +28,23 @@ const TEXT_FILTER_KEYS = new Set(['type', 'operator', 'value']);
 const RANGE_FILTER_KEYS = new Set(['type', 'operator', 'value', 'valueTo']);
 const BOOLEAN_FILTER_KEYS = new Set(['type', 'operator', 'value']);
 const COMPOUND_FILTER_KEYS = new Set(['type', 'operator', 'conditions']);
+
+/** Split public input before preparation; ColumnModel is the sole column-state owner. */
+export function splitGridStateInput(input: Readonly<GridStateInput>): {
+    readonly processing: Readonly<GridStatePatch>;
+    readonly columns?: Readonly<ColumnState>;
+} {
+    assertRecord(input, 'Grid state patch');
+    const allowed = input.version === 2 ? new Set([...PATCH_KEYS, 'columns']) : PATCH_KEYS;
+    assertKnownKeys(input, allowed, 'Grid state patch');
+    if (input.version !== 1 && input.version !== 2) throw new Error('Grid state version must be 1 or 2');
+    if (input.version === 1) return { processing: input };
+    const { columns, ...processing } = input;
+    if (Object.prototype.hasOwnProperty.call(input, 'columns') && columns === undefined) {
+        throw new Error('Supplied grid column state must be complete');
+    }
+    return { processing: { ...processing, version: 1 }, columns };
+}
 
 const TEXT_FILTER_OPERATORS = new Set<TextFilterOperator>([
     'contains',

@@ -14,7 +14,7 @@ interface HeaderColumnTarget {
 export interface HeaderInteractionControllerOptions {
     readonly root: HTMLElement;
     readonly isClientSide: () => boolean;
-    readonly getColumn: (columnIndex: number) => HeaderColumnTarget | undefined;
+    readonly getColumn: (colId: string) => HeaderColumnTarget | undefined;
     readonly getSortModel: () => SortModel;
     readonly onCommand: (command: HeaderSortCommand) => void;
 }
@@ -37,13 +37,14 @@ export class HeaderInteractionController {
     }
 
     private readonly onClick = (event: MouseEvent): void => {
+        if (event.defaultPrevented || closestTarget(event.target, '[data-header-control]')) return;
         if (!this.options.isClientSide()) return;
         const headerCell = closestTarget(event.target, '.grid-header-cell');
         if (!headerCell || !this.root.contains(headerCell as Node)) return;
 
-        const columnIndex = Number(readDatasetValue(headerCell, 'columnIndex'));
-        if (!Number.isInteger(columnIndex) || columnIndex < 0) return;
-        const column = this.options.getColumn(columnIndex);
+        const colId = readDatasetValue(headerCell, 'columnId');
+        if (!colId) return;
+        const column = this.options.getColumn(colId);
         if (!column?.isSortable) return;
 
         this.options.onCommand({

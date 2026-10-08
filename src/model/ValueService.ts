@@ -45,7 +45,15 @@ export class ValueService<T extends object> {
         sourceIndex: number,
     ): unknown {
         const valueGetter = column.valueGetter;
-        if (!valueGetter) return data[column.key];
+        if (!valueGetter) {
+            if (column.key === undefined) {
+                throw new GridValueError(
+                    'valueGetter', column.colId, [sourceIndex],
+                    'normalized column has neither key nor valueGetter',
+                );
+            }
+            return data[column.key];
+        }
         return this.invokeCallback('valueGetter', column.colId, [sourceIndex], () =>
             valueGetter({ data, colId: column.colId }),
         );

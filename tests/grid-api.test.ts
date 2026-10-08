@@ -5,7 +5,7 @@ import type {
     FilterPredicateParams,
     GridEventMap,
     GridOptions,
-    GridStatePatch,
+    LegacyGridStatePatch as GridStatePatch,
     SimpleColumnFilterModel,
 } from '../src/types.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
@@ -30,9 +30,10 @@ function createEventBase(): Omit<
     const state = createStateModel().getSnapshot();
     return {
         source: 'api' as const,
-        state,
+        state: Object.freeze({ ...state, version: 2, columns: Object.freeze({ version: 1, columns: [] }) }),
         transactionVersion: 1,
         modelVersion: 1,
+        layoutVersion: 0,
     };
 }
 

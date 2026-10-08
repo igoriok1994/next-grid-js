@@ -59,6 +59,12 @@ export class RowRenderer<T extends object> {
 
         const dataVersion = rowModel.getDataVersion();
         const mappingVersion = rowModel.getMappingVersion();
+        const desired = new Set<number>();
+        const layout = this.columnModel.getLayoutSnapshot();
+        for (let i = columnRange.first; i <= columnRange.last; i++) {
+            const index = this.columnModel.getProcessingIndex(layout.center.columns[i].colId);
+            if (index !== undefined) desired.add(index);
+        }
         for (
             let displayIndex = rowRange.first;
             displayIndex <= rowRange.last;
@@ -83,6 +89,7 @@ export class RowRenderer<T extends object> {
                 dataVersion,
                 mappingVersion,
                 errors,
+                desired,
             );
         }
         return this.createResult(errors);
@@ -142,22 +149,26 @@ export class RowRenderer<T extends object> {
         dataVersion: number,
         mappingVersion: number,
         errors: GridValueError[],
+        desired: ReadonlySet<number>,
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
-            if (columnIndex < range.first || columnIndex > range.last) {
+            if (!desired.has(columnIndex)) {
                 this.pool.releaseCell(slot, columnIndex);
             }
         }
 
         if (range.last < range.first) return;
 
-        for (let columnIndex = range.first; columnIndex <= range.last; columnIndex++) {
+        const layout = this.columnModel.getLayoutSnapshot();
+        for (let visualIndex = range.first; visualIndex <= range.last; visualIndex++) {
+            const column = layout.center.columns[visualIndex];
+            const columnIndex = this.columnModel.getProcessingIndex(column.colId);
+            if (columnIndex === undefined) throw new Error(`Missing column "${column.colId}"`);
             let cell = slot.activeCells.get(columnIndex);
             if (!cell) {
                 cell = this.pool.acquireCell(slot, columnIndex);
-                this.bindCellLayout(cell, columnIndex);
-                this.stats.cellLayoutWrites++;
             }
+            if (this.bindCellLayout(cell, visualIndex)) this.stats.cellLayoutWrites++;
             try {
                 if (this.bindCellContent(
                     cell,
@@ -187,13 +198,20 @@ export class RowRenderer<T extends object> {
         }
     }
 
-    private bindCellLayout(cell: CellSlot, columnIndex: number): void {
-        const column = this.columnModel.getColumns()[columnIndex];
-        const offset = this.columnModel.getOffsets()[columnIndex];
+    private bindCellLayout(cell: CellSlot, visualIndex: number): boolean {
+        const layout = this.columnModel.getLayoutSnapshot();
+        if (cell.layoutVersion === layout.layoutVersion) return false;
+        const column = layout.center.columns[visualIndex];
+        const offset = layout.center.offsets[visualIndex];
+        const changed = cell.left !== offset || cell.width !== column.width || cell.colId !== column.colId;
         cell.element.style.display = 'flex';
-        cell.element.style.width = `${column.width}px`;
-        cell.element.style.left = `${offset}px`;
-        cell.element.dataset.columnIndex = String(columnIndex);
+        if (cell.width !== column.width) cell.element.style.width = `${column.width}px`;
+        if (cell.left !== offset) cell.element.style.left = `${offset}px`;
+        cell.element.dataset.columnIndex = String(visualIndex);
+        cell.element.dataset.columnId = column.colId;
+        cell.colId = column.colId; cell.width = column.width; cell.left = offset;
+        cell.layoutVersion = layout.layoutVersion;
+        return changed;
     }
 
     private bindCellContent(

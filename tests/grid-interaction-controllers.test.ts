@@ -76,13 +76,13 @@ describe('HeaderInteractionController', () => {
         const commands: HeaderSortCommand[] = [];
         const sortable = createTarget({
             selector: '.grid-header-cell',
-            dataset: { columnIndex: '1' },
+            dataset: { columnId: 'score' },
         });
         root.include(sortable);
         const controller = new HeaderInteractionController({
             root: root as unknown as HTMLElement,
             isClientSide: (): boolean => true,
-            getColumn: (index): { colId: string; isSortable: boolean } | undefined => index === 1
+            getColumn: (colId): { colId: string; isSortable: boolean } | undefined => colId === 'score'
                 ? { colId: 'score', isSortable: true }
                 : undefined,
             getSortModel: (): SortModel => [{ colId: 'name', direction: 'asc' }],
@@ -94,7 +94,7 @@ describe('HeaderInteractionController', () => {
         root.emit('click', {
             target: createTarget({
                 selector: '.grid-header-cell',
-                dataset: { columnIndex: '1' },
+                dataset: { columnId: 'score' },
             }),
             shiftKey: false,
         });
@@ -121,7 +121,7 @@ describe('HeaderInteractionController', () => {
         const commands: HeaderSortCommand[] = [];
         const cell = createTarget({
             selector: '.grid-header-cell',
-            dataset: { columnIndex: '0' },
+            dataset: { columnId: 'score' },
         });
         root.include(cell);
         const controller = new HeaderInteractionController({

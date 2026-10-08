@@ -1,6 +1,11 @@
 import type {
     CellDataType,
+    BaseColumnDef,
     ColumnDef,
+    ColumnPin,
+    ColumnState,
+    ColumnStateItem,
+    ColumnStatePatch,
     ComparatorParams,
     FilterPredicateParams,
     QuickFilterTextGetterParams,
@@ -8,6 +13,8 @@ import type {
     ValueGetterParams,
     IndexRange,
 } from '../types';
+import { INITIAL_COLUMN_CONTEXT, resolveColumnLayout, sameLayoutContext } from './ColumnLayout.ts';
+import type { ColumnLayoutContext, ColumnLayoutSnapshot } from './ColumnLayout';
 
 const DEFAULT_WIDTH = 150;
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
@@ -22,9 +29,15 @@ const CELL_DATA_TYPES = new Set<CellDataType>([
 
 export interface NormalizedColumn<T extends object> {
     readonly colId: string;
-    readonly key: keyof T & string;
+    readonly key?: keyof T & string;
     readonly name: string;
     readonly width: number;
+    readonly minWidth: number;
+    readonly maxWidth?: number;
+    readonly flex: number | null;
+    readonly pinned: ColumnPin;
+    readonly isVisible: boolean;
+    readonly isMovable: boolean;
     readonly cellDataType: CellDataType;
     readonly isSortable: boolean;
     readonly isResizable: boolean;
@@ -38,83 +51,248 @@ export interface NormalizedColumn<T extends object> {
     readonly editor?: (value: unknown, row: T) => HTMLElement;
 }
 
+export interface PreparedColumnTransaction<T extends object> {
+    readonly baseVersion: number;
+    readonly state: Readonly<ColumnState>;
+    readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
+}
+
 export class ColumnModel<T extends object> {
-    private readonly columns: readonly Readonly<NormalizedColumn<T>>[];
-    private readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
-    private readonly offsets: readonly number[];
-    private readonly totalWidth: number;
+    private columns: readonly Readonly<NormalizedColumn<T>>[];
+    private columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+    private readonly initialState: Readonly<ColumnState>;
+    private readonly processingIndices: ReadonlyMap<string, number>;
+    private state: Readonly<ColumnState>;
+    private layout: Readonly<ColumnLayoutSnapshot<T>>;
+    private readonly prepared = new WeakMap<PreparedColumnTransaction<T>, {
+        readonly columns: readonly Readonly<NormalizedColumn<T>>[];
+        readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+    }>();
 
-    constructor(columnDefs: readonly ColumnDef<T>[], defaultColDef?: Partial<ColumnDef<T>>) {
-        const columnsById = new Map<string, Readonly<NormalizedColumn<T>>>();
-        this.columns = Object.freeze(columnDefs.map((def) => {
-            const colId = def.colId ?? String(def.key);
-            if (typeof colId !== 'string' || colId.trim().length === 0) {
-                throw new Error('Column colId must be a non-empty string');
+    constructor(columnDefs: readonly ColumnDef<T>[], defaultColDef?: Readonly<BaseColumnDef<T>>) {
+        assertDefinitions(columnDefs);
+        if (defaultColDef !== undefined) {
+            assertRecord(defaultColDef, 'defaultColDef');
+            for (const property of Object.keys(defaultColDef)) {
+                if (!SHARED_PROPERTIES.has(property)) {
+                    throw new Error(`defaultColDef cannot supply "${property}"`);
+                }
             }
-            if (columnsById.has(colId)) {
-                throw new Error(`Duplicate column colId "${colId}"`);
-            }
-
-            const width = def.width ?? defaultColDef?.width ?? DEFAULT_WIDTH;
-            if (!Number.isFinite(width) || width <= 0) {
-                throw new Error(`Column "${String(def.key)}" width must be a positive number`);
-            }
-
-            const cellDataType = def.cellDataType ?? defaultColDef?.cellDataType ?? 'auto';
-            if (!CELL_DATA_TYPES.has(cellDataType)) {
-                throw new Error(`Column "${colId}" has an unsupported cellDataType`);
-            }
-
-            const isSortable = def.isSortable ?? defaultColDef?.isSortable ?? false;
-            const isResizable = def.isResizable ?? defaultColDef?.isResizable ?? false;
-            const isFilterable = def.isFilterable ?? defaultColDef?.isFilterable ?? false;
-            assertBoolean(isSortable, colId, 'isSortable');
-            assertBoolean(isResizable, colId, 'isResizable');
-            assertBoolean(isFilterable, colId, 'isFilterable');
-
-            const valueGetter = def.valueGetter;
-            const formatter = def.formatter;
-            const comparator = def.comparator;
-            const quickFilterTextGetter = def.quickFilterTextGetter;
-            const filterPredicate = def.filterPredicate;
-            const editor = def.editor;
-            assertOptionalFunction(valueGetter, colId, 'valueGetter');
-            assertOptionalFunction(formatter, colId, 'formatter');
-            assertOptionalFunction(comparator, colId, 'comparator');
-            assertOptionalFunction(quickFilterTextGetter, colId, 'quickFilterTextGetter');
-            assertOptionalFunction(filterPredicate, colId, 'filterPredicate');
-            assertOptionalFunction(editor, colId, 'editor');
-
-            const column = Object.freeze({
-                colId,
-                key: def.key,
-                name: def.name ?? String(def.key),
-                width,
-                cellDataType,
-                isSortable,
-                isResizable,
-                isFilterable,
-                valueVersion: 0,
-                valueGetter,
-                formatter,
-                comparator,
-                quickFilterTextGetter,
-                filterPredicate,
-                editor,
-            });
-            columnsById.set(colId, column);
-            return column;
-        }));
-        this.columnsById = columnsById;
-
-        const offsets: number[] = [];
-        let acc = 0;
-        for (const col of this.columns) {
-            offsets.push(acc);
-            acc += col.width;
+            validateShared(defaultColDef, 'defaultColDef');
         }
-        this.offsets = Object.freeze(offsets);
-        this.totalWidth = acc;
+        const columnsById = new Map<string, Readonly<NormalizedColumn<T>>>();
+        this.columns = Object.freeze(
+            columnDefs.map((def) => {
+                assertRecord(def, 'Column definition');
+                if (def.key !== undefined && typeof def.key !== 'string') {
+                    throw new Error('Column key must be a string');
+                }
+                if (def.colId !== undefined && typeof def.colId !== 'string') {
+                    throw new Error('Column colId must be a non-empty string');
+                }
+                if (
+                    def.key === undefined &&
+                    (def.colId === undefined || def.valueGetter === undefined)
+                ) {
+                    throw new Error('Computed column requires an explicit colId and valueGetter');
+                }
+                const colId = def.colId ?? def.key;
+                if (typeof colId !== 'string' || colId.trim().length === 0) {
+                    throw new Error('Column colId must be a non-empty string');
+                }
+                if (columnsById.has(colId)) {
+                    throw new Error(`Duplicate column colId "${colId}"`);
+                }
+
+                const shared = { ...defaultColDef };
+                for (const [property, value] of Object.entries(def)) {
+                    if (value !== undefined && SHARED_PROPERTIES.has(property)) {
+                        Object.assign(shared, { [property]: value });
+                    }
+                }
+                validateShared(shared, colId);
+                const width = shared.width ?? DEFAULT_WIDTH;
+                if (!Number.isFinite(width) || width <= 0) {
+                    throw new Error(`Column "${String(def.key)}" width must be a positive number`);
+                }
+
+                const minWidth = shared.minWidth ?? 40;
+                const maxWidth = shared.maxWidth;
+                if (width < minWidth || (maxWidth !== undefined && width > maxWidth)) {
+                    throw new Error(
+                        `Column "${colId}" width violates minWidth/maxWidth constraints`,
+                    );
+                }
+                const cellDataType = shared.cellDataType ?? 'auto';
+                if (!CELL_DATA_TYPES.has(cellDataType)) {
+                    throw new Error(`Column "${colId}" has an unsupported cellDataType`);
+                }
+
+                const isSortable = shared.isSortable ?? false;
+                const isResizable = shared.isResizable ?? false;
+                const isFilterable = shared.isFilterable ?? false;
+                assertBoolean(isSortable, colId, 'isSortable');
+                assertBoolean(isResizable, colId, 'isResizable');
+                assertBoolean(isFilterable, colId, 'isFilterable');
+
+                const valueGetter = def.valueGetter;
+                const formatter = shared.formatter;
+                const comparator = shared.comparator;
+                const quickFilterTextGetter = shared.quickFilterTextGetter;
+                const filterPredicate = shared.filterPredicate;
+                const editor = shared.editor;
+                assertOptionalFunction(valueGetter, colId, 'valueGetter');
+                assertOptionalFunction(formatter, colId, 'formatter');
+                assertOptionalFunction(comparator, colId, 'comparator');
+                assertOptionalFunction(quickFilterTextGetter, colId, 'quickFilterTextGetter');
+                assertOptionalFunction(filterPredicate, colId, 'filterPredicate');
+                assertOptionalFunction(editor, colId, 'editor');
+
+                const column = Object.freeze({
+                    colId,
+                    key: def.key,
+                    name: shared.name ?? def.key ?? colId,
+                    width,
+                    minWidth,
+                    maxWidth,
+                    flex: shared.flex ?? null,
+                    pinned: shared.pinned ?? null,
+                    isVisible: shared.isVisible ?? true,
+                    isMovable: shared.isMovable ?? true,
+                    cellDataType,
+                    isSortable,
+                    isResizable,
+                    isFilterable,
+                    valueVersion: 0,
+                    valueGetter,
+                    formatter,
+                    comparator,
+                    quickFilterTextGetter,
+                    filterPredicate,
+                    editor,
+                });
+                columnsById.set(colId, column);
+                return column;
+            }),
+        );
+        this.columnsById = columnsById;
+        this.processingIndices = new Map(this.columns.map((column, index) => [column.colId, index]));
+
+        this.state = freezeState(this.columns.map(({ colId, width, isVisible, pinned, flex }) =>
+            ({ colId, width, isVisible, pinned, flex })));
+        this.initialState = this.state;
+        this.layout = resolveColumnLayout(this.state, this.columnsById, INITIAL_COLUMN_CONTEXT, 0, true);
+    }
+
+    getColumnState(): Readonly<ColumnState> {
+        return this.state;
+    }
+
+    getLayoutSnapshot(): Readonly<ColumnLayoutSnapshot<T>> {
+        return this.layout;
+    }
+
+    prepareColumnState(
+        patch: Readonly<ColumnStatePatch>, context: Readonly<ColumnLayoutContext> = this.layout.context,
+    ): PreparedColumnTransaction<T> | null {
+        assertRecord(patch, 'Column state patch');
+        assertProperties(patch, ['version', 'columns', 'applyOrder'], 'Column state patch');
+        if (patch.version !== 1) throw new Error('Unsupported column state version');
+        if (patch.applyOrder !== undefined && typeof patch.applyOrder !== 'boolean') {
+            throw new Error('Column applyOrder must be a boolean');
+        }
+        if (patch.columns !== undefined) assertDefinitions(patch.columns);
+        const updates = patch.columns ?? [];
+        const itemsById = new Map(this.state.columns.map((item) => [item.colId, item]));
+        const seen = new Set<string>();
+        const ordered: string[] = [];
+        for (const entry of updates) {
+            assertRecord(entry, 'Column state item');
+            assertProperties(entry, STATE_FIELDS, 'Column state item');
+            const current = itemsById.get(entry.colId);
+            if (!current) throw new Error(`Unknown column "${String(entry.colId)}"`);
+            if (seen.has(entry.colId)) throw new Error(`Duplicate column "${entry.colId}"`);
+            seen.add(entry.colId);
+            ordered.push(entry.colId);
+            const next = {
+                colId: current.colId,
+                width: entry.width === undefined ? current.width : entry.width,
+                isVisible: entry.isVisible === undefined ? current.isVisible : entry.isVisible,
+                pinned: entry.pinned === undefined ? current.pinned : entry.pinned,
+                flex: entry.flex === undefined ? current.flex : entry.flex,
+            };
+            const definition = this.columnsById.get(current.colId);
+            if (!definition) throw new Error(`Unknown column "${current.colId}"`);
+            validateShared({ ...definition, ...next }, current.colId);
+            itemsById.set(entry.colId, Object.freeze(next));
+        }
+        const order = patch.applyOrder
+            ? [...ordered, ...this.state.columns.filter((item) => !seen.has(item.colId)).map((item) => item.colId)]
+            : this.state.columns.map((item) => item.colId);
+        const items = order.map((id) => {
+            const item = itemsById.get(id);
+            if (!item) throw new Error(`Unknown column "${id}"`);
+            return item;
+        });
+        const state = sameState(items, this.state.columns) ? this.state : freezeState(items);
+        return this.prepare(state, context, false);
+    }
+
+    prepareColumnRestore(
+        state: Readonly<ColumnState>, context: Readonly<ColumnLayoutContext> = this.layout.context,
+    ): PreparedColumnTransaction<T> | null {
+        assertRecord(state, 'Column state');
+        assertProperties(state, ['version', 'columns'], 'Column state');
+        assertDefinitions(state.columns);
+        if (state.columns.length !== this.columns.length) throw new Error('Full column state must be complete');
+        for (const item of state.columns) {
+            assertRecord(item, 'Column state item');
+            for (const field of STATE_FIELDS) {
+                if (!Object.prototype.hasOwnProperty.call(item, field) || item[field as keyof ColumnStateItem] === undefined) {
+                    throw new Error(`Full column state is missing "${field}"`);
+                }
+            }
+        }
+        return this.prepareColumnState({ version: state.version, columns: state.columns, applyOrder: true }, context);
+    }
+
+    prepareReset(context: Readonly<ColumnLayoutContext> = this.layout.context): PreparedColumnTransaction<T> | null {
+        return this.prepareColumnRestore(this.initialState, context);
+    }
+
+    prepareReflow(context: Readonly<ColumnLayoutContext>): PreparedColumnTransaction<T> | null {
+        return this.prepare(this.state, context, true);
+    }
+
+    commitPrepared(change: PreparedColumnTransaction<T>): void {
+        const prepared = this.prepared.get(change);
+        if (!prepared) throw new Error('Foreign or unprepared column transaction');
+        if (change.baseVersion !== this.layout.layoutVersion) throw new Error('Stale column transaction');
+        this.prepared.delete(change);
+        this.state = change.state;
+        this.layout = change.layout;
+        this.columns = prepared.columns;
+        this.columnsById = prepared.columnsById;
+    }
+
+    private prepare(
+        state: Readonly<ColumnState>, context: Readonly<ColumnLayoutContext>, external: boolean,
+    ): PreparedColumnTransaction<T> | null {
+        if (state === this.state && sameLayoutContext(context, this.layout.context)) return null;
+        const layout = resolveColumnLayout(state, this.columnsById, context,
+            this.layout.layoutVersion + 1, external, this.layout);
+        const stateById = new Map(state.columns.map((item) => [item.colId, item]));
+        const columns = state === this.state ? this.columns : Object.freeze(this.columns.map((column) => {
+            const item = stateById.get(column.colId);
+            return Object.freeze({ ...column, ...item });
+        }));
+        const change = Object.freeze({
+            baseVersion: this.layout.layoutVersion, state, layout,
+        });
+        this.prepared.set(change, { columns,
+            columnsById: state === this.state ? this.columnsById : new Map(columns.map((column) => [column.colId, column])),
+        });
+        return change;
     }
 
     getColumns(): readonly Readonly<NormalizedColumn<T>>[] {
@@ -129,12 +307,16 @@ export class ColumnModel<T extends object> {
         return this.columnsById.has(colId);
     }
 
+    getProcessingIndex(colId: string): number | undefined {
+        return this.processingIndices.get(colId);
+    }
+
     getOffsets(): readonly number[] {
-        return this.offsets;
+        return this.layout.center.offsets;
     }
 
     getTotalWidth(): number {
-        return this.totalWidth;
+        return this.layout.center.totalWidth;
     }
 
     getColumnCount(): number {
@@ -142,7 +324,9 @@ export class ColumnModel<T extends object> {
     }
 
     getVisibleRange(scrollLeft: number, viewportWidth: number, overscan = 2): IndexRange {
-        const n = this.columns.length;
+        const columns = this.layout.center.columns;
+        const offsets = this.layout.center.offsets;
+        const n = columns.length;
         if (!Number.isFinite(scrollLeft) || scrollLeft < 0) {
             throw new Error('scrollLeft must be a finite non-negative number');
         }
@@ -156,12 +340,15 @@ export class ColumnModel<T extends object> {
 
         const right = scrollLeft + viewportWidth;
         let firstCol = 0;
-        while (firstCol < n - 1 && this.offsets[firstCol] + this.columns[firstCol].width <= scrollLeft) {
+        while (
+            firstCol < n - 1 &&
+            offsets[firstCol] + columns[firstCol].width <= scrollLeft
+        ) {
             firstCol++;
         }
 
         let lastCol = firstCol;
-        while (lastCol < n - 1 && this.offsets[lastCol + 1] < right) {
+        while (lastCol < n - 1 && offsets[lastCol + 1] < right) {
             lastCol++;
         }
 
@@ -172,7 +359,8 @@ export class ColumnModel<T extends object> {
     }
 
     getMaxVisibleColumnCount(viewportWidth: number, overscan = 2): number {
-        const n = this.columns.length;
+        const offsets = this.layout.center.offsets;
+        const n = this.layout.center.columns.length;
         if (!Number.isFinite(viewportWidth) || viewportWidth < 0) {
             throw new Error('viewportWidth must be a finite non-negative number');
         }
@@ -186,8 +374,8 @@ export class ColumnModel<T extends object> {
 
         for (let leftIndex = 0; leftIndex < n; leftIndex++) {
             rightIndex = Math.max(rightIndex, leftIndex);
-            const viewportRight = this.offsets[leftIndex] + viewportWidth;
-            while (rightIndex < n && this.offsets[rightIndex] < viewportRight) {
+            const viewportRight = offsets[leftIndex] + viewportWidth;
+            while (rightIndex < n && offsets[rightIndex] < viewportRight) {
                 rightIndex++;
             }
             maxVisible = Math.max(maxVisible, rightIndex - leftIndex);
@@ -195,6 +383,120 @@ export class ColumnModel<T extends object> {
 
         // One safety slot covers a viewport beginning inside the preceding column.
         return Math.min(n, maxVisible + overscan * 2 + 1);
+    }
+}
+
+const STATE_FIELDS = ['colId', 'width', 'isVisible', 'pinned', 'flex'] as const;
+
+export function getMovedColumnPatch(state: Readonly<ColumnState>, id: string, index: number): Readonly<ColumnStatePatch> {
+    const source = state.columns.findIndex((column) => column.colId === id);
+    if (source < 0) throw new Error(`Unknown column "${id}"`);
+    if (!Number.isInteger(index) || index < 0 || index >= state.columns.length) throw new Error('Column target index is out of range');
+    const ids = state.columns.map((column) => column.colId);
+    ids.splice(source, 1); ids.splice(index, 0, id);
+    return { version: 1, applyOrder: true, columns: ids.map((colId) => ({ colId })) };
+}
+
+function freezeState(items: readonly Readonly<ColumnStateItem>[]): Readonly<ColumnState> {
+    return Object.freeze({ version: 1, columns: Object.freeze(items.map((item) => Object.freeze({ ...item }))) });
+}
+
+function sameState(a: readonly Readonly<ColumnStateItem>[], b: readonly Readonly<ColumnStateItem>[]): boolean {
+    return a.length === b.length && a.every((item, index) =>
+        STATE_FIELDS.every((field) => item[field] === b[index][field]));
+}
+
+function assertProperties(value: object, allowed: readonly string[], name: string): void {
+    for (const property of Object.keys(value)) {
+        if (!allowed.includes(property)) throw new Error(`${name} has unknown property "${property}"`);
+    }
+}
+
+const SHARED_PROPERTIES = new Set([
+    'name',
+    'width',
+    'minWidth',
+    'maxWidth',
+    'flex',
+    'pinned',
+    'isVisible',
+    'isMovable',
+    'cellDataType',
+    'isSortable',
+    'isResizable',
+    'isFilterable',
+    'formatter',
+    'comparator',
+    'quickFilterTextGetter',
+    'filterPredicate',
+    'editor',
+]);
+
+function assertDefinitions(value: unknown): void {
+    if (!Array.isArray(value)) throw new Error('columnDefs must be an array');
+}
+
+function assertRecord(value: unknown, name: string): asserts value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new Error(`${name} must be an object`);
+    }
+}
+
+function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId: string): void {
+    for (const property of ['width', 'minWidth', 'maxWidth'] as const) {
+        const value = def[property];
+        if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+            throw new Error(`Column "${colId}" ${property} must be a positive number`);
+        }
+    }
+    const min = def.minWidth ?? 40;
+    if (def.maxWidth !== undefined && def.maxWidth < min) {
+        throw new Error(`Column "${colId}" maxWidth must be at least minWidth`);
+    }
+    if (
+        def.width !== undefined &&
+        (def.width < min || (def.maxWidth !== undefined && def.width > def.maxWidth))
+    ) {
+        throw new Error(`Column "${colId}" width violates minWidth/maxWidth constraints`);
+    }
+    if (
+        def.flex !== undefined &&
+        def.flex !== null &&
+        (!Number.isFinite(def.flex) || def.flex <= 0)
+    ) {
+        throw new Error(`Column "${colId}" flex must be a positive number or null`);
+    }
+    if (
+        def.pinned !== undefined &&
+        def.pinned !== null &&
+        def.pinned !== 'start' &&
+        def.pinned !== 'end'
+    ) {
+        throw new Error(`Column "${colId}" pinned must be start, end or null`);
+    }
+    if (def.name !== undefined && typeof def.name !== 'string') {
+        throw new Error(`Column "${colId}" name must be a string`);
+    }
+    if (def.cellDataType !== undefined && !CELL_DATA_TYPES.has(def.cellDataType)) {
+        throw new Error(`Column "${colId}" has an unsupported cellDataType`);
+    }
+    for (const property of [
+        'isSortable',
+        'isResizable',
+        'isFilterable',
+        'isVisible',
+        'isMovable',
+    ] as const) {
+        if (def[property] !== undefined) assertBoolean(def[property], colId, property);
+    }
+    for (const property of [
+        'formatter',
+        'comparator',
+        'quickFilterTextGetter',
+        'filterPredicate',
+        'editor',
+    ] as const) {
+        assertOptionalFunction(def[property], colId, property);
     }
 }
 

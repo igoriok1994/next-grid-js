@@ -8,6 +8,9 @@ import type {
     GridRenderDiagnostics,
     GridState,
     GridStatePatch,
+    LegacyGridState,
+    ColumnState,
+    ColumnStatePatch,
     PaginationState,
     RowSource,
     SortModel,
@@ -21,8 +24,11 @@ import { GridEventService } from './GridEventService';
 import { GridCommandPipeline } from './GridCommandPipeline.ts';
 import { HeaderInteractionController } from './HeaderInteractionController.ts';
 import { FooterInteractionController } from './FooterInteractionController.ts';
+import { ColumnResizeController } from './ColumnResizeController.ts';
+import { ColumnReorderController } from './ColumnReorderController.ts';
+import { ColumnMeasurement } from '../rendering/ColumnMeasurement.ts';
 import { normalizeGridOptions } from './GridOptionsModel';
-import { GridStateModel } from './GridStateModel';
+import { GridStateModel, splitGridStateInput } from './GridStateModel';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { resolveOverlayState } from '../rendering/OverlayModel.ts';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
@@ -49,6 +55,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly overlayRenderer: OverlayRenderer;
     private readonly headerInteractionController: HeaderInteractionController;
     private readonly footerInteractionController: FooterInteractionController;
+    private readonly columnResizeController: ColumnResizeController;
+    private readonly columnReorderController: ColumnReorderController;
     private readonly resizeObserver: ResizeObserver;
     private readonly diagnostics?: GridDiagnosticsOptions;
     private readonly eventService = new GridEventService();
@@ -56,18 +64,24 @@ export class Grid<T extends object> implements GridApi<T> {
     private rafId: number | null = null;
     private frame = 0;
     private headerOffset = -1;
+    private canvasWidth = -1;
     private destroyed = false;
 
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
         this.diagnostics = normalized.diagnostics;
         this.container = normalized.container;
-        this.columnModel = new ColumnModel(normalized.columnDefs);
+        this.columnModel = new ColumnModel(normalized.columnDefs, normalized.defaultColDef);
+        const initialState = options.initialState ? splitGridStateInput(options.initialState) : undefined;
+        if (initialState?.columns) this.columnModel.prepareColumnRestore(initialState.columns);
+        if ((initialState?.columns ?? this.columnModel.getColumnState()).columns.some((column) => column.pinned !== null)) {
+            throw new Error('Production pinning is unavailable until the WP4/WP8 gate passes');
+        }
         let currentRowModel = normalized.rowMode === 'client'
             ? new ClientSideRowModel(normalized.rowData, normalized.getRowId)
             : new DirectRowModel(normalized.rowSource, normalized.getRowId);
         this.stateModel = new GridStateModel(
-            options.initialState,
+            initialState?.processing,
             (colId) => this.columnModel.hasColumn(colId),
             (state) => this.assertStateCompatible(state, currentRowModel),
         );
@@ -80,6 +94,7 @@ export class Grid<T extends object> implements GridApi<T> {
         );
 
         this.valueService = new ValueService();
+        const columnMeasurement = new ColumnMeasurement(this.dom.gridContainer, this.columnModel, this.valueService);
         this.viewportModel = new ViewportModel(
             normalized.rowHeight,
             normalized.rowOverscan,
@@ -116,6 +131,11 @@ export class Grid<T extends object> implements GridApi<T> {
             valueService: this.valueService,
             eventService: this.eventService,
             hooks: {
+                measureColumnWidths: (ids): readonly number[] => columnMeasurement.measure(ids, this.commandPipeline.getRowModel(), this.stateModel.getCommittedState().sort),
+                captureColumnContext: (): { availableWidth: number; minCenterWidth: number; isMeasurable: boolean; direction: 'ltr' } => {
+                    const width = this.dom.bodyViewport.clientWidth;
+                    return { availableWidth: width, minCenterWidth: 80, isMeasurable: width > 0, direction: 'ltr' };
+                },
                 assertActive: (): void => this.assertActive(),
                 onRowModelChanged: (rowModel): void => {
                     currentRowModel = rowModel;
@@ -126,13 +146,14 @@ export class Grid<T extends object> implements GridApi<T> {
                 updatePresentation: (state): void => this.updatePresentation(state),
                 scheduleRender: (): void => this.scheduleRender(),
             },
+            initialColumns: initialState?.columns,
         });
         this.headerInteractionController = new HeaderInteractionController({
             root: this.dom.headerRow,
             isClientSide: (): boolean =>
                 this.commandPipeline.getRowModel() instanceof ClientSideRowModel,
-            getColumn: (columnIndex): Readonly<NormalizedColumn<T>> | undefined =>
-                this.columnModel.getColumns()[columnIndex],
+            getColumn: (colId): Readonly<NormalizedColumn<T>> | undefined =>
+                this.columnModel.getColumnById(colId),
             getSortModel: (): SortModel => this.stateModel.getSnapshot().sort,
             onCommand: (command): void => this.applyUiState({
                 version: 1,
@@ -149,6 +170,27 @@ export class Grid<T extends object> implements GridApi<T> {
                 version: 1,
                 pagination: command.pagination,
             }),
+        });
+        this.columnResizeController = new ColumnResizeController({
+            root: this.dom.gridContainer, header: this.dom.headerRow,
+            getColumn: (id): Readonly<NormalizedColumn<T>> | undefined => this.columnModel.getLayoutSnapshot().center.columns.find((column) => column.colId === id)
+                ?? this.columnModel.getColumnById(id),
+            getLayoutVersion: (): number => this.columnModel.getLayoutSnapshot().layoutVersion,
+            getDirection: (): 'ltr' => 'ltr',
+            onWidth: (id, width): void => this.commandPipeline.setColumnWidth(id, width, 'ui'),
+            onAutoSize: (id): void => {
+                try { this.commandPipeline.autoSizeColumns([id], 'ui'); }
+                catch (error) { if (!(error instanceof GridValueError)) throw error; }
+            },
+        });
+        this.columnReorderController = new ColumnReorderController({
+            root: this.dom.gridContainer, header: this.dom.headerRow, viewport: this.dom.bodyViewport,
+            getColumn: (id): Readonly<NormalizedColumn<T>> | undefined => this.columnModel.getColumnById(id),
+            getState: (): Readonly<ColumnState> => this.columnModel.getColumnState(),
+            getLayout: (): ReturnType<ColumnModel<T>['getLayoutSnapshot']>['center'] => this.columnModel.getLayoutSnapshot().center,
+            getLayoutVersion: (): number => this.columnModel.getLayoutSnapshot().layoutVersion,
+            onMove: (id, index): void => this.commandPipeline.moveColumn(id, index, 'ui'),
+            requestFrame: (): void => this.scheduleRender(),
         });
 
         this.onScroll = this.onScroll.bind(this);
@@ -169,6 +211,7 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private onScroll(): void {
+        this.columnResizeController.cancel();
         this.scheduleRender();
     }
 
@@ -207,7 +250,23 @@ export class Grid<T extends object> implements GridApi<T> {
     private renderFrameUnsafe(): void {
         const startedAt = this.diagnostics ? performance.now() : 0;
         const snapshot = this.captureViewport();
-        this.viewportModel.update(snapshot);
+        const reflow = this.columnModel.prepareReflow({ availableWidth: snapshot.width, minCenterWidth: 80,
+            isMeasurable: snapshot.width > 0, direction: 'ltr' });
+        if (reflow) this.columnModel.commitPrepared(reflow);
+        this.columnResizeController.validateActive();
+        this.columnReorderController.onFrame(snapshot.scrollLeft, snapshot.width);
+        const width = this.columnModel.getTotalWidth();
+        if (this.canvasWidth !== width) {
+            this.canvasWidth = width;
+            this.dom.bodyContent.style.width = `${width}px`;
+            this.dom.headerContent.style.width = `${width}px`;
+        }
+        const maxScrollLeft = Math.max(0, width - snapshot.width);
+        if (snapshot.scrollLeft > maxScrollLeft) {
+            this.dom.bodyViewport.scrollLeft = maxScrollLeft;
+            snapshot.scrollLeft = maxScrollLeft;
+        }
+        this.viewportModel.update(snapshot.width > 0 ? snapshot : { ...snapshot, height: 0 });
         const rowModel = this.commandPipeline.getRowModel();
         const rowCount = rowModel.getDisplayedRowCount();
         const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
@@ -285,7 +344,13 @@ export class Grid<T extends object> implements GridApi<T> {
         };
     }
 
-    private updatePresentation(state: Readonly<GridState> = this.stateModel.getSnapshot()): void {
+    private updatePresentation(state: Readonly<GridState> = this.commandPipeline.getState()): void {
+        const width = this.columnModel.getTotalWidth();
+        this.canvasWidth = width;
+        this.dom.bodyContent.style.width = `${width}px`;
+        this.dom.headerContent.style.width = `${width}px`;
+        const maxLeft = Math.max(0, width - this.columnModel.getLayoutSnapshot().context.availableWidth);
+        if (this.dom.bodyViewport.scrollLeft > maxLeft) this.dom.bodyViewport.scrollLeft = maxLeft;
         const rowModel = this.commandPipeline.getRowModel();
         this.footerRenderer.render(state.pagination, rowModel.getTotalRowCount());
         this.overlayRenderer.render(resolveOverlayState({
@@ -309,12 +374,27 @@ export class Grid<T extends object> implements GridApi<T> {
 
     getState(): Readonly<GridState> {
         this.assertActive();
-        return this.stateModel.getSnapshot();
+        return this.commandPipeline.getState();
     }
 
     applyState(state: Readonly<GridStatePatch>): void {
         this.commandPipeline.applyStatePatch(state, 'stateRestore');
     }
+
+    getColumnState(): Readonly<ColumnState> { this.assertActive(); return this.columnModel.getColumnState(); }
+
+    applyColumnState(state: Readonly<ColumnState>): void { this.commandPipeline.applyColumnState(state, 'stateRestore'); }
+
+    applyColumnStatePatch(patch: Readonly<ColumnStatePatch>): void { this.commandPipeline.applyColumnStatePatch(patch, 'api'); }
+
+    resetColumnState(): void { this.commandPipeline.resetColumnState('api'); }
+
+    setColumnWidth(colId: string, width: number): void { this.commandPipeline.setColumnWidth(colId, width, 'api'); }
+    setColumnVisibility(colId: string, isVisible: boolean): void { this.commandPipeline.setColumnVisibility(colId, isVisible, 'api'); }
+    moveColumn(colId: string, targetIndex: number): void { this.commandPipeline.moveColumn(colId, targetIndex, 'api'); }
+    setColumnFlex(colId: string, flex: number | null): void { this.commandPipeline.setColumnFlex(colId, flex, 'api'); }
+    sizeColumnsToFit(colIds?: readonly string[]): void { this.commandPipeline.sizeColumnsToFit(colIds, 'api'); }
+    autoSizeColumns(colIds: readonly string[]): void { this.commandPipeline.autoSizeColumns(colIds, 'api'); }
 
     getSortModel(): SortModel {
         return this.getState().sort;
@@ -367,6 +447,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.dom.bodyViewport.removeEventListener('scroll', this.onScroll);
         this.headerInteractionController.destroy();
         this.footerInteractionController.destroy();
+        this.columnResizeController.destroy();
+        this.columnReorderController.destroy();
         this.resizeObserver.disconnect();
         if (this.rafId !== null) cancelAnimationFrame(this.rafId);
         this.eventService.destroy();
@@ -390,7 +472,7 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private assertStateCompatible(
-        state: Readonly<GridState>,
+        state: Readonly<LegacyGridState>,
         rowModel: ClientSideRowModel<T> | DirectRowModel<T>,
     ): void {
         assertFilterModelCompatible(this.columnModel, state.filters);
@@ -412,6 +494,9 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private registerOptionListeners(options: GridOptions<T>): void {
+        if (options.onColumnStateChanged) {
+            this.eventService.addEventListener('columnStateChanged', options.onColumnStateChanged);
+        }
         if (options.onSortChanged) {
             this.eventService.addEventListener('sortChanged', options.onSortChanged);
         }

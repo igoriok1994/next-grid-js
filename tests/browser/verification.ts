@@ -2994,6 +2994,64 @@ function verifyCrossRealmContainer(): void {
     iframe.remove();
 }
 
+async function verifyComputedDefinitions(): Promise<void> {
+    const host = createHost(400, 240);
+    const grid = new Grid<TestRow>({
+        container: host,
+        defaultColDef: { width: 110, isSortable: true, isFilterable: true },
+        columnDefs: [
+            {
+                colId: 'computed',
+                cellDataType: 'number',
+                valueGetter: ({ data }): number => data.index * 2,
+            },
+        ],
+        rowData: [{ index: 3 }, { index: 1 }, { index: 2 }],
+    });
+    grid.setSortModel([{ colId: 'computed', direction: 'asc' }]);
+    grid.setFilterModel({ computed: { type: 'number', operator: 'greaterThan', value: 2 } });
+    await settle();
+    const clientValues = Array.from(host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]'))
+        .sort((a, b) => Number(a.dataset.rowIndex) - Number(b.dataset.rowIndex))
+        .map((row) => row.querySelector('.grid-cell[data-column-index]')?.textContent)
+        .join(',');
+    const header = host.querySelector<HTMLElement>('.grid-header-cell[data-column-index]');
+    const defaultsApplied =
+        header?.textContent?.includes('computed') === true && header.style.width === '110px';
+    grid.destroy();
+    const direct = new Grid<TestRow>({
+        container: host,
+        columnDefs: [{ colId: 'computed', valueGetter: ({ data }): number => data.index * 2 }],
+        rowSource: { getRowCount: (): number => 1, getRow: (): TestRow => ({ index: 4 }) },
+    });
+    await settle();
+    const directValue = host.querySelector('.grid-cell[data-column-index]')?.textContent;
+    direct.destroy();
+    let rejected = 0;
+    for (const columns of [
+        [{ colId: 'missing' }],
+        [{ key: 'index', width: 20 }],
+        [{ colId: 'computed', valueGetter: 42 }],
+        [null],
+    ]) {
+        try {
+            new Grid<TestRow>({
+                container: host,
+                columnDefs: columns as unknown as ColumnDef<TestRow>[],
+                rowData: [],
+            });
+        } catch {
+            if (host.querySelector('.grid-container') === null) rejected++;
+        }
+    }
+    check(
+        'Computed definitions, shared defaults and pre-DOM validation preserve client/direct behavior',
+        clientValues === '4,6' && defaultsApplied && directValue === '8' && rejected === 4,
+        { clientValues, defaultsApplied, directValue: directValue ?? '', rejected },
+    );
+    host.remove();
+}
+
 async function run(): Promise<void> {
     try {
         verifyRowPoolOwnership();
@@ -3025,6 +3083,7 @@ async function run(): Promise<void> {
         await verifyFilterOverlaysAndDirectMode();
         await verifyOverlayRendererLifecycle();
         verifyCrossRealmContainer();
+        await verifyComputedDefinitions();
         await verifyPhaseTwoBaseline();
         await verifyRepeatedLifecycle();
     } catch (error) {

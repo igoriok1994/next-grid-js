@@ -39,7 +39,7 @@ test('passes the complete browser regression suite', async ({ page }, testInfo) 
         ),
         contentType: 'application/json',
     });
-    expect(report.results).toHaveLength(46);
+    expect(report.results).toHaveLength(47);
     expect(failedChecks, failureDetails).toEqual([]);
     expect(report.passed).toBe(true);
 });

@@ -8,6 +8,10 @@ export interface CellSlot {
     valueVersion: number;
     hasData: boolean;
     errorIdentity: string | null;
+    colId: string | null;
+    layoutVersion: number;
+    left: number;
+    width: number;
 }
 
 export interface RowSlot {
@@ -76,6 +80,10 @@ export class RowPool {
         slot.element.style.display = 'none';
         slot.element.removeAttribute('data-row-index');
         slot.element.removeAttribute('data-source-index');
+        slot.element.removeAttribute('id');
+        slot.element.removeAttribute('role');
+        slot.element.removeAttribute('aria-owns');
+        slot.element.removeAttribute('aria-rowindex');
         this.freeRows.push(slot);
     }
 
@@ -169,6 +177,10 @@ export class RowPool {
                 valueVersion: -1,
                 hasData: false,
                 errorIdentity: null,
+                colId: null,
+                layoutVersion: -1,
+                left: -1,
+                width: -1,
             };
             slot.freeCells.push(cell);
             fragment.appendChild(element);
@@ -185,12 +197,20 @@ export class RowPool {
         cell.valueVersion = -1;
         cell.hasData = false;
         cell.errorIdentity = null;
+        cell.colId = null;
+        cell.layoutVersion = -1;
+        cell.left = -1;
+        cell.width = -1;
         cell.element.className = 'grid-cell';
         cell.element.textContent = '';
         cell.element.removeAttribute('aria-invalid');
         cell.element.removeAttribute('style');
         cell.element.style.display = 'none';
         cell.element.removeAttribute('data-column-index');
+        cell.element.removeAttribute('data-column-id');
+        cell.element.removeAttribute('id');
+        cell.element.removeAttribute('role');
+        cell.element.removeAttribute('aria-colindex');
     }
 
     private assertCapacity(value: number, name: string): void {

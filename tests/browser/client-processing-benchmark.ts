@@ -13,7 +13,7 @@ import { GridStateModel } from '../../src/grid/GridStateModel.ts';
 import { ColumnModel } from '../../src/model/ColumnModel.ts';
 import { ClientSideRowModel, type ClientDisplayView } from '../../src/model/RowModel.ts';
 import { ValueService } from '../../src/model/ValueService.ts';
-import type { ColumnDef, GridEventMap, GridEventType, GridState } from '../../src/types.ts';
+import type { ColumnDef, GridEventMap, GridEventType, GridState, LegacyGridState } from '../../src/types.ts';
 
 interface BenchmarkRow {
     id: number;
@@ -530,7 +530,7 @@ function createCommandOperation(
         },
     });
     pipeline.initialize();
-    let before = captureCommandSnapshot(pipeline, stateModel);
+    let before = captureCommandSnapshot(pipeline);
     let requestedState = before.state;
 
     const getExpectation = (): CommandObservation => {
@@ -570,6 +570,7 @@ function createCommandOperation(
                 transactionVersion: before.versions.transactionVersion + Number(mutation),
                 modelVersion: before.versions.modelVersion + Number(mutation),
                 processingVersion: before.versions.processingVersion + Number(mutation),
+                layoutVersion: before.versions.layoutVersion,
             },
             dataVersion: replaced ? 0 : before.dataVersion + Number(workload === 'refresh'),
             mappingVersion: replaced ? 1 : before.mappingVersion + Number(changedView),
@@ -593,7 +594,7 @@ function createCommandOperation(
         };
     };
     const getObservation = (): CommandObservation => {
-        const snapshot = captureCommandSnapshot(pipeline, stateModel);
+        const snapshot = captureCommandSnapshot(pipeline);
         return {
             ...snapshot,
             rowModelReplaced: snapshot.rowModel !== before.rowModel,
@@ -613,7 +614,7 @@ function createCommandOperation(
 
     const operation: CommandBenchmarkOperation = {
         prepare: (): void => {
-            before = captureCommandSnapshot(pipeline, stateModel);
+            before = captureCommandSnapshot(pipeline);
             requestedState =
                 workload === 'pagination-only'
                     ? {
@@ -707,14 +708,13 @@ function readClientView(
 
 function captureCommandSnapshot(
     pipeline: GridCommandPipeline<BenchmarkRow>,
-    state: GridStateModel,
 ): CommandSnapshot {
     const rowModel = pipeline.getRowModel();
     if (!(rowModel instanceof ClientSideRowModel))
         throw new Error('Benchmark requires a client row model');
     return {
         rowModel,
-        state: state.getSnapshot(),
+        state: pipeline.getState(),
         view: readClientView(rowModel),
         versions: pipeline.getVersions(),
         dataVersion: rowModel.getDataVersion(),
@@ -930,7 +930,7 @@ function addCounts<T extends object>(total: T, sample: Readonly<T>): void {
 
 function collectDataDiagnostics(
     rows: readonly BenchmarkRow[],
-    state: Readonly<GridState>,
+    state: Readonly<Pick<GridState, 'sort' | 'filters' | 'quickFilter' | 'pagination'>>,
     requestedPath: 'kernel' | 'fallback',
 ): Readonly<CaseDiagnostics> {
     const counts = createCallbackCounts();
@@ -1054,7 +1054,7 @@ function verifyFailedCandidatePreservesView(): boolean {
     if (!(rowModel instanceof ClientSideRowModel)) return false;
     const acceptedVersion = rowModel.getAcceptedProcessingVersion();
     const mappingVersion = rowModel.getMappingVersion();
-    const acceptedState = stateModel.getSnapshot();
+    const acceptedState = pipeline.getState();
     const versions = pipeline.getVersions();
     const dataVersion = rowModel.getDataVersion();
     const acceptedView = readClientView(rowModel);
@@ -1080,7 +1080,7 @@ function verifyFailedCandidatePreservesView(): boolean {
             rowModel.getAcceptedProcessingVersion() === acceptedVersion &&
             rowModel.getMappingVersion() === mappingVersion &&
             rowModel.getDataVersion() === dataVersion &&
-            statesEqual(stateModel.getSnapshot(), acceptedState) &&
+            statesEqual(pipeline.getState(), acceptedState) &&
             JSON.stringify(pipeline.getVersions()) === JSON.stringify(versions) &&
             viewsEqual(readClientView(rowModel), acceptedView) &&
             readClientView(rowModel).mapping === acceptedView.mapping &&
@@ -1243,8 +1243,8 @@ function createColumns(
     ];
 }
 
-function createState(workload: BenchmarkWorkload): Readonly<GridState> {
-    const base: GridState = {
+function createState(workload: BenchmarkWorkload): Readonly<LegacyGridState> {
+    const base: LegacyGridState = {
         version: 1,
         filters: {},
         quickFilter: '',

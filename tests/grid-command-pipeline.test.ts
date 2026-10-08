@@ -150,6 +150,7 @@ describe('GridCommandPipeline', () => {
             transactionVersion: 1,
             modelVersion: 1,
             processingVersion: 2,
+            layoutVersion: 0,
         });
     });
 
@@ -228,6 +229,7 @@ describe('GridCommandPipeline', () => {
             transactionVersion: 2,
             modelVersion: 2,
             processingVersion: 3,
+            layoutVersion: 0,
         });
 
         const pageMappingVersion = rowModel.getMappingVersion();
@@ -361,6 +363,7 @@ describe('GridCommandPipeline', () => {
             transactionVersion: 2,
             modelVersion: 2,
             processingVersion: 3,
+            layoutVersion: 0,
         });
     });
 
@@ -425,6 +428,7 @@ describe('GridCommandPipeline', () => {
             transactionVersion: 2,
             modelVersion: 2,
             processingVersion: 3,
+            layoutVersion: 0,
         });
     });
 
@@ -483,6 +487,7 @@ describe('GridCommandPipeline', () => {
             transactionVersion: 0,
             modelVersion: 0,
             processingVersion: 1,
+            layoutVersion: 0,
         });
         assert.deepEqual(events, ['error:0:0']);
     });

@@ -11,7 +11,7 @@ import { sortClientMapping } from '../src/data/client/ClientSideSort.ts';
 import { createClientDataView } from '../src/data/client/ClientDataPipeline.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
-import type { GridState } from '../src/types.ts';
+import type { LegacyGridState as GridState } from '../src/types.ts';
 import type { FilterModel } from '../src/types.ts';
 
 interface KernelRow {

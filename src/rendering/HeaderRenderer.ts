@@ -5,7 +5,11 @@ interface HeaderSlot {
     element: HTMLElement;
     label: HTMLElement;
     sortIndicator: HTMLElement;
+    resizeHandle: HTMLElement;
+    reorderHandle: HTMLButtonElement;
     columnIndex: number;
+    colId: string | null;
+    layoutVersion: number;
     sortDirection: SortDirection | null;
     sortPriority: number;
     showSortPriority: boolean;
@@ -16,7 +20,7 @@ export interface HeaderRenderStats {
 }
 
 export class HeaderRenderer<T extends object> {
-    private readonly activeCells = new Map<number, HeaderSlot>();
+    private readonly activeCells = new Map<string, HeaderSlot>();
     private readonly freeCells: HeaderSlot[] = [];
     private readonly slots: HeaderSlot[] = [];
     private readonly stats: HeaderRenderStats = { bindingWrites: 0 };
@@ -43,12 +47,26 @@ export class HeaderRenderer<T extends object> {
             sortIndicator.className = 'grid-header-sort-indicator';
             sortIndicator.hidden = true;
             sortIndicator.setAttribute('aria-hidden', 'true');
-            element.append(label, sortIndicator);
+            const resizeHandle = document.createElement('div');
+            resizeHandle.className = 'grid-column-resize-handle';
+            resizeHandle.dataset.headerControl = 'resize';
+            resizeHandle.setAttribute('role', 'separator');
+            resizeHandle.setAttribute('aria-orientation', 'vertical');
+            resizeHandle.tabIndex = 0; resizeHandle.hidden = true;
+            const reorderHandle = document.createElement('button');
+            reorderHandle.type = 'button'; reorderHandle.className = 'grid-column-reorder-handle';
+            reorderHandle.dataset.headerControl = 'reorder'; reorderHandle.textContent = '\u2194';
+            reorderHandle.hidden = true;
+            element.append(reorderHandle, label, sortIndicator, resizeHandle);
             const slot = {
                 element,
                 label,
                 sortIndicator,
+                resizeHandle,
+                reorderHandle,
                 columnIndex: -1,
+                colId: null,
+                layoutVersion: -1,
                 sortDirection: null,
                 sortPriority: 0,
                 showSortPriority: false,
@@ -62,33 +80,50 @@ export class HeaderRenderer<T extends object> {
 
     render(range: IndexRange, sortModel: SortModel = []): Readonly<HeaderRenderStats> {
         this.stats.bindingWrites = 0;
-        for (const [columnIndex, slot] of this.activeCells) {
-            if (columnIndex < range.first || columnIndex > range.last) {
-                this.releaseCell(columnIndex, slot);
+        const layout = this.columnModel.getLayoutSnapshot();
+        const columns = layout.center.columns;
+        const desired = new Set(columns.slice(range.first, range.last + 1).map((column) => column.colId));
+        for (const [colId, slot] of this.activeCells) {
+            if (!desired.has(colId)) {
+                this.releaseCell(colId, slot);
                 this.stats.bindingWrites++;
             }
         }
 
         if (range.last < range.first) return this.stats;
 
-        const columns = this.columnModel.getColumns();
-        const offsets = this.columnModel.getOffsets();
+        const offsets = layout.center.offsets;
         for (let columnIndex = range.first; columnIndex <= range.last; columnIndex++) {
-            let slot = this.activeCells.get(columnIndex);
+            const column = columns[columnIndex];
+            let slot = this.activeCells.get(column.colId);
             let bindingChanged = false;
             if (!slot) {
                 slot = this.freeCells.pop();
                 if (!slot) throw new Error('Header pool capacity exhausted');
-                const column = columns[columnIndex];
-                slot.columnIndex = columnIndex;
+                slot.colId = column.colId;
                 slot.element.className = 'grid-header-cell';
                 slot.element.style.display = 'flex';
+                slot.element.dataset.columnId = column.colId;
+                slot.element.dataset.sortable = String(column.isSortable);
+                slot.label.textContent = column.name;
+                slot.resizeHandle.hidden = !column.isResizable;
+                slot.resizeHandle.setAttribute('aria-label', `Resize ${column.name}`);
+                slot.resizeHandle.title = `Resize ${column.name}`;
+                slot.reorderHandle.hidden = !column.isMovable;
+                slot.reorderHandle.setAttribute('aria-label', `Move ${column.name}`);
+                slot.reorderHandle.title = `Move ${column.name}`;
+                slot.resizeHandle.setAttribute('aria-valuemin', String(column.minWidth));
+                if (column.maxWidth !== undefined) slot.resizeHandle.setAttribute('aria-valuemax', String(column.maxWidth));
+                this.activeCells.set(column.colId, slot);
+                bindingChanged = true;
+            }
+            if (slot.layoutVersion !== layout.layoutVersion) {
                 slot.element.style.width = `${column.width}px`;
                 slot.element.style.left = `${offsets[columnIndex]}px`;
                 slot.element.dataset.columnIndex = String(columnIndex);
-                slot.element.dataset.sortable = String(column.isSortable);
-                slot.label.textContent = column.name;
-                this.activeCells.set(columnIndex, slot);
+                slot.columnIndex = columnIndex;
+                slot.resizeHandle.setAttribute('aria-valuenow', String(column.width));
+                slot.layoutVersion = layout.layoutVersion;
                 bindingChanged = true;
             }
             if (this.bindSortState(slot, sortModel)) bindingChanged = true;
@@ -112,19 +147,27 @@ export class HeaderRenderer<T extends object> {
         this.slots.length = 0;
     }
 
-    private releaseCell(columnIndex: number, slot: HeaderSlot): void {
-        this.activeCells.delete(columnIndex);
+    private releaseCell(colId: string, slot: HeaderSlot): void {
+        this.activeCells.delete(colId);
         slot.columnIndex = -1;
+        slot.colId = null;
+        slot.layoutVersion = -1;
         slot.sortDirection = null;
         slot.sortPriority = 0;
         slot.showSortPriority = false;
         slot.label.textContent = '';
         slot.sortIndicator.textContent = '';
         slot.sortIndicator.hidden = true;
+        slot.resizeHandle.hidden = true;
+        slot.resizeHandle.removeAttribute('title');
+        slot.reorderHandle.hidden = true;
+        slot.reorderHandle.removeAttribute('aria-label'); slot.reorderHandle.removeAttribute('title');
+        for (const attr of ['aria-label', 'aria-valuemin', 'aria-valuemax', 'aria-valuenow']) slot.resizeHandle.removeAttribute(attr);
         slot.element.className = 'grid-header-cell';
         slot.element.removeAttribute('style');
         slot.element.style.display = 'none';
         slot.element.removeAttribute('data-column-index');
+        slot.element.removeAttribute('data-column-id');
         slot.element.removeAttribute('data-sortable');
         slot.element.removeAttribute('data-sort-direction');
         slot.element.removeAttribute('data-sort-priority');
@@ -133,8 +176,7 @@ export class HeaderRenderer<T extends object> {
     }
 
     private bindSortState(slot: HeaderSlot, sortModel: SortModel): boolean {
-        const column = this.columnModel.getColumns()[slot.columnIndex];
-        const sortIndex = sortModel.findIndex((item) => item.colId === column.colId);
+        const sortIndex = sortModel.findIndex((item) => item.colId === slot.colId);
         const direction = sortIndex >= 0 ? sortModel[sortIndex].direction : null;
         const priority = sortIndex + 1;
         const showPriority = direction !== null && sortModel.length > 1;
