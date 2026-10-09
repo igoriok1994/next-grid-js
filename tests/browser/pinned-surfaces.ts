@@ -5,6 +5,12 @@ import { RowPool } from '../../src/rendering/RowPool';
 import type { RowSlot } from '../../src/rendering/RowPool';
 import { ViewportModel } from '../../src/rendering/ViewportModel';
 import type { ColumnStatePatch, IndexRange } from '../../src/types';
+import { PinnedKineticScroll } from '../fixtures/pinnedKineticScroll';
+import {
+    resolvePinnedSurfaceGeometry,
+    toLogicalCenterOffset,
+    toNativeCenterOffset,
+} from '../fixtures/pinnedSurfaceGeometry';
 
 interface PrototypeRow {
     index: number;
@@ -32,6 +38,7 @@ const body = element('grid-body', bodyWrapper);
 const startBody = element('grid-body-pinned-left', body);
 const viewport = element('grid-body-viewport', body);
 const content = element('grid-body-content', viewport);
+const centerContent = element('grid-body-center-content', content);
 const endBody = element('grid-body-pinned-right', body);
 const footerWrapper = element('grid-footer-wrapper', root);
 const footer = element('grid-footer', footerWrapper);
@@ -42,7 +49,7 @@ recover.className = 'grid-columns-unpin-all';
 footer.appendChild(recover);
 footerWrapper.style.display = 'none';
 const start = surface(element('pin-content', startBody), element('grid-header-row', startHeader));
-const center = surface(content, element('grid-header-row', headerContent));
+const center = surface(centerContent, element('grid-header-row', headerContent));
 const end = surface(element('pin-content', endBody), element('grid-header-row', endHeader));
 const surfaces = [start, center, end];
 let rowCount = 1000;
@@ -50,9 +57,24 @@ let rowHeight = 32;
 let direction: 'ltr' | 'rtl' = 'ltr';
 let destroyed = false;
 let raf: number | null = null;
+let rendering = false;
+let scheduledFrames = 0;
+let renderedFrames = 0;
+const kinetic = new PinnedKineticScroll();
 let gutter = 0;
 let nativeTop = 0;
 let nativeLeft = 0;
+let nativeHeight = 0;
+let geometry = resolvePinnedSurfaceGeometry({
+    nativeWidth: 0,
+    nativeHeight: 0,
+    nativeGutter: 0,
+    overlayGuard: 16,
+    startClipWidth: 0,
+    endClipWidth: 0,
+    centerContentWidth: 0,
+    direction,
+});
 let touch: { id: number; x: number; y: number } | null = null;
 let range: IndexRange = { first: 0, last: -1 };
 const columns = new ColumnModel<PrototypeRow>(
@@ -80,67 +102,144 @@ function surface(body: HTMLElement, header: HTMLElement): Surface {
     return { body, header, pool: new RowPool(), rows: new Map(), headers: [] };
 }
 function schedule(): void {
-    if (destroyed || raf !== null) return;
-    raf = requestAnimationFrame(() => {
+    if (destroyed || rendering || raf !== null) return;
+    scheduledFrames++;
+    raf = requestAnimationFrame((time) => {
         raf = null;
-        render();
+        rendering = true;
+        try {
+            kinetic.advance(time, (x, y) => {
+                const beforeX = viewport.scrollLeft;
+                const beforeY = viewport.scrollTop;
+                moveNative(x, y);
+                return { x: viewport.scrollLeft - beforeX, y: viewport.scrollTop - beforeY };
+            });
+            render();
+            renderedFrames++;
+        } finally {
+            rendering = false;
+        }
+        if (kinetic.isActive()) schedule();
     });
 }
 function synchronizeOffsets(): void {
     const layout = columns.getLayoutSnapshot();
     headerContent.style.transform = `translateX(${-nativeLeft}px)`;
+    const leftClip = Math.max(0, Math.min(geometry.centerCanvasWidth, nativeLeft));
+    const rightClip = Math.max(0, geometry.centerCanvasWidth - nativeLeft - geometry.centerWidth);
+    centerContent.style.clipPath = `inset(0 ${rightClip}px 0 ${leftClip}px)`;
     for (const [current, partition] of [
         [start, layout.start],
         [end, layout.end],
     ] as const) {
         const x = (direction === 'rtl' ? 1 : -1) * partition.clipOffset;
-        current.body.style.transform = `translate(${x}px,${-nativeTop}px)`;
-        current.header.style.transform = `translateX(${x}px)`;
+        // RTL content is right-aligned within a clipped pin before its clip offset is applied.
+        const origin = direction === 'rtl' ? partition.clipWidth - partition.totalWidth : 0;
+        current.body.style.transform = `translate(${origin + x}px,${-nativeTop}px)`;
+        current.header.style.transform = `translateX(${origin + x}px)`;
     }
 }
-function onScroll(): void {
+function onScroll(event?: Event): void {
     // Geometry follows native offsets before rAF; pooled binding remains one scheduled pass.
-    nativeTop = viewport.scrollTop;
-    nativeLeft = viewport.scrollLeft;
+    const top = viewport.scrollTop;
+    const left = viewport.scrollLeft;
+    // Queued notifications of our own writes match the captured pair; external scroll cancels.
+    if (event && (top !== nativeTop || left !== nativeLeft)) cancelTouchMotion();
+    nativeTop = top;
+    nativeLeft = left;
     synchronizeOffsets();
     schedule();
 }
-function resize(): void {
+function resize(resetHorizontal = false): void {
     // Prototype calibration is outside render; WP8 must consolidate this measurement phase.
+    cancelTouchMotion();
+    const previousLogical = resetHorizontal
+        ? 0
+        : toLogicalCenterOffset(nativeLeft, geometry.maxScrollX, direction);
+    content.style.height = `${model.getPhysicalCanvasHeight(rowCount)}px`;
     gutter = viewport.offsetWidth - viewport.clientWidth;
+    const nativeWidth = viewport.clientWidth;
     const candidate = columns.prepareReflow({
-        availableWidth: Math.max(0, host!.clientWidth - gutter),
+        availableWidth: Math.max(0, nativeWidth - (gutter > 0 ? 0 : 16)),
         minCenterWidth: 80,
         isMeasurable: host!.clientWidth > 0,
         direction,
     });
     if (candidate) columns.commitPrepared(candidate);
     const layout = columns.getLayoutSnapshot();
-    const template = `${layout.start.clipWidth}px minmax(0,1fr) ${layout.end.clipWidth}px`;
-    header.style.gridTemplateColumns = template;
-    body.style.gridTemplateColumns = template;
+    geometry = resolvePinnedSurfaceGeometry({
+        nativeWidth,
+        nativeHeight: viewport.clientHeight,
+        nativeGutter: gutter,
+        overlayGuard: 16,
+        startClipWidth: layout.start.clipWidth,
+        endClipWidth: layout.end.clipWidth,
+        centerContentWidth: layout.center.totalWidth,
+        direction,
+    });
+    const left = geometry.physicalLeftWidth;
+    const centerWidth = geometry.centerWidth;
+    for (const [bodyShell, headerShell, width, offset, side] of [
+        [
+            startBody,
+            startHeader,
+            layout.start.clipWidth,
+            direction === 'rtl' ? left + centerWidth : 0,
+            direction === 'rtl' ? 'right' : 'left',
+        ],
+        [
+            endBody,
+            endHeader,
+            layout.end.clipWidth,
+            direction === 'rtl' ? 0 : left + centerWidth,
+            direction === 'rtl' ? 'left' : 'right',
+        ],
+    ] as const) {
+        bodyShell.dataset.physicalSide = headerShell.dataset.physicalSide = side;
+        bodyShell.style.left = headerShell.style.left = `${offset}px`;
+        bodyShell.style.width = headerShell.style.width = `${width}px`;
+        headerShell.style.height = '100%';
+    }
+    headerViewport.style.left = `${left}px`;
+    headerViewport.style.width = `${centerWidth}px`;
+    headerViewport.style.height = '100%';
+    centerContent.style.left = `${left}px`;
+    centerContent.style.width = `${geometry.centerCanvasWidth}px`;
+    centerContent.style.height = content.style.height;
+    for (const current of surfaces) {
+        current.body.dir = current.header.dir = direction;
+    }
+    headerContent.dir = direction;
     footerWrapper.style.display = layout.pinBudgetExceeded ? 'block' : 'none';
-    content.style.width = `${layout.center.totalWidth}px`;
-    headerContent.style.width = `${layout.center.totalWidth}px`;
+    content.style.width = `${geometry.nativeCanvasWidth}px`;
+    headerContent.style.width = `${geometry.centerCanvasWidth}px`;
     start.body.style.width = `${layout.start.totalWidth}px`;
     end.body.style.width = `${layout.end.totalWidth}px`;
-    schedule();
+    viewport.scrollLeft = toNativeCenterOffset(previousLogical, geometry.maxScrollX, direction);
+    onScroll();
 }
 function render(): void {
     if (destroyed) return;
     const snapshot = {
         scrollTop: nativeTop,
-        scrollLeft: Math.abs(nativeLeft),
-        width: viewport.clientWidth,
+        scrollLeft: toLogicalCenterOffset(nativeLeft, geometry.maxScrollX, direction),
+        width: geometry.centerWidth,
         height: viewport.clientHeight,
     };
+    nativeHeight = snapshot.height;
+    startBody.style.height = endBody.style.height = `${nativeHeight}px`;
     model.update(host!.clientWidth > 0 ? snapshot : { ...snapshot, height: 0 });
     range = model.getRowRange(rows.getDisplayedRowCount());
     const vertical = model.getVerticalScrollState(rowCount);
     content.style.height = `${model.getPhysicalCanvasHeight(rowCount)}px`;
+    centerContent.style.height = content.style.height;
     const layout = columns.getLayoutSnapshot();
-    const centerRange = columns.getVisibleRange(snapshot.scrollLeft, snapshot.width, 2);
-    const centerCapacity = columns.getMaxVisibleColumnCount(snapshot.width, 2);
+    const centerRange =
+        snapshot.width > 0
+            ? columns.getVisibleRange(snapshot.scrollLeft, snapshot.width, 2)
+            : { first: 0, last: -1 };
+    const centerCapacity =
+        snapshot.width > 0 ? columns.getMaxVisibleColumnCount(snapshot.width, 2) : 0;
     const partitions = [layout.start, layout.center, layout.end];
     const ranges = [layout.start.renderRange, centerRange, layout.end.renderRange];
     const logicalIndices = new Map(
@@ -194,7 +293,12 @@ function render(): void {
             for (let c = cols.first; c <= cols.last; c++) {
                 const column = partition.columns[c];
                 const cell = slot.activeCells.get(c) ?? current.pool.acquireCell(slot, c);
-                place(cell.element, partition, c);
+                place(
+                    cell.element,
+                    partition,
+                    c,
+                    i === 1 ? geometry.centerCanvasWidth : partition.totalWidth,
+                );
                 if (cell.displayIndex !== index || cell.element.dataset.columnId !== column.colId) {
                     cell.element.textContent = `${rowData.get(index)?.index}:${column.colId}`;
                     cell.displayIndex = index;
@@ -230,7 +334,7 @@ function render(): void {
                 node.removeAttribute('role');
                 continue;
             }
-            place(node, partition, c);
+            place(node, partition, c, i === 1 ? geometry.centerCanvasWidth : partition.totalWidth);
             node.dataset.columnId = partition.columns[c].colId;
             node.textContent = partition.columns[c].name;
             node.id = `surface-header-${partition.columns[c].colId}`;
@@ -240,7 +344,7 @@ function render(): void {
                 String(logicalIndices.get(partition.columns[c].colId)),
             );
         }
-        current.header.style.width = `${partition.totalWidth}px`;
+        current.header.style.width = `${i === 1 ? geometry.centerCanvasWidth : partition.totalWidth}px`;
     }
     center.header.setAttribute('role', 'row');
     center.header.setAttribute('aria-rowindex', '1');
@@ -261,21 +365,23 @@ function place(
     node: HTMLElement,
     partition: Readonly<ColumnPartition<PrototypeRow>>,
     index: number,
+    canvasWidth = partition.totalWidth,
 ): void {
     const column = partition.columns[index];
     const left =
         direction === 'rtl'
-            ? partition.totalWidth - partition.offsets[index] - column.width
+            ? canvasWidth - partition.offsets[index] - column.width
             : partition.offsets[index];
     node.style.display = 'block';
     node.style.left = `${left}px`;
     node.style.width = `${column.width}px`;
 }
 function forwardWheel(event: WheelEvent): void {
+    cancelTouchMotion();
     if (event.ctrlKey || event.metaKey) return;
     const factor =
         event.deltaMode === 1 ? rowHeight : event.deltaMode === 2 ? viewport.clientHeight : 1;
-    const xFactor = event.deltaMode === 2 ? viewport.clientWidth : factor;
+    const xFactor = event.deltaMode === 2 ? geometry.centerWidth : factor;
     if (moveNative(event.deltaX * xFactor, event.deltaY * factor)) event.preventDefault();
 }
 function moveNative(deltaX: number, deltaY: number): boolean {
@@ -286,9 +392,7 @@ function moveNative(deltaX: number, deltaY: number): boolean {
         Math.min(viewport.scrollHeight - viewport.clientHeight, previousTop + deltaY),
     );
     const x = previousLeft + deltaX;
-    const minX = direction === 'rtl' ? -(viewport.scrollWidth - viewport.clientWidth) : 0;
-    const maxX = direction === 'rtl' ? 0 : viewport.scrollWidth - viewport.clientWidth;
-    const clampedX = Math.max(minX, Math.min(maxX, x));
+    const clampedX = Math.max(0, Math.min(geometry.maxScrollX, x));
     if (y === previousTop && clampedX === previousLeft) return false;
     viewport.scrollTop = y;
     viewport.scrollLeft = clampedX;
@@ -296,30 +400,52 @@ function moveNative(deltaX: number, deltaY: number): boolean {
     // Native clamping (including gutter geometry) can reject a calculated target entirely.
     return nativeTop !== previousTop || nativeLeft !== previousLeft;
 }
+function cancelTouchMotion(): void {
+    kinetic.cancel();
+    touch = null;
+}
 function onTouchStart(event: TouchEvent): void {
+    cancelTouchMotion();
     if (event.touches.length !== 1) {
         touch = null;
         return;
     }
     const point = event.touches[0];
     touch = { id: point.identifier, x: point.clientX, y: point.clientY };
+    onScroll();
+    kinetic.begin(performance.now(), { x: nativeLeft, y: nativeTop });
 }
 function onTouchMove(event: TouchEvent): void {
     if (event.touches.length !== 1) {
-        touch = null;
+        cancelTouchMotion();
         return;
     }
     const point = event.touches[0];
-    if (!touch || point.identifier !== touch.id) return;
+    if (!touch) return;
+    if (point.identifier !== touch.id) {
+        cancelTouchMotion();
+        return;
+    }
     const consumed = moveNative(touch.x - point.clientX, touch.y - point.clientY);
     touch = { id: point.identifier, x: point.clientX, y: point.clientY };
+    kinetic.sample(performance.now(), { x: viewport.scrollLeft, y: viewport.scrollTop });
     if (consumed) event.preventDefault();
 }
-function onTouchEnd(): void {
-    // No kinetic continuation exists here; touchend/cancel only release the tracked contact.
+function onTouchEnd(event: TouchEvent): void {
+    const changed = event.changedTouches;
+    if (
+        !touch ||
+        event.touches.length !== 0 ||
+        (changed?.length && !Array.from(changed).some((point) => point.identifier === touch!.id))
+    ) {
+        cancelTouchMotion();
+        return;
+    }
     touch = null;
+    if (kinetic.release(performance.now())) schedule();
 }
 function applyColumns(patch: Readonly<ColumnStatePatch>, count = rowCount): void {
+    cancelTouchMotion();
     if (!Number.isSafeInteger(count) || count < 0)
         throw new Error('Prototype row count must be nonnegative');
     const change = columns.prepareColumnState(patch);
@@ -329,6 +455,7 @@ function applyColumns(patch: Readonly<ColumnStatePatch>, count = rowCount): void
     resize();
 }
 function unpinAll(): void {
+    cancelTouchMotion();
     const change = columns.prepareColumnState({
         version: 1,
         columns: columns
@@ -371,11 +498,11 @@ function snapshot(): Window['nextGridSurfacesPrototype'] extends { snapshot(): i
         }
     }
     const layout = columns.getLayoutSnapshot();
-    const centerRange = columns.getVisibleRange(
-        Math.abs(viewport.scrollLeft),
-        viewport.clientWidth,
-        2,
-    );
+    const logicalLeft = toLogicalCenterOffset(nativeLeft, geometry.maxScrollX, direction);
+    const centerRange =
+        geometry.centerWidth > 0
+            ? columns.getVisibleRange(logicalLeft, geometry.centerWidth, 2)
+            : { first: 0, last: -1 };
     return {
         rowCount,
         rowCapacity: center.pool.getRowCapacity(),
@@ -386,22 +513,33 @@ function snapshot(): Window['nextGridSurfacesPrototype'] extends { snapshot(): i
         scrollTop: viewport.scrollTop,
         lastRow: range.last,
         lastCenterId: layout.center.columns[centerRange.last]?.colId ?? '',
-        centerWidth: viewport.clientWidth,
+        centerWidth: geometry.centerWidth,
+        nativeWidth: viewport.clientWidth,
+        nativeScrollLeft: nativeLeft,
+        logicalScrollLeft: direction === 'rtl' ? -logicalLeft : logicalLeft,
+        protectedRightLane: geometry.protectedRightLane,
+        centerOrigin: geometry.physicalLeftWidth,
+        nativeCanvasWidth: geometry.nativeCanvasWidth,
         gutter,
         pinBudgetExceeded: layout.pinBudgetExceeded,
         pendingFrame: raf !== null,
+        kineticActive: kinetic.isActive(),
+        scheduledFrames,
+        renderedFrames,
     };
 }
-const observer = new ResizeObserver(resize);
+const observer = new ResizeObserver(() => resize());
 observer.observe(host);
 viewport.addEventListener('scroll', onScroll, { passive: true });
+document.addEventListener('touchstart', cancelTouchMotion, { passive: true, capture: true });
+document.addEventListener('touchcancel', cancelTouchMotion, { passive: true, capture: true });
+document.addEventListener('wheel', cancelTouchMotion, { passive: true, capture: true });
 const inputSurfaces = [startBody, endBody, startHeader, endHeader];
 for (const node of inputSurfaces) {
     node.addEventListener('wheel', forwardWheel, { passive: false });
     node.addEventListener('touchstart', onTouchStart, { passive: true });
     node.addEventListener('touchmove', onTouchMove, { passive: false });
     node.addEventListener('touchend', onTouchEnd, { passive: true });
-    node.addEventListener('touchcancel', onTouchEnd, { passive: true });
 }
 recover.addEventListener('click', unpinAll);
 window.nextGridSurfacesPrototype = {
@@ -420,8 +558,7 @@ window.nextGridSurfacesPrototype = {
     setDirection(value): void {
         direction = value;
         host!.dir = value;
-        viewport.scrollLeft = 0;
-        resize();
+        resize(true);
     },
     setRowHeight(height): void {
         if (!Number.isInteger(height) || height <= 0)
@@ -432,9 +569,14 @@ window.nextGridSurfacesPrototype = {
         resize();
     },
     scrollToEnd(): void {
+        cancelTouchMotion();
         content.style.height = `${model.getPhysicalCanvasHeight(rowCount)}px`;
         viewport.scrollTop = viewport.scrollHeight;
-        viewport.scrollLeft = direction === 'rtl' ? -viewport.scrollWidth : viewport.scrollWidth;
+        viewport.scrollLeft = toNativeCenterOffset(
+            geometry.maxScrollX,
+            geometry.maxScrollX,
+            direction,
+        );
         onScroll();
     },
     unpinAll,
@@ -445,14 +587,16 @@ window.nextGridSurfacesPrototype = {
         if (raf !== null) cancelAnimationFrame(raf);
         raf = null;
         viewport.removeEventListener('scroll', onScroll);
+        document.removeEventListener('touchstart', cancelTouchMotion, true);
+        document.removeEventListener('touchcancel', cancelTouchMotion, true);
+        document.removeEventListener('wheel', cancelTouchMotion, true);
         recover.removeEventListener('click', unpinAll);
-        touch = null;
+        cancelTouchMotion();
         for (const node of inputSurfaces) {
             node.removeEventListener('wheel', forwardWheel);
             node.removeEventListener('touchstart', onTouchStart);
             node.removeEventListener('touchmove', onTouchMove);
             node.removeEventListener('touchend', onTouchEnd);
-            node.removeEventListener('touchcancel', onTouchEnd);
         }
         for (const current of surfaces) {
             for (const slot of current.rows.values()) current.pool.releaseRow(slot);

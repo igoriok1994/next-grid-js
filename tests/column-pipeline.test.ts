@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
+import type { ColumnLayoutContext } from '../src/model/ColumnLayout.ts';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { ValueService, GridValueError } from '../src/model/ValueService.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import { GridCommandPipeline } from '../src/grid/GridCommandPipeline.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
-import type { GridEventType } from '../src/types.ts';
+import type { ColumnDef, GridEventType } from '../src/types.ts';
 
 interface TestRow {
     a: number;
@@ -382,6 +383,165 @@ describe('Column commands share the atomic pipeline', () => {
 });
 
 describe('Explicit column sizing transactions', () => {
+    function sizingHarness(): {
+        columns: ColumnModel<TestRow>;
+        pipeline: GridCommandPipeline<TestRow>;
+        trace: string[];
+        measurements: string[][];
+        setMeasuredWidths(widths: readonly number[]): void;
+        setAvailableWidth(width: number): void;
+    } {
+        const definitions: readonly ColumnDef<TestRow>[] = [
+            { key: 'a', width: 100, minWidth: 40, maxWidth: 200, flex: 1 },
+            { key: 'b', width: 150, minWidth: 60, maxWidth: 250, flex: 2, isVisible: false },
+            { colId: 'fixed', valueGetter: (): number => 0, width: 100 },
+        ];
+        const columns = new ColumnModel(definitions);
+        const trace: string[] = [];
+        const measurements: string[][] = [];
+        let measuredWidths: readonly number[] = [120];
+        let availableWidth = 300;
+        const events = new GridEventService();
+        for (const type of ['columnStateChanged', 'stateChanged', 'error'] as const)
+            events.addEventListener(type, () => trace.push(type));
+        const pipeline = new GridCommandPipeline({
+            columnModel: columns,
+            stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
+            initialColumns: columns.getColumnState(),
+            valueService: new ValueService<TestRow>(),
+            eventService: events,
+            rowModel: new ClientSideRowModel<TestRow>([]),
+            hooks: {
+                resetScrollTop: (): void => {
+                    trace.push('reset');
+                },
+                updatePresentation: (): void => {
+                    trace.push('presentation');
+                },
+                scheduleRender: (): void => {
+                    trace.push('schedule');
+                },
+                captureColumnContext: (): Readonly<ColumnLayoutContext> => ({
+                    availableWidth,
+                    minCenterWidth: 80,
+                    isMeasurable: true,
+                    direction: 'ltr',
+                }),
+                measureColumnWidths: (ids): readonly number[] => {
+                    measurements.push([...ids]);
+                    return measuredWidths;
+                },
+            },
+        });
+        pipeline.initialize();
+        return {
+            columns,
+            pipeline,
+            trace,
+            measurements,
+            setMeasuredWidths: (widths): void => {
+                measuredWidths = widths;
+            },
+            setAvailableWidth: (width): void => {
+                availableWidth = width;
+            },
+        };
+    }
+
+    test('sizing validates IDs before measurement and empty targets leave versions and hooks untouched', () => {
+        const h = sizingHarness();
+        const before = h.pipeline.getState();
+        const versions = h.pipeline.getVersions();
+        h.pipeline.autoSizeColumns([], 'api');
+        h.pipeline.sizeColumnsToFit([], 'api');
+        for (const ids of [['missing'], ['a', 'a'], ['a', 'missing']]) {
+            assert.throws(() => h.pipeline.autoSizeColumns(ids, 'api'), /Unknown|Duplicate/);
+            assert.throws(() => h.pipeline.sizeColumnsToFit(ids, 'api'), /Unknown|Duplicate/);
+        }
+        assert.throws(
+            () => Reflect.apply(h.pipeline.autoSizeColumns, h.pipeline, [undefined, 'api']),
+            /array/,
+        );
+        assert.throws(() => h.pipeline.sizeColumnsToFit(['b'], 'api'), /visible and unpinned/);
+        assert.deepEqual(h.pipeline.getState(), before);
+        assert.deepEqual(h.pipeline.getVersions(), versions);
+        assert.deepEqual(h.measurements, []);
+        assert.deepEqual(h.trace, []);
+    });
+
+    test('autosize clamps measurements and clears target flex atomically even for hidden columns', () => {
+        const h = sizingHarness();
+        const before = h.pipeline.getState();
+        const versions = h.pipeline.getVersions();
+        const model = h.pipeline.getRowModel();
+        h.setMeasuredWidths([0, 1000]);
+        h.pipeline.autoSizeColumns(['a', 'b'], 'api');
+        const after = h.pipeline.getState();
+        assert.deepEqual(
+            after.columns.columns.map((c) => [c.width, c.flex, c.isVisible]),
+            [
+                [40, null, true],
+                [250, null, false],
+                [100, null, true],
+            ],
+        );
+        assert.deepEqual(after.columns.columns[2], before.columns.columns[2]);
+        assert.equal(h.pipeline.getRowModel(), model);
+        assert.equal(h.pipeline.getVersions().processingVersion, versions.processingVersion);
+        assert.equal(h.pipeline.getVersions().modelVersion, versions.modelVersion);
+        assert.equal(h.pipeline.getVersions().layoutVersion, versions.layoutVersion + 1);
+        assert.equal(h.pipeline.getVersions().transactionVersion, versions.transactionVersion + 1);
+        assert.deepEqual(h.measurements, [['a', 'b']]);
+        assert.deepEqual(h.trace, [
+            'presentation',
+            'schedule',
+            'columnStateChanged',
+            'stateChanged',
+        ]);
+    });
+
+    test('invalid late measurements preserve widths, flex, versions and event silence', () => {
+        const h = sizingHarness();
+        const before = h.pipeline.getState();
+        const versions = h.pipeline.getVersions();
+        for (const widths of [[120], [120, NaN], [120, Infinity], [120, -1]]) {
+            h.setMeasuredWidths(widths);
+            assert.throws(() => h.pipeline.autoSizeColumns(['a', 'b'], 'api'), /invalid widths/);
+            assert.deepEqual(h.pipeline.getState(), before);
+            assert.deepEqual(h.pipeline.getVersions(), versions);
+            assert.deepEqual(h.trace, []);
+        }
+    });
+
+    test('partial fit preserves non-target authored and resolved geometry; infeasible fit keeps flex', () => {
+        const h = sizingHarness();
+        const before = h.pipeline.getState();
+        const offsets = [...h.columns.getOffsets()];
+        const fixed = h.columns.getLayoutSnapshot().center.columns.find((c) => c.colId === 'fixed');
+        h.pipeline.sizeColumnsToFit(['a'], 'api');
+        const after = h.pipeline.getState();
+        assert.deepEqual(after.columns.columns[0], {
+            ...before.columns.columns[0],
+            width: 200,
+            flex: null,
+        });
+        assert.deepEqual(after.columns.columns.slice(1), before.columns.columns.slice(1));
+        const fixedAfter = h.columns
+            .getLayoutSnapshot()
+            .center.columns.find((c) => c.colId === 'fixed');
+        assert.equal(fixedAfter?.width, fixed?.width);
+        assert.deepEqual(h.columns.getOffsets(), offsets);
+        h.pipeline.setColumnFlex('a', 1, 'api');
+        const state = h.pipeline.getState();
+        const versions = h.pipeline.getVersions();
+        h.trace.length = 0;
+        h.setAvailableWidth(450);
+        assert.throws(() => h.pipeline.sizeColumnsToFit(['a'], 'api'), /cannot satisfy/);
+        assert.deepEqual(h.pipeline.getState(), state);
+        assert.deepEqual(h.pipeline.getVersions(), versions);
+        assert.deepEqual(h.trace, []);
+    });
+
     test('fit clears only target flex, keeps non-target geometry and treats repeated/empty commands as no-ops', () => {
         const columns = new ColumnModel<TestRow>([
             { key: 'a', width: 100 },

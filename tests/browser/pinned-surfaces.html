@@ -26,9 +26,9 @@
             }
             #surfaces .grid-header,
             #surfaces .grid-body {
-                display: grid;
-                grid-template-columns: 0px minmax(0, 1fr) 0px;
+                position: relative;
                 height: 100%;
+                direction: ltr;
             }
             #surfaces .grid-body-wrapper {
                 flex: 1;
@@ -39,13 +39,14 @@
             #surfaces .grid-header-pinned-right,
             #surfaces .grid-body-pinned-left,
             #surfaces .grid-body-pinned-right {
-                position: relative;
+                position: absolute;
+                top: 0;
                 overflow: hidden;
             }
             #surfaces .grid-header-content,
             #surfaces .pin-content {
                 position: absolute;
-                inset-inline-start: 0;
+                left: 0;
                 top: 0;
             }
             #surfaces .grid-header-row {
@@ -55,11 +56,20 @@
             #surfaces .grid-body-viewport {
                 overflow: auto;
                 min-width: 0;
-                position: relative;
+                position: absolute;
+                inset: 0;
+                direction: ltr;
                 scrollbar-gutter: stable;
+                overflow-y: scroll;
             }
             #surfaces .grid-body-content {
                 position: relative;
+                overflow: hidden;
+            }
+            #surfaces .grid-body-center-content {
+                position: absolute;
+                top: 0;
+                overflow: hidden;
             }
             #surfaces .grid-row {
                 position: absolute;
@@ -85,6 +95,23 @@
             #surfaces .grid-body-pinned-left,
             #surfaces .grid-body-pinned-right {
                 background: #edf4ed;
+                z-index: 1;
+            }
+            #surfaces [data-physical-side]::after {
+                content: '';
+                position: absolute;
+                top: 0;
+                bottom: 0;
+                width: 1px;
+                background: var(--next-grid-border-color, #aaa);
+                pointer-events: none;
+                z-index: 2;
+            }
+            #surfaces [data-physical-side='left']::after {
+                right: 0;
+            }
+            #surfaces [data-physical-side='right']::after {
+                left: 0;
             }
             #surfaces .grid-footer-wrapper {
                 flex: 0 0 32px;
