@@ -3,7 +3,14 @@ import baseConfig from './playwright.config.ts';
 
 export default defineConfig({
     ...baseConfig,
-    testMatch: '**/column-engine.spec.ts',
+    testMatch: [
+        '**/column-engine.spec.ts',
+        '**/surface-rows.spec.ts',
+        '**/pinned-grid.spec.ts',
+        '**/column-groups.spec.ts',
+        '**/column-menu.spec.ts',
+        '**/phase3-stress.spec.ts',
+    ],
     testIgnore: [],
     reporter: [['line'], ['json', { outputFile: 'test-results/columns-report.json' }]],
     outputDir: './test-results/columns',

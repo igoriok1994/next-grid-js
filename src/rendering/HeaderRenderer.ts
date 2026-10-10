@@ -1,5 +1,22 @@
 import type { IndexRange, SortDirection, SortModel } from '../types';
-import type { ColumnModel } from '../model/ColumnModel';
+import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
+import type { RowSurface } from './RowPool';
+
+export interface HeaderSurfaceContext {
+    readonly start: HTMLElement;
+    readonly end: HTMLElement;
+    readonly centerCanvasWidth: number;
+    readonly groupLabels?: ReadonlyMap<string, readonly string[]>;
+}
+
+interface HeaderBinding<T extends object> {
+    readonly column: Readonly<NormalizedColumn<T>>;
+    readonly columnIndex: number;
+    readonly logicalIndex: number;
+    readonly processingIndex: number;
+    readonly left: number;
+    readonly surface: RowSurface;
+}
 
 interface HeaderSlot {
     element: HTMLElement;
@@ -7,27 +24,40 @@ interface HeaderSlot {
     sortIndicator: HTMLElement;
     resizeHandle: HTMLElement;
     reorderHandle: HTMLButtonElement;
+    menuTrigger: HTMLButtonElement | null;
     columnIndex: number;
     colId: string | null;
     layoutVersion: number;
     sortDirection: SortDirection | null;
     sortPriority: number;
     showSortPriority: boolean;
+    surface: RowSurface;
+    left: number;
+    width: number;
+    ariaIndex: number;
+    labelledBy: string | null;
 }
 
 export interface HeaderRenderStats {
     bindingWrites: number;
 }
 
+let rendererSequence = 0;
+
 export class HeaderRenderer<T extends object> {
     private readonly activeCells = new Map<string, HeaderSlot>();
     private readonly freeCells: HeaderSlot[] = [];
     private readonly slots: HeaderSlot[] = [];
     private readonly stats: HeaderRenderStats = { bindingWrites: 0 };
+    private readonly idPrefix = `next-grid-headers-${++rendererSequence}`;
+    private surfaces: Readonly<HeaderSurfaceContext> | null = null;
+    private ariaOwns: string | null = null;
 
     constructor(
         private readonly columnModel: ColumnModel<T>,
         private readonly headerRow: HTMLElement,
+        private readonly headerRowCount = 1,
+        private readonly menuId?: string,
     ) {}
 
     ensureCapacity(requiredSize: number): void {
@@ -36,40 +66,58 @@ export class HeaderRenderer<T extends object> {
         }
         if (requiredSize <= this.slots.length) return;
 
-        const fragment = document.createDocumentFragment();
+        const doc = this.headerRow.ownerDocument;
+        const fragment = doc.createDocumentFragment();
         for (let i = this.slots.length; i < requiredSize; i++) {
-            const element = document.createElement('div');
+            const element = doc.createElement('div');
             element.className = 'grid-header-cell';
             element.style.display = 'none';
-            const label = document.createElement('span');
+            const label = doc.createElement('span');
             label.className = 'grid-header-label';
-            const sortIndicator = document.createElement('span');
+            const sortIndicator = doc.createElement('span');
             sortIndicator.className = 'grid-header-sort-indicator';
             sortIndicator.hidden = true;
             sortIndicator.setAttribute('aria-hidden', 'true');
-            const resizeHandle = document.createElement('div');
+            const resizeHandle = doc.createElement('div');
             resizeHandle.className = 'grid-column-resize-handle';
             resizeHandle.dataset.headerControl = 'resize';
             resizeHandle.setAttribute('role', 'separator');
             resizeHandle.setAttribute('aria-orientation', 'vertical');
-            resizeHandle.tabIndex = 0; resizeHandle.hidden = true;
-            const reorderHandle = document.createElement('button');
-            reorderHandle.type = 'button'; reorderHandle.className = 'grid-column-reorder-handle';
-            reorderHandle.dataset.headerControl = 'reorder'; reorderHandle.textContent = '\u2194';
+            resizeHandle.tabIndex = 0;
+            resizeHandle.hidden = true;
+            const reorderHandle = doc.createElement('button');
+            reorderHandle.type = 'button';
+            reorderHandle.className = 'grid-column-reorder-handle';
+            reorderHandle.dataset.headerControl = 'reorder';
+            reorderHandle.textContent = '\u2194';
             reorderHandle.hidden = true;
             element.append(reorderHandle, label, sortIndicator, resizeHandle);
-            const slot = {
+            const menuTrigger = this.menuId ? doc.createElement('button') : null;
+            if (menuTrigger) {
+                menuTrigger.type = 'button';
+                menuTrigger.className = 'grid-column-menu-trigger';
+                menuTrigger.dataset.headerControl = 'menu';
+                menuTrigger.textContent = '\u22ee';
+                element.appendChild(menuTrigger);
+            }
+            const slot: HeaderSlot = {
                 element,
                 label,
                 sortIndicator,
                 resizeHandle,
                 reorderHandle,
+                menuTrigger,
                 columnIndex: -1,
                 colId: null,
                 layoutVersion: -1,
                 sortDirection: null,
                 sortPriority: 0,
                 showSortPriority: false,
+                surface: 'center',
+                left: -1,
+                width: -1,
+                ariaIndex: -1,
+                labelledBy: null,
             };
             this.slots.push(slot);
             this.freeCells.push(slot);
@@ -78,11 +126,20 @@ export class HeaderRenderer<T extends object> {
         this.headerRow.appendChild(fragment);
     }
 
-    render(range: IndexRange, sortModel: SortModel = []): Readonly<HeaderRenderStats> {
+    render(
+        range: IndexRange,
+        sortModel: SortModel = [],
+        surfaces?: Readonly<HeaderSurfaceContext>,
+    ): Readonly<HeaderRenderStats> {
+        if (
+            surfaces &&
+            (!Number.isFinite(surfaces.centerCanvasWidth) || surfaces.centerCanvasWidth < 0)
+        )
+            throw new Error('Header surface center canvas width must be nonnegative and finite');
         this.stats.bindingWrites = 0;
         const layout = this.columnModel.getLayoutSnapshot();
-        const columns = layout.center.columns;
-        const desired = new Set(columns.slice(range.first, range.last + 1).map((column) => column.colId));
+        const bindings = this.prepareBindings(range, surfaces);
+        const desired = new Set(bindings.map((binding) => binding.column.colId));
         for (const [colId, slot] of this.activeCells) {
             if (!desired.has(colId)) {
                 this.releaseCell(colId, slot);
@@ -90,11 +147,8 @@ export class HeaderRenderer<T extends object> {
             }
         }
 
-        if (range.last < range.first) return this.stats;
-
-        const offsets = layout.center.offsets;
-        for (let columnIndex = range.first; columnIndex <= range.last; columnIndex++) {
-            const column = columns[columnIndex];
+        for (const binding of bindings) {
+            const { column, columnIndex } = binding;
             let slot = this.activeCells.get(column.colId);
             let bindingChanged = false;
             if (!slot) {
@@ -105,6 +159,15 @@ export class HeaderRenderer<T extends object> {
                 slot.element.style.display = 'flex';
                 slot.element.dataset.columnId = column.colId;
                 slot.element.dataset.sortable = String(column.isSortable);
+                if (slot.menuTrigger) {
+                    slot.element.classList.add('grid-header-has-menu');
+                    slot.element.dataset.resizable = String(column.isResizable);
+                    slot.menuTrigger.setAttribute('aria-label', `Column menu for ${column.name}`);
+                    slot.menuTrigger.title = `Column menu for ${column.name}`;
+                    slot.menuTrigger.setAttribute('aria-haspopup', 'menu');
+                    slot.menuTrigger.setAttribute('aria-controls', this.menuId!);
+                    slot.menuTrigger.setAttribute('aria-expanded', 'false');
+                }
                 slot.label.textContent = column.name;
                 slot.resizeHandle.hidden = !column.isResizable;
                 slot.resizeHandle.setAttribute('aria-label', `Resize ${column.name}`);
@@ -113,22 +176,63 @@ export class HeaderRenderer<T extends object> {
                 slot.reorderHandle.setAttribute('aria-label', `Move ${column.name}`);
                 slot.reorderHandle.title = `Move ${column.name}`;
                 slot.resizeHandle.setAttribute('aria-valuemin', String(column.minWidth));
-                if (column.maxWidth !== undefined) slot.resizeHandle.setAttribute('aria-valuemax', String(column.maxWidth));
+                if (column.maxWidth !== undefined)
+                    slot.resizeHandle.setAttribute('aria-valuemax', String(column.maxWidth));
                 this.activeCells.set(column.colId, slot);
                 bindingChanged = true;
             }
-            if (slot.layoutVersion !== layout.layoutVersion) {
+            if (slot.surface !== binding.surface) {
+                const parent =
+                    binding.surface === 'center' ? this.headerRow : surfaces?.[binding.surface];
+                if (!parent) throw new Error(`Missing ${binding.surface} header surface`);
+                parent.appendChild(slot.element);
+                slot.surface = binding.surface;
+                bindingChanged = true;
+            }
+            if (
+                slot.layoutVersion !== layout.layoutVersion ||
+                slot.left !== binding.left ||
+                slot.width !== column.width ||
+                slot.columnIndex !== columnIndex
+            ) {
                 slot.element.style.width = `${column.width}px`;
-                slot.element.style.left = `${offsets[columnIndex]}px`;
+                if (slot.menuTrigger)
+                    slot.element.classList.toggle('grid-header-compact', column.width < 68);
+                slot.element.style.left = `${binding.left}px`;
                 slot.element.dataset.columnIndex = String(columnIndex);
                 slot.columnIndex = columnIndex;
                 slot.resizeHandle.setAttribute('aria-valuenow', String(column.width));
                 slot.layoutVersion = layout.layoutVersion;
+                slot.left = binding.left;
+                slot.width = column.width;
+                bindingChanged = true;
+            }
+            if (surfaces && slot.ariaIndex !== binding.logicalIndex) {
+                slot.element.id = `${this.idPrefix}-cell-${binding.processingIndex}`;
+                slot.element.setAttribute('role', 'columnheader');
+                slot.element.setAttribute('aria-colindex', String(binding.logicalIndex));
+                slot.ariaIndex = binding.logicalIndex;
                 bindingChanged = true;
             }
             if (this.bindSortState(slot, sortModel)) bindingChanged = true;
+            const labelId = `${this.idPrefix}-label-${binding.processingIndex}`;
+            const labelledBy = surfaces?.groupLabels
+                ? [...(surfaces.groupLabels.get(column.colId) ?? []), labelId].join(' ')
+                : null;
+            if (slot.labelledBy !== labelledBy) {
+                slot.labelledBy = labelledBy;
+                if (labelledBy) {
+                    slot.label.id = labelId;
+                    slot.element.setAttribute('aria-labelledby', labelledBy);
+                } else {
+                    slot.label.removeAttribute('id');
+                    slot.element.removeAttribute('aria-labelledby');
+                }
+                bindingChanged = true;
+            }
             if (bindingChanged) this.stats.bindingWrites++;
         }
+        if (surfaces) this.bindAriaOwnership(bindings, surfaces);
         return this.stats;
     }
 
@@ -141,10 +245,18 @@ export class HeaderRenderer<T extends object> {
     }
 
     destroy(): void {
+        for (const [id, slot] of this.activeCells) this.releaseCell(id, slot);
         for (const slot of this.slots) slot.element.remove();
         this.activeCells.clear();
         this.freeCells.length = 0;
         this.slots.length = 0;
+        for (const row of this.surfaces
+            ? [this.headerRow, this.surfaces.start, this.surfaces.end]
+            : [])
+            for (const attribute of ['role', 'aria-rowindex', 'aria-owns'])
+                row.removeAttribute(attribute);
+        this.surfaces = null;
+        this.ariaOwns = null;
     }
 
     private releaseCell(colId: string, slot: HeaderSlot): void {
@@ -155,24 +267,119 @@ export class HeaderRenderer<T extends object> {
         slot.sortDirection = null;
         slot.sortPriority = 0;
         slot.showSortPriority = false;
+        slot.left = -1;
+        slot.width = -1;
+        slot.ariaIndex = -1;
+        slot.labelledBy = null;
+        slot.label.removeAttribute('id');
+        slot.element.removeAttribute('aria-labelledby');
         slot.label.textContent = '';
         slot.sortIndicator.textContent = '';
         slot.sortIndicator.hidden = true;
         slot.resizeHandle.hidden = true;
         slot.resizeHandle.removeAttribute('title');
         slot.reorderHandle.hidden = true;
-        slot.reorderHandle.removeAttribute('aria-label'); slot.reorderHandle.removeAttribute('title');
-        for (const attr of ['aria-label', 'aria-valuemin', 'aria-valuemax', 'aria-valuenow']) slot.resizeHandle.removeAttribute(attr);
+        slot.reorderHandle.removeAttribute('aria-label');
+        slot.reorderHandle.removeAttribute('title');
+        if (slot.menuTrigger)
+            for (const attribute of [
+                'aria-label',
+                'aria-haspopup',
+                'aria-controls',
+                'aria-expanded',
+                'title',
+            ])
+                slot.menuTrigger.removeAttribute(attribute);
+        for (const attr of ['aria-label', 'aria-valuemin', 'aria-valuemax', 'aria-valuenow'])
+            slot.resizeHandle.removeAttribute(attr);
         slot.element.className = 'grid-header-cell';
         slot.element.removeAttribute('style');
         slot.element.style.display = 'none';
         slot.element.removeAttribute('data-column-index');
         slot.element.removeAttribute('data-column-id');
         slot.element.removeAttribute('data-sortable');
+        slot.element.removeAttribute('data-resizable');
         slot.element.removeAttribute('data-sort-direction');
         slot.element.removeAttribute('data-sort-priority');
         slot.element.removeAttribute('aria-sort');
+        slot.element.removeAttribute('id');
+        slot.element.removeAttribute('role');
+        slot.element.removeAttribute('aria-colindex');
         this.freeCells.push(slot);
+    }
+
+    private prepareBindings(
+        range: IndexRange,
+        surfaces?: Readonly<HeaderSurfaceContext>,
+    ): readonly HeaderBinding<T>[] {
+        const layout = this.columnModel.getLayoutSnapshot();
+        const partitions = surfaces
+            ? [
+                  {
+                      surface: 'start' as const,
+                      partition: layout.start,
+                      range: layout.start.renderRange,
+                      base: 0,
+                  },
+                  {
+                      surface: 'center' as const,
+                      partition: layout.center,
+                      range,
+                      base: layout.start.columns.length,
+                  },
+                  {
+                      surface: 'end' as const,
+                      partition: layout.end,
+                      range: layout.end.renderRange,
+                      base: layout.start.columns.length + layout.center.columns.length,
+                  },
+              ]
+            : [{ surface: 'center' as const, partition: layout.center, range, base: 0 }];
+        const bindings: HeaderBinding<T>[] = [];
+        for (const { surface, partition, range, base } of partitions) {
+            const canvasWidth =
+                surface === 'center'
+                    ? (surfaces?.centerCanvasWidth ?? partition.totalWidth)
+                    : partition.totalWidth;
+            for (let index = range.first; index <= range.last; index++) {
+                const column = partition.columns[index];
+                const processingIndex = this.columnModel.getProcessingIndex(column.colId);
+                if (processingIndex === undefined)
+                    throw new Error(`Missing column "${column.colId}"`);
+                bindings.push({
+                    column,
+                    columnIndex: index,
+                    logicalIndex: base + index + 1,
+                    processingIndex,
+                    surface,
+                    left:
+                        surfaces && layout.context.direction === 'rtl'
+                            ? canvasWidth - partition.offsets[index] - column.width
+                            : partition.offsets[index],
+                });
+            }
+        }
+        return bindings;
+    }
+
+    private bindAriaOwnership(
+        bindings: readonly HeaderBinding<T>[],
+        surfaces: Readonly<HeaderSurfaceContext>,
+    ): void {
+        if (!this.surfaces) {
+            this.headerRow.setAttribute('role', 'row');
+            this.headerRow.setAttribute('aria-rowindex', String(this.headerRowCount));
+            surfaces.start.setAttribute('role', 'presentation');
+            surfaces.end.setAttribute('role', 'presentation');
+        }
+        this.surfaces = surfaces;
+        const owns = bindings
+            .map((binding) => `${this.idPrefix}-cell-${binding.processingIndex}`)
+            .join(' ');
+        if (this.ariaOwns !== owns) {
+            this.headerRow.setAttribute('aria-owns', owns);
+            this.ariaOwns = owns;
+        }
     }
 
     private bindSortState(slot: HeaderSlot, sortModel: SortModel): boolean {

@@ -7,6 +7,8 @@ import type {
     GridOptions,
     RowNode,
     RowSource,
+    ColumnMenuItem,
+    ColumnMenuOptions,
 } from '../src/types.ts';
 
 interface PlainRow {
@@ -42,3 +44,19 @@ export const unknownRowKey: ColumnDef<PlainRow> = { key: 'missing' };
 export const keyedDefaults: BaseColumnDef<PlainRow> = { key: 'id' };
 // @ts-expect-error Shared defaults cannot supply a value getter.
 export const getterDefaults: BaseColumnDef<PlainRow> = { valueGetter: () => 1 };
+
+export const customMenu: ColumnMenuOptions<PlainRow> = {
+    getItems: ({ colId, column }): readonly ColumnMenuItem<PlainRow>[] => {
+        // @ts-expect-error Menu context exposes read-only authored state.
+        column.width = 40;
+        return [{ name: 'Hide', action: ({ api }) => api.setColumnVisibility(colId, false) }];
+    },
+};
+export const htmlMenuItem: ColumnMenuItem<PlainRow> = {
+    name: 'Bad',
+    action: () => undefined,
+    // @ts-expect-error Custom menus cannot inject HTML.
+    html: '<b>Bad</b>',
+};
+// @ts-expect-error Custom menu items require an action.
+export const noMenuAction: ColumnMenuItem<PlainRow> = { name: 'Bad' };

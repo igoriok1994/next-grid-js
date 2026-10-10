@@ -2,7 +2,7 @@
 
 NextGrid is a framework-agnostic TypeScript data-grid project focused on bounded DOM usage, deterministic behavior, and a zero-runtime-dependency core. It is also a personal experiment in planning, implementing, and reviewing a non-trivial codebase with AI coding agents.
 
-The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Center-column transactions, resizing, reordering, visibility, flex, fit and sampled autosize are implemented. Production pinning, grouped headers, menus, selection, editing, and remote row models remain later work.
+The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Selection, editing and remote row models belong to later phases. Android and actual screen-reader verification are explicitly deferred, not passed; unobserved compositor/overlay environments remain limitations. The final review was the author's source/spec review, selected by the user as an alternative to an external review, not independent approval.
 
 ## Current Capabilities
 
@@ -11,6 +11,8 @@ The project is under active development. The client-side foundation includes syn
 - Client array and direct/lazy row-model strategies.
 - Typed column definitions with stable IDs, value getters, formatters, comparators, and data types.
 - Keyless computed columns, shared defaults, transactional column state and retained header interactions.
+- Separate pinned header/body surfaces with one outer-right native scrollbar and logical RTL layout.
+- Static nested column groups, viewport/depth-bounded group header pools and leaf-only state restore.
 - Immutable grid state, typed events, display-to-source index mappings, and versioned invalidation.
 - Stable client-side single- and multi-column sorting through the API or recycled headers.
 - Typed column filters, compound filters, custom predicates, and token-based quick filtering.
@@ -83,6 +85,7 @@ Give the container an explicit width and height. The root entry loads the grid s
 | `getColumnState()` / `applyColumnState(state)`                 | Read/restore a complete ordered ColumnState v1 snapshot; exact current ID membership is required.                  |
 | `applyColumnStatePatch(patch)` / `resetColumnState()`          | Patch supplied fields; order changes only with `applyOrder: true`. Reset to definition defaults.                   |
 | `setColumnWidth()` / `setColumnVisibility()` / `moveColumn()`  | Change authored width, visibility or canonical index (including hidden columns). Width clears target flex.         |
+| `setColumnPinned(colId, pinned)`                               | Pin to logical start/end or unpin with null; validate final geometry atomically.                                   |
 | `setColumnFlex()` / `sizeColumnsToFit()` / `autoSizeColumns()` | Resolve center flex, fit eligible targets, or measure bounded sampled content explicitly.                          |
 | `getSortModel()` / `setSortModel(model)`                       | Priority-ordered sort; an empty model restores source order after filtering.                                       |
 | `getFilterModel()` / `setFilterModel(model)`                   | Filters keyed by `colId`; an empty model clears column filters.                                                    |
@@ -130,7 +133,93 @@ Autosize requires known unique IDs and samples the header (including controls/so
 
 Local sort, column filters, quick filter, and enabled pagination require `rowData`. In direct mode, unsupported state is rejected before mutation, including constructor `initialState`. Switching with `setRowSource()` clears that state; `setRowData()` enables client operations again. Remote fetching/query delegation and asynchronous processing are not implemented in this phase.
 
-Column layout/sizing commands work in direct mode; unavailable rows are not prefetched. Production pinning follows the separate-surface [ADR](./planning/adr-001-pinned-surfaces-dom-contract.md) and is explicitly rejected until its native/manual feasibility gate is accepted. `columnGroups` is exported as a design contract but rejected until WP9 rather than silently ignored. Editing remains reserved. Worker processing remains an optional Phase 10 candidate.
+Column layout/sizing/pinning commands and static groups work in direct mode; unavailable rows are not prefetched. Production pinning follows the separate-surface [ADR](./planning/adr-001-pinned-surfaces-dom-contract.md) and the admitted desktop-first gate. Physical Android, actual AT and unobserved overlay/compositor environments remain unverified. Editing remains reserved. Worker processing remains an optional Phase 10 candidate.
+
+### Pinning And Narrow Hosts
+
+`pinned` is logical `'start' | 'end' | null`; `direction` defaults to `'ltr'`.
+`minCenterWidth` defaults to 80 CSS px. The vertical scrollbar stays at the
+physical right edge, after pinned content, in either direction. Visible pins
+must leave the minimum center width: pin/resize/show/restore commands validate
+the complete future geometry and reject invalid batches without partial changes.
+The minimum does not reject an unpinned host narrower than 80 px.
+
+Detached or zero-width/zero-height hosts accept provisional column state without
+binding visible cells. First reveal and external shrink can degrade/clamp pinned
+clips without silently unpinning columns or changing authored state. An
+`Unpin all` footer action remains available outside the clipped center, even
+without pagination. In degraded geometry, recovery or equal-deficit commands are
+accepted; commands worsening the pin deficit reject. Host applications can also
+clear pins through one column-state patch. Layout-only reflow emits no authored
+state event and preserves row processing/mapping.
+
+Wheel input over pins forwards to the sole native owner, preserving delta units
+and browser zoom modifiers. A diagonal event is consumed as one event if either
+axis actually moves; at a fully blocked boundary it remains available to the
+page. Touch continuation is controlled by the Grid scheduler, not native inertia;
+mid-gesture page handoff and physical Android behavior remain unverified.
+
+### Static Column Groups
+
+Pass `columnGroups` alongside flat `columnDefs`; children reference resolved leaf
+`colId`s or nested `ColumnGroupDef` records. For the Member example above:
+
+```ts
+columnGroups: [
+    { groupId: 'identity', name: 'Identity', children: ['id', 'name'] },
+    { groupId: 'metrics', name: 'Metrics', children: ['score'] },
+];
+```
+
+Group IDs must be unique and distinct from leaf IDs. Unknown/duplicate leaf
+references, duplicate groups, empty children and cycles are rejected before Grid
+DOM/value callbacks. Leaves omitted from the forest remain ungrouped. The forest
+is copied/frozen once; leaf hide/reorder/pin changes split its visible fragments
+without changing membership or canonical processing order. State snapshots store
+leaf properties/order, not groups. Collapse/reparent/whole-group drag are not
+implemented. With groups, set `--next-grid-header-row-height` on the grid root for
+one shared row metric (default 30 px); total header height includes every group
+level plus the bottom leaf row. Short branches leave blank levels. Existing leaf
+sort/resize/reorder controls stay on that bottom row.
+
+### Header Menus
+
+Leaf headers share one grid-owned popup outside recycled rows. Built-ins provide
+explicit sort/clear, hide/show all, pin/unpin, sampled autosize, center fit and
+reset. Sort preserves other criteria and their priority; UI sizing respects
+`isResizable`, pin choices respect `isMovable`, and direct-source sorting is
+disabled. Opening a menu does not mutate state. Use `columnMenu: false` to remove
+buttons, controller/listeners and header sizing allowance.
+
+```ts
+columnMenu: {
+    getItems: ({ colId }) => [
+        { name: 'Hide', action: ({ api }) => api.setColumnVisibility(colId, false) },
+    ],
+},
+```
+
+The synchronous provider adds at most 32 copied/frozen `ColumnMenuItem<T>` records
+after 11 built-ins. Labels use text, never HTML. Provider/action parameters contain
+frozen `{ colId, name, column, api }`; `column` is authored public state, not a
+pooled header or internal model. Providers may query the API but cannot mutate or
+destroy the grid. Actions run after closing, may use public commands or destroy,
+and follow their API event sources. Multiple commands are not implicitly atomic;
+use `applyState` for one batch. Async callbacks are unsupported; returned thenable
+rejections are observed, but this cannot cancel work started by an async callback.
+Errors use contextual UI `error` events (`columnMenuProvider`, `columnMenuAction`,
+`columnMenuCommand`); already delivered value errors are not emitted twice. A
+failing error listener keeps the existing aggregate-error contract.
+
+Enter/Space opens the trigger; Alt+Down or Shift+F10 opens from another leaf
+control. Arrow keys/Home/End skip disabled entries. Escape/Tab closes with valid
+focus recovery. Scroll, resize, committed transactions and recycled anchors close
+the popup; post-command focus uses the existing frame. Overflow scrolling belongs
+only to the popup UI, not grid rows. Show all is a single visibility patch, not
+a thousand-node column picker. Filter-builder/picker UI remains later work.
+`Grid/Columns/HeaderMenus` demonstrates custom/error/capability behavior;
+`WithoutMenus` demonstrates opt-out. Theme tokens include
+`--next-grid-menu-width` (240px) and `--next-grid-menu-trigger-width` (16px).
 
 ## Development
 
@@ -147,4 +236,10 @@ Install Chromium once with `npm run test:browser:install`. `npm run test:browser
 
 See [the roadmap](./planning/roadmap.md) for completed work, active work packages, and planned capabilities.
 
-`npm run test:columns` runs the production center-column suite in Chromium/Firefox/WebKit; install all engines using `npm run test:surfaces:install`. `npm run test:surfaces` is the isolated selected-surface prototype, not proof of production pinning or real-device touch. The `Grid/Columns/Interactive` story covers resize/reorder/visibility, fit/autosize, flex and full restore.
+`npm run test:columns` runs the production center/pinned/group/menu suites and
+mixed-layout stress in Chromium/Firefox/WebKit; install all engines using
+`npm run test:surfaces:install`. `npm run test:surfaces` is the isolated
+selected-surface prototype, not a substitute for production or real-device
+verification. `Grid/Columns/Interactive` covers resize/reorder/visibility,
+fit/autosize, flex and full restore; `StateTransactions` adds legacy constructor
+and partial/legacy/full restoration with computed columns and shared defaults.

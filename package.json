@@ -1,64 +1,64 @@
 {
-  "name": "next-grid-js",
-  "version": "0.1.0",
-  "description": "High-performance TypeScript data grid with DOM recycling virtualization",
-  "type": "module",
-  "main": "dist/next-grid-js.umd.cjs",
-  "module": "dist/next-grid-js.js",
-  "types": "dist/index.d.ts",
-  "style": "dist/next-grid-js.css",
-  "files": [
-    "dist",
-    "README.md"
-  ],
-  "sideEffects": [
-    "**/*.css"
-  ],
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/next-grid-js.js",
-      "require": "./dist/next-grid-js.umd.cjs"
+    "name": "next-grid-js",
+    "version": "0.1.0",
+    "description": "High-performance TypeScript data grid with DOM recycling virtualization",
+    "type": "module",
+    "main": "dist/next-grid-js.umd.cjs",
+    "module": "dist/next-grid-js.js",
+    "types": "dist/index.d.ts",
+    "style": "dist/next-grid-js.css",
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "sideEffects": [
+        "**/*.css"
+    ],
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/next-grid-js.js",
+            "require": "./dist/next-grid-js.umd.cjs"
+        },
+        "./styles.css": "./dist/next-grid-js.css"
     },
-    "./styles.css": "./dist/next-grid-js.css"
-  },
-  "scripts": {
-    "dev": "storybook dev -p 6006",
-    "build": "tsc -p tsconfig.build.json && vite build",
-    "prepack": "npm run build",
-    "typecheck": "tsc --noEmit",
-    "typecheck:browser": "tsc --noEmit -p tests/browser/tsconfig.json",
-    "typecheck:stories": "tsc --noEmit -p stories/tsconfig.json",
-    "typecheck:test": "tsc --noEmit -p tests/tsconfig.json",
-    "test": "npm run test:unit && npm run test:browser",
-    "test:unit": "node --test --experimental-strip-types tests/pinned-surface-geometry.test.ts tests/pinned-kinetic-scroll.test.ts tests/column-interactions.test.ts tests/column-pipeline.test.ts tests/column-layout.test.ts tests/column-model.test.ts tests/virtualization.test.ts tests/phase2-baseline.test.ts tests/grid-api.test.ts tests/value-service.test.ts tests/sorting.test.ts tests/filtering.test.ts tests/pagination.test.ts tests/overlay.test.ts tests/client-processing-kernel.test.ts tests/grid-command-pipeline.test.ts tests/grid-interaction-controllers.test.ts",
-    "test:browser:install": "playwright install chromium",
-    "test:browser": "playwright test",
-    "test:stories": "playwright test --config playwright.stories.config.ts",
-    "test:processing-benchmark": "playwright test --config playwright.processing.config.ts",
-    "test:pinning-prototype": "playwright test --config playwright.pinning.config.ts",
-    "test:surfaces": "playwright test --config playwright.surfaces.config.ts",
-    "test:surfaces:install": "playwright install chromium firefox webkit",
-    "test:browser:headed": "playwright test --headed",
-    "test:watch": "node --test --watch --experimental-strip-types tests/pinned-surface-geometry.test.ts tests/pinned-kinetic-scroll.test.ts tests/column-interactions.test.ts tests/column-pipeline.test.ts tests/column-layout.test.ts tests/column-model.test.ts tests/virtualization.test.ts tests/phase2-baseline.test.ts tests/grid-api.test.ts tests/value-service.test.ts tests/sorting.test.ts tests/filtering.test.ts tests/pagination.test.ts tests/overlay.test.ts tests/client-processing-kernel.test.ts tests/grid-command-pipeline.test.ts tests/grid-interaction-controllers.test.ts",
-    "verify:browser": "vite tests/browser --host 127.0.0.1 --port 6007 --strictPort",
-    "lint": "eslint .storybook src stories tests playwright.config.ts playwright.processing.config.ts playwright.pinning.config.ts playwright.stories.config.ts playwright.surfaces.config.ts playwright.columns.config.ts",
-    "lint:fix": "eslint .storybook src stories tests playwright.config.ts playwright.processing.config.ts playwright.pinning.config.ts playwright.stories.config.ts playwright.surfaces.config.ts playwright.columns.config.ts --fix && prettier --write .storybook src stories tests playwright.config.ts playwright.processing.config.ts playwright.pinning.config.ts playwright.stories.config.ts playwright.surfaces.config.ts playwright.columns.config.ts",
-    "build-storybook": "storybook build",
-    "test:columns": "playwright test --config playwright.columns.config.ts"
-  },
-  "devDependencies": {
-    "@eslint/js": "^9.25.0",
-    "@playwright/test": "^1.63.0",
-    "@storybook/html-vite": "^10.6.0",
-    "@types/node": "^22.15.0",
-    "eslint": "^9.25.0",
-    "prettier": "^3.5.3",
-    "sass": "^1.101.0",
-    "storybook": "^10.6.0",
-    "typescript": "^5.8.3",
-    "typescript-eslint": "^8.30.1",
-    "vite": "^8.0.16",
-    "vite-plugin-dts": "^4.5.3"
-  }
+    "scripts": {
+        "dev": "storybook dev -p 6006",
+        "build": "tsc -p tsconfig.build.json && vite build",
+        "prepack": "npm run build",
+        "typecheck": "tsc --noEmit",
+        "typecheck:browser": "tsc --noEmit -p tests/browser/tsconfig.json",
+        "typecheck:stories": "tsc --noEmit -p stories/tsconfig.json",
+        "typecheck:test": "tsc --noEmit -p tests/tsconfig.json",
+        "test": "npm run test:unit && npm run test:browser",
+        "test:unit": "node --test --experimental-strip-types tests/column-menu.test.ts tests/column-groups.test.ts tests/pinned-surface-geometry.test.ts tests/pinned-kinetic-scroll.test.ts tests/column-interactions.test.ts tests/column-pipeline.test.ts tests/column-layout.test.ts tests/column-model.test.ts tests/virtualization.test.ts tests/phase2-baseline.test.ts tests/grid-api.test.ts tests/value-service.test.ts tests/sorting.test.ts tests/filtering.test.ts tests/pagination.test.ts tests/overlay.test.ts tests/client-processing-kernel.test.ts tests/grid-command-pipeline.test.ts tests/grid-interaction-controllers.test.ts",
+        "test:browser:install": "playwright install chromium",
+        "test:browser": "playwright test",
+        "test:stories": "playwright test --config playwright.stories.config.ts",
+        "test:processing-benchmark": "playwright test --config playwright.processing.config.ts",
+        "test:pinning-prototype": "playwright test --config playwright.pinning.config.ts",
+        "test:surfaces": "playwright test --config playwright.surfaces.config.ts",
+        "test:surfaces:install": "playwright install chromium firefox webkit",
+        "test:browser:headed": "playwright test --headed",
+        "test:watch": "node --test --watch --experimental-strip-types tests/column-menu.test.ts tests/column-groups.test.ts tests/pinned-surface-geometry.test.ts tests/pinned-kinetic-scroll.test.ts tests/column-interactions.test.ts tests/column-pipeline.test.ts tests/column-layout.test.ts tests/column-model.test.ts tests/virtualization.test.ts tests/phase2-baseline.test.ts tests/grid-api.test.ts tests/value-service.test.ts tests/sorting.test.ts tests/filtering.test.ts tests/pagination.test.ts tests/overlay.test.ts tests/client-processing-kernel.test.ts tests/grid-command-pipeline.test.ts tests/grid-interaction-controllers.test.ts",
+        "verify:browser": "vite tests/browser --host 127.0.0.1 --port 6007 --strictPort",
+        "lint": "eslint .storybook src stories tests playwright.config.ts playwright.processing.config.ts playwright.pinning.config.ts playwright.stories.config.ts playwright.surfaces.config.ts playwright.columns.config.ts",
+        "lint:fix": "eslint .storybook src stories tests playwright.config.ts playwright.processing.config.ts playwright.pinning.config.ts playwright.stories.config.ts playwright.surfaces.config.ts playwright.columns.config.ts --fix && prettier --write .storybook src stories tests playwright.config.ts playwright.processing.config.ts playwright.pinning.config.ts playwright.stories.config.ts playwright.surfaces.config.ts playwright.columns.config.ts",
+        "build-storybook": "storybook build",
+        "test:columns": "playwright test --config playwright.columns.config.ts"
+    },
+    "devDependencies": {
+        "@eslint/js": "^9.25.0",
+        "@playwright/test": "^1.63.0",
+        "@storybook/html-vite": "^10.6.0",
+        "@types/node": "^22.15.0",
+        "eslint": "^9.25.0",
+        "prettier": "^3.5.3",
+        "sass": "^1.101.0",
+        "storybook": "^10.6.0",
+        "typescript": "^5.8.3",
+        "typescript-eslint": "^8.30.1",
+        "vite": "^8.0.16",
+        "vite-plugin-dts": "^4.5.3"
+    }
 }

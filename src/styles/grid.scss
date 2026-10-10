@@ -53,6 +53,36 @@
     height: var(--next-grid-header-height, 30px);
 }
 
+.grid-grouped-headers {
+    .grid-header-row,
+    .grid-header-group-row {
+        position: relative;
+        height: var(--next-grid-header-row-height, 30px);
+    }
+}
+
+.grid-header-pinned-content {
+    will-change: transform;
+}
+
+.grid-header-group-cell {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    padding: var(--next-grid-cell-padding, 0 10px);
+    font-weight: var(--next-grid-font-weight-header, 600);
+    color: var(--next-grid-header-text, #555555);
+    background: var(--next-grid-header-bg, #f4f4f4);
+    border-inline-end: 1px solid var(--next-grid-border-color, #dddddd);
+    border-bottom: 1px solid var(--next-grid-header-divider-color, #cccccc);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    user-select: none;
+}
+
 .grid-header-cell {
     position: absolute;
     top: 0;
@@ -109,8 +139,13 @@
     height: 100%;
     cursor: col-resize;
     touch-action: none;
-    &:focus-visible { outline: 2px solid var(--next-grid-focus-color, #1a73e8); outline-offset: -2px; }
-    &[hidden] { display: none; }
+    &:focus-visible {
+        outline: 2px solid var(--next-grid-focus-color, #1a73e8);
+        outline-offset: -2px;
+    }
+    &[hidden] {
+        display: none;
+    }
 }
 
 .grid-column-resize-guide {
@@ -121,7 +156,93 @@
     background: var(--next-grid-resize-guide-color, #1a73e8);
     pointer-events: none;
     z-index: 5;
-    &[hidden] { display: none; }
+    &[hidden] {
+        display: none;
+    }
+}
+
+.grid-header-has-menu {
+    padding-inline-end: var(--next-grid-menu-trigger-width, 16px);
+    &[data-resizable='true'] {
+        padding-inline-end: calc(
+            var(--next-grid-menu-trigger-width, 16px) + var(--next-grid-resize-handle-width, 8px)
+        );
+        .grid-column-menu-trigger {
+            inset-inline-end: var(--next-grid-resize-handle-width, 8px);
+        }
+    }
+    &.grid-header-compact {
+        padding-inline-start: 2px;
+        gap: 2px;
+        .grid-column-reorder-handle {
+            width: 12px;
+            flex-basis: 12px;
+        }
+    }
+}
+
+.grid-column-menu-trigger {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 0;
+    height: 100%;
+    width: var(--next-grid-menu-trigger-width, 16px);
+    padding: 0;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+    &:hover {
+        background: var(--next-grid-control-hover-bg, #e8e8e8);
+    }
+    &:focus-visible {
+        outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
+        outline-offset: -2px;
+    }
+}
+
+.grid-column-menu {
+    position: absolute;
+    z-index: 10;
+    width: var(--next-grid-menu-width, 240px);
+    max-width: calc(100% - 8px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+    background: var(--next-grid-bg-color, #ffffff);
+    border: 1px solid var(--next-grid-control-border-color, #c7c7c7);
+    border-radius: var(--next-grid-border-radius, 8px);
+    box-shadow: var(--next-grid-shadow, 0 1px 6px rgba(0, 0, 0, 0.08));
+    &[hidden] {
+        display: none;
+    }
+}
+
+.grid-column-menu-item {
+    display: block;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    text-align: start;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    &:hover:not(:disabled) {
+        background: var(--next-grid-control-hover-bg, #e8e8e8);
+    }
+    &:focus-visible {
+        outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
+        outline-offset: -2px;
+    }
+    &:disabled {
+        opacity: var(--next-grid-control-disabled-opacity, 0.5);
+        cursor: default;
+    }
+    &[hidden] {
+        display: none;
+    }
 }
 
 .grid-column-reorder-handle {
@@ -133,8 +254,12 @@
     background: transparent;
     cursor: grab;
     touch-action: none;
-    &:focus-visible { outline: 2px solid var(--next-grid-control-focus-color, #1a73e8); }
-    &[hidden] { display: none; }
+    &:focus-visible {
+        outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
+    }
+    &[hidden] {
+        display: none;
+    }
 }
 
 .grid-column-drag-preview {
@@ -149,7 +274,9 @@
     border: 1px solid var(--next-grid-control-border-color, #c7c7c7);
     pointer-events: none;
     z-index: 6;
-    &[hidden] { display: none; }
+    &[hidden] {
+        display: none;
+    }
 }
 
 .grid-column-drop-indicator {
@@ -164,7 +291,8 @@
     pointer-events: none;
     width: max-content;
     contain: layout style paint;
-    .grid-cell, .grid-header-cell {
+    .grid-cell,
+    .grid-header-cell {
         position: static;
         display: flex;
         width: max-content;
@@ -172,8 +300,12 @@
         height: var(--next-grid-row-height, 26px);
         overflow: visible;
     }
-    .grid-header-cell { height: var(--next-grid-header-height, 30px); }
-    .grid-header-label { overflow: visible; }
+    .grid-header-cell {
+        height: var(--next-grid-header-height, 30px);
+    }
+    .grid-header-label {
+        overflow: visible;
+    }
 }
 
 .grid-measurement-resize-space {
@@ -229,11 +361,76 @@
 }
 
 @supports not (scrollbar-gutter: stable) {
-    .grid-body-viewport { overflow-y: scroll; }
+    .grid-body-viewport {
+        overflow-y: scroll;
+    }
 }
 
 .grid-body-content {
     position: relative;
+}
+
+.grid-separated-surfaces {
+    .grid-header,
+    .grid-body {
+        position: relative;
+        display: block;
+    }
+    .grid-header-viewport {
+        position: absolute;
+        top: 0;
+        height: 100%;
+    }
+    .grid-body-viewport {
+        position: absolute;
+        inset: 0;
+        // Match WP4's fixed gutter before native scroll writes on first layout.
+        overflow-y: scroll;
+    }
+    .grid-body-content {
+        overflow: hidden;
+    }
+    .grid-body-center-content {
+        position: absolute;
+        top: 0;
+        overflow: hidden;
+    }
+    .grid-header-pinned-left,
+    .grid-header-pinned-right,
+    .grid-body-pinned-left,
+    .grid-body-pinned-right {
+        position: absolute;
+        top: 0;
+        overflow: hidden;
+        z-index: 1;
+        background: var(--next-grid-bg-color, #ffffff);
+        &::after {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 1px;
+            background: var(--next-grid-border-color, #dddddd);
+            content: '';
+            pointer-events: none;
+            z-index: 2;
+        }
+        &[data-physical-side='left']::after {
+            right: 0;
+        }
+        &[data-physical-side='right']::after {
+            left: 0;
+        }
+    }
+    .grid-header-pinned-left,
+    .grid-header-pinned-right {
+        height: 100%;
+        background: var(--next-grid-header-bg, #f4f4f4);
+        border-bottom: 1px solid var(--next-grid-header-divider-color, #cccccc);
+    }
+    .grid-body-pinned-content {
+        position: relative;
+        will-change: transform;
+    }
 }
 
 .grid-row {
@@ -297,6 +494,9 @@
 
 .grid-pagination-navigation,
 .grid-pagination-summary {
+    &[hidden] {
+        display: none;
+    }
     display: flex;
     flex-shrink: 0;
     min-width: 0;
@@ -319,7 +519,8 @@
 }
 
 .grid-pagination-button,
-.grid-pagination-page-size {
+.grid-pagination-page-size,
+.grid-columns-unpin-all {
     height: 26px;
     color: var(--next-grid-text-primary, #1a1a1a);
     background: var(--next-grid-control-bg, #ffffff);
@@ -334,6 +535,19 @@
     &:focus-visible {
         outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
         outline-offset: 1px;
+    }
+}
+
+.grid-columns-unpin-all {
+    max-width: 100%;
+    height: auto;
+    min-height: 26px;
+    padding: 2px 8px;
+    cursor: pointer;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    &[hidden] {
+        display: none;
     }
 }
 

@@ -14,7 +14,7 @@ const maxVelocity = 3;
 const maxFrameTime = 32;
 const maxDuration = 1500;
 
-/** Experimental fixture logic only: owns no DOM, clock, timer or frame scheduler. */
+/** Controlled decay, not native inertia; owns no DOM, clock, timer or scheduler. */
 export class PinnedKineticScroll {
     private samples: Sample[] = [];
     private velocityX = 0;

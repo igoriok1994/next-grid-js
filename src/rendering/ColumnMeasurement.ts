@@ -10,7 +10,12 @@ export class ColumnMeasurement<T extends object> {
     private readonly columns: ColumnModel<T>;
     private readonly values: ValueService<T>;
 
-    constructor(root: HTMLElement, columns: ColumnModel<T>, values: ValueService<T>) {
+    constructor(
+        root: HTMLElement,
+        columns: ColumnModel<T>,
+        values: ValueService<T>,
+        private readonly menusEnabled = false,
+    ) {
         this.root = root;
         this.columns = columns;
         this.values = values;
@@ -66,6 +71,10 @@ export class ColumnMeasurement<T extends object> {
         const doc = this.root.ownerDocument;
         const node = doc.createElement('div');
         node.className = 'grid-header-cell';
+        if (this.menusEnabled) {
+            node.classList.add('grid-header-has-menu');
+            node.dataset.resizable = String(column.isResizable);
+        }
         if (column.isMovable) {
             const grip = doc.createElement('button');
             grip.className = 'grid-column-reorder-handle';
@@ -85,7 +94,7 @@ export class ColumnMeasurement<T extends object> {
             indicator.textContent = sort.length > 1 ? String(sortIndex + 1) : '';
             node.appendChild(indicator);
         }
-        if (column.isResizable) {
+        if (column.isResizable && !this.menusEnabled) {
             const space = doc.createElement('span');
             space.className = 'grid-measurement-resize-space';
             node.appendChild(space);

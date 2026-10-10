@@ -3,14 +3,14 @@ import {
     DEFAULT_PAGE_SIZE,
     createPaginationProjection,
 } from '../data/client/ClientSidePagination.ts';
-import { ColumnModel, getMovedColumnPatch, type PreparedColumnTransaction } from '../model/ColumnModel.ts';
-import type { ColumnLayoutContext } from '../model/ColumnLayout.ts';
-import { distributeColumnWidths } from '../model/ColumnLayout.ts';
 import {
-    ClientSideRowModel,
-    DirectRowModel,
-    type RenderableRowModel,
-} from '../model/RowModel.ts';
+    ColumnModel,
+    getMovedColumnPatch,
+    type PreparedColumnTransaction,
+} from '../model/ColumnModel.ts';
+import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
+import { distributeColumnWidths } from '../model/ColumnLayout.ts';
+import { ClientSideRowModel, DirectRowModel, type RenderableRowModel } from '../model/RowModel.ts';
 import { GridValueError, ValueService } from '../model/ValueService.ts';
 import type {
     GridErrorEvent,
@@ -22,12 +22,25 @@ import type {
     LegacyGridState,
     ColumnState,
     ColumnStatePatch,
+    ColumnPin,
     RowSource,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
 
 type OwnedRowModel<T extends object> = ClientSideRowModel<T> | DirectRowModel<T>;
+
+export interface GridPresentationCandidate<T extends object> {
+    readonly state: Readonly<LegacyGridState>;
+    readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
+    readonly rowCount: number;
+    readonly totalRowCount: number;
+    readonly sourceRowCount: number;
+}
+
+interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {
+    readonly commit?: () => void;
+}
 
 export interface GridCommandPipelineHooks<T extends object> {
     readonly assertActive?: () => void;
@@ -37,6 +50,9 @@ export interface GridCommandPipelineHooks<T extends object> {
     readonly scheduleRender: () => void;
     readonly captureColumnContext?: (rowCount: number) => Readonly<ColumnLayoutContext>;
     readonly measureColumnWidths?: (ids: readonly string[]) => readonly number[];
+    readonly preparePresentation?: (
+        candidate: Readonly<GridPresentationCandidate<T>>,
+    ) => () => void;
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
@@ -70,6 +86,8 @@ export class GridCommandPipeline<T extends object> {
     private modelVersion = 0;
     private processingVersion = 0;
     private valueProcessing = false;
+    private menuProviderActive = false;
+    private readonly valueDeliveryFailures = new WeakSet<AggregateError>();
     private eventDispatchDepth = 0;
     private destroyed = false;
 
@@ -87,33 +105,42 @@ export class GridCommandPipeline<T extends object> {
     initialize(): Readonly<GridState> {
         let state = this.stateModel.getSnapshot();
         if (!(this.rowModel instanceof ClientSideRowModel)) {
-            this.initializeColumns(this.captureDisplayedRowCount());
+            const count = this.captureDisplayedRowCount();
+            const columns = this.prepareColumns(this.initialColumns, count);
+            const presentation = this.preparePresentation(state, columns, count);
+            if (columns) this.columnModel.commitPrepared(columns);
+            presentation.commit?.();
             return this.getState();
         }
 
         const result = this.createClientView(this.rowModel, state, 'stateRestore');
         const columns = this.prepareColumns(this.initialColumns, result.view.windowLength);
-        if (!paginationStatesEqual(state.pagination, result.pagination)) {
-            const change = this.stateModel.preparePatch({
-                version: 1,
-                pagination: result.pagination,
-            });
-            if (change) {
-                this.stateModel.commitPrepared(change);
-                state = change.state;
-            }
-        }
-        this.rowModel.commitDisplayView(
-            result.view,
-            ++this.processingVersion,
-            'owned',
+        const change = !paginationStatesEqual(state.pagination, result.pagination)
+            ? this.stateModel.preparePatch({
+                  version: 1,
+                  pagination: result.pagination,
+              })
+            : null;
+        if (change) state = change.state;
+        const presentation = this.preparePresentation(
+            state,
+            columns,
+            result.view.windowLength,
+            result.view.totalRowCount,
         );
+        if (change) this.stateModel.commitPrepared(change);
+        this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (columns) this.columnModel.commitPrepared(columns);
+        presentation.commit?.();
         return this.getState();
     }
 
     getState(): Readonly<GridState> {
-        return Object.freeze({ ...this.stateModel.getSnapshot(), version: 2, columns: this.columnModel.getColumnState() });
+        return Object.freeze({
+            ...this.stateModel.getSnapshot(),
+            version: 2,
+            columns: this.columnModel.getColumnState(),
+        });
     }
 
     applyColumnState(state: Readonly<ColumnState>, source: GridEventSource): void {
@@ -123,16 +150,34 @@ export class GridCommandPipeline<T extends object> {
     applyColumnStatePatch(patch: Readonly<ColumnStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
         const previousState = this.getState();
-        const columns = this.columnModel.prepareColumnState(patch, this.captureColumnContext(this.captureDisplayedRowCount()));
-        this.assertPinningInactive(columns?.state ?? this.columnModel.getColumnState());
+        const count = this.captureDisplayedRowCount();
+        const columns = this.columnModel.prepareColumnState(
+            patch,
+            this.captureColumnContext(count),
+        );
         if (!columns || columns.state === previousState.columns) return;
+        const presentation = this.preparePresentation(
+            this.stateModel.getCommittedState(),
+            columns,
+            count,
+        );
         this.columnModel.commitPrepared(columns);
-        this.finishMutation(source, this.stateModel.getCommittedState(), null, columns, previousState, false);
+        this.finishMutation(
+            source,
+            this.stateModel.getCommittedState(),
+            null,
+            columns,
+            previousState,
+            false,
+            presentation,
+        );
     }
 
     resetColumnState(source: GridEventSource): void {
         this.assertCanMutate();
-        const columns = this.columnModel.prepareReset(this.captureColumnContext(this.captureDisplayedRowCount()));
+        const columns = this.columnModel.prepareReset(
+            this.captureColumnContext(this.captureDisplayedRowCount()),
+        );
         if (columns) this.applyColumnState(columns.state, source);
     }
 
@@ -149,29 +194,62 @@ export class GridCommandPipeline<T extends object> {
         const column = this.columnModel.getColumnById(colId);
         if (!column) throw new Error(`Unknown column "${colId}"`);
         if (!column.isMovable) throw new Error(`Column "${colId}" is not movable`);
-        this.applyColumnStatePatch(getMovedColumnPatch(this.columnModel.getColumnState(), colId, targetIndex), source);
+        this.applyColumnStatePatch(
+            getMovedColumnPatch(this.columnModel.getColumnState(), colId, targetIndex),
+            source,
+        );
     }
 
     setColumnFlex(colId: string, flex: number | null, source: GridEventSource): void {
         this.applyColumnStatePatch({ version: 1, columns: [{ colId, flex }] }, source);
     }
 
+    setColumnPinned(colId: string, pinned: ColumnPin, source: GridEventSource): void {
+        this.applyColumnStatePatch({ version: 1, columns: [{ colId, pinned }] }, source);
+    }
+
     sizeColumnsToFit(ids: readonly string[] | undefined, source: GridEventSource): void {
         this.assertCanMutate();
         const context = this.captureColumnContext(this.captureDisplayedRowCount());
-        if (!context.isMeasurable && ids?.length !== 0) throw new Error('Column fit requires a measurable viewport');
-        const layout = this.columnModel.prepareReflow(context)?.layout ?? this.columnModel.getLayoutSnapshot();
-        const targets = this.validateSizingIds(ids ?? layout.center.columns.map((column) => column.colId));
+        if (!context.isMeasurable && ids?.length !== 0)
+            throw new Error('Column fit requires a measurable viewport');
+        const layout =
+            this.columnModel.prepareReflow(context)?.layout ?? this.columnModel.getLayoutSnapshot();
+        const targets = this.validateSizingIds(
+            ids ?? layout.center.columns.map((column) => column.colId),
+        );
         if (targets.length === 0) return;
         const selected = new Set(targets.map((column) => column.colId));
-        if (targets.some((column) => !column.isVisible || column.pinned !== null)) throw new Error('Column fit targets must be visible and unpinned');
-        const fixed = layout.center.columns.filter((column) => !selected.has(column.colId)).reduce((sum, column) => sum + column.width, 0);
-        const widths = distributeColumnWidths(targets.map((column) => ({
-            weight: layout.center.columns.find((item) => item.colId === column.colId)?.width ?? column.width,
-            minWidth: column.minWidth, maxWidth: column.maxWidth,
-        })), Math.max(0, layout.center.clipWidth - fixed), true);
-        this.applyColumnStatePatch({ version: 1, columns: targets.map((column, index) => ({ colId: column.colId,
-            width: Math.abs(widths[index] - column.width) < 1e-7 ? column.width : widths[index], flex: null })) }, source);
+        if (targets.some((column) => !column.isVisible || column.pinned !== null))
+            throw new Error('Column fit targets must be visible and unpinned');
+        const fixed = layout.center.columns
+            .filter((column) => !selected.has(column.colId))
+            .reduce((sum, column) => sum + column.width, 0);
+        const widths = distributeColumnWidths(
+            targets.map((column) => ({
+                weight:
+                    layout.center.columns.find((item) => item.colId === column.colId)?.width ??
+                    column.width,
+                minWidth: column.minWidth,
+                maxWidth: column.maxWidth,
+            })),
+            Math.max(0, layout.center.clipWidth - fixed),
+            true,
+        );
+        this.applyColumnStatePatch(
+            {
+                version: 1,
+                columns: targets.map((column, index) => ({
+                    colId: column.colId,
+                    width:
+                        Math.abs(widths[index] - column.width) < 1e-7
+                            ? column.width
+                            : widths[index],
+                    flex: null,
+                })),
+            },
+            source,
+        );
     }
 
     autoSizeColumns(ids: readonly string[], source: GridEventSource): void {
@@ -181,23 +259,45 @@ export class GridCommandPipeline<T extends object> {
         const measure = this.hooks.measureColumnWidths;
         if (!measure) throw new Error('Column autosize requires a grid measurement owner');
         let widths: readonly number[];
-        try { widths = this.runValueProcessing(() => measure(ids)); }
-        catch (error) { if (error instanceof GridValueError) this.emitValueError(error, source); throw error; }
-        if (widths.length !== targets.length || widths.some((width) => !Number.isFinite(width) || width < 0)) {
+        try {
+            widths = this.runValueProcessing(() => measure(ids));
+        } catch (error) {
+            if (error instanceof GridValueError) this.emitValueError(error, source);
+            throw error;
+        }
+        if (
+            widths.length !== targets.length ||
+            widths.some((width) => !Number.isFinite(width) || width < 0)
+        ) {
             throw new Error('Column measurement returned invalid widths');
         }
-        this.applyColumnStatePatch({ version: 1, columns: targets.map((column, index) => ({ colId: column.colId,
-            width: Math.max(column.minWidth, Math.min(column.maxWidth ?? Infinity, widths[index])), flex: null })) }, source);
+        this.applyColumnStatePatch(
+            {
+                version: 1,
+                columns: targets.map((column, index) => ({
+                    colId: column.colId,
+                    width: Math.max(
+                        column.minWidth,
+                        Math.min(column.maxWidth ?? Infinity, widths[index]),
+                    ),
+                    flex: null,
+                })),
+            },
+            source,
+        );
     }
 
-    private validateSizingIds(ids: readonly string[]): readonly Readonly<ReturnType<ColumnModel<T>['getColumns']>[number]>[] {
+    private validateSizingIds(
+        ids: readonly string[],
+    ): readonly Readonly<ReturnType<ColumnModel<T>['getColumns']>[number]>[] {
         if (!Array.isArray(ids)) throw new Error('Column sizing IDs must be an array');
         const seen = new Set<string>();
         return ids.map((id) => {
             const column = this.columnModel.getColumnById(id);
             if (!column) throw new Error(`Unknown column "${id}"`);
             if (seen.has(id)) throw new Error(`Duplicate column "${id}"`);
-            seen.add(id); return column;
+            seen.add(id);
+            return column;
         });
     }
 
@@ -226,14 +326,31 @@ export class GridCommandPipeline<T extends object> {
         const stateChange = paginationStatesEqual(state.pagination, result.pagination)
             ? null
             : this.stateModel.preparePatch({
-                version: 1,
-                pagination: result.pagination,
-            });
+                  version: 1,
+                  pagination: result.pagination,
+              });
+        const columns = this.prepareColumns(undefined, result.view.windowLength);
+        const presentation = this.preparePresentation(
+            stateChange?.state ?? state,
+            columns,
+            result.view.windowLength,
+            result.view.totalRowCount,
+            nextRowModel,
+        );
         nextRowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         this.replaceRowModel(nextRowModel);
+        if (columns) this.columnModel.commitPrepared(columns);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
-        this.finishMutation('api', stateChange?.state ?? state, stateChange);
+        this.finishMutation(
+            'api',
+            stateChange?.state ?? state,
+            stateChange,
+            null,
+            undefined,
+            true,
+            presentation,
+        );
     }
 
     setRowSource(rowSource: RowSource<T>): void {
@@ -246,54 +363,80 @@ export class GridCommandPipeline<T extends object> {
             quickFilter: '',
             pagination: { enabled: false, page: 0, pageSize: DEFAULT_PAGE_SIZE },
         });
+        const count = this.runValueProcessing(() => nextRowModel.getDisplayedRowCount());
+        const columns = this.prepareColumns(undefined, count);
+        const presentation = this.preparePresentation(
+            stateChange?.state ?? this.stateModel.getCommittedState(),
+            columns,
+            count,
+            count,
+            nextRowModel,
+        );
         this.replaceRowModel(nextRowModel);
         if (stateChange) this.stateModel.commitPrepared(stateChange);
+        if (columns) this.columnModel.commitPrepared(columns);
         if (stateChange) this.hooks.resetScrollTop();
         this.finishMutation(
             'api',
             stateChange?.state ?? this.stateModel.getSnapshot(),
             stateChange,
+            null,
+            undefined,
+            true,
+            presentation,
         );
     }
 
     refreshRows(): void {
         this.assertCanMutate();
         let stateChange: GridStateChange | null = null;
+        let result: Readonly<ClientDataResult> | null = null;
         if (this.rowModel instanceof ClientSideRowModel) {
             const state = this.stateModel.getSnapshot();
-            const result = this.createClientView(this.rowModel, state, 'api');
+            result = this.createClientView(this.rowModel, state, 'api');
             if (!paginationStatesEqual(state.pagination, result.pagination)) {
                 stateChange = this.stateModel.preparePatch({
                     version: 1,
                     pagination: result.pagination,
                 });
             }
-            this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
-            if (stateChange) this.stateModel.commitPrepared(stateChange);
         }
+        const count = result?.view.windowLength ?? this.captureDisplayedRowCount();
+        const columns = this.prepareColumns(undefined, count);
+        const presentation = this.preparePresentation(
+            stateChange?.state ?? this.stateModel.getCommittedState(),
+            columns,
+            count,
+            result?.view.totalRowCount,
+        );
+        if (result && this.rowModel instanceof ClientSideRowModel)
+            this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
+        if (stateChange) this.stateModel.commitPrepared(stateChange);
+        if (columns) this.columnModel.commitPrepared(columns);
         this.rowModel.invalidate();
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
         this.finishMutation(
             'api',
             stateChange?.state ?? this.stateModel.getSnapshot(),
             stateChange,
+            null,
+            undefined,
+            true,
+            presentation,
         );
     }
 
-    applyStatePatch(
-        state: Readonly<GridStatePatch>,
-        source: GridEventSource,
-    ): void {
+    applyStatePatch(state: Readonly<GridStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
         const input = splitGridStateInput(state);
         // Shape/identity/width failures must precede expensive row callbacks.
-        const preliminaryColumns = input.columns === undefined ? null : this.columnModel.prepareColumnRestore(input.columns);
-        this.assertPinningInactive(preliminaryColumns?.state ?? this.columnModel.getColumnState());
+        if (input.columns !== undefined) this.columnModel.prepareColumnRestore(input.columns);
         const previousState = this.getState();
         const requestedChange = this.stateModel.preparePatch(input.processing);
         let change = requestedChange;
         let commitRows: (() => void) | null = null;
         let finalRowCount = this.captureDisplayedRowCount();
+        let totalRowCount: number | undefined;
         if (requestedChange && this.rowModel instanceof ClientSideRowModel) {
             const rowModel = this.rowModel;
             const paginationOnly =
@@ -311,33 +454,39 @@ export class GridCommandPipeline<T extends object> {
                 );
                 change = normalizedChange;
                 finalRowCount = projection.windowLength;
-                if (change) commitRows = (): void => { rowModel.commitPaginationWindow(
-                    projection.windowStart,
-                    projection.windowLength,
-                    ++this.processingVersion,
-                ); };
+                totalRowCount = this.rowModel.getTotalRowCount();
+                if (change)
+                    commitRows = (): void => {
+                        rowModel.commitPaginationWindow(
+                            projection.windowStart,
+                            projection.windowLength,
+                            ++this.processingVersion,
+                        );
+                    };
             } else {
-                const result = this.createClientView(
-                    this.rowModel,
-                    requestedChange.state,
-                    source,
-                );
+                const result = this.createClientView(this.rowModel, requestedChange.state, source);
                 const normalizedChange = this.normalizePaginationChange(
                     requestedChange,
                     result.pagination,
                 );
                 change = normalizedChange;
                 finalRowCount = result.view.windowLength;
-                if (change) commitRows = (): void => { rowModel.commitDisplayView(
-                    result.view,
-                    ++this.processingVersion,
-                    'owned',
-                ); };
+                totalRowCount = result.view.totalRowCount;
+                if (change)
+                    commitRows = (): void => {
+                        rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
+                    };
             }
         }
         const columns = this.prepareColumns(input.columns, finalRowCount);
         const columnChange = columns?.state !== previousState.columns ? columns : null;
         if (!change && !columnChange) return;
+        const presentation = this.preparePresentation(
+            change?.state ?? this.stateModel.getCommittedState(),
+            columns,
+            finalRowCount,
+            totalRowCount,
+        );
         // Every fallible candidate is prepared before the first commit; no user callback here.
         commitRows?.();
         if (change) this.stateModel.commitPrepared(change);
@@ -345,7 +494,15 @@ export class GridCommandPipeline<T extends object> {
         if (change && (change.sortChanged || change.filterChanged || change.paginationChanged)) {
             this.hooks.resetScrollTop();
         }
-        this.finishMutation(source, change?.state ?? this.stateModel.getCommittedState(), change, columnChange, previousState, change !== null);
+        this.finishMutation(
+            source,
+            change?.state ?? this.stateModel.getCommittedState(),
+            change,
+            columnChange,
+            previousState,
+            change !== null,
+            presentation,
+        );
     }
 
     runValueProcessing<R>(operation: () => R): R {
@@ -360,6 +517,46 @@ export class GridCommandPipeline<T extends object> {
         }
     }
 
+    runMenuProvider<R>(operation: () => R): R {
+        this.assertCanMutate();
+        this.menuProviderActive = true;
+        try {
+            return operation();
+        } finally {
+            this.menuProviderActive = false;
+        }
+    }
+
+    emitMenuError(
+        operation: 'columnMenuProvider' | 'columnMenuAction' | 'columnMenuCommand',
+        colId: string,
+        cause: unknown,
+    ): void {
+        if (this.destroyed) return;
+        // Preserve the original aggregate without reporting an already delivered value error twice.
+        if (cause instanceof AggregateError && this.valueDeliveryFailures.has(cause)) throw cause;
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        const event: GridErrorEvent = Object.freeze({
+            type: 'error',
+            source: 'ui',
+            state: this.getState(),
+            transactionVersion: this.transactionVersion,
+            modelVersion: this.modelVersion,
+            layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
+            operation,
+            colId,
+            message: error.message,
+        });
+        try {
+            this.emitEvents([event]);
+        } catch (listenerError) {
+            throw new AggregateError(
+                [error, listenerError],
+                'Grid menu callback and error listener delivery failed',
+            );
+        }
+    }
+
     emitValueError(error: GridValueError, source: GridEventSource = 'api'): void {
         this.emitValueErrors([error], source);
     }
@@ -368,29 +565,34 @@ export class GridCommandPipeline<T extends object> {
         if (errors.length === 0) return;
         // A failing listener must not suppress later, already-deduplicated cell errors.
         const state = this.getState();
-        const events: readonly GridErrorEvent[] = errors.map((error) => Object.freeze({
-            type: 'error',
-            source,
-            state,
-            transactionVersion: this.transactionVersion,
-            modelVersion: this.modelVersion,
-            layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
-            message: error.message,
-            operation: error.operation,
-            colId: error.colId,
-            sourceIndices: error.sourceIndices,
-        }));
+        const events: readonly GridErrorEvent[] = errors.map((error) =>
+            Object.freeze({
+                type: 'error',
+                source,
+                state,
+                transactionVersion: this.transactionVersion,
+                modelVersion: this.modelVersion,
+                layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
+                message: error.message,
+                operation: error.operation,
+                colId: error.colId,
+                sourceIndices: error.sourceIndices,
+            }),
+        );
         try {
             this.emitEvents(events);
         } catch (listenerError) {
-            throw new AggregateError(
+            const failure = new AggregateError(
                 [...errors, listenerError],
                 'Grid value processing and error listener delivery failed',
             );
+            this.valueDeliveryFailures.add(failure);
+            throw failure;
         }
     }
 
     assertCanDestroy(): void {
+        if (this.menuProviderActive) throw new Error('Cannot mutate grid during menu provider');
         if (this.eventDispatchDepth > 0) {
             throw new Error('Cannot mutate grid during event dispatch');
         }
@@ -414,32 +616,54 @@ export class GridCommandPipeline<T extends object> {
         columns?: PreparedColumnTransaction<T> | null,
         previousState?: Readonly<GridState>,
         rowMutation = true,
+        presentation?: Readonly<PreparedPresentation<T>>,
     ): void {
-        this.hooks.updatePresentation(this.getState());
+        if (presentation?.commit) presentation.commit();
+        else this.hooks.updatePresentation(this.getState());
         this.hooks.scheduleRender();
-        this.emitMutation(source, change, columns, previousState, rowMutation);
+        this.emitMutation(source, change, columns, previousState, rowMutation, presentation);
     }
 
     private captureColumnContext(rowCount: number): Readonly<ColumnLayoutContext> {
-        return this.hooks.captureColumnContext?.(rowCount) ?? this.columnModel.getLayoutSnapshot().context;
+        return (
+            this.hooks.captureColumnContext?.(rowCount) ??
+            this.columnModel.getLayoutSnapshot().context
+        );
     }
 
-    private prepareColumns(state: Readonly<ColumnState> | undefined, rowCount: number): PreparedColumnTransaction<T> | null {
-        if (state === undefined) return null;
-        const columns = this.columnModel.prepareColumnRestore(state, this.captureColumnContext(rowCount));
-        this.assertPinningInactive(columns?.state ?? this.columnModel.getColumnState());
+    private prepareColumns(
+        state: Readonly<ColumnState> | undefined,
+        rowCount: number,
+    ): PreparedColumnTransaction<T> | null {
+        const context = this.captureColumnContext(rowCount);
+        const columns =
+            state === undefined
+                ? this.columnModel.prepareReflow(context)
+                : this.columnModel.prepareColumnRestore(state, context);
         return columns;
     }
 
-    private initializeColumns(rowCount: number): void {
-        const columns = this.prepareColumns(this.initialColumns, rowCount);
-        if (columns) this.columnModel.commitPrepared(columns);
-    }
-
-    private assertPinningInactive(state: Readonly<ColumnState>): void {
-        if (state.columns.some((column) => column.pinned !== null)) {
-            throw new Error('Production pinning is unavailable until the WP4/WP8 gate passes');
-        }
+    private preparePresentation(
+        state: Readonly<LegacyGridState>,
+        columns: PreparedColumnTransaction<T> | null,
+        rowCount: number,
+        totalRowCount?: number,
+        model = this.rowModel,
+    ): Readonly<PreparedPresentation<T>> {
+        const candidate = Object.freeze({
+            state,
+            layout: columns?.layout ?? this.columnModel.getLayoutSnapshot(),
+            rowCount,
+            totalRowCount:
+                totalRowCount ??
+                (model instanceof ClientSideRowModel ? model.getTotalRowCount() : rowCount),
+            sourceRowCount:
+                model instanceof ClientSideRowModel ? model.getSourceRowCount() : rowCount,
+        });
+        const commit = this.hooks.preparePresentation
+            ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
+            : undefined;
+        return Object.freeze({ ...candidate, commit });
     }
 
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
@@ -450,6 +674,7 @@ export class GridCommandPipeline<T extends object> {
     private assertCanMutate(): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();
+        if (this.menuProviderActive) throw new Error('Cannot mutate grid during menu provider');
         if (this.valueProcessing) {
             throw new Error('Cannot mutate grid during value processing');
         }
@@ -465,12 +690,7 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<ClientDataResult> {
         try {
             return this.runValueProcessing(() =>
-                createClientDataView(
-                    rowModel,
-                    this.columnModel,
-                    this.valueService,
-                    state,
-                ),
+                createClientDataView(rowModel, this.columnModel, this.valueService, state),
             );
         } catch (error) {
             if (error instanceof GridValueError) this.emitValueError(error, source);
@@ -491,8 +711,14 @@ export class GridCommandPipeline<T extends object> {
         });
     }
 
-    private emitMutation(source: GridEventSource, change?: GridStateChange | null,
-        columns?: PreparedColumnTransaction<T> | null, previousState?: Readonly<GridState>, rowMutation = true): void {
+    private emitMutation(
+        source: GridEventSource,
+        change?: GridStateChange | null,
+        columns?: PreparedColumnTransaction<T> | null,
+        previousState?: Readonly<GridState>,
+        rowMutation = true,
+        presentation?: Readonly<PreparedPresentation<T>>,
+    ): void {
         const transactionVersion = ++this.transactionVersion;
         const modelVersion = rowMutation ? ++this.modelVersion : this.modelVersion;
         const state = this.getState();
@@ -500,40 +726,62 @@ export class GridCommandPipeline<T extends object> {
         const base = { source, state, transactionVersion, modelVersion, layoutVersion } as const;
         const events: GridEventMap[GridEventType][] = [];
 
-        if (columns) events.push(Object.freeze({ ...base, type: 'columnStateChanged', columns: state.columns,
-            previousColumns: previousState?.columns ?? state.columns }));
+        if (columns)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'columnStateChanged',
+                    columns: state.columns,
+                    previousColumns: previousState?.columns ?? state.columns,
+                }),
+            );
 
         if (change?.sortChanged) {
             events.push(Object.freeze({ ...base, type: 'sortChanged', sort: state.sort }));
         }
         if (change?.filterChanged) {
-            events.push(Object.freeze({
-                ...base,
-                type: 'filterChanged',
-                filters: state.filters,
-                quickFilter: state.quickFilter,
-            }));
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'filterChanged',
+                    filters: state.filters,
+                    quickFilter: state.quickFilter,
+                }),
+            );
         }
         if (change?.paginationChanged) {
-            events.push(Object.freeze({
-                ...base,
-                type: 'paginationChanged',
-                pagination: state.pagination,
-            }));
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'paginationChanged',
+                    pagination: state.pagination,
+                }),
+            );
         }
         if (change || columns) {
-            events.push(Object.freeze({
-                ...base,
-                type: 'stateChanged',
-                previousState: previousState ?? Object.freeze({ ...change!.previousState, version: 2, columns: state.columns }),
-            }));
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'stateChanged',
+                    previousState:
+                        previousState ??
+                        Object.freeze({
+                            ...change!.previousState,
+                            version: 2,
+                            columns: state.columns,
+                        }),
+                }),
+            );
         }
-        if (rowMutation) events.push(Object.freeze({
-            ...base,
-            type: 'modelUpdated',
-            rowCount: this.rowModel.getDisplayedRowCount(),
-            totalRowCount: this.rowModel.getTotalRowCount(),
-        }));
+        if (rowMutation)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'modelUpdated',
+                    rowCount: presentation?.rowCount ?? this.rowModel.getDisplayedRowCount(),
+                    totalRowCount: presentation?.totalRowCount ?? this.rowModel.getTotalRowCount(),
+                }),
+            );
         this.emitEvents(events);
     }
 
@@ -551,7 +799,9 @@ function paginationStatesEqual(
     left: Readonly<GridState['pagination']>,
     right: Readonly<GridState['pagination']>,
 ): boolean {
-    return left.enabled === right.enabled &&
+    return (
+        left.enabled === right.enabled &&
         left.page === right.page &&
-        left.pageSize === right.pageSize;
+        left.pageSize === right.pageSize
+    );
 }

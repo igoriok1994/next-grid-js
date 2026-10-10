@@ -14,22 +14,26 @@ export class FooterRenderer {
     private rangeLabel: HTMLElement | null;
     private pageSizeSelect: HTMLSelectElement | null;
     private optionKey = '';
+    private navigation: HTMLElement | null;
+    private summary: HTMLElement | null;
+    private recovery: HTMLButtonElement | null;
 
     constructor(wrapper: HTMLElement, footer: HTMLElement) {
         this.wrapper = wrapper;
         this.footer = footer;
-        this.firstButton = createNavigationButton('first', '|<', 'First page');
-        this.previousButton = createNavigationButton('previous', '<', 'Previous page');
-        this.nextButton = createNavigationButton('next', '>', 'Next page');
-        this.lastButton = createNavigationButton('last', '>|', 'Last page');
-        this.pageLabel = createText('grid-pagination-page');
-        this.rangeLabel = createText('grid-pagination-range');
-        this.pageSizeSelect = document.createElement('select');
+        const doc = footer.ownerDocument;
+        this.firstButton = createNavigationButton(doc, 'first', '|<', 'First page');
+        this.previousButton = createNavigationButton(doc, 'previous', '<', 'Previous page');
+        this.nextButton = createNavigationButton(doc, 'next', '>', 'Next page');
+        this.lastButton = createNavigationButton(doc, 'last', '>|', 'Last page');
+        this.pageLabel = createText(doc, 'grid-pagination-page');
+        this.rangeLabel = createText(doc, 'grid-pagination-range');
+        this.pageSizeSelect = doc.createElement('select');
         this.pageSizeSelect.className = 'grid-pagination-page-size';
         this.pageSizeSelect.setAttribute('aria-label', 'Rows per page');
         this.pageSizeSelect.title = 'Rows per page';
 
-        const navigation = createText('grid-pagination-navigation');
+        const navigation = createText(doc, 'grid-pagination-navigation');
         navigation.append(
             this.firstButton,
             this.previousButton,
@@ -37,14 +41,22 @@ export class FooterRenderer {
             this.nextButton,
             this.lastButton,
         );
-        const summary = createText('grid-pagination-summary');
+        const summary = createText(doc, 'grid-pagination-summary');
         summary.append(this.rangeLabel, this.pageSizeSelect);
-        footer.replaceChildren(navigation, summary);
+        this.navigation = navigation;
+        this.summary = summary;
+        this.recovery = doc.createElement('button');
+        this.recovery.type = 'button';
+        this.recovery.className = 'grid-columns-unpin-all';
+        this.recovery.textContent = 'Unpin all columns';
+        this.recovery.hidden = true;
+        footer.replaceChildren(navigation, summary, this.recovery);
     }
 
     render(
         pagination: Readonly<PaginationState>,
         totalRowCount: number,
+        pinBudgetExceeded = false,
     ): void {
         if (
             !this.wrapper ||
@@ -59,7 +71,10 @@ export class FooterRenderer {
             return;
         }
 
-        setHidden(this.wrapper, !pagination.enabled);
+        setHidden(this.wrapper, !pagination.enabled && !pinBudgetExceeded);
+        if (this.navigation) setHidden(this.navigation, !pagination.enabled);
+        if (this.summary) setHidden(this.summary, !pagination.enabled);
+        if (this.recovery) setHidden(this.recovery, !pinBudgetExceeded);
         const pageCount = Math.max(1, Math.ceil(totalRowCount / pagination.pageSize));
         const atFirstPage = pagination.page === 0;
         const atLastPage = pagination.page >= pageCount - 1;
@@ -83,7 +98,10 @@ export class FooterRenderer {
             : [...PAGE_SIZE_OPTIONS, pagination.pageSize].sort((left, right) => left - right);
         const optionKey = sizes.join(',');
         if (optionKey !== this.optionKey) {
-            this.pageSizeSelect.replaceChildren(...sizes.map(createPageSizeOption));
+            const doc = this.pageSizeSelect.ownerDocument;
+            this.pageSizeSelect.replaceChildren(
+                ...sizes.map((size) => createPageSizeOption(doc, size)),
+            );
             this.optionKey = optionKey;
         }
         const pageSize = String(pagination.pageSize);
@@ -103,15 +121,19 @@ export class FooterRenderer {
         this.rangeLabel = null;
         this.pageSizeSelect = null;
         this.optionKey = '';
+        this.navigation = null;
+        this.summary = null;
+        this.recovery = null;
     }
 }
 
 function createNavigationButton(
+    doc: Document,
     action: PaginationAction,
     text: string,
     label: string,
 ): HTMLButtonElement {
-    const button = document.createElement('button');
+    const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'grid-pagination-button';
     button.dataset.paginationAction = action;
@@ -121,15 +143,15 @@ function createNavigationButton(
     return button;
 }
 
-function createPageSizeOption(pageSize: number): HTMLOptionElement {
-    const option = document.createElement('option');
+function createPageSizeOption(doc: Document, pageSize: number): HTMLOptionElement {
+    const option = doc.createElement('option');
     option.value = String(pageSize);
     option.textContent = String(pageSize);
     return option;
 }
 
-function createText(className: string): HTMLSpanElement {
-    const element = document.createElement('span');
+function createText(doc: Document, className: string): HTMLSpanElement {
+    const element = doc.createElement('span');
     element.className = className;
     return element;
 }

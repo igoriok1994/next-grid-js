@@ -1,3 +1,10 @@
+export type RowSurface = 'start' | 'center' | 'end';
+
+export interface RowFragmentContainers {
+    readonly start: HTMLElement;
+    readonly end: HTMLElement;
+}
+
 export interface CellSlot {
     element: HTMLElement;
     columnIndex: number;
@@ -12,6 +19,10 @@ export interface CellSlot {
     layoutVersion: number;
     left: number;
     width: number;
+    surface: RowSurface;
+    ariaId: string | null;
+    ariaColumnIndex: number;
+    ariaDisplayIndex: number;
 }
 
 export interface RowSlot {
@@ -20,8 +31,12 @@ export interface RowSlot {
     displayIndex: number;
     sourceIndex: number;
     top: number;
+    height: number;
     activeCells: Map<number, CellSlot>;
     freeCells: CellSlot[];
+    fragments: RowFragmentContainers | null;
+    ariaOwns: string | null;
+    ariaDisplayIndex: number;
 }
 
 export class RowPool {
@@ -33,9 +48,13 @@ export class RowPool {
         container: HTMLElement,
         requiredRows: number,
         requiredCellsPerRow: number,
+        fragments?: RowFragmentContainers,
     ): void {
         this.assertCapacity(requiredRows, 'Row');
         this.assertCapacity(requiredCellsPerRow, 'Cell');
+        if (fragments) {
+            for (const slot of this.slots) this.ensureFragments(slot, fragments);
+        }
 
         if (requiredCellsPerRow > this.cellCapacity) {
             for (const slot of this.slots) {
@@ -46,9 +65,10 @@ export class RowPool {
 
         if (requiredRows <= this.slots.length) return;
 
-        const fragment = document.createDocumentFragment();
+        const fragment = container.ownerDocument.createDocumentFragment();
         for (let i = this.slots.length; i < requiredRows; i++) {
-            const slot = this.createRowSlot();
+            const slot = this.createRowSlot(container.ownerDocument);
+            if (fragments) this.ensureFragments(slot, fragments);
             this.slots.push(slot);
             this.freeRows.push(slot);
             fragment.appendChild(slot.element);
@@ -77,13 +97,14 @@ export class RowPool {
         slot.displayIndex = -1;
         slot.sourceIndex = -1;
         slot.top = -1;
-        slot.element.style.display = 'none';
-        slot.element.removeAttribute('data-row-index');
-        slot.element.removeAttribute('data-source-index');
-        slot.element.removeAttribute('id');
-        slot.element.removeAttribute('role');
-        slot.element.removeAttribute('aria-owns');
-        slot.element.removeAttribute('aria-rowindex');
+        slot.height = -1;
+        slot.ariaOwns = null;
+        slot.ariaDisplayIndex = -1;
+        this.resetRowElement(slot.element);
+        if (slot.fragments) {
+            this.resetRowElement(slot.fragments.start);
+            this.resetRowElement(slot.fragments.end);
+        }
         this.freeRows.push(slot);
     }
 
@@ -112,6 +133,17 @@ export class RowPool {
         slot.freeCells.push(cell);
     }
 
+    placeCell(slot: RowSlot, cell: CellSlot, surface: RowSurface): boolean {
+        if (!slot.inUse || slot.activeCells.get(cell.columnIndex) !== cell)
+            throw new Error('Cannot place a cell outside its logical row ownership');
+        const parent = surface === 'center' ? slot.element : slot.fragments?.[surface];
+        if (!parent) throw new Error(`Missing ${surface} row fragment capacity`);
+        if (cell.surface === surface) return false;
+        parent.appendChild(cell.element);
+        cell.surface = surface;
+        return true;
+    }
+
     getRowCapacity(): number {
         return this.slots.length;
     }
@@ -135,14 +167,21 @@ export class RowPool {
     }
 
     destroy(): void {
-        for (const slot of this.slots) slot.element.remove();
+        for (const slot of this.slots) {
+            this.releaseRow(slot);
+            slot.element.remove();
+            slot.fragments?.start.remove();
+            slot.fragments?.end.remove();
+            slot.fragments = null;
+            slot.freeCells = [];
+        }
         this.slots = [];
         this.freeRows = [];
         this.cellCapacity = 0;
     }
 
-    private createRowSlot(): RowSlot {
-        const element = document.createElement('div');
+    private createRowSlot(doc: Document): RowSlot {
+        const element = doc.createElement('div');
         element.className = 'grid-row';
         element.style.display = 'none';
 
@@ -152,8 +191,12 @@ export class RowPool {
             displayIndex: -1,
             sourceIndex: -1,
             top: -1,
+            height: -1,
             activeCells: new Map(),
             freeCells: [],
+            fragments: null,
+            ariaOwns: null,
+            ariaDisplayIndex: -1,
         };
         this.addCellSlots(slot, this.cellCapacity);
         return slot;
@@ -162,9 +205,10 @@ export class RowPool {
     private addCellSlots(slot: RowSlot, count: number): void {
         if (count === 0) return;
 
-        const fragment = document.createDocumentFragment();
+        const doc = slot.element.ownerDocument;
+        const fragment = doc.createDocumentFragment();
         for (let i = 0; i < count; i++) {
-            const element = document.createElement('div');
+            const element = doc.createElement('div');
             element.className = 'grid-cell';
             element.style.display = 'none';
             const cell: CellSlot = {
@@ -181,6 +225,10 @@ export class RowPool {
                 layoutVersion: -1,
                 left: -1,
                 width: -1,
+                surface: 'center',
+                ariaId: null,
+                ariaColumnIndex: -1,
+                ariaDisplayIndex: -1,
             };
             slot.freeCells.push(cell);
             fragment.appendChild(element);
@@ -201,6 +249,10 @@ export class RowPool {
         cell.layoutVersion = -1;
         cell.left = -1;
         cell.width = -1;
+        cell.ariaId = null;
+        cell.ariaColumnIndex = -1;
+        cell.ariaDisplayIndex = -1;
+        // Keep the physical parent marker: reset identity, not the reusable fragment structure.
         cell.element.className = 'grid-cell';
         cell.element.textContent = '';
         cell.element.removeAttribute('aria-invalid');
@@ -211,6 +263,39 @@ export class RowPool {
         cell.element.removeAttribute('id');
         cell.element.removeAttribute('role');
         cell.element.removeAttribute('aria-colindex');
+    }
+
+    private ensureFragments(slot: RowSlot, containers: RowFragmentContainers): void {
+        if (slot.fragments) return;
+        const create = (parent: HTMLElement): HTMLElement => {
+            const fragment = parent.ownerDocument.createElement('div');
+            fragment.className = 'grid-row';
+            fragment.style.display = 'none';
+            if (slot.inUse) {
+                fragment.style.cssText = slot.element.style.cssText;
+                fragment.dataset.rowIndex = String(slot.displayIndex);
+                fragment.dataset.sourceIndex = String(slot.sourceIndex);
+                fragment.setAttribute('role', 'presentation');
+            }
+            parent.appendChild(fragment);
+            return fragment;
+        };
+        slot.fragments = { start: create(containers.start), end: create(containers.end) };
+    }
+
+    private resetRowElement(element: HTMLElement): void {
+        element.className = 'grid-row';
+        element.removeAttribute('style');
+        element.style.display = 'none';
+        for (const attribute of [
+            'data-row-index',
+            'data-source-index',
+            'id',
+            'role',
+            'aria-owns',
+            'aria-rowindex',
+        ])
+            element.removeAttribute(attribute);
     }
 
     private assertCapacity(value: number, name: string): void {

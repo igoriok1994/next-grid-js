@@ -26,20 +26,31 @@ export function getDropTargetIndex(
             return remaining.findIndex((column) => column.colId === visible[i].colId);
         }
     }
-    return remaining.length;
+    for (let index = visible.length - 1; index >= 0; index--) {
+        if (visible[index].colId !== id)
+            return remaining.findIndex((column) => column.colId === visible[index].colId) + 1;
+    }
+    return original;
 }
 
 export interface ColumnReorderControllerOptions {
     readonly root: HTMLElement;
     readonly header: HTMLElement;
-    readonly viewport: HTMLElement;
     readonly getColumn: (id: string) => MovableColumn | undefined;
     readonly getState: () => Readonly<ColumnState>;
-    readonly getLayout: () => {
+    readonly getLayout: (id: string) => {
         readonly columns: readonly Leaf[];
         readonly offsets: readonly number[];
         readonly totalWidth: number;
     };
+    readonly getDirection: () => 'ltr' | 'rtl';
+    readonly getSurface: (id: string) => {
+        readonly left: number;
+        readonly right: number;
+        readonly scrollable: boolean;
+    };
+    readonly getScrollOffset: (id: string) => number;
+    readonly writeScrollOffset: (offset: number) => void;
     readonly getLayoutVersion: () => number;
     readonly onMove: (id: string, index: number) => void;
     readonly requestFrame: () => void;
@@ -53,6 +64,8 @@ interface Drag {
     readonly rootLeft: number;
     readonly viewportLeft: number;
     readonly viewportRight: number;
+    readonly scrollable: boolean;
+    readonly direction: 'ltr' | 'rtl';
     readonly version: number;
     x: number;
     target: number;
@@ -86,29 +99,43 @@ export class ColumnReorderController {
         options.root.ownerDocument.addEventListener('keydown', this.onEscape);
     }
 
-    onFrame(scrollLeft: number, width: number): void {
+    onFrame(): void {
         this.validateActive();
         const drag = this.drag;
         if (!drag?.active) return;
-        const layout = this.options.getLayout();
+        const layout = this.options.getLayout(drag.id);
+        const width = drag.viewportRight - drag.viewportLeft;
+        const scrollLeft = this.options.getScrollOffset(drag.id);
         const delta =
-            drag.x < drag.viewportLeft + 32 ? -12 : drag.x > drag.viewportRight - 32 ? 12 : 0;
-        const nextScroll = Math.max(
-            0,
-            Math.min(Math.max(0, layout.totalWidth - width), scrollLeft + delta),
-        );
+            (drag.x < drag.viewportLeft + 32 ? -12 : drag.x > drag.viewportRight - 32 ? 12 : 0) *
+            (drag.direction === 'rtl' ? -1 : 1);
+        let nextScroll = drag.scrollable
+            ? Math.max(0, Math.min(Math.max(0, layout.totalWidth - width), scrollLeft + delta))
+            : scrollLeft;
         if (nextScroll !== scrollLeft) {
-            this.options.viewport.scrollLeft = nextScroll;
+            this.options.writeScrollOffset(nextScroll);
+            nextScroll = this.options.getScrollOffset(drag.id);
             this.options.requestFrame();
         }
-        const x = nextScroll + drag.x - drag.viewportLeft;
+        const point = Math.max(
+            0,
+            Math.min(
+                width,
+                drag.direction === 'rtl' ? drag.viewportRight - drag.x : drag.x - drag.viewportLeft,
+            ),
+        );
+        const x = nextScroll + point;
         const state = this.options.getState();
         drag.target = getDropTargetIndex(state, layout.columns, layout.offsets, drag.id, x);
         const remaining = state.columns.filter((column) => column.colId !== drag.id);
         const targetId = remaining[drag.target]?.colId;
         const target = layout.columns.findIndex((column) => column.colId === targetId);
         const offset = target >= 0 ? layout.offsets[target] : layout.totalWidth;
-        this.indicator.style.left = `${drag.viewportLeft - drag.rootLeft + offset - nextScroll}px`;
+        const physical =
+            drag.direction === 'rtl'
+                ? drag.viewportRight - offset + nextScroll
+                : drag.viewportLeft + offset - nextScroll;
+        this.indicator.style.left = `${physical - drag.rootLeft}px`;
         this.indicator.hidden = false;
     }
 
@@ -118,6 +145,10 @@ export class ColumnReorderController {
             drag &&
             (drag.version !== this.options.getLayoutVersion() ||
                 !this.options.root.isConnected ||
+                (!drag.active &&
+                    (!drag.handle.isConnected ||
+                        drag.handle.closest<HTMLElement>('.grid-header-cell')?.dataset.columnId !==
+                            drag.id)) ||
                 !this.options.getColumn(drag.id)?.isMovable)
         )
             this.cancel();
@@ -163,7 +194,8 @@ export class ColumnReorderController {
         const column = id ? this.options.getColumn(id) : undefined;
         if (!handle || !column?.isMovable) return;
         const root = this.options.root.getBoundingClientRect();
-        const viewport = this.options.viewport.getBoundingClientRect();
+        const viewport = this.options.getSurface(column.colId);
+        if (viewport.right <= viewport.left) return;
         event.preventDefault();
         event.stopPropagation();
         handle.focus({ preventScroll: true });
@@ -181,6 +213,8 @@ export class ColumnReorderController {
             rootLeft: root.left,
             viewportLeft: viewport.left,
             viewportRight: viewport.right,
+            scrollable: viewport.scrollable,
+            direction: this.options.getDirection(),
             version: this.options.getLayoutVersion(),
             target: this.options.getState().columns.findIndex((c) => c.colId === id),
             active: false,
@@ -205,8 +239,7 @@ export class ColumnReorderController {
         this.onPointerMove(event);
         const drag = this.drag;
         if (!drag || drag.pointerId !== event.pointerId) return;
-        const width = drag.viewportRight - drag.viewportLeft;
-        this.onFrame(this.options.viewport.scrollLeft, width);
+        this.onFrame();
         this.cancel();
         if (drag.active) this.options.onMove(drag.id, drag.target);
     };
@@ -231,7 +264,12 @@ export class ColumnReorderController {
         const index = state.columns.findIndex((column) => column.colId === id);
         const target = Math.max(
             0,
-            Math.min(state.columns.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)),
+            Math.min(
+                state.columns.length - 1,
+                index +
+                    (event.key === 'ArrowRight' ? 1 : -1) *
+                        (this.options.getDirection() === 'rtl' ? -1 : 1),
+            ),
         );
         this.options.onMove(id, target);
     };

@@ -5,7 +5,10 @@ import type { ColumnLayoutContext } from '../src/model/ColumnLayout.ts';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { ValueService, GridValueError } from '../src/model/ValueService.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
-import { GridCommandPipeline } from '../src/grid/GridCommandPipeline.ts';
+import {
+    GridCommandPipeline,
+    type GridCommandPipelineHooks,
+} from '../src/grid/GridCommandPipeline.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
 import type { ColumnDef, GridEventType } from '../src/types.ts';
 
@@ -22,7 +25,11 @@ interface Harness {
     fail(): void;
 }
 
-function harness(direct = false): Harness {
+function harness(
+    direct = false,
+    preparePresentation?: GridCommandPipelineHooks<TestRow>['preparePresentation'],
+    captureColumnContext?: GridCommandPipelineHooks<TestRow>['captureColumnContext'],
+): Harness {
     let callbacks = 0;
     let fail = false;
     const data = [
@@ -66,6 +73,8 @@ function harness(direct = false): Harness {
               })
             : new ClientSideRowModel(data),
         hooks: {
+            preparePresentation,
+            captureColumnContext,
             resetScrollTop: (): void => {
                 trace.push('reset');
             },
@@ -91,6 +100,85 @@ function harness(direct = false): Harness {
 }
 
 describe('Column commands share the atomic pipeline', () => {
+    test('late future-geometry failure preserves accepted mapping, state, versions and effects', () => {
+        let failing = false;
+        const h = harness(false, () => {
+            if (failing) throw new Error('Future geometry rejected');
+            return (): void => {};
+        });
+        h.pipeline.applyStatePatch({ version: 1, sort: [{ colId: 'a', direction: 'asc' }] }, 'api');
+        const saved = h.pipeline.getState();
+        const model = h.pipeline.getRowModel();
+        const mapping = Reflect.get(model, 'displayMapping');
+        const versions = h.pipeline.getVersions();
+        h.trace.length = 0;
+        failing = true;
+        assert.throws(
+            () =>
+                h.pipeline.applyStatePatch(
+                    {
+                        version: 2,
+                        columns: {
+                            ...saved.columns,
+                            columns: saved.columns.columns.map((column) => ({
+                                ...column,
+                                width: 190,
+                            })),
+                        },
+                        sort: [{ colId: 'a', direction: 'desc' }],
+                        pagination: { enabled: true, page: 0, pageSize: 1 },
+                    },
+                    'stateRestore',
+                ),
+            /Future geometry rejected/,
+        );
+        assert.deepEqual(h.pipeline.getState(), saved);
+        assert.deepEqual(h.pipeline.getVersions(), versions);
+        assert.equal(Reflect.get(model, 'displayMapping'), mapping);
+        assert.equal(model.getDisplayedRowCount(), 2);
+        assert.deepEqual(h.trace, []);
+    });
+
+    test('every row replacement and refresh prepares geometry before any mutation', () => {
+        let reject = false;
+        const candidates: number[][] = [];
+        const h = harness(false, (candidate) => {
+            candidates.push([
+                candidate.rowCount,
+                candidate.totalRowCount,
+                candidate.sourceRowCount,
+            ]);
+            if (reject) throw new Error('Reject prepared geometry');
+            return (): void => {};
+        });
+        h.pipeline.applyStatePatch(
+            { version: 1, pagination: { enabled: true, page: 0, pageSize: 1 } },
+            'api',
+        );
+        assert.deepEqual(candidates.at(-1), [1, 2, 2]);
+        const state = h.pipeline.getState();
+        const versions = h.pipeline.getVersions();
+        const model = h.pipeline.getRowModel();
+        reject = true;
+        for (const operation of [
+            (): void => h.pipeline.setRowData([{ a: 5, b: 8 }]),
+            (): void =>
+                h.pipeline.setRowSource({
+                    getRowCount: (): number => 3,
+                    getRow: (): undefined => undefined,
+                }),
+            (): void => h.pipeline.refreshRows(),
+            (): void => h.pipeline.setColumnWidth('a', 180, 'api'),
+        ]) {
+            h.trace.length = 0;
+            assert.throws(operation, /Reject prepared geometry/);
+            assert.deepEqual(h.pipeline.getState(), state);
+            assert.deepEqual(h.pipeline.getVersions(), versions);
+            assert.equal(h.pipeline.getRowModel(), model);
+            assert.deepEqual(h.trace, []);
+        }
+    });
+
     test('quick-filter callbacks keep definition order after visual reorder and hiding', () => {
         const calls: string[] = [];
         const columns = new ColumnModel<TestRow>([
@@ -359,12 +447,22 @@ describe('Column commands share the atomic pipeline', () => {
         ]);
     });
 
-    test('direct sources allow layout, but unsupported pinning fails without any commit', () => {
-        const h = harness(true);
+    test('direct sources allow valid pins, but reject a worsened pin budget without any commit', () => {
+        const h = harness(true, undefined, () => ({
+            availableWidth: 300,
+            minCenterWidth: 80,
+            isMeasurable: true,
+            direction: 'ltr',
+        }));
         h.pipeline.applyColumnStatePatch(
             { version: 1, columns: [{ colId: 'a', width: 190 }] },
             'api',
         );
+        h.pipeline.applyColumnStatePatch(
+            { version: 1, columns: [{ colId: 'a', pinned: 'start' }] },
+            'api',
+        );
+        assert.equal(h.pipeline.getState().columns.columns[0].pinned, 'start');
         const state = h.pipeline.getState();
         const versions = h.pipeline.getVersions();
         h.trace.length = 0;
@@ -374,11 +472,12 @@ describe('Column commands share the atomic pipeline', () => {
                     { version: 1, columns: [{ colId: 'b', pinned: 'start' }] },
                     'api',
                 ),
-            /pinning/i,
+            /pin budget/i,
         );
         assert.deepEqual(h.pipeline.getState(), state);
         assert.deepEqual(h.pipeline.getVersions(), versions);
         assert.deepEqual(h.trace, []);
+        assert.equal(h.calls(), 0);
     });
 });
 

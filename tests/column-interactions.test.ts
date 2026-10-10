@@ -67,4 +67,12 @@ describe('Canonical column reorder', () => {
         assert.equal(getDropTargetIndex(state, visible, [0, 100, 200], 'c', 30), 0);
         assert.equal(getDropTargetIndex(state, visible, [0, 100, 200], 'a', 80), 0);
     });
+    test('a partition-end drop stops after its last leaf rather than the grid end', () => {
+        const start = [
+            { colId: 'a', width: 100 },
+            { colId: 'b', width: 100 },
+        ];
+        assert.equal(getDropTargetIndex(state, start, [0, 100], 'a', 190), 2);
+        assert.equal(getDropTargetIndex(state, [{ colId: 'a', width: 100 }], [0], 'a', 190), 0);
+    });
 });

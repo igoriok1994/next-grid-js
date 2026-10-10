@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { PinnedKineticScroll } from './fixtures/pinnedKineticScroll.ts';
+import { PinnedKineticScroll } from '../src/grid/PinnedKineticScroll.ts';
 
 function launch(x = 20, y = 40): PinnedKineticScroll {
     const scroll = new PinnedKineticScroll();

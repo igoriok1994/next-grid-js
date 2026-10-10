@@ -37,6 +37,23 @@ export interface ColumnGroupDef {
     readonly children: readonly (string | ColumnGroupDef)[];
 }
 
+export interface ColumnMenuParams<T extends object> {
+    readonly colId: string;
+    readonly name: string;
+    readonly column: Readonly<ColumnStateItem>;
+    readonly api: GridApi<T>;
+}
+
+export interface ColumnMenuItem<T extends object> {
+    readonly name: string;
+    readonly isDisabled?: boolean;
+    readonly action: (params: Readonly<ColumnMenuParams<T>>) => void;
+}
+
+export interface ColumnMenuOptions<T extends object> {
+    readonly getItems?: (params: Readonly<ColumnMenuParams<T>>) => readonly ColumnMenuItem<T>[];
+}
+
 export interface ColumnStateItem {
     readonly colId: string;
     readonly width: number;
@@ -50,8 +67,9 @@ export interface ColumnState {
     readonly columns: readonly Readonly<ColumnStateItem>[];
 }
 
-export type ColumnStateItemPatch = Readonly<Pick<ColumnStateItem, 'colId'> &
-    Partial<Omit<ColumnStateItem, 'colId'>>>;
+export type ColumnStateItemPatch = Readonly<
+    Pick<ColumnStateItem, 'colId'> & Partial<Omit<ColumnStateItem, 'colId'>>
+>;
 
 export interface ColumnStatePatch {
     readonly version: 1;
@@ -258,7 +276,10 @@ export type GridErrorOperation =
     | 'comparator'
     | 'quickFilterTextGetter'
     | 'sort'
-    | 'filter';
+    | 'filter'
+    | 'columnMenuProvider'
+    | 'columnMenuAction'
+    | 'columnMenuCommand';
 
 export interface GridErrorEvent extends GridEventBase {
     readonly type: 'error';
@@ -319,6 +340,8 @@ export interface GridDomDiagnostics {
     allocatedRows: number;
     allocatedCells: number;
     allocatedHeaders: number;
+    allocatedHeaderGroups?: number;
+    activeHeaderGroups?: number;
     activeRows: number;
     activeCells: number;
     activeHeaders: number;
@@ -357,6 +380,7 @@ export interface GridApi<T extends object = Record<string, unknown>> {
     setColumnWidth(colId: string, width: number): void;
     setColumnVisibility(colId: string, isVisible: boolean): void;
     moveColumn(colId: string, targetIndex: number): void;
+    setColumnPinned(colId: string, pinned: ColumnPin): void;
     setColumnFlex(colId: string, flex: number | null): void;
     sizeColumnsToFit(colIds?: readonly string[]): void;
     autoSizeColumns(colIds: readonly string[]): void;
@@ -377,6 +401,9 @@ interface GridOptionsBase<T extends object> {
     columnDefs: readonly ColumnDef<T>[];
     defaultColDef?: Readonly<BaseColumnDef<T>>;
     columnGroups?: readonly ColumnGroupDef[];
+    columnMenu?: false | Readonly<ColumnMenuOptions<T>>;
+    direction?: 'ltr' | 'rtl';
+    minCenterWidth?: number;
     rowHeight?: number;
     rowOverscan?: number;
     columnOverscan?: number;

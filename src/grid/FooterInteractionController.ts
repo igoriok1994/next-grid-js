@@ -10,6 +10,7 @@ export interface FooterInteractionControllerOptions {
     readonly getPaginationState: () => Readonly<PaginationState>;
     readonly getTotalRowCount: () => number;
     readonly onCommand: (command: FooterPaginationCommand) => void;
+    readonly onUnpinAll?: () => void;
 }
 
 export class FooterInteractionController {
@@ -32,16 +33,23 @@ export class FooterInteractionController {
     }
 
     private readonly onClick = (event: MouseEvent): void => {
+        const recovery = closestTarget(event.target, '.grid-columns-unpin-all');
+        if (
+            recovery &&
+            this.root.contains(recovery as Node) &&
+            !readBoolean(recovery, 'disabled') &&
+            !readBoolean(recovery, 'hidden')
+        ) {
+            this.options.onUnpinAll?.();
+            return;
+        }
         const button = closestTarget(event.target, '[data-pagination-action]');
         if (!button || !this.root.contains(button as Node) || readBoolean(button, 'disabled')) {
             return;
         }
 
         const state = this.options.getPaginationState();
-        const pageCount = Math.max(
-            1,
-            Math.ceil(this.options.getTotalRowCount() / state.pageSize),
-        );
+        const pageCount = Math.max(1, Math.ceil(this.options.getTotalRowCount() / state.pageSize));
         let page = state.page;
         switch (readDatasetValue(button, 'paginationAction')) {
             case 'first':
@@ -120,4 +128,3 @@ function hasClass(target: object, className: string): boolean {
 function isObject(value: unknown): value is object {
     return typeof value === 'object' && value !== null;
 }
-

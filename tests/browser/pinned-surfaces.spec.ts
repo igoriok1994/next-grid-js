@@ -48,6 +48,39 @@ test.beforeEach(async ({ page }) => {
     await expect(page.locator('[data-testid="surfaces-ready"]')).toHaveText('ready');
 });
 
+test('queued notification of captured native offsets does not schedule a duplicate frame', async ({
+    page,
+}) => {
+    await expect
+        .poll(() => page.evaluate(() => window.nextGridSurfacesPrototype.snapshot().pendingFrame))
+        .toBe(false);
+    const before = await page.evaluate(() => {
+        const before = window.nextGridSurfacesPrototype.snapshot().scheduledFrames;
+        document.querySelector('.grid-body-viewport')!.dispatchEvent(new Event('scroll'));
+        return before;
+    });
+    await page.waitForTimeout(60);
+    expect(
+        await page.evaluate(() => window.nextGridSurfacesPrototype.snapshot().scheduledFrames),
+    ).toBe(before);
+});
+
+test('RTL starts at logical zero despite a reserved native gutter scroll inset', async ({
+    page,
+}) => {
+    await page.evaluate(() => window.nextGridSurfacesPrototype.setDirection('rtl'));
+    await page.waitForTimeout(60);
+    const snapshot = await page.evaluate(() => window.nextGridSurfacesPrototype.snapshot());
+    expect(Math.abs(snapshot.logicalScrollLeft)).toBeLessThanOrEqual(1);
+    const native = await page.locator('.grid-body-viewport').evaluate((viewport) => {
+        const before = viewport.scrollLeft;
+        viewport.scrollLeft = 1e9;
+        return { before, maximum: viewport.scrollLeft };
+    });
+    expect(Math.abs(native.before - native.maximum)).toBeLessThanOrEqual(1);
+    expect(snapshot.maxHeaderDelta).toBeLessThanOrEqual(1);
+});
+
 test('pinned surfaces keep a center-facing divider without changing clips in LTR and RTL', async ({
     page,
 }) => {
@@ -1065,10 +1098,10 @@ test('native motion samples and logical ARIA ownership are recorded', async ({
     const ownership = await page.evaluate(() => {
         const rows = Array.from(
             document.querySelectorAll<HTMLElement>('.grid-body-viewport [role="row"]'),
-        );
-        return rows
-            .filter((r) => r.style.display !== 'none')
-            .every((r) => {
+        ).filter((r) => r.style.display !== 'none');
+        return (
+            rows.length > 0 &&
+            rows.every((r) => {
                 const ids = (r.getAttribute('aria-owns') ?? '').split(' ');
                 return (
                     ids.length > 2 &&
@@ -1076,10 +1109,11 @@ test('native motion samples and logical ARIA ownership are recorded', async ({
                     ids.every(
                         (id) => document.getElementById(id)?.getAttribute('role') === 'gridcell',
                     ) &&
-                    ids[0].endsWith('-c0') &&
-                    ids[ids.length - 1]?.endsWith('-c99')
+                    document.getElementById(ids[0])?.dataset.columnId === 'c0' &&
+                    document.getElementById(ids[ids.length - 1])?.dataset.columnId === 'c99'
                 );
-            });
+            })
+        );
     });
     expect(ownership).toBe(true);
 });

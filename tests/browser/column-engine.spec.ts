@@ -13,6 +13,306 @@ test.beforeEach(async ({ page }) => {
     );
 });
 
+test('production DOM exposes inactive pin shells and a center wrapper for one native owner', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => window.nextGridColumnFixture.inspectSurfaceShells());
+    expect(result.exposed).toHaveLength(9);
+    expect(result.hiddenPins).toBe(4);
+    expect(result.centerParent).toBe('grid-body-content');
+    await expect(page.locator('.grid-cell:visible').first()).toHaveText(/\d+:\d+/);
+});
+
+test('surface coordinator synchronizes captured offsets without size reads or its own scheduler', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const harness = window.nextGridColumnFixture.createSurfaceHarness();
+        const { coordinator, dom, columns } = harness;
+        const metrics = { ...harness.metrics, nativeHeight: dom.bodyViewport.clientHeight };
+        const guard = metrics.nativeGutter > 0 ? 0 : 16;
+        const candidate = columns.prepareReflow({
+            availableWidth: metrics.nativeWidth - guard,
+            minCenterWidth: 80,
+            isMeasurable: true,
+            direction: 'ltr',
+        });
+        if (candidate) columns.commitPrepared(candidate);
+        try {
+            coordinator.commitLayout(columns.getLayoutSnapshot(), metrics, 4000);
+            dom.bodyViewport.scrollLeft = 100;
+            dom.bodyViewport.scrollTop = 200;
+            const descriptors = new Map<
+                string,
+                { prototype: object; descriptor: PropertyDescriptor }
+            >();
+            let sizeReads = 0;
+            const offsetReads = { scrollLeft: 0, scrollTop: 0 };
+            const originalRaf = window.requestAnimationFrame;
+            let requested = 0;
+            window.requestAnimationFrame = (): number => {
+                requested++;
+                return 0;
+            };
+            for (const key of ['clientWidth', 'clientHeight', 'offsetWidth', 'offsetHeight']) {
+                const prototype = key.startsWith('client')
+                    ? Element.prototype
+                    : HTMLElement.prototype;
+                const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+                if (!descriptor?.get) throw new Error(`Missing metric ${key}`);
+                descriptors.set(key, { prototype, descriptor });
+                Object.defineProperty(prototype, key, {
+                    ...descriptor,
+                    get(): number {
+                        sizeReads++;
+                        throw new Error('Offsets must not measure layout');
+                    },
+                });
+            }
+            for (const key of ['scrollLeft', 'scrollTop'] as const) {
+                const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, key);
+                if (!descriptor?.get) throw new Error(`Missing offset ${key}`);
+                descriptors.set(key, { prototype: Element.prototype, descriptor });
+                Object.defineProperty(Element.prototype, key, {
+                    ...descriptor,
+                    get(this: Element): number {
+                        offsetReads[key]++;
+                        return descriptor.get!.call(this) as number;
+                    },
+                });
+            }
+            try {
+                coordinator.captureOffsets();
+                const offsets = coordinator.getNativeOffsets();
+                return {
+                    sizeReads,
+                    offsetReads,
+                    requested,
+                    offsets,
+                    frozen: Object.isFrozen(offsets),
+                    header: dom.headerContent.style.transform,
+                    start: dom.bodyPinnedStartContent.style.transform,
+                    end: dom.bodyPinnedEndContent.style.transform,
+                    clip: dom.bodyCenterContent.style.clipPath,
+                    expectedRightClip: 1200 - 100 - (metrics.nativeWidth - guard - 200),
+                };
+            } finally {
+                window.requestAnimationFrame = originalRaf;
+                for (const [key, { prototype, descriptor }] of descriptors)
+                    Object.defineProperty(prototype, key, descriptor);
+            }
+        } finally {
+            harness.destroy();
+        }
+    });
+    expect(result.sizeReads).toBe(0);
+    expect(result.offsetReads).toEqual({ scrollLeft: 1, scrollTop: 1 });
+    expect(result.requested).toBe(0);
+    expect(result.offsets).toEqual({ scrollLeft: 100, scrollTop: 200 });
+    expect(result.frozen).toBe(true);
+    expect(result.header).toBe('translateX(-100px)');
+    expect(result.start).toBe('translate(0px, -200px)');
+    expect(result.end).toBe('translate(0px, -200px)');
+    expect(result.clip).toBe(`inset(0px ${result.expectedRightClip}px 0px 100px)`);
+});
+
+test('surface coordinator preserves logical offsets in RTL and clamps through the same captured path', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const harness = window.nextGridColumnFixture.createSurfaceHarness();
+        const { coordinator, columns, dom } = harness;
+        const metrics = { ...harness.metrics, nativeHeight: dom.bodyViewport.clientHeight };
+        const guard = metrics.nativeGutter > 0 ? 0 : 16;
+        try {
+            const candidate = columns.prepareReflow({
+                availableWidth: metrics.nativeWidth - guard,
+                minCenterWidth: 80,
+                isMeasurable: true,
+                direction: 'rtl',
+            });
+            if (candidate) columns.commitPrepared(candidate);
+            coordinator.commitLayout(columns.getLayoutSnapshot(), metrics, 4000, true);
+            const initial = coordinator.getViewportSnapshot();
+            const initialNative = coordinator.getNativeOffsets();
+            coordinator.writeOffsets(80, 300);
+            const logical = coordinator.getViewportSnapshot();
+            dom.gridContainer.parentElement!.style.width = '620px';
+            const resizedWidth = dom.bodyViewport.clientWidth;
+            coordinator.commitLayout(
+                columns.getLayoutSnapshot(),
+                { ...metrics, nativeWidth: resizedWidth },
+                4000,
+            );
+            const resized = coordinator.getViewportSnapshot();
+            const positions = {
+                start: dom.bodyPinnedStart.style.left,
+                end: dom.bodyPinnedEnd.style.left,
+                startSide: dom.bodyPinnedStart.dataset.physicalSide,
+                endSide: dom.bodyPinnedEnd.dataset.physicalSide,
+                nativeDirection: dom.bodyViewport.style.direction,
+            };
+            return {
+                initial,
+                initialNative,
+                logical,
+                resized,
+                positions,
+                expectedMax: 1200 - (metrics.nativeWidth - guard - 200),
+                expectedStart: resizedWidth - guard - 80,
+            };
+        } finally {
+            harness.destroy();
+        }
+    });
+    expect(result.initial.scrollLeft, JSON.stringify(result)).toBe(0);
+    expect(result.initialNative.scrollLeft).toBe(result.expectedMax);
+    expect(result.logical.scrollLeft).toBe(80);
+    expect(result.logical.scrollTop).toBe(300);
+    expect(result.resized.scrollLeft).toBe(80);
+    expect(result.positions).toEqual({
+        start: `${result.expectedStart}px`,
+        end: '0px',
+        startSide: 'right',
+        endSide: 'left',
+        nativeDirection: 'ltr',
+    });
+});
+
+test('surface coordinator rejects invalid geometry before writes and releases node references on destroy', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const harness = window.nextGridColumnFixture.createSurfaceHarness();
+        const { coordinator, columns, dom } = harness;
+        try {
+            const before = dom.gridContainer.outerHTML;
+            let invalid = '';
+            let destroyed = '';
+            try {
+                coordinator.commitLayout(
+                    columns.getLayoutSnapshot(),
+                    {
+                        nativeWidth: -1,
+                        nativeHeight: 220,
+                        nativeGutter: 18,
+                        nativeScrollInset: 0,
+                        overlayGuard: 16,
+                    },
+                    4000,
+                );
+            } catch (error) {
+                invalid = String(error);
+            }
+            const unchanged = before === dom.gridContainer.outerHTML;
+            coordinator.destroy();
+            coordinator.destroy();
+            const released = Reflect.get(coordinator, 'dom') === null;
+            try {
+                coordinator.captureOffsets();
+            } catch (error) {
+                destroyed = String(error);
+            }
+            return { unchanged, invalid, destroyed, released };
+        } finally {
+            harness.destroy();
+        }
+    });
+    expect(result.unchanged).toBe(true);
+    expect(result.released).toBe(true);
+    expect(result.invalid).toMatch(/nativeWidth/);
+    expect(result.destroyed).toMatch(/destroyed/);
+});
+
+test('measured constructor rejects the final pin budget before grid DOM or value callbacks exist', async ({
+    page,
+}) => {
+    const before = await page.locator('.grid-container').count();
+    const rejected = await page.evaluate(() =>
+        window.nextGridColumnFixture.attemptPinnedConstructor(180),
+    );
+    expect(rejected.error).toMatch(/pin budget/);
+    expect(rejected.children).toBe(0);
+    expect(rejected.probes).toBe(0);
+    expect(rejected.callbacks).toBe(0);
+    await expect(page.locator('.grid-container')).toHaveCount(before);
+    const accepted = await page.evaluate(() =>
+        window.nextGridColumnFixture.attemptPinnedConstructor(600),
+    );
+    expect(accepted.error).toBe('');
+    expect(accepted.children).toBe(0);
+    expect(accepted.probes).toBe(0);
+    expect(accepted.callbacks).toBe(1);
+});
+
+test('constructor gutter calibration respects borders, logical RTL and hidden hosts without retained probes', async ({
+    page,
+}) => {
+    for (const direction of ['ltr', 'rtl'] as const) {
+        const metrics = await page.evaluate(
+            (direction) =>
+                window.nextGridColumnFixture.captureConstructionMetrics(600, false, direction),
+            direction,
+        );
+        expect(metrics.direction).toBe(direction);
+        expect(metrics.isMeasurable).toBe(true);
+        expect(metrics.nativeWidth + metrics.nativeGutter).toBe(598);
+        expect(metrics.nativeGutter).toBeGreaterThanOrEqual(0);
+        expect(metrics.nativeScrollInset).toBeGreaterThanOrEqual(0);
+        expect(metrics.nativeScrollInset).toBeLessThanOrEqual(metrics.nativeGutter);
+        expect(metrics.horizontalGutter).toBeGreaterThanOrEqual(0);
+        expect(metrics.overlayGuard).toBe(metrics.nativeGutter > 0 ? 0 : 16);
+        expect(metrics.availableWidth).toBe(metrics.nativeWidth - metrics.overlayGuard);
+    }
+    for (const [width, hidden] of [
+        [0, false],
+        [600, true],
+    ] as const) {
+        const metrics = await page.evaluate(
+            ({ width, hidden }) =>
+                window.nextGridColumnFixture.captureConstructionMetrics(width, hidden),
+            { width, hidden },
+        );
+        expect(metrics.isMeasurable).toBe(false);
+        expect(metrics.availableWidth).toBe(0);
+    }
+    await expect(page.locator('[data-grid-geometry-probe]')).toHaveCount(0);
+});
+
+test('constructor calibration removes temporary resources when a native metric read throws', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+        if (!descriptor?.get) throw new Error('Missing native offsetWidth descriptor');
+        let message = '';
+        let reads = 0;
+        Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+            ...descriptor,
+            get(this: HTMLElement): number {
+                if (this.dataset.gridGeometryProbe === 'viewport') {
+                    reads++;
+                    throw new Error('Injected native metric failure');
+                }
+                return descriptor.get!.call(this) as number;
+            },
+        });
+        try {
+            window.nextGridColumnFixture.captureConstructionMetrics(600);
+        } catch (error) {
+            message = error instanceof Error ? error.message : String(error);
+        } finally {
+            Object.defineProperty(HTMLElement.prototype, 'offsetWidth', descriptor);
+        }
+        return {
+            message,
+            reads,
+            probes: document.querySelectorAll('[data-grid-geometry-probe]').length,
+        };
+    });
+    expect(result).toEqual({ message: 'Injected native metric failure', reads: 1, probes: 0 });
+});
+
 test('mixed column/filter/page restore preserves gutter across empty and overflowing views', async ({
     page,
 }) => {
@@ -498,7 +798,7 @@ test('hidden active columns retain processing; full restore and constructor rest
     ]);
 });
 
-test('mixed failure rolls back scroll and columns; schema and pinning reject atomically', async ({
+test('mixed failure rolls back scroll and columns; schema and pin budget reject atomically', async ({
     page,
 }) => {
     const result = await page.evaluate(() => {
@@ -540,7 +840,9 @@ test('mixed failure rolls back scroll and columns; schema and pinning reject ato
             (): void =>
                 f.grid.applyColumnStatePatch({
                     version: 1,
-                    columns: [{ colId: 'c0', pinned: 'start' }],
+                    columns: f.grid
+                        .getColumnState()
+                        .columns.map((column) => ({ colId: column.colId, pinned: 'start' })),
                 }),
             (): void => f.grid.setColumnWidth('c0', 10),
         ]) {

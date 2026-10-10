@@ -192,26 +192,18 @@ function verifyHeaderPoolOwnership(): void {
     );
     const renderer = new HeaderRenderer(model, headerRow);
     renderer.ensureCapacity(3);
-    renderer.render(
-        { first: 0, last: 2 },
-        [{ colId: 'column0', direction: 'asc' }],
-    );
+    renderer.render({ first: 0, last: 2 }, [{ colId: 'column0', direction: 'asc' }]);
 
     const sortedZero = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="0"]');
     const retainedOne = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="1"]');
     const retainedTwo = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="2"]');
     const sortedStateBound =
-        sortedZero.dataset.sortDirection === 'asc' &&
-        sortedZero.dataset.sortPriority === '1';
-    const repeatedWrites = renderer.render(
-        { first: 0, last: 2 },
-        [{ colId: 'column0', direction: 'asc' }],
-    ).bindingWrites;
+        sortedZero.dataset.sortDirection === 'asc' && sortedZero.dataset.sortPriority === '1';
+    const repeatedWrites = renderer.render({ first: 0, last: 2 }, [
+        { colId: 'column0', direction: 'asc' },
+    ]).bindingWrites;
     const shiftedWrites = renderer.render({ first: 1, last: 3 }, []).bindingWrites;
-    const recycledThree = getRequiredElement<HTMLElement>(
-        headerRow,
-        '[data-column-index="3"]',
-    );
+    const recycledThree = getRequiredElement<HTMLElement>(headerRow, '[data-column-index="3"]');
 
     check(
         'Header pool preserves bindings and resets recycled sort state',
@@ -303,7 +295,7 @@ async function verifyLargeGrid(): Promise<void> {
     const stableRender = getLastDiagnostic(diagnostics);
     check(
         'Unchanged frame performs no dirty writes or allocations',
-        stableRender.frame > frameBeforeStableRender &&
+        stableRender.frame === frameBeforeStableRender &&
             hasNoWrites(stableRender) &&
             stableRender.dom.allocatedRows === allocationBaseline.allocatedRows &&
             stableRender.dom.allocatedCells === allocationBaseline.allocatedCells &&
@@ -718,8 +710,7 @@ async function verifyDeepScrollDataShrink(): Promise<void> {
 
     const renderedRows = Array.from(
         host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]'),
-    ).sort((left, right) =>
-        Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex));
+    ).sort((left, right) => Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex));
     const renderedIndices = renderedRows.map((row) => Number(row.dataset.rowIndex));
     const transforms = renderedRows.map((row) => row.style.transform);
     const passed =
@@ -729,16 +720,12 @@ async function verifyDeepScrollDataShrink(): Promise<void> {
         transforms[0]?.includes('translateY(0px)') === true &&
         transforms[1]?.includes('translateY(26px)') === true;
 
-    check(
-        'Deep-scroll data shrink clamps and renders in one frame',
-        passed,
-        {
-            scrollTop: viewport.scrollTop,
-            canvasHeight: bodyContent.style.height,
-            renderedIndices: renderedIndices.join(','),
-            transforms: transforms.join(','),
-        },
-    );
+    check('Deep-scroll data shrink clamps and renders in one frame', passed, {
+        scrollTop: viewport.scrollTop,
+        canvasHeight: bodyContent.style.height,
+        renderedIndices: renderedIndices.join(','),
+        transforms: transforms.join(','),
+    });
 
     grid.destroy();
     host.remove();
@@ -759,6 +746,14 @@ async function verifyRepeatedLifecycle(): Promise<void> {
     let footerChangeListenersRemoved = 0;
     let headerClickListenersAdded = 0;
     let headerClickListenersRemoved = 0;
+    let menuClickListenersAdded = 0;
+    let menuClickListenersRemoved = 0;
+    let menuKeyListenersAdded = 0;
+    let menuKeyListenersRemoved = 0;
+    let menuDocumentListenersAdded = 0;
+    let menuDocumentListenersRemoved = 0;
+    const activeMenuDocumentListeners = new Set<EventListenerOrEventListenerObject>();
+    let releasedSurfaceCycles = 0;
     let animationFramesRequested = 0;
     let animationFramesCancelled = 0;
     let diagnosticFrames = 0;
@@ -815,8 +810,26 @@ async function verifyRepeatedLifecycle(): Promise<void> {
                 if (type === 'click') footerClickListenersAdded++;
                 if (type === 'change') footerChangeListenersAdded++;
             }
-            if (type === 'click' && this instanceof HTMLElement &&
-                this.classList.contains('grid-header-row')) headerClickListenersAdded++;
+            if (
+                type === 'click' &&
+                this instanceof HTMLElement &&
+                this.classList.contains('grid-header')
+            )
+                headerClickListenersAdded++;
+            if (this instanceof HTMLElement && this.classList.contains('grid-column-menu')) {
+                if (type === 'click') menuClickListenersAdded++;
+                if (type === 'keydown') menuKeyListenersAdded++;
+            }
+            if (
+                this === document &&
+                type === 'pointerdown' &&
+                options === true &&
+                callback &&
+                !activeMenuDocumentListeners.has(callback)
+            ) {
+                activeMenuDocumentListeners.add(callback);
+                menuDocumentListenersAdded++;
+            }
             originalAddEventListener.call(this, type, callback, options);
         };
         EventTarget.prototype.removeEventListener = function (
@@ -835,8 +848,24 @@ async function verifyRepeatedLifecycle(): Promise<void> {
                 if (type === 'click') footerClickListenersRemoved++;
                 if (type === 'change') footerChangeListenersRemoved++;
             }
-            if (type === 'click' && this instanceof HTMLElement &&
-                this.classList.contains('grid-header-row')) headerClickListenersRemoved++;
+            if (
+                type === 'click' &&
+                this instanceof HTMLElement &&
+                this.classList.contains('grid-header')
+            )
+                headerClickListenersRemoved++;
+            if (this instanceof HTMLElement && this.classList.contains('grid-column-menu')) {
+                if (type === 'click') menuClickListenersRemoved++;
+                if (type === 'keydown') menuKeyListenersRemoved++;
+            }
+            if (
+                this === document &&
+                type === 'pointerdown' &&
+                options === true &&
+                callback &&
+                activeMenuDocumentListeners.delete(callback)
+            )
+                menuDocumentListenersRemoved++;
             originalRemoveEventListener.call(this, type, callback, options);
         };
 
@@ -844,7 +873,24 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             const host = createHost(320, 180);
             const grid = new Grid<TestRow>({
                 container: host,
-                columnDefs: [{ key: 'index', width: 100, cellDataType: 'number', isSortable: true }],
+                columnDefs: [
+                    {
+                        key: 'index',
+                        width: 80,
+                        cellDataType: 'number',
+                        isSortable: true,
+                        pinned: 'start',
+                    },
+                    { key: 'index', colId: 'center', width: 100 },
+                    { key: 'index', colId: 'end', width: 80, pinned: 'end' },
+                ],
+                columnGroups: [
+                    {
+                        groupId: 'lifecycle',
+                        name: 'Lifecycle',
+                        children: ['index', 'center', 'end'],
+                    },
+                ],
                 rowData: [],
                 initialState: {
                     version: 1,
@@ -869,16 +915,40 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             if (mapping?.byteLength === 400 && accepted.getSourceRowCount() === 100) {
                 processedCycles++;
             }
+            const menu = getRequiredElement<HTMLElement>(host, '.grid-column-menu');
+            getRequiredElement<HTMLButtonElement>(
+                host,
+                '.grid-header-cell[data-column-id="index"] .grid-column-menu-trigger',
+            ).click();
+            const menuWasOpen = !menu.hidden;
             grid.destroy();
             grid.destroy();
             const released = pipeline.getRowModel();
-            if (released instanceof ClientSideRowModel &&
+            if (
+                released instanceof ClientSideRowModel &&
                 released.getSourceRowCount() === 0 &&
                 Reflect.get(released, 'displayMapping') === null &&
                 (Reflect.get(released, 'mappingValidationBits') as Uint8Array).byteLength === 0 &&
-                Reflect.get(Reflect.get(grid, 'rowRenderer'), 'activeRowModel') === null) {
+                Reflect.get(Reflect.get(grid, 'rowRenderer'), 'activeRowModel') === null
+            ) {
                 releasedProcessingCycles++;
             }
+            const rowPool = Reflect.get(grid, 'rowPool') as RowPool;
+            const header = Reflect.get(grid, 'headerRenderer') as HeaderRenderer<TestRow>;
+            const groupHeader = Reflect.get(grid, 'groupHeaderRenderer') as {
+                getCapacity(): number;
+            };
+            if (
+                menuWasOpen &&
+                !menu.isConnected &&
+                menu.textContent === '' &&
+                menu.getAttribute('aria-label') === null &&
+                rowPool.getRowCapacity() === 0 &&
+                rowPool.getAllocatedCellCount() === 0 &&
+                header.getCapacity() === 0 &&
+                groupHeader.getCapacity() === 0
+            )
+                releasedSurfaceCycles++;
             if (host.childElementCount === 0) cleanCycles++;
             host.remove();
         }
@@ -908,8 +978,16 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             footerClickListenersRemoved === 10 &&
             footerChangeListenersAdded === 10 &&
             footerChangeListenersRemoved === 10 &&
-            headerClickListenersAdded === 10 &&
-            headerClickListenersRemoved === 10 &&
+            headerClickListenersAdded === 20 &&
+            headerClickListenersRemoved === 20 &&
+            menuClickListenersAdded === 10 &&
+            menuClickListenersRemoved === 10 &&
+            menuKeyListenersAdded === 10 &&
+            menuKeyListenersRemoved === 10 &&
+            menuDocumentListenersAdded === 10 &&
+            menuDocumentListenersRemoved === 10 &&
+            activeMenuDocumentListeners.size === 0 &&
+            releasedSurfaceCycles === 10 &&
             animationFramesRequested === 10 &&
             animationFramesCancelled === 10 &&
             diagnosticFrames === framesAtDestroy,
@@ -928,6 +1006,14 @@ async function verifyRepeatedLifecycle(): Promise<void> {
             footerChangeListenersRemoved,
             headerClickListenersAdded,
             headerClickListenersRemoved,
+            menuClickListenersAdded,
+            menuClickListenersRemoved,
+            menuKeyListenersAdded,
+            menuKeyListenersRemoved,
+            menuDocumentListenersAdded,
+            menuDocumentListenersRemoved,
+            activeMenuDocumentListeners: activeMenuDocumentListeners.size,
+            releasedSurfaceCycles,
             animationFramesRequested,
             animationFramesCancelled,
             framesAtDestroy,
@@ -1163,13 +1249,15 @@ function verifyEventMutationReentrancy(): void {
     let laterCommandSucceeded = false;
     const grid = new Grid<TestRow>({
         container: host,
-        columnDefs: [{
-            key: 'index',
-            width: 120,
-            cellDataType: 'number',
-            isSortable: true,
-            isFilterable: true,
-        }],
+        columnDefs: [
+            {
+                key: 'index',
+                width: 120,
+                cellDataType: 'number',
+                isSortable: true,
+                isFilterable: true,
+            },
+        ],
         rowData: [{ index: 2 }, { index: 1 }],
     });
 
@@ -1372,11 +1460,11 @@ function verifyInitialValueErrorContainment(): void {
         ],
         rowData: [{ index: 1 }],
         onError: (event): void => {
-            errors.push([
-                event.operation ?? '',
-                event.colId ?? '',
-                event.sourceIndices?.[0] ?? -1,
-            ].join(':'));
+            errors.push(
+                [event.operation ?? '', event.colId ?? '', event.sourceIndices?.[0] ?? -1].join(
+                    ':',
+                ),
+            );
         },
     });
     const formatterCell = getRequiredElement<HTMLElement>(
@@ -1394,8 +1482,7 @@ function verifyInitialValueErrorContainment(): void {
 
     check(
         'Initial value errors stay inside their cells while healthy bindings continue',
-        errors.join(',') ===
-            'formatter:broken-display:0,valueGetter:broken-value:0' &&
+        errors.join(',') === 'formatter:broken-display:0,valueGetter:broken-value:0' &&
             formatterCell.textContent === '' &&
             formatterCell.classList.contains('grid-cell-error') &&
             formatterCell.getAttribute('aria-invalid') === 'true' &&
@@ -1473,13 +1560,15 @@ function verifyFormatterFailureClearsAndRecoversCell(): void {
     const bodyContent = document.createElement('div');
     fixture.appendChild(bodyContent);
     let shouldFail = false;
-    const columnModel = new ColumnModel<TestRow>([{
-        key: 'index',
-        formatter: ({ value }): string => {
-            if (shouldFail) throw new Error('formatter exploded');
-            return `#${String(value)}`;
+    const columnModel = new ColumnModel<TestRow>([
+        {
+            key: 'index',
+            formatter: ({ value }): string => {
+                if (shouldFail) throw new Error('formatter exploded');
+                return `#${String(value)}`;
+            },
         },
-    }]);
+    ]);
     const rowModel = new ClientSideRowModel<TestRow>([{ index: 7 }]);
     const pool = new RowPool();
     pool.ensureCapacity(bodyContent, 1, 1);
@@ -1559,13 +1648,15 @@ async function verifyScheduledValueErrorsAreContained(): Promise<void> {
     let errorCount = 0;
     const grid = new Grid<TestRow>({
         container: host,
-        columnDefs: [{
-            key: 'index',
-            formatter: ({ value }): string => {
-                if (shouldFail) throw new Error('scheduled formatter exploded');
-                return `#${String(value)}`;
+        columnDefs: [
+            {
+                key: 'index',
+                formatter: ({ value }): string => {
+                    if (shouldFail) throw new Error('scheduled formatter exploded');
+                    return `#${String(value)}`;
+                },
             },
-        }],
+        ],
         rowData: [{ index: 7 }],
         onError: (): void => {
             errorCount++;
@@ -1636,9 +1727,7 @@ async function verifyScheduledValueErrorsAreContained(): Promise<void> {
 }
 
 function getDisplayedSourceOrder(host: ParentNode): string {
-    return Array.from(
-        host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]'),
-    )
+    return Array.from(host.querySelectorAll<HTMLElement>('.grid-row[data-row-index]'))
         .sort((left, right) => Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex))
         .map((row) => row.dataset.sourceIndex ?? '')
         .join(',');
@@ -1703,6 +1792,8 @@ async function verifyApiSorting(): Promise<void> {
         '.grid-header-cell[data-column-index="2"]',
     );
     const eventCount = eventOrder.length;
+    const frameBeforeRepeatedSort = getLastDiagnostic(diagnostics).frame;
+    const domBeforeRepeatedSort = host.innerHTML;
 
     grid.setSortModel([{ colId: 'score', direction: 'asc' }]);
     viewport.dispatchEvent(new Event('scroll'));
@@ -1715,12 +1806,12 @@ async function verifyApiSorting(): Promise<void> {
             grid.getSortModel()[0]?.colId === 'score' &&
             scoreHeader.dataset.sortDirection === 'asc' &&
             scoreHeader.dataset.sortPriority === '1' &&
-            eventOrder.slice(0, 3).join(',') ===
-                'sortChanged,stateChanged,modelUpdated' &&
+            eventOrder.slice(0, 3).join(',') === 'sortChanged,stateChanged,modelUpdated' &&
             eventSources[0] === 'api' &&
             eventOrder.length === eventCount &&
             viewport.scrollTop === 0 &&
-            hasNoWrites(repeatedFrame) &&
+            repeatedFrame.frame === frameBeforeRepeatedSort &&
+            host.innerHTML === domBeforeRepeatedSort &&
             host.querySelectorAll('.grid-row').length === initialRows &&
             host.querySelectorAll('.grid-cell').length === initialCells,
         {
@@ -1728,6 +1819,8 @@ async function verifyApiSorting(): Promise<void> {
             eventOrder: eventOrder.join(','),
             eventSource: eventSources[0] ?? '',
             repeatedWrites: JSON.stringify(repeatedFrame.writes),
+            repeatedFrameScheduled: repeatedFrame.frame !== frameBeforeRepeatedSort,
+            repeatedDomUnchanged: host.innerHTML === domBeforeRepeatedSort,
             scrollTop: viewport.scrollTop,
             rows: initialRows,
             cells: initialCells,
@@ -1875,7 +1968,10 @@ async function verifyHeaderSorting(): Promise<void> {
             multiModel.map((item) => item.colId).join(',') === 'score,group' &&
             multiStateBound &&
             descendingDirection === 'desc' &&
-            grid.getSortModel().map((item) => item.colId).join(',') === 'score' &&
+            grid
+                .getSortModel()
+                .map((item) => item.colId)
+                .join(',') === 'score' &&
             sortSources.every((source) => source === 'ui') &&
             sortSources.length === 4 &&
             host.querySelectorAll('.grid-row').length === initialRows &&
@@ -1886,7 +1982,10 @@ async function verifyHeaderSorting(): Promise<void> {
             multiColumns: multiModel.map((item) => item.colId).join(','),
             multiStateBound,
             descendingDirection,
-            finalColumns: grid.getSortModel().map((item) => item.colId).join(','),
+            finalColumns: grid
+                .getSortModel()
+                .map((item) => item.colId)
+                .join(','),
             sortSources: sortSources.join(','),
             rows: initialRows,
             cells: initialCells,
@@ -1922,12 +2021,15 @@ function verifyDisplayMappingRendering(): void {
     );
     const allocatedRows = Array.from(bodyContent.querySelectorAll('.grid-row'));
 
-    rowModel.commitDisplayView({
-        mapping: Uint32Array.of(2, 0),
-        totalRowCount: 2,
-        windowStart: 0,
-        windowLength: 2,
-    }, 1);
+    rowModel.commitDisplayView(
+        {
+            mapping: Uint32Array.of(2, 0),
+            totalRowCount: 2,
+            windowStart: 0,
+            windowLength: 2,
+        },
+        1,
+    );
     const mappedStats = renderer.render(
         rowModel,
         { first: 0, last: rowModel.getDisplayedRowCount() - 1 },
@@ -1936,9 +2038,7 @@ function verifyDisplayMappingRendering(): void {
     );
     const displayedRows = Array.from(
         bodyContent.querySelectorAll<HTMLElement>('.grid-row[style*="display: block"]'),
-    ).sort(
-        (left, right) => Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex),
-    );
+    ).sort((left, right) => Number(left.dataset.rowIndex) - Number(right.dataset.rowIndex));
     const displayedValues = displayedRows.map(
         (row) => row.querySelector<HTMLElement>('.grid-cell')?.textContent ?? '',
     );
@@ -1992,10 +2092,8 @@ async function verifyAtomicRowModelSwitching(): Promise<void> {
         invalidSourceBlocked = true;
     }
     await settle();
-    const valueAfterFailure = getRequiredElement<HTMLElement>(
-        host,
-        '[data-row-index="0"] .grid-cell',
-    ).textContent ?? '';
+    const valueAfterFailure =
+        getRequiredElement<HTMLElement>(host, '[data-row-index="0"] .grid-cell').textContent ?? '';
     const sortAfterFailure = grid.getSortModel();
 
     grid.setRowSource({
@@ -2003,10 +2101,8 @@ async function verifyAtomicRowModelSwitching(): Promise<void> {
         getRow: (): TestRow => ({ index: 2 }),
     });
     await settle();
-    const valueAfterSwitch = getRequiredElement<HTMLElement>(
-        host,
-        '[data-row-index="0"] .grid-cell',
-    ).textContent ?? '';
+    const valueAfterSwitch =
+        getRequiredElement<HTMLElement>(host, '[data-row-index="0"] .grid-cell').textContent ?? '';
 
     check(
         'Row-model switches validate before changing mode, state, or rendered data',
@@ -2109,8 +2205,8 @@ async function verifyFilteringPipelineAndEvents(): Promise<void> {
             sortedOrder === '18,17' &&
             events.join(',') ===
                 'filterChanged,stateChanged,modelUpdated,' +
-                'filterChanged,stateChanged,modelUpdated,' +
-                'sortChanged,stateChanged,modelUpdated' &&
+                    'filterChanged,stateChanged,modelUpdated,' +
+                    'sortChanged,stateChanged,modelUpdated' &&
             rowCounts.join(',') === '3,2,2' &&
             state.quickFilter === 'BLUE' &&
             state.sort[0]?.direction === 'desc' &&
@@ -2327,9 +2423,7 @@ async function verifyPaginationFooter(): Promise<void> {
     const eventLog: string[] = [];
     const grid = new Grid<TestRow>({
         container: host,
-        columnDefs: [
-            { key: 'index', width: 360 },
-        ],
+        columnDefs: [{ key: 'index', width: 360 }],
         rowData: Array.from({ length: 9 }, (_, index) => ({ index })),
         initialState: {
             version: 1,
@@ -2350,26 +2444,14 @@ async function verifyPaginationFooter(): Promise<void> {
     const footer = getRequiredElement<HTMLElement>(host, '.grid-footer');
     const footerWrapper = getRequiredElement<HTMLElement>(host, '.grid-footer-wrapper');
     const viewport = getRequiredElement<HTMLElement>(host, '.grid-body-viewport');
-    const first = getRequiredElement<HTMLButtonElement>(
-        footer,
-        '[data-pagination-action="first"]',
-    );
+    const first = getRequiredElement<HTMLButtonElement>(footer, '[data-pagination-action="first"]');
     const previous = getRequiredElement<HTMLButtonElement>(
         footer,
         '[data-pagination-action="previous"]',
     );
-    const next = getRequiredElement<HTMLButtonElement>(
-        footer,
-        '[data-pagination-action="next"]',
-    );
-    const last = getRequiredElement<HTMLButtonElement>(
-        footer,
-        '[data-pagination-action="last"]',
-    );
-    const pageSize = getRequiredElement<HTMLSelectElement>(
-        footer,
-        '.grid-pagination-page-size',
-    );
+    const next = getRequiredElement<HTMLButtonElement>(footer, '[data-pagination-action="next"]');
+    const last = getRequiredElement<HTMLButtonElement>(footer, '[data-pagination-action="last"]');
+    const pageSize = getRequiredElement<HTMLSelectElement>(footer, '.grid-pagination-page-size');
     const initialOptions = Array.from(pageSize.options, (option) => option.value).join(',');
     const hostRect = host.getBoundingClientRect();
     const footerRect = footer.getBoundingClientRect();
@@ -2405,8 +2487,7 @@ async function verifyPaginationFooter(): Promise<void> {
 
     last.click();
     await settle();
-    const lastBoundary =
-        grid.getPaginationState().page === 2 && next.disabled && last.disabled;
+    const lastBoundary = grid.getPaginationState().page === 2 && next.disabled && last.disabled;
     previous.click();
     await settle();
     next.click();
@@ -2422,11 +2503,12 @@ async function verifyPaginationFooter(): Promise<void> {
         groups[transaction] = (groups[transaction] ?? 0) + 1;
         return groups;
     }, {});
-    const eventOrderIsStable = Object.keys(transactionGroups).every((transaction) =>
-        eventLog
-            .filter((item) => item.endsWith(`:${transaction}`))
-            .map((item) => item.split(':')[0])
-            .join(',') === 'paginationChanged,stateChanged,modelUpdated',
+    const eventOrderIsStable = Object.keys(transactionGroups).every(
+        (transaction) =>
+            eventLog
+                .filter((item) => item.endsWith(`:${transaction}`))
+                .map((item) => item.split(':')[0])
+                .join(',') === 'paginationChanged,stateChanged,modelUpdated',
     );
 
     check(
@@ -2478,7 +2560,13 @@ async function verifyPaginationClampAndModes(): Promise<void> {
         columnDefs: [
             { key: 'index', width: 180 },
             { key: 'group', width: 180, cellDataType: 'text', isFilterable: true },
-            { key: 'score', width: 180, cellDataType: 'number', isSortable: true, isFilterable: true },
+            {
+                key: 'score',
+                width: 180,
+                cellDataType: 'number',
+                isSortable: true,
+                isFilterable: true,
+            },
         ],
         rowData: createFilterRows(30),
         initialState: {
@@ -2536,10 +2624,7 @@ async function verifyPaginationClampAndModes(): Promise<void> {
     await settle();
     const dataClampEvents = events.splice(0).join(',');
     const dataClampPage = grid.getPaginationState().page;
-    const canvasHeight = getRequiredElement<HTMLElement>(
-        host,
-        '.grid-body-content',
-    ).style.height;
+    const canvasHeight = getRequiredElement<HTMLElement>(host, '.grid-body-content').style.height;
 
     const eventCountBeforeNoOp = events.length;
     const frameCountBeforeNoOp = diagnostics.length;
@@ -2560,8 +2645,7 @@ async function verifyPaginationClampAndModes(): Promise<void> {
         grid.getPaginationState().page === 0 &&
         getRequiredElement<HTMLElement>(footer, '.grid-pagination-page').textContent ===
             'Page 1 of 1' &&
-        getRequiredElement<HTMLElement>(footer, '.grid-pagination-range').textContent ===
-            '0 rows';
+        getRequiredElement<HTMLElement>(footer, '.grid-pagination-range').textContent === '0 rows';
 
     grid.setRowSource({
         getRowCount: (): number => 1,
@@ -2591,8 +2675,7 @@ async function verifyPaginationClampAndModes(): Promise<void> {
         'Pagination clamps atomically and preserves no-op and direct-mode invariants',
         clampState.page === 1 &&
             clampScroll === '0:60' &&
-            clampEvents ===
-                'filterChanged,paginationChanged,stateChanged,modelUpdated:5:15' &&
+            clampEvents === 'filterChanged,paginationChanged,stateChanged,modelUpdated:5:15' &&
             clearPage === 1 &&
             sortPage === 1 &&
             dataClampPage === 1 &&
@@ -2975,6 +3058,11 @@ function verifyCrossRealmContainer(): void {
     const frameDocument = iframe.contentDocument;
     if (!frameDocument) throw new Error('Expected same-origin iframe document');
     const container = frameDocument.createElement('div');
+    // This is a realm-acceptance check; CSS and explicit host dimensions remain required.
+    for (const stylesheet of document.querySelectorAll('style, link[rel="stylesheet"]'))
+        frameDocument.head.appendChild(frameDocument.importNode(stylesheet, true));
+    container.style.width = '280px';
+    container.style.height = '140px';
     frameDocument.body.appendChild(container);
 
     const grid = new Grid<TestRow>({
@@ -2986,11 +3074,10 @@ function verifyCrossRealmContainer(): void {
     grid.destroy();
     const cleanedUp = container.childElementCount === 0;
 
-    check(
-        'Grid accepts a container from another same-origin realm',
-        rootCreated && cleanedUp,
-        { rootCreated, cleanedUp },
-    );
+    check('Grid accepts a container from another same-origin realm', rootCreated && cleanedUp, {
+        rootCreated,
+        cleanedUp,
+    });
     iframe.remove();
 }
 

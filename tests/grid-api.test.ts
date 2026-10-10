@@ -30,7 +30,11 @@ function createEventBase(): Omit<
     const state = createStateModel().getSnapshot();
     return {
         source: 'api' as const,
-        state: Object.freeze({ ...state, version: 2, columns: Object.freeze({ version: 1, columns: [] }) }),
+        state: Object.freeze({
+            ...state,
+            version: 2,
+            columns: Object.freeze({ version: 1, columns: [] }),
+        }),
         transactionVersion: 1,
         modelVersion: 1,
         layoutVersion: 0,
@@ -47,6 +51,48 @@ function createForeignRealmContainer(): HTMLElement {
 }
 
 describe('Grid options normalization', () => {
+    test('menu options are copied/frozen or disabled and reject malformed JS-shaped inputs', () => {
+        const base = { container: createForeignRealmContainer(), columnDefs: [] };
+        assert.deepEqual(normalizeGridOptions(base).columnMenu, {});
+        assert.equal(normalizeGridOptions({ ...base, columnMenu: false }).columnMenu, false);
+        const getItems = (): readonly [] => [];
+        const option = { getItems };
+        const normalized = normalizeGridOptions({ ...base, columnMenu: option });
+        assert.deepEqual(normalized.columnMenu, option);
+        assert.notEqual(normalized.columnMenu, option);
+        assert.ok(Object.isFrozen(normalized.columnMenu));
+        for (const value of [null, true, [], 0, { getItems: 1 }, { html: '<b>x</b>' }])
+            assert.throws(
+                () =>
+                    normalizeGridOptions({
+                        ...base,
+                        columnMenu: value,
+                    } as unknown as GridOptions<TestRow>),
+                /menu/i,
+            );
+    });
+    test('normalizes logical direction and minimum center width before DOM work', () => {
+        const base = { container: createForeignRealmContainer(), columnDefs: [] };
+        assert.equal(normalizeGridOptions(base).direction, 'ltr');
+        assert.equal(normalizeGridOptions(base).minCenterWidth, 80);
+        assert.equal(
+            normalizeGridOptions({ ...base, direction: 'rtl', minCenterWidth: 0 }).direction,
+            'rtl',
+        );
+        for (const value of [-1, Infinity, NaN])
+            assert.throws(
+                () => normalizeGridOptions({ ...base, minCenterWidth: value }),
+                /minCenterWidth/,
+            );
+        assert.throws(
+            () =>
+                normalizeGridOptions({
+                    ...base,
+                    direction: 'other',
+                } as unknown as GridOptions<TestRow>),
+            /direction/,
+        );
+    });
     test('rejects invalid required options with descriptive errors', () => {
         assert.throws(
             () => normalizeGridOptions(null as unknown as GridOptions<TestRow>),
@@ -57,31 +103,35 @@ describe('Grid options normalization', () => {
             /Grid options must be an object/,
         );
         assert.throws(
-            () => normalizeGridOptions({
-                container: null,
-                columnDefs: [],
-            } as unknown as GridOptions<TestRow>),
+            () =>
+                normalizeGridOptions({
+                    container: null,
+                    columnDefs: [],
+                } as unknown as GridOptions<TestRow>),
             /Grid options container must be an HTMLElement/,
         );
         assert.throws(
-            () => normalizeGridOptions({
-                container: {},
-                columnDefs: [],
-            } as unknown as GridOptions<TestRow>),
+            () =>
+                normalizeGridOptions({
+                    container: {},
+                    columnDefs: [],
+                } as unknown as GridOptions<TestRow>),
             /Grid options container must be an HTMLElement/,
         );
         assert.throws(
-            () => normalizeGridOptions({
-                container: { ownerDocument: { defaultView: {} } },
-                columnDefs: [],
-            } as unknown as GridOptions<TestRow>),
+            () =>
+                normalizeGridOptions({
+                    container: { ownerDocument: { defaultView: {} } },
+                    columnDefs: [],
+                } as unknown as GridOptions<TestRow>),
             /Grid options container must be an HTMLElement/,
         );
         assert.throws(
-            () => normalizeGridOptions({
-                container: createForeignRealmContainer(),
-                columnDefs: {},
-            } as unknown as GridOptions<TestRow>),
+            () =>
+                normalizeGridOptions({
+                    container: createForeignRealmContainer(),
+                    columnDefs: {},
+                } as unknown as GridOptions<TestRow>),
             /Grid options columnDefs must be an array/,
         );
     });
@@ -122,9 +172,7 @@ describe('Column identity', () => {
             /non-empty string/,
         );
         assert.throws(
-            () => new ColumnModel<TestRow>([
-                { key: 'id', colId: 42 as unknown as string },
-            ]),
+            () => new ColumnModel<TestRow>([{ key: 'id', colId: 42 as unknown as string }]),
             /non-empty string/,
         );
         assert.throws(
@@ -135,10 +183,12 @@ describe('Column identity', () => {
 
     test('normalizes and validates the custom filter predicate contract', () => {
         const filterPredicate = (params: FilterPredicateParams<TestRow>): boolean => {
-            return params.value === params.data.name &&
+            return (
+                params.value === params.data.name &&
                 params.colId === 'displayName' &&
                 params.sourceIndex >= 0 &&
-                params.model.type === 'text';
+                params.model.type === 'text'
+            );
         };
         const model = new ColumnModel<TestRow>([
             {
@@ -151,14 +201,15 @@ describe('Column identity', () => {
 
         assert.equal(model.getColumnById('displayName')?.filterPredicate, filterPredicate);
         assert.throws(
-            () => new ColumnModel<TestRow>([
-                {
-                    key: 'name',
-                    filterPredicate: 42 as unknown as NonNullable<
-                        ColumnDef<TestRow>['filterPredicate']
-                    >,
-                },
-            ]),
+            () =>
+                new ColumnModel<TestRow>([
+                    {
+                        key: 'name',
+                        filterPredicate: 42 as unknown as NonNullable<
+                            ColumnDef<TestRow>['filterPredicate']
+                        >,
+                    },
+                ]),
             /filterPredicate must be a function/,
         );
     });
@@ -217,13 +268,16 @@ describe('GridStateModel', () => {
         };
 
         try {
-            const model = new GridStateModel({
-                version: 1,
-                filters: {
-                    z: { type: 'text', operator: 'equals', value: 'last' },
-                    A: { type: 'text', operator: 'equals', value: 'first' },
+            const model = new GridStateModel(
+                {
+                    version: 1,
+                    filters: {
+                        z: { type: 'text', operator: 'equals', value: 'last' },
+                        A: { type: 'text', operator: 'equals', value: 'first' },
+                    },
                 },
-            }, (colId) => colId === 'A' || colId === 'z');
+                (colId) => colId === 'A' || colId === 'z',
+            );
 
             assert.deepEqual(Object.keys(model.getSnapshot().filters), ['A', 'z']);
         } finally {
@@ -270,34 +324,37 @@ describe('GridStateModel', () => {
         const before = model.getSnapshot();
 
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                sort: [{ colId: 'missing', direction: 'asc' }],
-                quickFilter: 'after',
-            }),
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    sort: [{ colId: 'missing', direction: 'asc' }],
+                    quickFilter: 'after',
+                }),
             /Unknown sort column/,
         );
         assert.deepEqual(model.getSnapshot(), before);
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                pagination: { enabled: true, page: -1, pageSize: 25 },
-            }),
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    pagination: { enabled: true, page: -1, pageSize: 25 },
+                }),
             /non-negative safe integer/,
         );
         assert.deepEqual(model.getSnapshot(), before);
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                filters: {
-                    id: {
-                        type: 'number',
-                        operator: 'inRange',
-                        value: 1,
-                        valueTo: Number.POSITIVE_INFINITY,
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    filters: {
+                        id: {
+                            type: 'number',
+                            operator: 'inRange',
+                            value: 1,
+                            valueTo: Number.POSITIVE_INFINITY,
+                        },
                     },
-                },
-            }),
+                }),
             /finite number valueTo/,
         );
         assert.deepEqual(model.getSnapshot(), before);
@@ -309,58 +366,64 @@ describe('GridStateModel', () => {
         const unsafeInteger = Number.MAX_SAFE_INTEGER + 1;
 
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                pagination: { enabled: true, page: unsafeInteger, pageSize: 25 },
-            }),
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    pagination: { enabled: true, page: unsafeInteger, pageSize: 25 },
+                }),
             /non-negative safe integer/,
         );
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                pagination: { enabled: true, page: 0, pageSize: unsafeInteger },
-            }),
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    pagination: { enabled: true, page: 0, pageSize: unsafeInteger },
+                }),
             /positive safe integer/,
         );
         for (const page of [-1, 0.5]) {
             assert.throws(
-                () => model.applyPatch({
-                    version: 1,
-                    pagination: { enabled: true, page, pageSize: 25 },
-                }),
+                () =>
+                    model.applyPatch({
+                        version: 1,
+                        pagination: { enabled: true, page, pageSize: 25 },
+                    }),
                 /non-negative safe integer/,
             );
         }
         for (const pageSize of [-1, 0, 0.5]) {
             assert.throws(
-                () => model.applyPatch({
-                    version: 1,
-                    pagination: { enabled: true, page: 0, pageSize },
-                }),
+                () =>
+                    model.applyPatch({
+                        version: 1,
+                        pagination: { enabled: true, page: 0, pageSize },
+                    }),
                 /positive safe integer/,
             );
         }
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                pagination: {
-                    enabled: 'yes',
-                    page: 0,
-                    pageSize: 25,
-                } as unknown as GridStatePatch['pagination'],
-            }),
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    pagination: {
+                        enabled: 'yes',
+                        page: 0,
+                        pageSize: 25,
+                    } as unknown as GridStatePatch['pagination'],
+                }),
             /enabled must be a boolean/,
         );
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                pagination: {
-                    enabled: true,
-                    page: 0,
-                    pageSize: 25,
-                    extra: true,
-                } as unknown as GridStatePatch['pagination'],
-            }),
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    pagination: {
+                        enabled: true,
+                        page: 0,
+                        pageSize: 25,
+                        extra: true,
+                    } as unknown as GridStatePatch['pagination'],
+                }),
             /unknown property "extra"/,
         );
         assert.deepEqual(model.getSnapshot(), before);
@@ -381,10 +444,7 @@ describe('GridStateModel', () => {
         });
 
         assert.equal(model.getSnapshot().quickFilter, 'Alpha Beta');
-        assert.equal(
-            model.applyPatch({ version: 1, quickFilter: 'Alpha   Beta' }),
-            null,
-        );
+        assert.equal(model.applyPatch({ version: 1, quickFilter: 'Alpha   Beta' }), null);
     });
 
     test('rejects malformed compound and range filters atomically', () => {
@@ -392,61 +452,63 @@ describe('GridStateModel', () => {
         const before = model.getSnapshot();
 
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                filters: {
-                    id: {
-                        type: 'compound',
-                        operator: 'and',
-                        conditions: [
-                            { type: 'number', operator: 'equals', value: 1 },
-                        ],
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    filters: {
+                        id: {
+                            type: 'compound',
+                            operator: 'and',
+                            conditions: [{ type: 'number', operator: 'equals', value: 1 }],
+                        },
                     },
-                },
-            }),
+                }),
             /at least two conditions/,
         );
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                filters: {
-                    id: {
-                        type: 'compound',
-                        operator: 'or',
-                        conditions: [
-                            { type: 'number', operator: 'equals', value: 1 },
-                            { type: 'text', operator: 'equals', value: '1' },
-                        ],
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    filters: {
+                        id: {
+                            type: 'compound',
+                            operator: 'or',
+                            conditions: [
+                                { type: 'number', operator: 'equals', value: 1 },
+                                { type: 'text', operator: 'equals', value: '1' },
+                            ],
+                        },
                     },
-                },
-            }),
+                }),
             /same type/,
         );
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                filters: {
-                    id: {
-                        type: 'number',
-                        operator: 'blank',
-                        valueTo: 2,
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    filters: {
+                        id: {
+                            type: 'number',
+                            operator: 'blank',
+                            valueTo: 2,
+                        },
                     },
-                },
-            }),
+                }),
             /valueTo is only valid for inRange/,
         );
         assert.throws(
-            () => model.applyPatch({
-                version: 1,
-                filters: {
-                    id: {
-                        type: 'number',
-                        operator: 'inRange',
-                        value: 5,
-                        valueTo: 2,
+            () =>
+                model.applyPatch({
+                    version: 1,
+                    filters: {
+                        id: {
+                            type: 'number',
+                            operator: 'inRange',
+                            value: 5,
+                            valueTo: 2,
+                        },
                     },
-                },
-            }),
+                }),
             /lower bound must not exceed valueTo/,
         );
         assert.deepEqual(model.getSnapshot(), before);
@@ -456,7 +518,10 @@ describe('GridStateModel', () => {
         const invalidFilters: readonly [GridStatePatch['filters'], RegExp][] = [
             [{ id: { type: 'date', operator: 'equals', value: '2025-02-29' } }, /valid date/],
             [{ id: { type: 'date', operator: 'equals', value: '2025-04-31' } }, /valid date/],
-            [{ id: { type: 'dateTime', operator: 'equals', value: '2026-09-25' } }, /valid dateTime/],
+            [
+                { id: { type: 'dateTime', operator: 'equals', value: '2026-09-25' } },
+                /valid dateTime/,
+            ],
             ...[
                 '2025-02-29T10:00:00Z',
                 '2025-04-31T10:00:00Z',
@@ -464,35 +529,41 @@ describe('GridStateModel', () => {
                 '2025-01-01T10:60:00Z',
                 '2025-01-01T10:00:60Z',
                 '2025-01-01T10:00:00+24:00',
-            ].map((value): [GridStatePatch['filters'], RegExp] => [{
-                id: { type: 'dateTime', operator: 'equals', value },
-            }, /valid dateTime/]),
-            [{
-                id: {
-                    type: 'date',
-                    operator: 'inRange',
-                    value: '2026-12-31',
-                    valueTo: '2026-01-01',
+            ].map((value): [GridStatePatch['filters'], RegExp] => [
+                {
+                    id: { type: 'dateTime', operator: 'equals', value },
                 },
-            }, /lower bound must not exceed valueTo/],
-            [{
-                id: {
-                    type: 'dateTime',
-                    operator: 'inRange',
-                    value: '2026-01-01T01:00:00+02:00',
-                    valueTo: '2025-12-31T22:30:00Z',
+                /valid dateTime/,
+            ]),
+            [
+                {
+                    id: {
+                        type: 'date',
+                        operator: 'inRange',
+                        value: '2026-12-31',
+                        valueTo: '2026-01-01',
+                    },
                 },
-            }, /lower bound must not exceed valueTo/],
+                /lower bound must not exceed valueTo/,
+            ],
+            [
+                {
+                    id: {
+                        type: 'dateTime',
+                        operator: 'inRange',
+                        value: '2026-01-01T01:00:00+02:00',
+                        valueTo: '2025-12-31T22:30:00Z',
+                    },
+                },
+                /lower bound must not exceed valueTo/,
+            ],
         ];
 
         for (const [filters, expectedMessage] of invalidFilters) {
             const model = createStateModel();
             const before = model.getSnapshot();
 
-            assert.throws(
-                () => model.preparePatch({ version: 1, filters }),
-                expectedMessage,
-            );
+            assert.throws(() => model.preparePatch({ version: 1, filters }), expectedMessage);
             assert.deepEqual(model.getSnapshot(), before);
         }
 

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import type { ColumnDef, GridState } from '../src/types';
+import type { ColumnDef, ColumnPin, ColumnMenuItem, GridState } from '../src/types';
 import { createStoryGrid } from './lifecycle';
 
 interface Product {
@@ -34,7 +34,16 @@ const definitions: readonly ColumnDef<Product>[] = [
     },
 ];
 
-function renderColumns(): HTMLElement {
+function renderColumns(
+    options: {
+        pinned?: boolean;
+        groups?: boolean;
+        direction?: 'ltr' | 'rtl';
+        customMenu?: boolean;
+        disableMenu?: boolean;
+        stateControls?: boolean;
+    } = {},
+): HTMLElement {
     const wrapper = document.createElement('div');
     wrapper.className = 'next-grid-story';
     const toolbar = document.createElement('div');
@@ -48,8 +57,53 @@ function renderColumns(): HTMLElement {
     let sync = (): void => undefined;
     const grid = createStoryGrid<Product>({
         container: host,
-        columnDefs: definitions,
+        columnDefs: options.pinned
+            ? definitions.map((column) => ({
+                  ...column,
+                  pinned: column.key === 'id' ? 'start' : column.colId === 'total' ? 'end' : null,
+              }))
+            : definitions,
+        direction: options.direction,
+        columnMenu: options.disableMenu
+            ? false
+            : options.customMenu
+              ? {
+                    getItems: ({ colId }): readonly ColumnMenuItem<Product>[] => [
+                        {
+                            name: 'Hide with custom action',
+                            action: ({ api }): void => api.setColumnVisibility(colId, false),
+                        },
+                        {
+                            name: 'Unavailable action',
+                            isDisabled: true,
+                            action: (): void => undefined,
+                        },
+                        {
+                            name: 'Fail custom action',
+                            action: (): void => {
+                                throw new Error('Custom action failed');
+                            },
+                        },
+                    ],
+                }
+              : undefined,
+        columnGroups: options.groups
+            ? [
+                  { groupId: 'product', name: 'Product', children: ['id', 'name'] },
+                  {
+                      groupId: 'inventory',
+                      name: 'Inventory',
+                      children: [
+                          'quantity',
+                          { groupId: 'valuation', name: 'Valuation', children: ['price', 'total'] },
+                      ],
+                  },
+              ]
+            : undefined,
         defaultColDef: { minWidth: 60, isSortable: true, isFilterable: true, isResizable: true },
+        initialState: options.stateControls
+            ? { version: 1, sort: [{ colId: 'id', direction: 'desc' }] }
+            : undefined,
         rowData: Array.from({ length: 1000 }, (_, index) => ({
             id: index + 1,
             name: `Product ${index + 1}`,
@@ -57,20 +111,26 @@ function renderColumns(): HTMLElement {
             price: 2.5 + (index % 300) / 10,
         })),
         onColumnStateChanged: (): void => sync(),
+        onError: (event): void => {
+            status.textContent = event.message;
+        },
     });
     let saved: Readonly<GridState> = grid.getState();
+    function runCommand(action: () => void): void {
+        try {
+            action();
+            status.textContent = '';
+        } catch (error) {
+            status.textContent = error instanceof Error ? error.message : 'Column command failed';
+            sync();
+        }
+    }
     function command(label: string, action: () => void): HTMLButtonElement {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = label;
         button.addEventListener('click', (): void => {
-            try {
-                action();
-                status.textContent = '';
-            } catch (error) {
-                status.textContent =
-                    error instanceof Error ? error.message : 'Column command failed';
-            }
+            runCommand(action);
         });
         toolbar.appendChild(button);
         return button;
@@ -84,7 +144,71 @@ function renderColumns(): HTMLElement {
     });
     command('Restore', (): void => grid.applyState(saved));
     command('Reset columns', (): void => grid.resetColumnState());
+    if (options.stateControls) {
+        command('Apply column patch', (): void =>
+            grid.applyColumnStatePatch({
+                version: 1,
+                columns: [
+                    { colId: 'name', width: 180, flex: null },
+                    { colId: 'quantity', isVisible: false },
+                ],
+            }),
+        );
+        command('Restore legacy state', (): void =>
+            grid.applyState({
+                version: 1,
+                sort: saved.sort,
+                filters: saved.filters,
+                quickFilter: saved.quickFilter,
+                pagination: saved.pagination,
+            }),
+        );
+    }
     const toggles = new Map<string, HTMLInputElement>();
+    const pins = new Map<string, HTMLSelectElement>();
+    for (const [id, name] of [
+        ['id', 'ID'],
+        ['total', 'Total'],
+    ]) {
+        const label = document.createElement('label');
+        label.className = 'next-grid-story-control';
+        const caption = document.createElement('span');
+        caption.textContent = `Pin ${name}`;
+        const select = document.createElement('select');
+        select.setAttribute('aria-label', `Pin ${name}`);
+        for (const [value, text] of [
+            ['none', 'None'],
+            ['start', 'Start'],
+            ['end', 'End'],
+        ]) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = text;
+            select.appendChild(option);
+        }
+        select.addEventListener('change', (): void =>
+            runCommand(() =>
+                grid.setColumnPinned(
+                    id,
+                    select.value === 'none' ? null : (select.value as ColumnPin),
+                ),
+            ),
+        );
+        label.append(caption, select);
+        toolbar.appendChild(label);
+        pins.set(id, select);
+    }
+    if (options.pinned) {
+        const label = document.createElement('label');
+        label.className = 'next-grid-story-toggle';
+        const narrow = document.createElement('input');
+        narrow.type = 'checkbox';
+        narrow.addEventListener('change', (): void => {
+            host.style.maxWidth = narrow.checked ? '180px' : '';
+        });
+        label.append(narrow, document.createTextNode('Narrow host'));
+        toolbar.appendChild(label);
+    }
     for (const id of ['quantity', 'total']) {
         const label = document.createElement('label');
         label.className = 'next-grid-story-toggle';
@@ -120,6 +244,8 @@ function renderColumns(): HTMLElement {
         for (const column of grid.getColumnState().columns) {
             const toggle = toggles.get(column.colId);
             if (toggle) toggle.checked = column.isVisible;
+            const pin = pins.get(column.colId);
+            if (pin) pin.value = column.pinned ?? 'none';
             if (column.colId === 'name') mode.value = column.flex === null ? 'fixed' : 'flex';
         }
     };
@@ -127,4 +253,19 @@ function renderColumns(): HTMLElement {
     return wrapper;
 }
 
-export const Interactive: Story = { render: renderColumns };
+export const Interactive: Story = { render: () => renderColumns() };
+export const PinnedSurfaces: Story = { render: () => renderColumns({ pinned: true }) };
+export const RtlPinnedSurfaces: Story = {
+    render: () => renderColumns({ pinned: true, direction: 'rtl' }),
+};
+export const Grouped: Story = { render: () => renderColumns({ groups: true, pinned: true }) };
+export const RtlGrouped: Story = {
+    render: () => renderColumns({ groups: true, pinned: true, direction: 'rtl' }),
+};
+export const HeaderMenus: Story = {
+    render: () => renderColumns({ groups: true, pinned: true, customMenu: true }),
+};
+export const WithoutMenus: Story = { render: () => renderColumns({ disableMenu: true }) };
+export const StateTransactions: Story = {
+    render: () => renderColumns({ pinned: true, groups: true, stateControls: true }),
+};

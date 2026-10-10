@@ -1,10 +1,22 @@
 export interface GridDom {
     gridContainer: HTMLElement;
+    header: HTMLElement;
     headerViewport: HTMLElement;
     headerContent: HTMLElement;
     headerRow: HTMLElement;
+    headerPinnedStart: HTMLElement;
+    headerPinnedEnd: HTMLElement;
+    headerStartRow: HTMLElement;
+    headerEndRow: HTMLElement;
+    headerStartContent: HTMLElement;
+    headerEndContent: HTMLElement;
     bodyViewport: HTMLElement;
     bodyContent: HTMLElement;
+    bodyCenterContent: HTMLElement;
+    bodyPinnedStart: HTMLElement;
+    bodyPinnedEnd: HTMLElement;
+    bodyPinnedStartContent: HTMLElement;
+    bodyPinnedEndContent: HTMLElement;
     footerWrapper: HTMLElement;
     footer: HTMLElement;
     overlayWrapper: HTMLElement;
@@ -12,14 +24,13 @@ export interface GridDom {
     overlayLoading: HTMLElement;
 }
 
-function el(tag: string, className: string): HTMLElement {
-    const node = document.createElement(tag);
-    node.className = className;
-    return node;
-}
-
 export class DomBuilder {
     static build(container: HTMLElement): GridDom {
+        const el = (tag: string, className: string): HTMLElement => {
+            const node = container.ownerDocument.createElement(tag);
+            node.className = className;
+            return node;
+        };
         const gridContainer = el('div', 'grid-container');
 
         // Header
@@ -30,6 +41,14 @@ export class DomBuilder {
         const headerContent = el('div', 'grid-header-content');
         const headerRow = el('div', 'grid-header-row');
         const headerPinnedRight = el('div', 'grid-header-pinned-right');
+        const headerStartContent = el('div', 'grid-header-pinned-content');
+        const headerEndContent = el('div', 'grid-header-pinned-content');
+        const headerStartRow = el('div', 'grid-header-row');
+        const headerEndRow = el('div', 'grid-header-row');
+        headerStartContent.appendChild(headerStartRow);
+        headerEndContent.appendChild(headerEndRow);
+        headerPinnedLeft.appendChild(headerStartContent);
+        headerPinnedRight.appendChild(headerEndContent);
         headerContent.appendChild(headerRow);
         headerViewport.appendChild(headerContent);
         header.appendChild(headerPinnedLeft);
@@ -43,15 +62,17 @@ export class DomBuilder {
         const bodyPinnedLeft = el('div', 'grid-body-pinned-left');
         const bodyViewport = el('div', 'grid-body-viewport');
         const bodyContent = el('div', 'grid-body-content');
+        const bodyCenterContent = el('div', 'grid-body-center-content');
+        bodyContent.appendChild(bodyCenterContent);
         const bodyPinnedRight = el('div', 'grid-body-pinned-right');
-        const fakeScrollH = el('div', 'grid-fake-scroll-horizontal');
-        const fakeScrollV = el('div', 'grid-fake-scroll-vertical');
+        const bodyPinnedStartContent = el('div', 'grid-body-pinned-content');
+        const bodyPinnedEndContent = el('div', 'grid-body-pinned-content');
+        bodyPinnedLeft.appendChild(bodyPinnedStartContent);
+        bodyPinnedRight.appendChild(bodyPinnedEndContent);
         bodyViewport.appendChild(bodyContent);
         body.appendChild(bodyPinnedLeft);
         body.appendChild(bodyViewport);
         body.appendChild(bodyPinnedRight);
-        body.appendChild(fakeScrollH);
-        body.appendChild(fakeScrollV);
         bodyWrapper.appendChild(body);
 
         // Footer
@@ -66,13 +87,11 @@ export class DomBuilder {
         overlayWrapper.appendChild(overlayNoRows);
         overlayWrapper.appendChild(overlayLoading);
 
-        // Hide Phase 1 unused elements
+        // Surface visibility is applied from committed geometry.
         headerPinnedLeft.style.display = 'none';
         headerPinnedRight.style.display = 'none';
         bodyPinnedLeft.style.display = 'none';
         bodyPinnedRight.style.display = 'none';
-        fakeScrollH.style.display = 'none';
-        fakeScrollV.style.display = 'none';
 
         gridContainer.appendChild(headerWrapper);
         gridContainer.appendChild(bodyWrapper);
@@ -82,11 +101,23 @@ export class DomBuilder {
 
         return {
             gridContainer,
+            header,
             headerViewport,
             headerContent,
             headerRow,
+            headerPinnedStart: headerPinnedLeft,
+            headerPinnedEnd: headerPinnedRight,
+            headerStartRow,
+            headerEndRow,
+            headerStartContent,
+            headerEndContent,
             bodyViewport,
             bodyContent,
+            bodyCenterContent,
+            bodyPinnedStart: bodyPinnedLeft,
+            bodyPinnedEnd: bodyPinnedRight,
+            bodyPinnedStartContent,
+            bodyPinnedEndContent,
             footerWrapper,
             footer,
             overlayWrapper,

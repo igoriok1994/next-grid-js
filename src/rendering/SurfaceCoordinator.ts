@@ -1,0 +1,214 @@
+import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
+import {
+    resolvePinnedSurfaceGeometry,
+    toLogicalCenterOffset,
+    toNativeCenterOffset,
+    type PinnedSurfaceGeometry,
+} from '../model/PinnedSurfaceGeometry';
+import type { ViewportSnapshot } from '../types';
+import type { GridDom } from './DomBuilder';
+
+export interface SurfaceViewportMetrics {
+    readonly nativeWidth: number;
+    readonly nativeHeight: number;
+    readonly nativeGutter: number;
+    readonly nativeScrollInset: number;
+    readonly overlayGuard: number;
+}
+
+export type SurfaceCoordinatorDom = Pick<
+    GridDom,
+    | 'gridContainer'
+    | 'headerViewport'
+    | 'headerContent'
+    | 'headerStartRow'
+    | 'headerEndRow'
+    | 'headerStartContent'
+    | 'headerEndContent'
+    | 'headerPinnedStart'
+    | 'headerPinnedEnd'
+    | 'bodyViewport'
+    | 'bodyContent'
+    | 'bodyCenterContent'
+    | 'bodyPinnedStart'
+    | 'bodyPinnedEnd'
+    | 'bodyPinnedStartContent'
+    | 'bodyPinnedEndContent'
+>;
+
+/** Owns physical offsets and surface transforms, never binding or a frame scheduler. */
+export class SurfaceCoordinator {
+    private offsets: Readonly<{ scrollLeft: number; scrollTop: number }> = Object.freeze({
+        scrollLeft: 0,
+        scrollTop: 0,
+    });
+    private geometry: Readonly<PinnedSurfaceGeometry> = resolvePinnedSurfaceGeometry({
+        nativeWidth: 0,
+        nativeHeight: 0,
+        nativeGutter: 0,
+        overlayGuard: 0,
+        startClipWidth: 0,
+        endClipWidth: 0,
+        centerContentWidth: 0,
+        direction: 'ltr',
+    });
+    private height = 0;
+    private direction: 'ltr' | 'rtl' = 'ltr';
+    private pinOrigins: readonly [number, number] = [0, 0];
+    private headerTransform: string | null = null;
+    private headerOffsetWrites = 0;
+
+    constructor(private dom: SurfaceCoordinatorDom | null) {}
+
+    getGeometry(): Readonly<PinnedSurfaceGeometry> {
+        return this.geometry;
+    }
+
+    getNativeOffsets(): Readonly<{ scrollLeft: number; scrollTop: number }> {
+        return this.offsets;
+    }
+
+    getHeaderOffsetWriteCount(): number {
+        return this.headerOffsetWrites;
+    }
+
+    getViewportSnapshot(): ViewportSnapshot {
+        return {
+            scrollLeft: toLogicalCenterOffset(
+                this.offsets.scrollLeft,
+                this.geometry.maxScrollX,
+                this.direction,
+            ),
+            scrollTop: this.offsets.scrollTop,
+            width: this.geometry.centerWidth,
+            height: this.height,
+        };
+    }
+
+    captureOffsets(): void {
+        const dom = this.assertActive();
+        this.offsets = Object.freeze({
+            scrollLeft: dom.bodyViewport.scrollLeft,
+            scrollTop: dom.bodyViewport.scrollTop,
+        });
+        this.synchronizeOffsets();
+    }
+
+    writeOffsets(logicalLeft: number, top: number): void {
+        const dom = this.assertActive();
+        if (!Number.isFinite(top) || top < 0)
+            throw new Error('Surface scrollTop must be nonnegative and finite');
+        const left = toNativeCenterOffset(logicalLeft, this.geometry.maxScrollX, this.direction);
+        dom.bodyViewport.scrollTop = top;
+        dom.bodyViewport.scrollLeft = left;
+        this.captureOffsets();
+    }
+
+    commitLayout<T extends object>(
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+        metrics: Readonly<SurfaceViewportMetrics>,
+        canvasHeight: number,
+        resetHorizontal = false,
+    ): void {
+        const dom = this.assertActive();
+        if (!Number.isFinite(canvasHeight) || canvasHeight < 0)
+            throw new Error('Surface canvas height must be nonnegative and finite');
+        const geometry = resolvePinnedSurfaceGeometry({
+            ...metrics,
+            startClipWidth: layout.start.clipWidth,
+            endClipWidth: layout.end.clipWidth,
+            centerContentWidth: layout.center.totalWidth,
+            direction: layout.context.direction,
+        });
+        const logicalLeft = resetHorizontal ? 0 : this.getViewportSnapshot().scrollLeft;
+        this.geometry = geometry;
+        this.direction = layout.context.direction;
+        this.height = metrics.nativeHeight;
+        const origin = (clipWidth: number, totalWidth: number, clipOffset: number): number =>
+            this.direction === 'rtl' ? clipWidth - totalWidth + clipOffset : -clipOffset;
+        this.pinOrigins = [
+            origin(layout.start.clipWidth, layout.start.totalWidth, layout.start.clipOffset),
+            origin(layout.end.clipWidth, layout.end.totalWidth, layout.end.clipOffset),
+        ];
+        dom.gridContainer.classList.add('grid-separated-surfaces');
+        dom.bodyViewport.style.direction = 'ltr';
+        // Physical wrappers must not add RTL inline alignment to coordinated offsets.
+        dom.headerViewport.style.direction = 'ltr';
+        for (const [body, header, content, headerRow, partition, physicalSide] of [
+            [
+                dom.bodyPinnedStart,
+                dom.headerPinnedStart,
+                dom.bodyPinnedStartContent,
+                dom.headerStartRow,
+                layout.start,
+                this.direction === 'rtl' ? 'right' : 'left',
+            ],
+            [
+                dom.bodyPinnedEnd,
+                dom.headerPinnedEnd,
+                dom.bodyPinnedEndContent,
+                dom.headerEndRow,
+                layout.end,
+                this.direction === 'rtl' ? 'left' : 'right',
+            ],
+        ] as const) {
+            const left =
+                physicalSide === 'left' ? 0 : geometry.physicalLeftWidth + geometry.centerWidth;
+            body.dataset.physicalSide = header.dataset.physicalSide = physicalSide;
+            body.style.direction = header.style.direction = 'ltr';
+            body.style.left = header.style.left = `${left}px`;
+            body.style.width = header.style.width = `${partition.clipWidth}px`;
+            body.style.height = `${metrics.nativeHeight}px`;
+            body.style.display = header.style.display = partition.clipWidth > 0 ? 'block' : 'none';
+            content.style.width = headerRow.style.width = `${partition.totalWidth}px`;
+            content.dir = headerRow.dir = this.direction;
+        }
+        dom.headerStartContent.style.width = `${layout.start.totalWidth}px`;
+        dom.headerEndContent.style.width = `${layout.end.totalWidth}px`;
+        dom.headerStartContent.dir = dom.headerEndContent.dir = this.direction;
+        dom.headerViewport.style.left = `${geometry.physicalLeftWidth}px`;
+        dom.headerViewport.style.width = `${geometry.centerWidth}px`;
+        dom.headerContent.style.width = `${geometry.centerCanvasWidth}px`;
+        dom.headerContent.dir = dom.bodyCenterContent.dir = this.direction;
+        dom.bodyCenterContent.style.left = `${geometry.physicalLeftWidth}px`;
+        dom.bodyCenterContent.style.width = `${geometry.centerCanvasWidth}px`;
+        dom.bodyContent.style.width = `${geometry.nativeCanvasWidth}px`;
+        dom.bodyContent.style.height = dom.bodyCenterContent.style.height = `${canvasHeight}px`;
+        // Refresh native clamping after extent/gutter changes through the shared capture path.
+        this.captureOffsets();
+        this.writeOffsets(logicalLeft, this.offsets.scrollTop);
+    }
+
+    destroy(): void {
+        this.dom = null;
+    }
+
+    synchronizeOffsets(): void {
+        const dom = this.assertActive();
+        const { scrollLeft, scrollTop } = this.offsets;
+        const headerTransform = `translateX(${-scrollLeft}px)`;
+        if (headerTransform !== this.headerTransform) {
+            dom.headerContent.style.transform = headerTransform;
+            this.headerTransform = headerTransform;
+            this.headerOffsetWrites++;
+        }
+        const leftClip = Math.max(0, Math.min(this.geometry.centerCanvasWidth, scrollLeft));
+        const rightClip = Math.max(
+            0,
+            this.geometry.centerCanvasWidth - scrollLeft - this.geometry.centerWidth,
+        );
+        dom.bodyCenterContent.style.clipPath = `inset(0 ${rightClip}px 0 ${leftClip}px)`;
+        for (const [body, header, origin] of [
+            [dom.bodyPinnedStartContent, dom.headerStartContent, this.pinOrigins[0]],
+            [dom.bodyPinnedEndContent, dom.headerEndContent, this.pinOrigins[1]],
+        ] as const) {
+            body.style.transform = `translate(${origin}px,${-scrollTop}px)`;
+            header.style.transform = `translateX(${origin}px)`;
+        }
+    }
+
+    private assertActive(): SurfaceCoordinatorDom {
+        if (!this.dom) throw new Error('Cannot use a destroyed surface coordinator');
+        return this.dom;
+    }
+}

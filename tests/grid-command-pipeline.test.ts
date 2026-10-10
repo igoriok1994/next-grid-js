@@ -20,10 +20,7 @@ const rows: readonly TestRow[] = [
 ];
 
 function createHarness(
-    columnDefs: readonly ColumnDef<TestRow>[] = [
-        { key: 'id' },
-        { key: 'score', isSortable: true },
-    ],
+    columnDefs: readonly ColumnDef<TestRow>[] = [{ key: 'id' }, { key: 'score', isSortable: true }],
 ): {
     pipeline: GridCommandPipeline<TestRow>;
     stateModel: GridStateModel;
@@ -32,10 +29,7 @@ function createHarness(
 } {
     const events: string[] = [];
     const columnModel = new ColumnModel(columnDefs);
-    const stateModel = new GridStateModel(
-        undefined,
-        (colId) => columnModel.hasColumn(colId),
-    );
+    const stateModel = new GridStateModel(undefined, (colId) => columnModel.hasColumn(colId));
     const eventService = new GridEventService();
     for (const type of [
         'sortChanged',
@@ -57,9 +51,15 @@ function createHarness(
         valueService: new ValueService<TestRow>(),
         eventService,
         hooks: {
-            resetScrollTop: (): void => { events.push('reset'); },
-            updatePresentation: (): void => { events.push('presentation'); },
-            scheduleRender: (): void => { events.push('schedule'); },
+            resetScrollTop: (): void => {
+                events.push('reset');
+            },
+            updatePresentation: (): void => {
+                events.push('presentation');
+            },
+            scheduleRender: (): void => {
+                events.push('schedule');
+            },
         },
     });
     pipeline.initialize();
@@ -68,6 +68,42 @@ function createHarness(
 }
 
 describe('GridCommandPipeline', () => {
+    test('menu providers are read-only and restore their guard after a failure', () => {
+        const { pipeline, events } = createHarness();
+        const state = pipeline.getState();
+        const versions = pipeline.getVersions();
+        pipeline.runMenuProvider(() => {
+            assert.deepEqual(pipeline.getState(), state);
+            assert.throws(() => pipeline.refreshRows(), /menu provider/);
+            assert.throws(() => pipeline.assertCanDestroy(), /menu provider/);
+            assert.throws(() => pipeline.runMenuProvider(() => 1), /menu provider/);
+        });
+        assert.throws(
+            () =>
+                pipeline.runMenuProvider(() => {
+                    throw new Error('Provider failed');
+                }),
+            /Provider failed/,
+        );
+        assert.deepEqual(pipeline.getState(), state);
+        assert.deepEqual(pipeline.getVersions(), versions);
+        assert.deepEqual([...events], []);
+        pipeline.refreshRows();
+        assert.ok(events.includes('schedule'));
+    });
+
+    test('menu callback errors use committed state, versions and the existing event mutation guard', () => {
+        const { pipeline, eventService, events } = createHarness();
+        eventService.addEventListener('error', (event) => {
+            assert.equal(event.operation, 'columnMenuAction');
+            assert.equal(event.colId, 'score');
+            assert.equal(event.source, 'ui');
+            assert.deepEqual(event.state, pipeline.getState());
+            assert.throws(() => pipeline.refreshRows(), /event dispatch/);
+        });
+        pipeline.emitMenuError('columnMenuAction', 'score', new Error('Failed custom action'));
+        assert.deepEqual(events, ['error:0:0']);
+    });
     test('delivers all cell errors before aggregating listener failures', () => {
         const { pipeline, eventService, events } = createHarness();
         const delivered: string[] = [];
@@ -83,13 +119,16 @@ describe('GridCommandPipeline', () => {
             delivered.push(event.colId ?? '');
             assert.throws(() => pipeline.refreshRows(), /event dispatch/);
         });
-        assert.throws(() => pipeline.emitValueErrors(errors), (error: unknown) => {
-            assert.ok(error instanceof AggregateError);
-            assert.deepEqual(error.errors.slice(0, 2), errors);
-            const listeners = error.errors[2] as AggregateError;
-            assert.deepEqual(listeners.errors, [listenerFailure]);
-            return true;
-        });
+        assert.throws(
+            () => pipeline.emitValueErrors(errors),
+            (error: unknown) => {
+                assert.ok(error instanceof AggregateError);
+                assert.deepEqual(error.errors.slice(0, 2), errors);
+                const listeners = error.errors[2] as AggregateError;
+                assert.deepEqual(listeners.errors, [listenerFailure]);
+                return true;
+            },
+        );
         assert.deepEqual(delivered, ['id', 'score']);
         assert.deepEqual(events, ['error:0:0', 'error:0:0']);
         events.length = 0;
@@ -130,14 +169,20 @@ describe('GridCommandPipeline', () => {
     test('applies state atomically and preserves render and event order', () => {
         const { pipeline, events } = createHarness();
 
-        pipeline.applyStatePatch({
-            version: 1,
-            sort: [{ colId: 'score', direction: 'asc' }],
-        }, 'api');
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'score', direction: 'asc' }],
+            },
+            'api',
+        );
 
         const rowModel = pipeline.getRowModel();
         assert.ok(rowModel instanceof ClientSideRowModel);
-        assert.deepEqual([0, 1, 2].map((index) => rowModel.getSourceIndex(index)), [1, 0, 2]);
+        assert.deepEqual(
+            [0, 1, 2].map((index) => rowModel.getSourceIndex(index)),
+            [1, 0, 2],
+        );
         assert.deepEqual(events, [
             'reset',
             'presentation',
@@ -434,10 +479,13 @@ describe('GridCommandPipeline', () => {
 
     test('switches to a direct source and resets unsupported client state', () => {
         const { pipeline, stateModel, events } = createHarness();
-        pipeline.applyStatePatch({
-            version: 1,
-            sort: [{ colId: 'score', direction: 'desc' }],
-        }, 'api');
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'score', direction: 'desc' }],
+            },
+            'api',
+        );
         events.length = 0;
 
         pipeline.setRowSource({
@@ -473,12 +521,15 @@ describe('GridCommandPipeline', () => {
         const acceptedVersion = rowModel.getAcceptedProcessingVersion();
 
         assert.throws(
-            () => pipeline.applyStatePatch({
-                version: 1,
-                sort: [{ colId: 'score', direction: 'asc' }],
-            }, 'api'),
-            (error: unknown) => error instanceof GridValueError &&
-                error.operation === 'comparator',
+            () =>
+                pipeline.applyStatePatch(
+                    {
+                        version: 1,
+                        sort: [{ colId: 'score', direction: 'asc' }],
+                    },
+                    'api',
+                ),
+            (error: unknown) => error instanceof GridValueError && error.operation === 'comparator',
         );
 
         assert.deepEqual(stateModel.getSnapshot().sort, []);

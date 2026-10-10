@@ -4,8 +4,8 @@ import {
     resolvePinnedSurfaceGeometry,
     toLogicalCenterOffset,
     toNativeCenterOffset,
-} from './fixtures/pinnedSurfaceGeometry.ts';
-import type { PinnedSurfaceGeometryInput } from './fixtures/pinnedSurfaceGeometry.ts';
+} from '../src/model/PinnedSurfaceGeometry.ts';
+import type { PinnedSurfaceGeometryInput } from '../src/model/PinnedSurfaceGeometry.ts';
 
 const base: PinnedSurfaceGeometryInput = {
     nativeWidth: 883,
@@ -26,6 +26,26 @@ test('classic gutter is not subtracted twice from native client width', () => {
     assert.equal(result.maxScrollX, 357);
     assert.equal(result.protectedRightLane, 15);
     assert.ok(Object.isFrozen(result));
+});
+
+test('reserved gutter scroll inset extends native canvas without changing logical travel', () => {
+    const result = resolvePinnedSurfaceGeometry({ ...base, nativeScrollInset: 15 });
+    assert.equal(result.centerWidth, 643);
+    assert.equal(result.nativeCanvasWidth, 1255);
+    assert.equal(result.maxScrollX, 357);
+    for (const nativeScrollInset of [-1, 16, Infinity, NaN]) {
+        assert.throws(
+            () => resolvePinnedSurfaceGeometry({ ...base, nativeScrollInset }),
+            /nativeScrollInset/,
+        );
+    }
+    const empty = resolvePinnedSurfaceGeometry({
+        ...base,
+        centerContentWidth: 0,
+        nativeScrollInset: 15,
+    });
+    assert.equal(empty.nativeCanvasWidth, 883);
+    assert.equal(empty.maxScrollX, 0);
 });
 
 test('zero gutter reserves an explicit stable overlay guard', () => {

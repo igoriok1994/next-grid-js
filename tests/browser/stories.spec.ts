@@ -4,7 +4,76 @@ import type { Page } from '@playwright/test';
 async function openStory(page: Page, id: string, theme = 'light'): Promise<void> {
     await page.goto(`/iframe.html?id=${id}&viewMode=story&globals=theme:${theme}`);
     await expect(page.locator('.grid-container')).toHaveCount(1);
-    await expect(page.locator('.grid-row[data-row-index="0"]')).toBeVisible();
+    await expect(page.locator('.grid-row[role="row"][data-row-index="0"]')).toBeVisible();
+}
+
+for (const theme of ['light', 'dark']) {
+    for (const direction of ['ltr', 'rtl']) {
+        test(`nested group story retains leaf controls and labels in ${direction}/${theme}`, async ({
+            page,
+        }, testInfo) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(
+                page,
+                direction === 'ltr' ? 'grid-columns--grouped' : 'grid-columns--rtl-grouped',
+                theme,
+            );
+            await expect(page.locator('.grid-header-wrapper')).toHaveCSS('height', '90px');
+            await expect(page.locator('.grid-header-viewport .grid-header-group-row')).toHaveCount(
+                2,
+            );
+            const total = page.locator('.grid-header-cell[data-column-id="total"]');
+            expect(
+                await total.evaluate((node) =>
+                    (node.getAttribute('aria-labelledby') ?? '')
+                        .split(' ')
+                        .map((id) => document.getElementById(id)?.textContent),
+                ),
+            ).toEqual(['Inventory', 'Valuation', 'Total']);
+            await page.getByRole('button', { name: 'Save state', exact: true }).click();
+            await page.getByRole('checkbox', { name: 'Total', exact: true }).uncheck();
+            await expect(
+                page.locator(
+                    '.grid-header-pinned-right .grid-header-group-cell[data-group-id="valuation"]',
+                ),
+            ).toHaveCount(0);
+            await page.getByRole('button', { name: 'Restore', exact: true }).click();
+            await expect(
+                page.locator(
+                    '.grid-header-pinned-right .grid-header-group-cell[data-group-id="valuation"]',
+                ),
+            ).toHaveText('Valuation');
+            await total.locator('.grid-header-label').click();
+            await expect(total).toHaveAttribute('aria-sort', 'ascending');
+            await page
+                .getByRole('separator', { name: 'Resize Total', exact: true })
+                .press(direction === 'ltr' ? 'ArrowRight' : 'ArrowLeft');
+            await expect(
+                page.locator(
+                    '.grid-header-pinned-right .grid-header-group-cell[data-group-id="valuation"]',
+                ),
+            ).toHaveCSS('width', '170px');
+            await page.getByRole('button', { name: 'Restore', exact: true }).click();
+            await testInfo.attach(`groups-${direction}-${theme}.png`, {
+                body: await page.screenshot(),
+                contentType: 'image/png',
+            });
+            await page.setViewportSize({ width: 375, height: 812 });
+            await expect
+                .poll(() =>
+                    page
+                        .locator('.grid-container')
+                        .evaluate((node) => node.getBoundingClientRect().right),
+                )
+                .toBeLessThanOrEqual(375);
+            await testInfo.attach(`groups-${direction}-${theme}-mobile.png`, {
+                body: await page.screenshot(),
+                contentType: 'image/png',
+            });
+            expect(errors).toEqual([]);
+        });
+    }
 }
 
 test('single and multi-sort stories update recycled headers', async ({ page }) => {
@@ -26,6 +95,36 @@ test('single and multi-sort stories update recycled headers', async ({ page }) =
     await expect(secondary).toHaveAttribute('data-sort-priority', '2');
     await secondary.click({ modifiers: ['Shift'] });
     await expect(secondary).not.toHaveAttribute('data-sort-direction', 'desc');
+});
+
+test('column state story demonstrates legacy constructor, partial patch and full restore with computed defaults', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-columns--state-transactions');
+    const id = page.locator('.grid-row[data-row-index="0"] [data-column-id="id"]');
+    await expect(id).toHaveText('1000');
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="total"]')).toHaveText(
+        '$620.00',
+    );
+    await page.getByRole('button', { name: 'Apply column patch', exact: true }).click();
+    await expect(page.locator('.grid-header-cell[data-column-id="quantity"]')).toHaveCount(0);
+    await expect(page.locator('.grid-header-cell[data-column-id="name"]')).toHaveCSS(
+        'width',
+        '180px',
+    );
+    await page.locator('.grid-header-cell[data-column-id="id"] .grid-header-label').click();
+    await expect(id).toHaveText('1');
+    await page.getByRole('button', { name: 'Restore legacy state', exact: true }).click();
+    await expect(id).toHaveText('1000');
+    await expect(page.locator('.grid-header-cell[data-column-id="quantity"]')).toHaveCount(0);
+    await expect(page.locator('.grid-header-cell[data-column-id="name"]')).toHaveCSS(
+        'width',
+        '180px',
+    );
+    await page.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(page.locator('.grid-header-cell[data-column-id="quantity"]')).toHaveCount(1);
+    await expect(page.getByRole('combobox', { name: 'Product width' })).toHaveValue('flex');
+    await expect(page.getByRole('status')).toBeEmpty();
 });
 
 test('filter stories apply, clear, and restore state', async ({ page }) => {
@@ -78,6 +177,71 @@ test('formatter error story recovers and retains a usable grid', async ({ page }
 });
 
 for (const theme of ['light', 'dark']) {
+    for (const direction of ['ltr', 'rtl']) {
+        test(`production pinned story supports ${direction} controls and recovery in ${theme}`, async ({
+            page,
+        }, testInfo) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(
+                page,
+                direction === 'rtl'
+                    ? 'grid-columns--rtl-pinned-surfaces'
+                    : 'grid-columns--pinned-surfaces',
+                theme,
+            );
+            await expect(page.getByRole('combobox', { name: 'Pin ID', exact: true })).toHaveValue(
+                'start',
+            );
+            await expect(
+                page.getByRole('combobox', { name: 'Pin Total', exact: true }),
+            ).toHaveValue('end');
+            await expect(page.locator('.grid-header-pinned-right')).toBeVisible();
+            await page.getByRole('button', { name: 'Save state', exact: true }).click();
+            await page
+                .getByRole('combobox', { name: 'Pin Total', exact: true })
+                .selectOption('none');
+            await expect(page.locator('.grid-header-pinned-right')).toBeHidden();
+            await page.getByRole('button', { name: 'Restore', exact: true }).click();
+            await expect(
+                page.getByRole('combobox', { name: 'Pin Total', exact: true }),
+            ).toHaveValue('end');
+            await expect(page.locator('.grid-header-pinned-right')).toBeVisible();
+            await testInfo.attach(`pins-${direction}-${theme}.png`, {
+                body: await page.screenshot(),
+                contentType: 'image/png',
+            });
+            await page.getByRole('checkbox', { name: 'Narrow host' }).check();
+            const recovery = page.getByRole('button', { name: 'Unpin all columns', exact: true });
+            await expect(recovery).toBeVisible();
+            await recovery.focus();
+            await recovery.press('Enter');
+            await expect(recovery).toBeHidden();
+            await expect(page.getByRole('combobox', { name: 'Pin ID', exact: true })).toHaveValue(
+                'none',
+            );
+            await expect(
+                page.getByRole('combobox', { name: 'Pin Total', exact: true }),
+            ).toHaveValue('none');
+            await page.getByRole('checkbox', { name: 'Narrow host' }).uncheck();
+            await page.getByRole('button', { name: 'Restore', exact: true }).click();
+            await page.setViewportSize({ width: 375, height: 812 });
+            await expect
+                .poll(() =>
+                    page
+                        .locator('.grid-container')
+                        .evaluate((node) => node.getBoundingClientRect().right),
+                )
+                .toBeLessThanOrEqual(375);
+            await expect(page.locator('.grid-row[role="row"][data-row-index="0"]')).toBeVisible();
+            await expect(page.getByRole('status')).toBeEmpty();
+            await testInfo.attach(`pins-${direction}-${theme}-mobile.png`, {
+                body: await page.screenshot(),
+                contentType: 'image/png',
+            });
+            expect(errors).toEqual([]);
+        });
+    }
     test(`combined client stress story renders in ${theme} theme`, async ({ page }, testInfo) => {
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
@@ -197,7 +361,54 @@ test('switching stories releases the previous grid observer', async ({ page }) =
 });
 
 for (const theme of ['light', 'dark']) {
-    test(`column controls, full restore and responsive sizing work in ${theme} theme`, async ({ page }, testInfo) => {
+    test(`shared custom header menu uses theme tokens, capabilities and error presentation (${theme})`, async ({
+        page,
+    }, testInfo) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await openStory(page, 'grid-columns--header-menus', theme);
+        await page.getByRole('button', { name: 'Column menu for ID', exact: true }).click();
+        await expect(page.getByRole('menuitem', { name: 'Pin end', exact: true })).toBeDisabled();
+        await expect(
+            page.getByRole('menuitem', { name: 'Unavailable action', exact: true }),
+        ).toBeDisabled();
+        const popup = page.getByRole('menu');
+        expect(await popup.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe(
+            theme === 'dark' ? 'rgb(32, 32, 32)' : 'rgb(255, 255, 255)',
+        );
+        await testInfo.attach(`menu-${theme}-desktop.png`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+        await page.getByRole('menuitem', { name: 'Fail custom action', exact: true }).click();
+        await expect(page.getByRole('status')).toHaveText('Custom action failed');
+        await page.getByRole('button', { name: 'Column menu for ID', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Hide with custom action', exact: true }).click();
+        await expect(page.locator('.grid-header-cell[data-column-id="id"]')).toHaveCount(0);
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.getByRole('button', { name: 'Column menu for Product', exact: true }).click();
+        const bounds = await popup.evaluate((node) => {
+            const menu = node.getBoundingClientRect();
+            const root = node.parentElement!.getBoundingClientRect();
+            return (
+                menu.left >= root.left &&
+                menu.right <= root.right &&
+                menu.top >= root.top &&
+                menu.bottom <= root.bottom
+            );
+        });
+        expect(bounds).toBe(true);
+        await testInfo.attach(`menu-${theme}-mobile.png`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+        await openStory(page, 'grid-columns--without-menus', theme);
+        await expect(page.locator('.grid-column-menu, .grid-column-menu-trigger')).toHaveCount(0);
+        expect(errors).toEqual([]);
+    });
+    test(`column controls, full restore and responsive sizing work in ${theme} theme`, async ({
+        page,
+    }, testInfo) => {
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
         await openStory(page, 'grid-columns--interactive', theme);
@@ -206,22 +417,40 @@ for (const theme of ['light', 'dark']) {
         await page.getByRole('checkbox', { name: 'Total', exact: true }).uncheck();
         await expect(page.locator('.grid-header-cell[data-column-id="total"]')).toHaveCount(0);
         await page.getByRole('button', { name: 'Move Product', exact: true }).press('ArrowLeft');
-        await expect(page.locator('.grid-header-cell[data-column-id="name"]')).toHaveCSS('left', '0px');
+        await expect(page.locator('.grid-header-cell[data-column-id="name"]')).toHaveCSS(
+            'left',
+            '0px',
+        );
         await page.getByRole('button', { name: 'Restore', exact: true }).click();
         await expect(page.getByRole('checkbox', { name: 'Total', exact: true })).toBeChecked();
-        await expect(page.locator('.grid-header-cell[data-column-id="id"]')).toHaveCSS('left', '0px');
+        await expect(page.locator('.grid-header-cell[data-column-id="id"]')).toHaveCSS(
+            'left',
+            '0px',
+        );
         await page.getByRole('button', { name: 'Fit', exact: true }).click();
         await expect(page.getByRole('combobox', { name: 'Product width' })).toHaveValue('fixed');
         await expect(page.getByRole('status')).toBeEmpty();
         await page.getByRole('button', { name: 'Autosize', exact: true }).click();
         await expect(page.getByRole('status')).toBeEmpty();
         await expect(page.locator('.grid-column-measurement')).toHaveCount(0);
-        await testInfo.attach(`columns-${theme}.png`, { body: await page.screenshot(), contentType: 'image/png' });
+        await testInfo.attach(`columns-${theme}.png`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
         await page.setViewportSize({ width: 375, height: 812 });
-        await expect.poll(() => page.locator('.grid-container').evaluate((node) => node.getBoundingClientRect().right)).toBeLessThanOrEqual(375);
+        await expect
+            .poll(() =>
+                page
+                    .locator('.grid-container')
+                    .evaluate((node) => node.getBoundingClientRect().right),
+            )
+            .toBeLessThanOrEqual(375);
         await page.getByRole('button', { name: 'Fit', exact: true }).click();
         await expect(page.getByRole('status')).toBeEmpty();
-        await testInfo.attach(`columns-${theme}-mobile.png`, { body: await page.screenshot(), contentType: 'image/png' });
+        await testInfo.attach(`columns-${theme}-mobile.png`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
         expect(errors).toEqual([]);
     });
 }

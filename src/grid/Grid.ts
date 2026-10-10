@@ -11,31 +11,54 @@ import type {
     LegacyGridState,
     ColumnState,
     ColumnStatePatch,
+    ColumnPin,
+    ColumnMenuOptions,
     PaginationState,
     RowSource,
     SortModel,
     ViewportSnapshot,
 } from '../types';
 import { ColumnModel, type NormalizedColumn } from '../model/ColumnModel';
+import { ColumnGroupModel } from '../model/ColumnGroupModel';
+import { GroupHeaderRenderer } from '../rendering/GroupHeaderRenderer';
 import { assertFilterModelCompatible } from '../data/client/ClientSideFilter.ts';
 import { DomBuilder } from '../rendering/DomBuilder';
 import { FooterRenderer } from '../rendering/FooterRenderer.ts';
 import { GridEventService } from './GridEventService';
-import { GridCommandPipeline } from './GridCommandPipeline.ts';
+import { GridCommandPipeline, type GridPresentationCandidate } from './GridCommandPipeline.ts';
 import { HeaderInteractionController } from './HeaderInteractionController.ts';
 import { FooterInteractionController } from './FooterInteractionController.ts';
 import { ColumnResizeController } from './ColumnResizeController.ts';
 import { ColumnReorderController } from './ColumnReorderController.ts';
+import { ColumnMenuController, type ColumnMenuEntry } from './ColumnMenuController';
+import {
+    createBuiltinMenuItems,
+    normalizeCustomMenuItems,
+    assertSynchronousMenuResult,
+    type ColumnMenuCommand,
+} from './ColumnMenuItems';
 import { ColumnMeasurement } from '../rendering/ColumnMeasurement.ts';
+import {
+    captureConstructionViewportMetrics,
+    type ConstructionViewportMetrics,
+} from '../rendering/ConstructionViewportMetrics.ts';
+import {
+    measureGridPresentation,
+    type GridPresentationMetrics,
+} from '../rendering/GridLayoutMeasurement.ts';
+import { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
+import {
+    resolvePinnedSurfaceGeometry,
+    toLogicalCenterOffset,
+} from '../model/PinnedSurfaceGeometry';
+import { PinnedInputController } from './PinnedInputController';
+import type { ColumnLayoutContext, ColumnPartition } from '../model/ColumnLayout';
 import { normalizeGridOptions } from './GridOptionsModel';
 import { GridStateModel, splitGridStateInput } from './GridStateModel';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { resolveOverlayState } from '../rendering/OverlayModel.ts';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
-import {
-    ClientSideRowModel,
-    DirectRowModel,
-} from '../model/RowModel';
+import { ClientSideRowModel, DirectRowModel } from '../model/RowModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
@@ -51,35 +74,60 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly rowPool: RowPool;
     private readonly rowRenderer: RowRenderer<T>;
     private readonly headerRenderer: HeaderRenderer<T>;
+    private readonly groupHeaderRenderer: GroupHeaderRenderer | null;
+    private readonly headerRowCount: number;
     private readonly footerRenderer: FooterRenderer;
     private readonly overlayRenderer: OverlayRenderer;
     private readonly headerInteractionController: HeaderInteractionController;
     private readonly footerInteractionController: FooterInteractionController;
     private readonly columnResizeController: ColumnResizeController;
     private readonly columnReorderController: ColumnReorderController;
+    private readonly columnMenuController: ColumnMenuController | null;
+    private readonly columnMenuOptions: false | Readonly<ColumnMenuOptions<T>>;
     private readonly resizeObserver: ResizeObserver;
     private readonly diagnostics?: GridDiagnosticsOptions;
     private readonly eventService = new GridEventService();
     private readonly stateModel: GridStateModel;
     private rafId: number | null = null;
     private frame = 0;
-    private headerOffset = -1;
-    private canvasWidth = -1;
+    private readonly direction: 'ltr' | 'rtl';
+    private readonly minCenterWidth: number;
+    private calibration: Readonly<ConstructionViewportMetrics>;
+    private committedMetrics: Readonly<GridPresentationMetrics> | null = null;
+    private readonly surfaceCoordinator: SurfaceCoordinator;
+    private readonly pinnedInput: PinnedInputController;
+    private reportedHeaderOffsetWrites = 0;
     private destroyed = false;
 
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
         this.diagnostics = normalized.diagnostics;
         this.container = normalized.container;
+        this.direction = normalized.direction;
+        this.minCenterWidth = normalized.minCenterWidth;
+        this.columnMenuOptions = normalized.columnMenu;
         this.columnModel = new ColumnModel(normalized.columnDefs, normalized.defaultColDef);
-        const initialState = options.initialState ? splitGridStateInput(options.initialState) : undefined;
+        const groups = new ColumnGroupModel(
+            normalized.columnGroups,
+            this.columnModel.getColumnState().columns.map((column) => column.colId),
+        );
+        this.headerRowCount = groups.getDepth() + 1;
+        const initialState = options.initialState
+            ? splitGridStateInput(options.initialState)
+            : undefined;
         if (initialState?.columns) this.columnModel.prepareColumnRestore(initialState.columns);
-        if ((initialState?.columns ?? this.columnModel.getColumnState()).columns.some((column) => column.pinned !== null)) {
-            throw new Error('Production pinning is unavailable until the WP4/WP8 gate passes');
-        }
-        let currentRowModel = normalized.rowMode === 'client'
-            ? new ClientSideRowModel(normalized.rowData, normalized.getRowId)
-            : new DirectRowModel(normalized.rowSource, normalized.getRowId);
+        this.calibration = Object.freeze({
+            ...captureConstructionViewportMetrics(this.container, this.direction),
+            minCenterWidth: this.minCenterWidth,
+        });
+        this.columnModel.prepareColumnRestore(
+            initialState?.columns ?? this.columnModel.getColumnState(),
+            this.calibration,
+        );
+        let currentRowModel =
+            normalized.rowMode === 'client'
+                ? new ClientSideRowModel(normalized.rowData, normalized.getRowId)
+                : new DirectRowModel(normalized.rowSource, normalized.getRowId);
         this.stateModel = new GridStateModel(
             initialState?.processing,
             (colId) => this.columnModel.hasColumn(colId),
@@ -88,22 +136,35 @@ export class Grid<T extends object> implements GridApi<T> {
         this.registerOptionListeners(options);
 
         this.dom = DomBuilder.build(this.container);
+        this.dom.gridContainer.dir = this.direction;
+        this.dom.gridContainer.classList.add('grid-separated-surfaces');
+        if (groups.getDepth() > 0) {
+            this.dom.gridContainer.classList.add('grid-grouped-headers');
+            this.dom.gridContainer.style.setProperty(
+                '--next-grid-header-height',
+                `calc(var(--next-grid-header-row-height, 30px) * ${this.headerRowCount})`,
+            );
+        }
+        this.groupHeaderRenderer =
+            groups.getDepth() > 0 ? new GroupHeaderRenderer(groups, this.dom) : null;
+        this.surfaceCoordinator = new SurfaceCoordinator(this.dom);
         this.dom.gridContainer.style.setProperty(
             '--next-grid-row-height',
             `${normalized.rowHeight}px`,
         );
 
         this.valueService = new ValueService();
-        const columnMeasurement = new ColumnMeasurement(this.dom.gridContainer, this.columnModel, this.valueService);
+        const columnMeasurement = new ColumnMeasurement(
+            this.dom.gridContainer,
+            this.columnModel,
+            this.valueService,
+            normalized.columnMenu !== false,
+        );
         this.viewportModel = new ViewportModel(
             normalized.rowHeight,
             normalized.rowOverscan,
             normalized.columnOverscan,
         );
-
-        const totalWidth = this.columnModel.getTotalWidth();
-        this.dom.bodyContent.style.width = `${totalWidth}px`;
-        this.dom.headerContent.style.width = `${totalWidth}px`;
 
         this.rowPool = new RowPool();
         this.rowRenderer = new RowRenderer(
@@ -112,12 +173,9 @@ export class Grid<T extends object> implements GridApi<T> {
             this.valueService,
             this.dom.bodyContent,
             normalized.rowHeight,
+            this.headerRowCount,
         );
-        this.headerRenderer = new HeaderRenderer(this.columnModel, this.dom.headerRow);
-        this.footerRenderer = new FooterRenderer(
-            this.dom.footerWrapper,
-            this.dom.footer,
-        );
+        this.footerRenderer = new FooterRenderer(this.dom.footerWrapper, this.dom.footer);
         this.overlayRenderer = new OverlayRenderer(
             this.dom.overlayWrapper,
             this.dom.overlayNoRows,
@@ -131,63 +189,145 @@ export class Grid<T extends object> implements GridApi<T> {
             valueService: this.valueService,
             eventService: this.eventService,
             hooks: {
-                measureColumnWidths: (ids): readonly number[] => columnMeasurement.measure(ids, this.commandPipeline.getRowModel(), this.stateModel.getCommittedState().sort),
-                captureColumnContext: (): { availableWidth: number; minCenterWidth: number; isMeasurable: boolean; direction: 'ltr' } => {
-                    const width = this.dom.bodyViewport.clientWidth;
-                    return { availableWidth: width, minCenterWidth: 80, isMeasurable: width > 0, direction: 'ltr' };
-                },
+                measureColumnWidths: (ids): readonly number[] =>
+                    columnMeasurement.measure(
+                        ids,
+                        this.commandPipeline.getRowModel(),
+                        this.stateModel.getCommittedState().sort,
+                    ),
+                captureColumnContext: (): Readonly<ColumnLayoutContext> =>
+                    this.captureColumnContext(),
+                preparePresentation: (candidate): (() => void) =>
+                    this.preparePresentation(candidate),
                 assertActive: (): void => this.assertActive(),
                 onRowModelChanged: (rowModel): void => {
                     currentRowModel = rowModel;
                 },
                 resetScrollTop: (): void => {
                     this.dom.bodyViewport.scrollTop = 0;
+                    this.surfaceCoordinator.captureOffsets();
                 },
                 updatePresentation: (state): void => this.updatePresentation(state),
                 scheduleRender: (): void => this.scheduleRender(),
             },
             initialColumns: initialState?.columns,
         });
+        this.columnMenuController =
+            normalized.columnMenu === false
+                ? null
+                : new ColumnMenuController({
+                      root: this.dom.gridContainer,
+                      header: this.dom.header,
+                      getItems: (id): readonly ColumnMenuEntry[] => this.getMenuEntries(id),
+                      getLayoutVersion: (): number =>
+                          this.columnModel.getLayoutSnapshot().layoutVersion,
+                      isAnchorVisible: (id): boolean => this.isMenuAnchorVisible(id),
+                      getDirection: (): 'ltr' | 'rtl' => this.direction,
+                      requestFrame: (): void => this.scheduleRender(),
+                      onError: (operation, id, cause): void => {
+                          if (!(cause instanceof GridValueError))
+                              this.commandPipeline.emitMenuError(operation, id, cause);
+                      },
+                  });
+        this.headerRenderer = new HeaderRenderer(
+            this.columnModel,
+            this.dom.headerRow,
+            this.headerRowCount,
+            this.columnMenuController?.getId(),
+        );
         this.headerInteractionController = new HeaderInteractionController({
-            root: this.dom.headerRow,
+            root: this.dom.header,
             isClientSide: (): boolean =>
                 this.commandPipeline.getRowModel() instanceof ClientSideRowModel,
             getColumn: (colId): Readonly<NormalizedColumn<T>> | undefined =>
                 this.columnModel.getColumnById(colId),
             getSortModel: (): SortModel => this.stateModel.getSnapshot().sort,
-            onCommand: (command): void => this.applyUiState({
-                version: 1,
-                sort: command.sort,
-            }),
+            onCommand: (command): void =>
+                this.applyUiState({
+                    version: 1,
+                    sort: command.sort,
+                }),
         });
         this.footerInteractionController = new FooterInteractionController({
             root: this.dom.footer,
             getPaginationState: (): Readonly<PaginationState> =>
                 this.stateModel.getSnapshot().pagination,
-            getTotalRowCount: (): number =>
-                this.commandPipeline.getRowModel().getTotalRowCount(),
-            onCommand: (command): void => this.applyUiState({
-                version: 1,
-                pagination: command.pagination,
-            }),
+            getTotalRowCount: (): number => this.commandPipeline.getRowModel().getTotalRowCount(),
+            onCommand: (command): void =>
+                this.applyUiState({
+                    version: 1,
+                    pagination: command.pagination,
+                }),
+            onUnpinAll: (): void =>
+                this.commandPipeline.applyColumnStatePatch(
+                    {
+                        version: 1,
+                        columns: this.columnModel
+                            .getColumnState()
+                            .columns.map((column) => ({ colId: column.colId, pinned: null })),
+                    },
+                    'ui',
+                ),
         });
         this.columnResizeController = new ColumnResizeController({
-            root: this.dom.gridContainer, header: this.dom.headerRow,
-            getColumn: (id): Readonly<NormalizedColumn<T>> | undefined => this.columnModel.getLayoutSnapshot().center.columns.find((column) => column.colId === id)
-                ?? this.columnModel.getColumnById(id),
+            root: this.dom.gridContainer,
+            header: this.dom.header,
+            getColumn: (id): Readonly<NormalizedColumn<T>> | undefined =>
+                [
+                    this.columnModel.getLayoutSnapshot().start,
+                    this.columnModel.getLayoutSnapshot().center,
+                    this.columnModel.getLayoutSnapshot().end,
+                ]
+                    .flatMap((partition) => partition.columns)
+                    .find((column) => column.colId === id) ?? this.columnModel.getColumnById(id),
             getLayoutVersion: (): number => this.columnModel.getLayoutSnapshot().layoutVersion,
-            getDirection: (): 'ltr' => 'ltr',
+            getDirection: (): 'ltr' | 'rtl' => this.direction,
             onWidth: (id, width): void => this.commandPipeline.setColumnWidth(id, width, 'ui'),
             onAutoSize: (id): void => {
-                try { this.commandPipeline.autoSizeColumns([id], 'ui'); }
-                catch (error) { if (!(error instanceof GridValueError)) throw error; }
+                try {
+                    this.commandPipeline.autoSizeColumns([id], 'ui');
+                } catch (error) {
+                    if (!(error instanceof GridValueError)) throw error;
+                }
             },
         });
         this.columnReorderController = new ColumnReorderController({
-            root: this.dom.gridContainer, header: this.dom.headerRow, viewport: this.dom.bodyViewport,
-            getColumn: (id): Readonly<NormalizedColumn<T>> | undefined => this.columnModel.getColumnById(id),
+            root: this.dom.gridContainer,
+            header: this.dom.header,
+            getColumn: (id): Readonly<NormalizedColumn<T>> | undefined =>
+                this.columnModel.getColumnById(id),
             getState: (): Readonly<ColumnState> => this.columnModel.getColumnState(),
-            getLayout: (): ReturnType<ColumnModel<T>['getLayoutSnapshot']>['center'] => this.columnModel.getLayoutSnapshot().center,
+            getLayout: (id): Readonly<ColumnPartition<T>> => {
+                const pin = this.columnModel.getColumnById(id)?.pinned;
+                const layout = this.columnModel.getLayoutSnapshot();
+                return pin === 'start' ? layout.start : pin === 'end' ? layout.end : layout.center;
+            },
+            getDirection: (): 'ltr' | 'rtl' => this.direction,
+            getSurface: (id): Readonly<{ left: number; right: number; scrollable: boolean }> => {
+                const pin = this.columnModel.getColumnById(id)?.pinned;
+                const node =
+                    pin === 'start'
+                        ? this.dom.headerPinnedStart
+                        : pin === 'end'
+                          ? this.dom.headerPinnedEnd
+                          : this.dom.headerViewport;
+                const rect = node.getBoundingClientRect();
+                return { left: rect.left, right: rect.right, scrollable: !pin };
+            },
+            getScrollOffset: (id): number => {
+                const pin = this.columnModel.getColumnById(id)?.pinned;
+                const layout = this.columnModel.getLayoutSnapshot();
+                return pin === 'start'
+                    ? layout.start.clipOffset
+                    : pin === 'end'
+                      ? layout.end.clipOffset
+                      : this.surfaceCoordinator.getViewportSnapshot().scrollLeft;
+            },
+            writeScrollOffset: (offset): void =>
+                this.surfaceCoordinator.writeOffsets(
+                    offset,
+                    this.surfaceCoordinator.getNativeOffsets().scrollTop,
+                ),
             getLayoutVersion: (): number => this.columnModel.getLayoutSnapshot().layoutVersion,
             onMove: (id, index): void => this.commandPipeline.moveColumn(id, index, 'ui'),
             requestFrame: (): void => this.scheduleRender(),
@@ -196,12 +336,55 @@ export class Grid<T extends object> implements GridApi<T> {
         this.onScroll = this.onScroll.bind(this);
         this.dom.bodyViewport.addEventListener('scroll', this.onScroll, { passive: true });
 
-        this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
+        this.pinnedInput = new PinnedInputController({
+            surfaces: [
+                this.dom.bodyPinnedStart,
+                this.dom.bodyPinnedEnd,
+                this.dom.headerPinnedStart,
+                this.dom.headerPinnedEnd,
+            ],
+            document: this.container.ownerDocument,
+            rowHeight: normalized.rowHeight,
+            getPosition: (): Readonly<{ x: number; y: number }> => {
+                const offsets = this.surfaceCoordinator.getNativeOffsets();
+                return { x: offsets.scrollLeft, y: offsets.scrollTop };
+            },
+            getBounds: (): Readonly<{
+                maxX: number;
+                maxY: number;
+                width: number;
+                height: number;
+            }> => ({
+                maxX: this.surfaceCoordinator.getGeometry().maxScrollX,
+                maxY: Math.max(
+                    0,
+                    (this.committedMetrics?.canvasHeight ?? 0) -
+                        (this.committedMetrics?.nativeHeight ?? 0),
+                ),
+                width: this.surfaceCoordinator.getGeometry().centerWidth,
+                height: this.committedMetrics?.nativeHeight ?? 0,
+            }),
+            writePosition: (x, y): void =>
+                this.surfaceCoordinator.writeOffsets(
+                    toLogicalCenterOffset(
+                        x,
+                        this.surfaceCoordinator.getGeometry().maxScrollX,
+                        this.direction,
+                    ),
+                    y,
+                ),
+            requestFrame: (): void => this.scheduleRender(),
+        });
+
+        this.resizeObserver = new ResizeObserver(() => {
+            this.pinnedInput.cancel();
+            this.columnMenuController?.cancel();
+            this.scheduleRender();
+        });
         this.resizeObserver.observe(this.dom.bodyViewport);
 
         try {
-            const initialState = this.commandPipeline.initialize();
-            this.updatePresentation(initialState);
+            this.commandPipeline.initialize();
             this.renderFrame();
         } catch (error) {
             this.destroy();
@@ -211,7 +394,14 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private onScroll(): void {
+        const previous = this.surfaceCoordinator.getNativeOffsets();
+        this.surfaceCoordinator.captureOffsets();
+        const current = this.surfaceCoordinator.getNativeOffsets();
+        if (current.scrollLeft === previous.scrollLeft && current.scrollTop === previous.scrollTop)
+            return;
+        this.pinnedInput.cancel();
         this.columnResizeController.cancel();
+        this.columnMenuController?.cancel();
         this.scheduleRender();
     }
 
@@ -225,14 +415,16 @@ export class Grid<T extends object> implements GridApi<T> {
 
     private scheduleRender(): void {
         if (this.destroyed || this.rafId !== null) return;
-        this.rafId = requestAnimationFrame(() => {
+        this.rafId = requestAnimationFrame((time) => {
             this.rafId = null;
             try {
+                this.pinnedInput.advance(time);
                 this.renderFrame();
             } catch (error) {
                 // Value errors have already been delivered through the public error event.
                 if (!(error instanceof GridValueError)) throw error;
             }
+            if (this.pinnedInput.isActive()) this.scheduleRender();
         });
     }
 
@@ -249,60 +441,113 @@ export class Grid<T extends object> implements GridApi<T> {
 
     private renderFrameUnsafe(): void {
         const startedAt = this.diagnostics ? performance.now() : 0;
-        const snapshot = this.captureViewport();
-        const reflow = this.columnModel.prepareReflow({ availableWidth: snapshot.width, minCenterWidth: 80,
-            isMeasurable: snapshot.width > 0, direction: 'ltr' });
-        if (reflow) this.columnModel.commitPrepared(reflow);
-        this.columnResizeController.validateActive();
-        this.columnReorderController.onFrame(snapshot.scrollLeft, snapshot.width);
-        const width = this.columnModel.getTotalWidth();
-        if (this.canvasWidth !== width) {
-            this.canvasWidth = width;
-            this.dom.bodyContent.style.width = `${width}px`;
-            this.dom.headerContent.style.width = `${width}px`;
-        }
-        const maxScrollLeft = Math.max(0, width - snapshot.width);
-        if (snapshot.scrollLeft > maxScrollLeft) {
-            this.dom.bodyViewport.scrollLeft = maxScrollLeft;
-            snapshot.scrollLeft = maxScrollLeft;
-        }
-        this.viewportModel.update(snapshot.width > 0 ? snapshot : { ...snapshot, height: 0 });
+        const viewport = this.dom.bodyViewport;
+        const hostSize = { width: this.container.clientWidth, height: this.container.clientHeight };
+        const width = viewport.clientWidth;
+        const height = viewport.clientHeight;
+        const gutter = Math.max(0, viewport.offsetWidth - width);
         const rowModel = this.commandPipeline.getRowModel();
-        const rowCount = rowModel.getDisplayedRowCount();
+        const rowCount = this.commandPipeline.runValueProcessing(() =>
+            rowModel.getDisplayedRowCount(),
+        );
+        if (
+            !this.committedMetrics ||
+            this.calibration.hostWidth !== hostSize.width ||
+            this.calibration.hostHeight !== hostSize.height ||
+            this.committedMetrics.nativeWidth !== width ||
+            this.committedMetrics.nativeHeight !== height ||
+            this.committedMetrics.nativeGutter !== gutter
+        ) {
+            this.captureColumnContext(hostSize);
+            const reflow = this.columnModel.prepareReflow(this.calibration);
+            const candidate = {
+                state: this.stateModel.getCommittedState(),
+                layout: reflow?.layout ?? this.columnModel.getLayoutSnapshot(),
+                rowCount,
+                totalRowCount:
+                    rowModel instanceof ClientSideRowModel ? rowModel.getTotalRowCount() : rowCount,
+                sourceRowCount:
+                    rowModel instanceof ClientSideRowModel
+                        ? rowModel.getSourceRowCount()
+                        : rowCount,
+            };
+            const commit = this.preparePresentation(candidate);
+            if (reflow) this.columnModel.commitPrepared(reflow);
+            commit();
+        }
+        this.columnResizeController.validateActive();
+        this.columnReorderController.onFrame();
+        const snapshot = this.captureViewport();
+        this.viewportModel.update(
+            this.calibration.isMeasurable ? snapshot : { ...snapshot, height: 0 },
+        );
         const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
         const canvasHeightWrite = this.rowRenderer.setCanvasHeight(
             this.viewportModel.getPhysicalCanvasHeight(rowCount),
         );
         const columnRange = this.viewportModel.getColumnRange(this.columnModel);
-        const cellCapacity = this.columnModel.getMaxVisibleColumnCount(
-            snapshot.width,
-            this.viewportModel.getColumnOverscan(),
+        const layout = this.columnModel.getLayoutSnapshot();
+        const centerCapacity =
+            snapshot.width > 0
+                ? this.columnModel.getMaxVisibleColumnCount(
+                      snapshot.width,
+                      this.viewportModel.getColumnOverscan(),
+                  )
+                : 0;
+        const pinnedCapacity = [layout.start.renderRange, layout.end.renderRange].reduce(
+            (sum, range) => sum + Math.max(0, range.last - range.first + 1),
+            0,
         );
+        const cellCapacity = centerCapacity + pinnedCapacity;
         this.rowPool.ensureCapacity(
-            this.dom.bodyContent,
+            this.dom.bodyCenterContent,
             this.viewportModel.getRequiredRowCapacity(),
             cellCapacity,
+            layout.start.columns.length + layout.end.columns.length > 0
+                ? { start: this.dom.bodyPinnedStartContent, end: this.dom.bodyPinnedEndContent }
+                : undefined,
         );
         this.headerRenderer.ensureCapacity(cellCapacity);
+        this.groupHeaderRenderer?.ensureCapacity(cellCapacity * (this.headerRowCount - 1));
+        const groupLabels = this.groupHeaderRenderer?.render(
+            layout,
+            columnRange,
+            this.surfaceCoordinator.getGeometry().centerCanvasWidth,
+            this.committedMetrics?.headerRowHeight ?? 0,
+        );
 
-        let headerOffsetWrite = false;
-        if (this.headerOffset !== snapshot.scrollLeft) {
-            this.headerOffset = snapshot.scrollLeft;
-            this.dom.headerContent.style.transform = `translateX(${-snapshot.scrollLeft}px)`;
-            headerOffsetWrite = true;
-        }
+        const headerOffsetWrites = this.surfaceCoordinator.getHeaderOffsetWriteCount();
+        const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
+        this.reportedHeaderOffsetWrites = headerOffsetWrites;
         const rowRange = this.viewportModel.getRowRange(rowCount);
         const rowStats = this.commandPipeline.runValueProcessing(() =>
-            this.rowRenderer.render(
-                rowModel,
-                rowRange,
-                columnRange,
-                verticalScroll,
-            ),
+            this.rowRenderer.render(rowModel, rowRange, columnRange, verticalScroll, {
+                centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
+            }),
         );
         const headerStats = this.headerRenderer.render(
             columnRange,
             this.stateModel.getCommittedState().sort,
+            {
+                start: this.dom.headerStartRow,
+                end: this.dom.headerEndRow,
+                centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
+                groupLabels,
+            },
+        );
+        this.columnMenuController?.afterRender();
+        this.dom.gridContainer.setAttribute('role', 'grid');
+        this.dom.gridContainer.setAttribute(
+            'aria-rowcount',
+            String(rowCount + this.headerRowCount),
+        );
+        this.dom.gridContainer.setAttribute(
+            'aria-colcount',
+            String(
+                layout.start.columns.length +
+                    layout.center.columns.length +
+                    layout.end.columns.length,
+            ),
         );
 
         if (this.diagnostics) {
@@ -318,10 +563,12 @@ export class Grid<T extends object> implements GridApi<T> {
                     activeRows: this.rowPool.getActiveRowCount(),
                     activeCells: this.rowPool.getActiveCellCount(),
                     activeHeaders: this.headerRenderer.getActiveCellCount(),
+                    allocatedHeaderGroups: this.groupHeaderRenderer?.getCapacity() ?? 0,
+                    activeHeaderGroups: this.groupHeaderRenderer?.getActiveCount() ?? 0,
                 },
                 writes: {
                     canvasHeight: canvasHeightWrite ? 1 : 0,
-                    headerOffset: headerOffsetWrite ? 1 : 0,
+                    headerOffset: headerOffsetWrite,
                     rowLayout: rowStats.rowLayoutWrites,
                     cellLayout: rowStats.cellLayoutWrites,
                     cellContent: rowStats.cellContentWrites,
@@ -335,29 +582,81 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private captureViewport(): ViewportSnapshot {
-        const viewport = this.dom.bodyViewport;
-        return {
-            scrollTop: viewport.scrollTop,
-            scrollLeft: viewport.scrollLeft,
-            width: viewport.clientWidth,
-            height: viewport.clientHeight,
+        return this.surfaceCoordinator.getViewportSnapshot();
+    }
+
+    private captureColumnContext(
+        hostSize?: Readonly<{ width: number; height: number }>,
+    ): Readonly<ColumnLayoutContext> {
+        this.calibration = Object.freeze({
+            ...captureConstructionViewportMetrics(
+                this.container,
+                this.direction,
+                getComputedStyle(this.dom.bodyViewport).scrollbarWidth,
+                hostSize,
+            ),
+            minCenterWidth: this.minCenterWidth,
+        });
+        return this.calibration;
+    }
+
+    private preparePresentation(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
+        const canvasHeight = this.viewportModel.getPhysicalCanvasHeight(candidate.rowCount);
+        const geometry = resolvePinnedSurfaceGeometry({
+            ...this.calibration,
+            startClipWidth: candidate.layout.start.clipWidth,
+            endClipWidth: candidate.layout.end.clipWidth,
+            centerContentWidth: candidate.layout.center.totalWidth,
+        });
+        const metrics = measureGridPresentation(
+            this.container,
+            this.calibration,
+            {
+                canvasWidth: geometry.nativeCanvasWidth,
+                canvasHeight,
+                totalRowCount: candidate.totalRowCount,
+                pagination: candidate.state.pagination,
+                pinBudgetExceeded: candidate.layout.pinBudgetExceeded,
+            },
+            this.dom.gridContainer,
+        );
+        return (): void => {
+            this.pinnedInput.cancel();
+            this.columnMenuController?.cancel();
+            this.committedMetrics = metrics;
+            this.footerRenderer.render(
+                candidate.state.pagination,
+                candidate.totalRowCount,
+                candidate.layout.pinBudgetExceeded,
+            );
+            this.surfaceCoordinator.commitLayout(candidate.layout, metrics, canvasHeight);
+            this.pinnedInput.setEnabled(
+                candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0,
+            );
+            this.overlayRenderer.render(
+                resolveOverlayState({
+                    sourceRowCount: candidate.sourceRowCount,
+                    totalRowCount: candidate.totalRowCount,
+                    rowCount: candidate.rowCount,
+                }),
+            );
         };
     }
 
     private updatePresentation(state: Readonly<GridState> = this.commandPipeline.getState()): void {
-        const width = this.columnModel.getTotalWidth();
-        this.canvasWidth = width;
-        this.dom.bodyContent.style.width = `${width}px`;
-        this.dom.headerContent.style.width = `${width}px`;
-        const maxLeft = Math.max(0, width - this.columnModel.getLayoutSnapshot().context.availableWidth);
-        if (this.dom.bodyViewport.scrollLeft > maxLeft) this.dom.bodyViewport.scrollLeft = maxLeft;
         const rowModel = this.commandPipeline.getRowModel();
-        this.footerRenderer.render(state.pagination, rowModel.getTotalRowCount());
-        this.overlayRenderer.render(resolveOverlayState({
-            sourceRowCount: rowModel.getSourceRowCount(),
-            totalRowCount: rowModel.getTotalRowCount(),
-            rowCount: rowModel.getDisplayedRowCount(),
-        }));
+        this.footerRenderer.render(
+            state.pagination,
+            rowModel.getTotalRowCount(),
+            this.columnModel.getLayoutSnapshot().pinBudgetExceeded,
+        );
+        this.overlayRenderer.render(
+            resolveOverlayState({
+                sourceRowCount: rowModel.getSourceRowCount(),
+                totalRowCount: rowModel.getTotalRowCount(),
+                rowCount: rowModel.getDisplayedRowCount(),
+            }),
+        );
     }
 
     setRowData(rowData: readonly T[]): void {
@@ -381,20 +680,44 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.applyStatePatch(state, 'stateRestore');
     }
 
-    getColumnState(): Readonly<ColumnState> { this.assertActive(); return this.columnModel.getColumnState(); }
+    getColumnState(): Readonly<ColumnState> {
+        this.assertActive();
+        return this.columnModel.getColumnState();
+    }
 
-    applyColumnState(state: Readonly<ColumnState>): void { this.commandPipeline.applyColumnState(state, 'stateRestore'); }
+    applyColumnState(state: Readonly<ColumnState>): void {
+        this.commandPipeline.applyColumnState(state, 'stateRestore');
+    }
 
-    applyColumnStatePatch(patch: Readonly<ColumnStatePatch>): void { this.commandPipeline.applyColumnStatePatch(patch, 'api'); }
+    applyColumnStatePatch(patch: Readonly<ColumnStatePatch>): void {
+        this.commandPipeline.applyColumnStatePatch(patch, 'api');
+    }
 
-    resetColumnState(): void { this.commandPipeline.resetColumnState('api'); }
+    resetColumnState(): void {
+        this.commandPipeline.resetColumnState('api');
+    }
 
-    setColumnWidth(colId: string, width: number): void { this.commandPipeline.setColumnWidth(colId, width, 'api'); }
-    setColumnVisibility(colId: string, isVisible: boolean): void { this.commandPipeline.setColumnVisibility(colId, isVisible, 'api'); }
-    moveColumn(colId: string, targetIndex: number): void { this.commandPipeline.moveColumn(colId, targetIndex, 'api'); }
-    setColumnFlex(colId: string, flex: number | null): void { this.commandPipeline.setColumnFlex(colId, flex, 'api'); }
-    sizeColumnsToFit(colIds?: readonly string[]): void { this.commandPipeline.sizeColumnsToFit(colIds, 'api'); }
-    autoSizeColumns(colIds: readonly string[]): void { this.commandPipeline.autoSizeColumns(colIds, 'api'); }
+    setColumnWidth(colId: string, width: number): void {
+        this.commandPipeline.setColumnWidth(colId, width, 'api');
+    }
+    setColumnVisibility(colId: string, isVisible: boolean): void {
+        this.commandPipeline.setColumnVisibility(colId, isVisible, 'api');
+    }
+    moveColumn(colId: string, targetIndex: number): void {
+        this.commandPipeline.moveColumn(colId, targetIndex, 'api');
+    }
+    setColumnPinned(colId: string, pinned: ColumnPin): void {
+        this.commandPipeline.setColumnPinned(colId, pinned, 'api');
+    }
+    setColumnFlex(colId: string, flex: number | null): void {
+        this.commandPipeline.setColumnFlex(colId, flex, 'api');
+    }
+    sizeColumnsToFit(colIds?: readonly string[]): void {
+        this.commandPipeline.sizeColumnsToFit(colIds, 'api');
+    }
+    autoSizeColumns(colIds: readonly string[]): void {
+        this.commandPipeline.autoSizeColumns(colIds, 'api');
+    }
 
     getSortModel(): SortModel {
         return this.getState().sort;
@@ -424,18 +747,12 @@ export class Grid<T extends object> implements GridApi<T> {
         this.applyApiState({ version: 1, pagination: state });
     }
 
-    addEventListener<K extends GridEventType>(
-        type: K,
-        listener: GridEventListener<K>,
-    ): void {
+    addEventListener<K extends GridEventType>(type: K, listener: GridEventListener<K>): void {
         this.assertActive();
         this.eventService.addEventListener(type, listener);
     }
 
-    removeEventListener<K extends GridEventType>(
-        type: K,
-        listener: GridEventListener<K>,
-    ): void {
+    removeEventListener<K extends GridEventType>(type: K, listener: GridEventListener<K>): void {
         this.assertActive();
         this.eventService.removeEventListener(type, listener);
     }
@@ -449,16 +766,143 @@ export class Grid<T extends object> implements GridApi<T> {
         this.footerInteractionController.destroy();
         this.columnResizeController.destroy();
         this.columnReorderController.destroy();
+        this.columnMenuController?.destroy();
         this.resizeObserver.disconnect();
         if (this.rafId !== null) cancelAnimationFrame(this.rafId);
         this.eventService.destroy();
         this.rowRenderer.destroy();
         this.commandPipeline.destroy();
         this.headerRenderer.destroy();
+        this.groupHeaderRenderer?.destroy();
         this.footerRenderer.destroy();
         this.overlayRenderer.destroy();
         this.rowPool.destroy();
+        this.pinnedInput.destroy();
+        this.surfaceCoordinator.destroy();
         this.dom.gridContainer.remove();
+    }
+
+    private isMenuAnchorVisible(id: string): boolean {
+        if (this.destroyed || !this.calibration.isMeasurable) return false;
+        const column = this.columnModel.getColumnById(id);
+        if (!column?.isVisible) return false;
+        const layout = this.columnModel.getLayoutSnapshot();
+        const partition =
+            column.pinned === 'start'
+                ? layout.start
+                : column.pinned === 'end'
+                  ? layout.end
+                  : layout.center;
+        const index = partition.columns.findIndex((item) => item.colId === id);
+        if (index < 0) return false;
+        const offset = column.pinned
+            ? partition.clipOffset
+            : this.surfaceCoordinator.getViewportSnapshot().scrollLeft;
+        const width = column.pinned
+            ? partition.clipWidth
+            : this.surfaceCoordinator.getGeometry().centerWidth;
+        const left = partition.offsets[index];
+        return (
+            width > 0 &&
+            left < offset + width &&
+            left + partition.columns[index].width > offset &&
+            (this.headerRowCount - 1) * (this.committedMetrics?.headerRowHeight ?? 0) <
+                this.calibration.hostHeight
+        );
+    }
+
+    private getMenuEntries(id: string): readonly ColumnMenuEntry[] {
+        const column = this.columnModel.getColumnById(id);
+        if (!column) throw new Error(`Unknown menu column "${id}"`);
+        const columns = this.columnModel.getColumnState().columns;
+        const authored = columns.find((item) => item.colId === id)!;
+        const params = Object.freeze({ colId: id, name: column.name, column: authored, api: this });
+        const entries: ColumnMenuEntry[] = createBuiltinMenuItems({
+            colId: id,
+            isClientSide: this.commandPipeline.getRowModel() instanceof ClientSideRowModel,
+            isSortable: column.isSortable,
+            isResizable: column.isResizable,
+            isMovable: column.isMovable,
+            columns,
+            resizableCenterIds: this.columnModel
+                .getLayoutSnapshot()
+                .center.columns.filter((item) => item.isResizable)
+                .map((item) => item.colId),
+            sort: this.stateModel.getCommittedState().sort,
+        }).map((item) =>
+            Object.freeze({
+                key: item.key,
+                name: item.name,
+                isDisabled: item.isDisabled,
+                operation: 'columnMenuCommand' as const,
+                run: (): void => this.executeMenuCommand(item.command),
+            }),
+        );
+        const provider =
+            this.columnMenuOptions === false ? undefined : this.columnMenuOptions.getItems;
+        if (provider) {
+            const custom = this.commandPipeline.runMenuProvider(() => {
+                const result = provider(params);
+                assertSynchronousMenuResult(result);
+                return normalizeCustomMenuItems<T>(result);
+            });
+            custom.forEach((item, index) =>
+                entries.push(
+                    Object.freeze({
+                        key: `custom-${index}`,
+                        name: item.name,
+                        isDisabled: item.isDisabled,
+                        operation: 'columnMenuAction',
+                        run: (): unknown => item.action(params),
+                    }),
+                ),
+            );
+        }
+        return Object.freeze(entries);
+    }
+
+    private executeMenuCommand(command: ColumnMenuCommand): void {
+        switch (command.type) {
+            case 'sort': {
+                const sort = [...this.stateModel.getCommittedState().sort];
+                const index = sort.findIndex((item) => item.colId === command.colId);
+                if (command.direction === null) {
+                    if (index >= 0) sort.splice(index, 1);
+                } else {
+                    const item = { colId: command.colId, direction: command.direction };
+                    if (index >= 0) sort[index] = item;
+                    else sort.push(item);
+                }
+                this.commandPipeline.applyStatePatch({ version: 1, sort }, 'ui');
+                break;
+            }
+            case 'hide':
+                this.commandPipeline.setColumnVisibility(command.colId, false, 'ui');
+                break;
+            case 'showAll':
+                this.commandPipeline.applyColumnStatePatch(
+                    {
+                        version: 1,
+                        columns: this.columnModel
+                            .getColumnState()
+                            .columns.map((column) => ({ colId: column.colId, isVisible: true })),
+                    },
+                    'ui',
+                );
+                break;
+            case 'pin':
+                this.commandPipeline.setColumnPinned(command.colId, command.pinned, 'ui');
+                break;
+            case 'autosize':
+                this.commandPipeline.autoSizeColumns([command.colId], 'ui');
+                break;
+            case 'fit':
+                this.commandPipeline.sizeColumnsToFit(command.colIds, 'ui');
+                break;
+            case 'reset':
+                this.commandPipeline.resetColumnState('ui');
+                break;
+        }
     }
 
     private assertActive(): void {

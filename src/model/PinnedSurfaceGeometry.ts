@@ -1,7 +1,9 @@
+/** Shared physical/native geometry; logical pin identities stay in ColumnModel. */
 export interface PinnedSurfaceGeometryInput {
     readonly nativeWidth: number;
     readonly nativeHeight: number;
     readonly nativeGutter: number;
+    readonly nativeScrollInset?: number;
     readonly overlayGuard: number;
     readonly startClipWidth: number;
     readonly endClipWidth: number;
@@ -37,6 +39,9 @@ export function resolvePinnedSurfaceGeometry(
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
             throw new Error(`Pinned surface geometry requires nonnegative finite ${key}`);
     }
+    const scrollInset = input.nativeScrollInset ?? 0;
+    if (!Number.isFinite(scrollInset) || scrollInset < 0 || scrollInset > input.nativeGutter)
+        throw new Error('Pinned surface nativeScrollInset must be within the native gutter');
     const guard = input.nativeGutter > 0 ? 0 : Math.min(input.overlayGuard, input.nativeWidth);
     const usableWidth = input.nativeWidth - guard;
     const pinnedWidth = input.startClipWidth + input.endClipWidth;
@@ -44,10 +49,9 @@ export function resolvePinnedSurfaceGeometry(
         throw new Error('Pinned surface clips exceed usable geometry');
     const centerWidth = Math.max(0, usableWidth - pinnedWidth);
     const centerCanvasWidth = centerWidth > 0 ? Math.max(centerWidth, input.centerContentWidth) : 0;
+    const logicalTravel = Math.max(0, centerCanvasWidth - centerWidth);
     const nativeCanvasWidth =
-        centerWidth > 0
-            ? Math.max(input.nativeWidth, pinnedWidth + centerCanvasWidth + guard)
-            : input.nativeWidth;
+        logicalTravel > 0 ? input.nativeWidth + logicalTravel + scrollInset : input.nativeWidth;
     if (!Number.isFinite(nativeCanvasWidth))
         throw new Error('Pinned surface geometry exceeds finite precision');
     return Object.freeze({
@@ -58,7 +62,7 @@ export function resolvePinnedSurfaceGeometry(
         centerWidth,
         centerCanvasWidth,
         nativeCanvasWidth,
-        maxScrollX: Math.max(0, nativeCanvasWidth - input.nativeWidth),
+        maxScrollX: Math.max(0, nativeCanvasWidth - input.nativeWidth - scrollInset),
     });
 }
 
