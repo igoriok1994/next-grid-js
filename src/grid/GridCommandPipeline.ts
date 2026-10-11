@@ -14,6 +14,7 @@ import { ClientSideRowModel, DirectRowModel } from '../model/RowModel.ts';
 import { GridValueError, ValueService } from '../model/ValueService.ts';
 import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
+import { assertAlignment } from '../rendering/ViewportNavigation.ts';
 import type {
     GridErrorEvent,
     GridEventMap,
@@ -26,6 +27,9 @@ import type {
     ColumnStatePatch,
     ColumnPin,
     RowSource,
+    RowAddress,
+    CellAddress,
+    ScrollAlignment,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
@@ -50,11 +54,18 @@ export interface GridCommandPipelineHooks<T extends object> {
     readonly resetScrollTop: () => void;
     readonly updatePresentation: (state: Readonly<GridState>) => void;
     readonly scheduleRender: () => void;
+    readonly ensureVisible?: (request: Readonly<VisibilityRequest>) => boolean;
     readonly captureColumnContext?: (rowCount: number) => Readonly<ColumnLayoutContext>;
     readonly measureColumnWidths?: (ids: readonly string[]) => readonly number[];
     readonly preparePresentation?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
     ) => () => void;
+}
+
+export interface VisibilityRequest {
+    readonly displayIndex?: number;
+    readonly colId?: string;
+    readonly alignment: ScrollAlignment;
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
@@ -173,6 +184,84 @@ export class GridCommandPipeline<T extends object> {
             if (error instanceof RowIdentityError) this.emitValueError(error);
             throw error;
         }
+    }
+
+    resolveRowAddress(address: Readonly<RowAddress>, allowUnavailable = false): number | undefined {
+        this.assertCanMutate();
+        if (typeof address !== 'object' || address === null || Array.isArray(address))
+            throw new Error('Row address must contain a display index or row identity');
+        const keys = Object.keys(address);
+        if (keys.length !== 1 || (keys[0] !== 'displayIndex' && keys[0] !== 'rowId'))
+            throw new Error('Row address requires exactly one display index or row identity');
+        if (keys[0] === 'rowId') {
+            if (typeof address.rowId !== 'string' || address.rowId.length === 0)
+                throw new Error('Row address identity must be nonempty');
+            if (!this.getIdentityModel().hasExplicitIdentity())
+                throw new Error(
+                    'Row identity addressing is not supported without an identity strategy',
+                );
+            return this.resolveRowId(address.rowId);
+        }
+        const index = address.displayIndex;
+        if (!Number.isSafeInteger(index) || index === undefined || index < 0)
+            throw new Error('Row address requires a non-negative safe display index');
+        return this.runValueProcessing(() => {
+            const sourceIndex = this.rowModel.getSourceIndex(index);
+            if (sourceIndex === undefined) return undefined;
+            if (!allowUnavailable && this.rowModel.getSourceRow(sourceIndex) === undefined)
+                return undefined;
+            return index;
+        });
+    }
+
+    ensureRowVisible(
+        address: Readonly<RowAddress>,
+        alignment: ScrollAlignment = 'nearest',
+    ): boolean {
+        this.assertCanMutate();
+        assertAlignment(alignment);
+        const displayIndex = this.resolveRowAddress(address);
+        return displayIndex !== undefined && this.requestVisibility({ displayIndex, alignment });
+    }
+
+    ensureColumnVisible(colId: string, alignment: ScrollAlignment = 'nearest'): boolean {
+        this.assertCanMutate();
+        assertAlignment(alignment);
+        this.assertVisibleColumn(colId);
+        return this.requestVisibility({ colId, alignment });
+    }
+
+    ensureCellVisible(
+        cell: Readonly<CellAddress>,
+        alignment: ScrollAlignment = 'nearest',
+    ): boolean {
+        this.assertCanMutate();
+        assertAlignment(alignment);
+        if (
+            typeof cell !== 'object' ||
+            cell === null ||
+            Array.isArray(cell) ||
+            Object.keys(cell).some((key) => key !== 'row' && key !== 'colId')
+        )
+            throw new Error('Cell address must contain only row and colId');
+        this.assertVisibleColumn(cell.colId);
+        const displayIndex = this.resolveRowAddress(cell.row);
+        return (
+            displayIndex !== undefined &&
+            this.requestVisibility({ displayIndex, colId: cell.colId, alignment })
+        );
+    }
+
+    private requestVisibility(request: Readonly<VisibilityRequest>): boolean {
+        if (!this.hooks.ensureVisible) throw new Error('Grid visibility bridge is not configured');
+        return this.hooks.ensureVisible(Object.freeze(request));
+    }
+
+    private assertVisibleColumn(colId: string): void {
+        if (typeof colId !== 'string' || colId.length === 0)
+            throw new Error('Visibility requires a nonempty column ID');
+        const column = this.columnModel.getColumnById(colId);
+        if (!column || !column.isVisible) throw new Error(`Unknown or hidden column "${colId}"`);
     }
 
     getState(): Readonly<GridState> {

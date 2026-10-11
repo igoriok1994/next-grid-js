@@ -369,6 +369,32 @@ export interface RowSource<T extends object = Record<string, unknown>> {
     getRowIndexById?(rowId: string): number | undefined;
 }
 
+export type RowAddress =
+    | { readonly displayIndex: number; readonly rowId?: never }
+    | { readonly rowId: string; readonly displayIndex?: never };
+
+export interface CellAddress {
+    readonly row: RowAddress;
+    readonly colId: string;
+}
+
+export type FocusPosition =
+    | {
+          readonly kind: 'cell';
+          readonly rowId: string | null;
+          readonly displayIndex: number;
+          readonly colId: string;
+      }
+    | { readonly kind: 'header'; readonly colId: string }
+    | null;
+
+export interface FocusOptions {
+    readonly focusDom?: boolean;
+    readonly ensureVisible?: boolean;
+}
+
+export type ScrollAlignment = 'nearest' | 'start' | 'center' | 'end';
+
 export interface RowSelectionOptions {
     readonly mode: 'single' | 'multiple';
     readonly selectOnRowClick?: boolean;
@@ -392,6 +418,9 @@ export type RowIdentityStrategy<T extends object> =
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> {
+    ensureRowVisible(row: Readonly<RowAddress>, alignment?: ScrollAlignment): boolean;
+    ensureColumnVisible(colId: string, alignment?: ScrollAlignment): boolean;
+    ensureCellVisible(cell: Readonly<CellAddress>, alignment?: ScrollAlignment): boolean;
     setRowData(rowData: readonly T[]): void;
     setRowSource(rowSource: RowSource<T>): void;
     refreshRows(): void;
@@ -463,7 +492,14 @@ type SelectionOptions = {
 export type GridOptions<T extends object = Record<string, unknown>> = GridOptionsBase<T> &
     (
         | ((ArrayGridData<T> | SourceGridData<T>) &
-              (NoRowIdentity | RowIdentityStrategy<T>) & {
+              (
+                  | RowIdentityStrategy<T>
+                  | {
+                        getRowId?: (row: T, sourceIndex: number) => string;
+                        rowKey?: never;
+                        generateRowId?: never;
+                    }
+              ) & {
                   rowSelection?: false;
                   cellSelection?: false;
               })

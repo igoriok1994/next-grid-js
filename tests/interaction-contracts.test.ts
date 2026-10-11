@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
 import type { GridOptions } from '../src/types.ts';
+import type {
+    RowAddress,
+    CellAddress,
+    FocusPosition,
+    FocusOptions,
+    ScrollAlignment,
+} from '../src/index.ts';
 
 interface Row {
     id: number;
@@ -27,6 +34,21 @@ function normalize(extra: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 describe('Phase 4 interaction option contracts', () => {
+    test('exports approved address/focus shapes and exclusive row addressing', () => {
+        const row: RowAddress = { displayIndex: 0 };
+        const byId: RowAddress = { rowId: 'one' };
+        const cell: CellAddress = { row, colId: 'id' };
+        const focus: FocusPosition = { kind: 'cell', rowId: 'one', displayIndex: 0, colId: 'id' };
+        const options: FocusOptions = { focusDom: false, ensureVisible: true };
+        const alignment: ScrollAlignment = 'nearest';
+        // @ts-expect-error An address cannot silently choose between conflicting coordinates.
+        const conflicting: RowAddress = { displayIndex: 0, rowId: 'one' };
+        // @ts-expect-error A body focus needs both its identity/placeholder and display rank.
+        const incomplete: FocusPosition = { kind: 'cell', colId: 'id', displayIndex: 0 };
+        assert.ok(
+            row && byId && cell && focus && options && alignment && conflicting && incomplete,
+        );
+    });
     test('TypeScript requires identity only with selection and rejects conflicting strategies', () => {
         const base = {
             container: container(),
@@ -34,6 +56,7 @@ describe('Phase 4 interaction option contracts', () => {
             rowData: [{ id: 1, name: 'one' }],
         };
         const disabled: GridOptions<Row> = base;
+        const optionalGetter: GridOptions<Row> = { ...base, getRowId: undefined };
         const keyed: GridOptions<Row> = {
             ...base,
             rowKey: ['id', 'name'],
@@ -58,7 +81,9 @@ describe('Phase 4 interaction option contracts', () => {
         const missing: GridOptions<Row> = { ...base, cellSelection: { mode: 'single' } };
         // @ts-expect-error A strategy must be chosen, not combined.
         const conflict: GridOptions<Row> = { ...base, rowKey: 'id', getRowId: () => 'one' };
-        assert.ok(disabled && keyed && generated && supplied && missing && conflict);
+        assert.ok(
+            disabled && optionalGetter && keyed && generated && supplied && missing && conflict,
+        );
     });
     test('selection is disabled by default without requiring an identity strategy', () => {
         const value = normalize();

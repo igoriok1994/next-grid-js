@@ -1,9 +1,15 @@
 {
-  "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "noEmit": true,
-    "rootDir": "../.."
-  },
-  "include": ["../../src", "../../playwright.config.ts", "../fixtures", "."],
-  "exclude": ["../../node_modules", "../../dist"]
+    "extends": "../../tsconfig.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "rootDir": "../.."
+    },
+    "include": [
+        "../../src",
+        "../../playwright.config.ts",
+        "../../playwright.interaction.config.ts",
+        "../fixtures",
+        "."
+    ],
+    "exclude": ["../../node_modules", "../../dist"]
 }

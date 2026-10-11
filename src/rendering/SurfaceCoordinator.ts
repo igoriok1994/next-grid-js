@@ -85,11 +85,19 @@ export class SurfaceCoordinator {
         };
     }
 
-    captureOffsets(): void {
+    captureOffsets(force = false): void {
         const dom = this.assertActive();
+        const scrollLeft = dom.bodyViewport.scrollLeft;
+        const scrollTop = dom.bodyViewport.scrollTop;
+        if (
+            !force &&
+            scrollLeft === this.offsets.scrollLeft &&
+            scrollTop === this.offsets.scrollTop
+        )
+            return;
         this.offsets = Object.freeze({
-            scrollLeft: dom.bodyViewport.scrollLeft,
-            scrollTop: dom.bodyViewport.scrollTop,
+            scrollLeft,
+            scrollTop,
         });
         this.synchronizeOffsets();
     }
@@ -175,7 +183,7 @@ export class SurfaceCoordinator {
         dom.bodyContent.style.width = `${geometry.nativeCanvasWidth}px`;
         dom.bodyContent.style.height = dom.bodyCenterContent.style.height = `${canvasHeight}px`;
         // Refresh native clamping after extent/gutter changes through the shared capture path.
-        this.captureOffsets();
+        this.captureOffsets(true);
         this.writeOffsets(logicalLeft, this.offsets.scrollTop);
     }
 

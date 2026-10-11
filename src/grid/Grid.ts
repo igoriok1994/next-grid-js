@@ -17,6 +17,9 @@ import type {
     RowSource,
     SortModel,
     ViewportSnapshot,
+    RowAddress,
+    CellAddress,
+    ScrollAlignment,
 } from '../types';
 import { ColumnModel, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -25,7 +28,11 @@ import { assertFilterModelCompatible } from '../data/client/ClientSideFilter.ts'
 import { DomBuilder } from '../rendering/DomBuilder';
 import { FooterRenderer } from '../rendering/FooterRenderer.ts';
 import { GridEventService } from './GridEventService';
-import { GridCommandPipeline, type GridPresentationCandidate } from './GridCommandPipeline.ts';
+import {
+    GridCommandPipeline,
+    type GridPresentationCandidate,
+    type VisibilityRequest,
+} from './GridCommandPipeline.ts';
 import { HeaderInteractionController } from './HeaderInteractionController.ts';
 import { FooterInteractionController } from './FooterInteractionController.ts';
 import { ColumnResizeController } from './ColumnResizeController.ts';
@@ -63,6 +70,7 @@ import { RowIdentityModel } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
+import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
 import { GridValueError, ValueService } from '../model/ValueService';
 
 export class Grid<T extends object> implements GridApi<T> {
@@ -234,6 +242,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 },
                 updatePresentation: (state): void => this.updatePresentation(state),
                 scheduleRender: (): void => this.scheduleRender(),
+                ensureVisible: (request): boolean => this.ensureVisibility(request),
             },
             initialColumns: initialState?.columns,
         });
@@ -686,6 +695,83 @@ export class Grid<T extends object> implements GridApi<T> {
 
     setRowData(rowData: readonly T[]): void {
         this.commandPipeline.setRowData(rowData);
+    }
+
+    ensureRowVisible(row: Readonly<RowAddress>, alignment: ScrollAlignment = 'nearest'): boolean {
+        return this.commandPipeline.ensureRowVisible(row, alignment);
+    }
+
+    ensureColumnVisible(colId: string, alignment: ScrollAlignment = 'nearest'): boolean {
+        return this.commandPipeline.ensureColumnVisible(colId, alignment);
+    }
+
+    ensureCellVisible(
+        cell: Readonly<CellAddress>,
+        alignment: ScrollAlignment = 'nearest',
+    ): boolean {
+        return this.commandPipeline.ensureCellVisible(cell, alignment);
+    }
+
+    private ensureVisibility(request: Readonly<VisibilityRequest>): boolean {
+        const viewport = this.dom.bodyViewport;
+        const width = viewport.clientWidth;
+        const height = viewport.clientHeight;
+        if (
+            !this.calibration.isMeasurable ||
+            this.container.clientWidth === 0 ||
+            this.container.clientHeight === 0 ||
+            height === 0
+        )
+            return false;
+        if (
+            !this.committedMetrics ||
+            width !== this.committedMetrics.nativeWidth ||
+            height !== this.committedMetrics.nativeHeight
+        ) {
+            // A real resize frame owns geometry calibration; do not reflow during ensure-only.
+            this.scheduleRender();
+            return false;
+        }
+        this.surfaceCoordinator.captureOffsets();
+        const snapshot = this.captureViewport();
+        const layout = this.columnModel.getLayoutSnapshot();
+        const left =
+            request.colId === undefined
+                ? snapshot.scrollLeft
+                : resolveColumnVisibility(
+                      layout,
+                      request.colId,
+                      snapshot.scrollLeft,
+                      request.alignment,
+                  );
+        if (left === null) return false;
+        let top = snapshot.scrollTop;
+        if (request.displayIndex !== undefined) {
+            const rowCount = this.commandPipeline.runValueProcessing(() =>
+                this.commandPipeline.getRowModel().getDisplayedRowCount(),
+            );
+            this.viewportModel.update(snapshot);
+            const currentLogical =
+                this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop;
+            const logical = resolveRowVisibility(
+                request.displayIndex,
+                rowCount,
+                this.viewportModel.getRowHeight(),
+                currentLogical,
+                height,
+                request.alignment,
+            );
+            if (logical === null) return false;
+            if (logical !== currentLogical)
+                top = this.viewportModel.getPhysicalScrollTop(logical, rowCount);
+        }
+        this.pinnedInput.cancel();
+        if (left === snapshot.scrollLeft && top === snapshot.scrollTop) return true;
+        this.columnResizeController.cancel();
+        this.columnMenuController?.cancel();
+        this.surfaceCoordinator.writeOffsets(left, top);
+        this.scheduleRender();
+        return true;
     }
 
     setRowSource(rowSource: RowSource<T>): void {

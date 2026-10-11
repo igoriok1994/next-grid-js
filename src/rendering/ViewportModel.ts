@@ -56,9 +56,8 @@ export class ViewportModel {
 
         const logicalScrollTop = this.getVerticalScrollState(rowCount).logicalScrollTop;
         const firstVisible = Math.floor(logicalScrollTop / this.rowHeight);
-        const lastVisible = Math.ceil(
-            (logicalScrollTop + this.snapshot.height) / this.rowHeight,
-        ) - 1;
+        const lastVisible =
+            Math.ceil((logicalScrollTop + this.snapshot.height) / this.rowHeight) - 1;
 
         return {
             first: Math.max(0, firstVisible - this.rowOverscan),
@@ -106,6 +105,23 @@ export class ViewportModel {
         };
     }
 
+    getPhysicalScrollTop(logicalScrollTop: number, rowCount: number): number {
+        this.assertRowCount(rowCount);
+        if (!Number.isFinite(logicalScrollTop)) throw new Error('Logical scrollTop must be finite');
+        const logicalHeight = rowCount * this.rowHeight;
+        const logicalMax = Math.max(0, logicalHeight - this.snapshot.height);
+        const physicalMax = Math.max(
+            0,
+            Math.min(logicalHeight, this.maxPhysicalHeight) - this.snapshot.height,
+        );
+        if (logicalMax === 0 || physicalMax === 0) return 0;
+        return (Math.max(0, Math.min(logicalMax, logicalScrollTop)) / logicalMax) * physicalMax;
+    }
+
+    getRowHeight(): number {
+        return this.rowHeight;
+    }
+
     private assertMetric(value: number, name: string): void {
         if (!Number.isFinite(value) || value < 0) {
             throw new Error(`${name} must be a finite non-negative number`);
@@ -122,7 +138,10 @@ export class ViewportModel {
         if (!Number.isSafeInteger(rowCount) || rowCount < 0) {
             throw new Error('rowCount must be a non-negative safe integer');
         }
-        if (!Number.isSafeInteger(rowCount * this.rowHeight)) {
+        if (
+            !Number.isFinite(rowCount * this.rowHeight) ||
+            rowCount * this.rowHeight > Number.MAX_SAFE_INTEGER
+        ) {
             throw new Error('Logical grid height exceeds safe numeric precision');
         }
     }

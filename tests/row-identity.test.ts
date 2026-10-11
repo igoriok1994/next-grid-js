@@ -5,9 +5,11 @@ import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { RowIdentityModel, RowIdentityError } from '../src/model/RowIdentityModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import { GridCommandPipeline } from '../src/grid/GridCommandPipeline.ts';
+import type { VisibilityRequest } from '../src/grid/GridCommandPipeline.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
 import type { NormalizedRowIdentity } from '../src/model/RowIdentityModel.ts';
+import type { RowAddress } from '../src/types.ts';
 
 interface Row {
     id: number;
@@ -23,6 +25,7 @@ function harness(
     identity: Readonly<NormalizedRowIdentity<Row>> | null,
     required = true,
     input = rows,
+    ensureVisible?: (request: Readonly<VisibilityRequest>) => boolean,
 ): { pipeline: GridCommandPipeline<Row>; events: string[] } {
     const columns = new ColumnModel<Row>([{ key: 'id', isSortable: true }, { key: 'name' }]);
     const events: string[] = [];
@@ -38,6 +41,7 @@ function harness(
         valueService: new ValueService<Row>(),
         eventService: service,
         hooks: {
+            ensureVisible,
             resetScrollTop: (): number => events.push('scroll'),
             scheduleRender: (): number => events.push('schedule'),
             updatePresentation: (): number => events.push('present'),
@@ -170,6 +174,128 @@ describe('Row identity transaction integration', () => {
         assert.equal(Reflect.get(pipeline, 'rowIdGetter'), undefined);
         assert.equal(Reflect.get(identity, 'createUUID'), null);
         assert.throws(() => pipeline.getIdentityModel(), /not initialized/);
+    });
+
+    test('row addresses use current-page ranks and do not change state/versions or run processing', () => {
+        const { pipeline, events } = harness({ kind: 'key', keys: ['id'] });
+        pipeline.initialize();
+        pipeline.applyStatePatch(
+            {
+                version: 1,
+                sort: [{ colId: 'id', direction: 'desc' }],
+                pagination: { enabled: true, page: 1, pageSize: 1 },
+            },
+            'api',
+        );
+        const versions = pipeline.getVersions();
+        events.length = 0;
+        assert.equal(pipeline.resolveRowAddress({ displayIndex: 0 }), 0);
+        assert.equal(pipeline.resolveRowAddress({ displayIndex: 1 }), undefined);
+        assert.equal(pipeline.resolveRowAddress({ rowId: 'key:[["number",2]]' }), 0);
+        assert.equal(pipeline.resolveRowAddress({ rowId: 'key:[["number",1]]' }), undefined);
+        assert.deepEqual(pipeline.getVersions(), versions);
+        assert.deepEqual(events, []);
+    });
+
+    test('bad row addresses and unsupported identity fail before a visibility hook', () => {
+        const { pipeline } = harness(null, false);
+        pipeline.initialize();
+        for (const address of [
+            null,
+            {},
+            [],
+            { displayIndex: -1 },
+            { displayIndex: 0.5 },
+            { displayIndex: 0, rowId: '1' },
+            { rowId: '' },
+            { displayIndex: 0, extra: true },
+        ]) {
+            assert.throws(
+                () => pipeline.resolveRowAddress(address as RowAddress),
+                /address|index|identity/i,
+            );
+        }
+        assert.throws(() => pipeline.resolveRowAddress({ rowId: '1' }), /identity.*support/i);
+    });
+
+    test('unavailable direct index targets require only the requested row and placeholder opt-in', () => {
+        const { pipeline } = harness(null, false);
+        pipeline.initialize();
+        let reads = 0;
+        pipeline.setRowSource({
+            getRowCount: (): number => 1_000_000,
+            getRow: (): undefined => {
+                reads++;
+                return undefined;
+            },
+        });
+        assert.equal(pipeline.resolveRowAddress({ displayIndex: 999999 }), undefined);
+        assert.equal(reads, 1);
+        assert.equal(pipeline.resolveRowAddress({ displayIndex: 999999 }, true), 999999);
+        assert.equal(reads, 1);
+    });
+
+    test('visibility-only requests preserve accepted mapping, versions, callbacks and events', () => {
+        const requests: Readonly<VisibilityRequest>[] = [];
+        let getters = 0;
+        const { pipeline, events } = harness(
+            {
+                kind: 'getter',
+                sourceProvided: false,
+                getRowId: (row): string => {
+                    getters++;
+                    return String(row.id);
+                },
+            },
+            true,
+            rows,
+            (request): boolean => {
+                requests.push(request);
+                return true;
+            },
+        );
+        pipeline.initialize();
+        pipeline.applyStatePatch({ version: 1, sort: [{ colId: 'id', direction: 'desc' }] }, 'api');
+        const versions = pipeline.getVersions();
+        const accepted = pipeline.getRowModel();
+        const mapping = Reflect.get(accepted, 'displayMapping') as unknown;
+        assert.ok(mapping instanceof Uint32Array);
+        events.length = 0;
+        assert.equal(
+            pipeline.ensureCellVisible({ row: { rowId: '1' }, colId: 'id' }, 'center'),
+            true,
+        );
+        assert.equal(pipeline.ensureRowVisible({ displayIndex: 1 }, 'end'), true);
+        assert.equal(pipeline.ensureColumnVisible('name', 'start'), true);
+        assert.deepEqual(requests, [
+            { displayIndex: 2, colId: 'id', alignment: 'center' },
+            { displayIndex: 1, alignment: 'end' },
+            { colId: 'name', alignment: 'start' },
+        ]);
+        assert.ok(requests.every(Object.isFrozen));
+        assert.equal(getters, rows.length);
+        assert.equal(pipeline.getRowModel(), accepted);
+        assert.equal(Reflect.get(accepted, 'displayMapping'), mapping);
+        assert.deepEqual(pipeline.getVersions(), versions);
+        assert.deepEqual(events, []);
+    });
+
+    test('reentrant visibility from a row callback is rejected before native scroll', () => {
+        let writes = 0;
+        const { pipeline } = harness(null, false, rows, (): boolean => {
+            writes++;
+            return true;
+        });
+        pipeline.initialize();
+        pipeline.setRowSource({
+            getRowCount: (): number => 1,
+            getRow: (): Row => {
+                pipeline.ensureColumnVisible('id');
+                return rows[0];
+            },
+        });
+        assert.throws(() => pipeline.ensureRowVisible({ displayIndex: 0 }), /value processing/i);
+        assert.equal(writes, 0);
     });
 });
 
