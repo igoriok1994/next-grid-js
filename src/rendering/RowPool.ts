@@ -23,6 +23,9 @@ export interface CellSlot {
     ariaId: string | null;
     ariaColumnIndex: number;
     ariaDisplayIndex: number;
+    focusVersion: number;
+    selectionVersion: number;
+    focusActive: boolean;
 }
 
 export interface RowSlot {
@@ -229,6 +232,9 @@ export class RowPool {
                 ariaId: null,
                 ariaColumnIndex: -1,
                 ariaDisplayIndex: -1,
+                focusVersion: -1,
+                selectionVersion: -1,
+                focusActive: false,
             };
             slot.freeCells.push(cell);
             fragment.appendChild(element);
@@ -252,6 +258,9 @@ export class RowPool {
         cell.ariaId = null;
         cell.ariaColumnIndex = -1;
         cell.ariaDisplayIndex = -1;
+        cell.focusVersion = -1;
+        cell.selectionVersion = -1;
+        cell.focusActive = false;
         // Keep the physical parent marker: reset identity, not the reusable fragment structure.
         cell.element.className = 'grid-cell';
         cell.element.textContent = '';

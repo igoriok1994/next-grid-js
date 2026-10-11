@@ -20,6 +20,8 @@ import type {
     RowAddress,
     CellAddress,
     ScrollAlignment,
+    FocusPosition,
+    FocusOptions,
 } from '../types';
 import { ColumnModel, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -71,6 +73,8 @@ import { RowPool } from '../rendering/RowPool';
 import { RowRenderer } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
+import { getReachableLeafIds } from '../model/GridNavigation';
+import { GridFocusController } from './GridFocusController';
 import { GridValueError, ValueService } from '../model/ValueService';
 
 export class Grid<T extends object> implements GridApi<T> {
@@ -105,6 +109,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private committedMetrics: Readonly<GridPresentationMetrics> | null = null;
     private readonly surfaceCoordinator: SurfaceCoordinator;
     private readonly pinnedInput: PinnedInputController;
+    private readonly focusController: GridFocusController;
+    private displayedRowCount = 0;
     private reportedHeaderOffsetWrites = 0;
     private destroyed = false;
 
@@ -243,6 +249,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 updatePresentation: (state): void => this.updatePresentation(state),
                 scheduleRender: (): void => this.scheduleRender(),
                 ensureVisible: (request): boolean => this.ensureVisibility(request),
+                canFocus: (position): boolean => this.canFocus(position),
+                focusDom: (): void => this.focusController.requestDomFocus(),
             },
             initialColumns: initialState?.columns,
         });
@@ -417,6 +425,16 @@ export class Grid<T extends object> implements GridApi<T> {
         });
         this.resizeObserver.observe(this.dom.bodyViewport);
 
+        this.focusController = new GridFocusController({
+            root: this.dom.gridContainer,
+            ariaLabel: normalized.ariaLabel,
+            ariaLabelledBy: normalized.ariaLabelledBy,
+            getPosition: (): Readonly<FocusPosition> => this.commandPipeline.getFocusPosition(),
+            getBoundTarget: (position): HTMLElement | null => this.getBoundFocusTarget(position),
+            onEntry: (): void => this.enterNavigationFocus(),
+            requestFrame: (): void => this.scheduleRender(),
+        });
+
         try {
             this.commandPipeline.initialize();
             this.renderFrame();
@@ -484,6 +502,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const rowCount = this.commandPipeline.runValueProcessing(() =>
             rowModel.getDisplayedRowCount(),
         );
+        this.displayedRowCount = rowCount;
         if (
             !this.committedMetrics ||
             this.calibration.hostWidth !== hostSize.width ||
@@ -554,6 +573,10 @@ export class Grid<T extends object> implements GridApi<T> {
         const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
         this.reportedHeaderOffsetWrites = headerOffsetWrites;
         const rowRange = this.viewportModel.getRowRange(rowCount);
+        const versions = this.commandPipeline.getVersions();
+        this.focusController.beforeBind(
+            `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
+        );
         const rowStats = this.commandPipeline.runValueProcessing(() =>
             this.rowRenderer.render(rowModel, rowRange, columnRange, verticalScroll, {
                 centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
@@ -583,6 +606,14 @@ export class Grid<T extends object> implements GridApi<T> {
                     layout.end.columns.length,
             ),
         );
+
+        const position = this.focusController.ownsNavigationFocus()
+            ? this.commandPipeline.getFocusPosition()
+            : null;
+        const visiblePosition = position && this.getBoundFocusTarget(position) ? position : null;
+        this.rowRenderer.paintFocus(visiblePosition, versions.focusVersion);
+        this.headerRenderer.paintFocus(visiblePosition, versions.focusVersion);
+        this.focusController.afterBind();
 
         if (this.diagnostics) {
             const diagnostics: GridRenderDiagnostics = {
@@ -658,6 +689,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.pinnedInput.cancel();
             this.columnMenuController?.cancel();
             this.committedMetrics = metrics;
+            this.displayedRowCount = candidate.rowCount;
             this.footerRenderer.render(
                 candidate.state.pagination,
                 candidate.totalRowCount,
@@ -697,6 +729,99 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.setRowData(rowData);
     }
 
+    getFocusPosition(): Readonly<FocusPosition> {
+        this.assertActive();
+        return this.commandPipeline.getFocusPosition();
+    }
+
+    setFocusedCell(cell: Readonly<CellAddress> | null, options?: Readonly<FocusOptions>): boolean {
+        return this.commandPipeline.setFocusedCell(cell, options);
+    }
+
+    setFocusedHeader(colId: string, options?: Readonly<FocusOptions>): boolean {
+        return this.commandPipeline.setFocusedHeader(colId, options);
+    }
+
+    private canFocus(position: NonNullable<FocusPosition>): boolean {
+        return (
+            this.calibration.isMeasurable &&
+            this.container.clientWidth > 0 &&
+            this.container.clientHeight > 0 &&
+            (position.kind === 'cell'
+                ? this.dom.bodyViewport.clientHeight > 0
+                : (this.headerRowCount - 1) * (this.committedMetrics?.headerRowHeight ?? 0) <
+                  this.container.clientHeight) &&
+            getReachableLeafIds(this.columnModel.getLayoutSnapshot()).includes(position.colId)
+        );
+    }
+
+    private enterNavigationFocus(): void {
+        const existing = this.commandPipeline.getFocusPosition();
+        if (existing && this.canFocus(existing)) {
+            const accepted =
+                existing.kind === 'header'
+                    ? this.commandPipeline.setFocusedHeader(
+                          existing.colId,
+                          { focusDom: false },
+                          'ui',
+                      )
+                    : this.commandPipeline.setFocusedCell(
+                          { row: { displayIndex: existing.displayIndex }, colId: existing.colId },
+                          { focusDom: false },
+                          'ui',
+                      );
+            if (accepted) return;
+        }
+        const colId = getReachableLeafIds(this.columnModel.getLayoutSnapshot())[0];
+        if (!colId) return;
+        const count = this.commandPipeline.runValueProcessing(() =>
+            this.commandPipeline.getRowModel().getDisplayedRowCount(),
+        );
+        if (count === 0 || this.dom.bodyViewport.clientHeight === 0)
+            this.commandPipeline.setFocusedHeader(colId, { focusDom: false }, 'ui');
+        else
+            this.commandPipeline.setFocusedCell(
+                { row: { displayIndex: 0 }, colId },
+                { focusDom: false },
+                'ui',
+            );
+    }
+
+    private getBoundFocusTarget(position: NonNullable<FocusPosition>): HTMLElement | null {
+        if (!this.calibration.isMeasurable || !this.commandPipeline.isFocusProjectionCurrent())
+            return null;
+        const target =
+            position.kind === 'header'
+                ? this.headerRenderer.getBoundHeaderInfo(position.colId)
+                : this.rowRenderer.getBoundCellInfo(position.displayIndex, position.colId);
+        const layout = this.columnModel.getLayoutSnapshot();
+        if (!target || target.layoutVersion !== layout.layoutVersion) return null;
+        const snapshot = this.captureViewport();
+        const partition = layout[target.surface];
+        const center = target.surface === 'center';
+        const canvasWidth = center
+            ? this.surfaceCoordinator.getGeometry().centerCanvasWidth
+            : partition.totalWidth;
+        const left =
+            this.direction === 'rtl' ? canvasWidth - target.left - target.width : target.left;
+        const offset = center ? snapshot.scrollLeft : partition.clipOffset;
+        const clip = center ? snapshot.width : partition.clipWidth;
+        if (clip <= 0 || left >= offset + clip || left + target.width <= offset) return null;
+        if (position.kind === 'header')
+            return (this.headerRowCount - 1) * (this.committedMetrics?.headerRowHeight ?? 0) <
+                this.calibration.hostHeight
+                ? target.element
+                : null;
+        this.viewportModel.update(snapshot);
+        const logical = this.viewportModel.getVerticalScrollState(
+            this.displayedRowCount,
+        ).logicalScrollTop;
+        const top = position.displayIndex * this.viewportModel.getRowHeight();
+        if (top >= logical + snapshot.height || top + this.viewportModel.getRowHeight() <= logical)
+            return null;
+        return target.element;
+    }
+
     ensureRowVisible(row: Readonly<RowAddress>, alignment: ScrollAlignment = 'nearest'): boolean {
         return this.commandPipeline.ensureRowVisible(row, alignment);
     }
@@ -720,7 +845,7 @@ export class Grid<T extends object> implements GridApi<T> {
             !this.calibration.isMeasurable ||
             this.container.clientWidth === 0 ||
             this.container.clientHeight === 0 ||
-            height === 0
+            (height === 0 && !request.header)
         )
             return false;
         if (
@@ -872,6 +997,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.assertCanDestroy();
         if (this.destroyed) return;
         this.destroyed = true;
+        this.focusController.destroy();
         this.dom.bodyViewport.removeEventListener('scroll', this.onScroll);
         this.headerInteractionController.destroy();
         this.footerInteractionController.destroy();
@@ -1049,6 +1175,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private registerOptionListeners(options: GridOptions<T>): void {
+        if (options.onFocusChanged)
+            this.eventService.addEventListener('focusChanged', options.onFocusChanged);
         if (options.onColumnStateChanged) {
             this.eventService.addEventListener('columnStateChanged', options.onColumnStateChanged);
         }

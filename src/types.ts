@@ -270,6 +270,13 @@ export interface ProcessingChangedEvent extends GridEventBase {
     readonly isProcessing: boolean;
 }
 
+export interface FocusChangedEvent extends GridEventBase {
+    readonly type: 'focusChanged';
+    readonly focus: Readonly<FocusPosition>;
+    readonly previousFocus: Readonly<FocusPosition>;
+    readonly focusVersion: number;
+}
+
 export type GridErrorOperation =
     | 'rowIdentity'
     | 'valueGetter'
@@ -291,6 +298,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    focusChanged: FocusChangedEvent;
     columnStateChanged: ColumnStateChangedEvent;
     sortChanged: SortChangedEvent;
     filterChanged: FilterChangedEvent;
@@ -418,6 +426,9 @@ export type RowIdentityStrategy<T extends object> =
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> {
+    getFocusPosition(): Readonly<FocusPosition>;
+    setFocusedCell(cell: Readonly<CellAddress> | null, options?: Readonly<FocusOptions>): boolean;
+    setFocusedHeader(colId: string, options?: Readonly<FocusOptions>): boolean;
     ensureRowVisible(row: Readonly<RowAddress>, alignment?: ScrollAlignment): boolean;
     ensureColumnVisible(colId: string, alignment?: ScrollAlignment): boolean;
     ensureCellVisible(cell: Readonly<CellAddress>, alignment?: ScrollAlignment): boolean;
@@ -471,6 +482,7 @@ interface GridOptionsBase<T extends object> {
     onStateChanged?: GridEventListener<'stateChanged'>;
     onModelUpdated?: GridEventListener<'modelUpdated'>;
     onProcessingChanged?: GridEventListener<'processingChanged'>;
+    onFocusChanged?: GridEventListener<'focusChanged'>;
     onError?: GridEventListener<'error'>;
 }
 

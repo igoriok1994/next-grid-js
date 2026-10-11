@@ -1,5 +1,18 @@
 @use './tokens';
 
+.grid-container .grid-cell.grid-focus-active,
+.grid-container .grid-header-cell.grid-focus-active {
+    outline: 2px solid var(--next-grid-focus-color, #1a73e8);
+    outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+    .grid-container .grid-cell.grid-focus-active,
+    .grid-container .grid-header-cell.grid-focus-active {
+        outline-color: Highlight;
+    }
+}
+
 .grid-container,
 .grid-container::before,
 .grid-container::after,

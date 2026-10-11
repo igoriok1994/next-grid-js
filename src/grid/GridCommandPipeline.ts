@@ -15,6 +15,7 @@ import { GridValueError, ValueService } from '../model/ValueService.ts';
 import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { assertAlignment } from '../rendering/ViewportNavigation.ts';
+import { FocusModel } from '../model/FocusModel.ts';
 import type {
     GridErrorEvent,
     GridEventMap,
@@ -30,6 +31,8 @@ import type {
     RowAddress,
     CellAddress,
     ScrollAlignment,
+    FocusPosition,
+    FocusOptions,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
@@ -55,6 +58,8 @@ export interface GridCommandPipelineHooks<T extends object> {
     readonly updatePresentation: (state: Readonly<GridState>) => void;
     readonly scheduleRender: () => void;
     readonly ensureVisible?: (request: Readonly<VisibilityRequest>) => boolean;
+    readonly canFocus?: (position: NonNullable<FocusPosition>) => boolean;
+    readonly focusDom?: () => void;
     readonly captureColumnContext?: (rowCount: number) => Readonly<ColumnLayoutContext>;
     readonly measureColumnWidths?: (ids: readonly string[]) => readonly number[];
     readonly preparePresentation?: (
@@ -66,6 +71,7 @@ export interface VisibilityRequest {
     readonly displayIndex?: number;
     readonly colId?: string;
     readonly alignment: ScrollAlignment;
+    readonly header?: boolean;
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
@@ -84,6 +90,7 @@ export interface GridCommandPipelineOptions<T extends object> {
 }
 
 export interface GridCommandVersions {
+    readonly focusVersion: number;
     readonly transactionVersion: number;
     readonly modelVersion: number;
     readonly processingVersion: number;
@@ -91,6 +98,11 @@ export interface GridCommandVersions {
 }
 
 export class GridCommandPipeline<T extends object> {
+    private readonly focusModel = new FocusModel();
+    private rowModelRevision = 0;
+    private focusRowModelRevision = -1;
+    private focusDataVersion = -1;
+    private focusMappingVersion = -1;
     private rowModel: OwnedRowModel<T>;
     private rowIdGetter?: (row: T, sourceIndex: number) => string;
     private identityConfig: Readonly<NormalizedRowIdentity<T>> | null;
@@ -174,6 +186,123 @@ export class GridCommandPipeline<T extends object> {
     getIdentityModel(): RowIdentityModel<T> {
         if (!this.identityModel) throw new Error('Grid row identity is not initialized');
         return this.identityModel;
+    }
+
+    getFocusPosition(): Readonly<FocusPosition> {
+        return this.focusModel.getCommittedFocus();
+    }
+
+    isFocusProjectionCurrent(): boolean {
+        const focus = this.getFocusPosition();
+        return (
+            focus?.kind !== 'cell' ||
+            (this.focusRowModelRevision === this.rowModelRevision &&
+                this.focusDataVersion === this.rowModel.getDataVersion() &&
+                this.focusMappingVersion === this.rowModel.getMappingVersion())
+        );
+    }
+
+    setFocusedCell(
+        cell: Readonly<CellAddress> | null,
+        options: Readonly<FocusOptions> = {},
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const normalized = normalizeFocusOptions(options);
+        if (cell === null) return this.commitFocus(null, normalized, source);
+        if (
+            typeof cell !== 'object' ||
+            Array.isArray(cell) ||
+            Object.keys(cell).some((key) => key !== 'row' && key !== 'colId')
+        )
+            throw new Error('Cell address must contain only row and colId');
+        this.assertVisibleColumn(cell.colId);
+        const displayIndex = this.resolveRowAddress(cell.row, true);
+        if (displayIndex === undefined) return false;
+        let rowId: string | null;
+        try {
+            rowId = this.runValueProcessing(() => {
+                const index = this.rowModel.getSourceIndex(displayIndex)!;
+                const data = this.rowModel.getSourceRow(index);
+                if (data === undefined) return null;
+                return this.getIdentityModel().hasExplicitIdentity()
+                    ? (this.getIdentityModel().getRowId(index, data) ?? null)
+                    : String(index);
+            });
+        } catch (error) {
+            if (error instanceof RowIdentityError) this.emitValueError(error, source);
+            throw error;
+        }
+        return this.commitFocus(
+            { kind: 'cell', displayIndex, rowId, colId: cell.colId },
+            normalized,
+            source,
+        );
+    }
+
+    setFocusedHeader(
+        colId: string,
+        options: Readonly<FocusOptions> = {},
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const normalized = normalizeFocusOptions(options);
+        this.assertVisibleColumn(colId);
+        return this.commitFocus({ kind: 'header', colId }, normalized, source);
+    }
+
+    private commitFocus(
+        focus: Readonly<FocusPosition>,
+        options: Required<FocusOptions>,
+        source: GridEventSource,
+    ): boolean {
+        const change = this.focusModel.prepareFocus(focus);
+        if (focus) {
+            if (!this.hooks.canFocus) throw new Error('Grid focus bridge is not configured');
+            if (!this.hooks.canFocus(focus)) return false;
+            if (
+                options.ensureVisible &&
+                !this.requestVisibility({
+                    colId: focus.colId,
+                    displayIndex: focus.kind === 'cell' ? focus.displayIndex : undefined,
+                    header: focus.kind === 'header',
+                    alignment: 'nearest',
+                })
+            )
+                return false;
+        }
+        if (change) {
+            this.focusModel.commitPrepared(change);
+            this.transactionVersion++;
+            this.hooks.scheduleRender();
+        }
+        this.focusRowModelRevision = focus?.kind === 'cell' ? this.rowModelRevision : -1;
+        this.focusDataVersion = this.rowModel.getDataVersion();
+        this.focusMappingVersion = this.rowModel.getMappingVersion();
+        if (options.focusDom && this.hooks.focusDom) {
+            // Native focus handlers run synchronously and must obey the same transaction guard.
+            this.eventDispatchDepth++;
+            try {
+                this.hooks.focusDom();
+            } finally {
+                this.eventDispatchDepth--;
+            }
+        }
+        if (change)
+            this.emitEvents([
+                Object.freeze({
+                    type: 'focusChanged',
+                    source,
+                    state: this.getState(),
+                    transactionVersion: this.transactionVersion,
+                    modelVersion: this.modelVersion,
+                    layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
+                    focusVersion: this.focusModel.getVersion(),
+                    focus: change.focus,
+                    previousFocus: change.previousFocus,
+                }),
+            ]);
+        return true;
     }
 
     resolveRowId(id: string): number | undefined {
@@ -440,6 +569,7 @@ export class GridCommandPipeline<T extends object> {
 
     getVersions(): Readonly<GridCommandVersions> {
         return Object.freeze({
+            focusVersion: this.focusModel.getVersion(),
             transactionVersion: this.transactionVersion,
             modelVersion: this.modelVersion,
             processingVersion: this.processingVersion,
@@ -750,6 +880,8 @@ export class GridCommandPipeline<T extends object> {
         this.assertCanDestroy();
         if (this.destroyed) return;
         this.destroyed = true;
+        this.focusModel.destroy();
+        this.focusRowModelRevision = -1;
         this.identityModel?.destroy();
         this.identityModel = null;
         this.identityConfig = null;
@@ -818,6 +950,7 @@ export class GridCommandPipeline<T extends object> {
 
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
         this.rowModel = rowModel;
+        this.rowModelRevision++;
         this.hooks.onRowModelChanged?.(rowModel);
     }
 
@@ -984,6 +1117,19 @@ export class GridCommandPipeline<T extends object> {
             this.eventDispatchDepth--;
         }
     }
+}
+
+function normalizeFocusOptions(value: Readonly<FocusOptions>): Required<FocusOptions> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
+        throw new Error('Focus options must be an object');
+    for (const key of Object.keys(value)) {
+        if (key !== 'focusDom' && key !== 'ensureVisible')
+            throw new Error(`Unknown focus option "${key}"`);
+        const option = value[key];
+        if (option !== undefined && typeof option !== 'boolean')
+            throw new Error(`Focus option "${key}" must be boolean`);
+    }
+    return { focusDom: value.focusDom ?? true, ensureVisible: value.ensureVisible ?? true };
 }
 
 function paginationStatesEqual(

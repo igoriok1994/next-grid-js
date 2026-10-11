@@ -16,10 +16,13 @@ interface CreateOptions {
     groups?: boolean;
     unavailable?: boolean;
     noIdentity?: boolean;
+    formatterError?: boolean;
 }
 
 const host = document.querySelector<HTMLElement>('#grid')!;
 let grid: Grid<Row>;
+let secondary: Grid<Row> | null = null;
+let secondaryHost: HTMLElement | null = null;
 let frames: Readonly<GridRenderDiagnostics>[] = [];
 let reads = 0;
 let ids = 0;
@@ -27,6 +30,10 @@ let values = 0;
 const events: string[] = [];
 
 function create(options: Readonly<CreateOptions> = {}): void {
+    secondary?.destroy();
+    secondaryHost?.remove();
+    secondary = null;
+    secondaryHost = null;
     grid?.destroy();
     frames = [];
     reads = 0;
@@ -51,6 +58,7 @@ function create(options: Readonly<CreateOptions> = {}): void {
         isFilterable: true,
         formatter: ({ data }): string => {
             values++;
+            if (options.formatterError && index === 0) throw new Error('Fixture formatter failure');
             return `${data.id}:c${index}`;
         },
     }));
@@ -100,6 +108,7 @@ function create(options: Readonly<CreateOptions> = {}): void {
               rowData: Array.from({ length: count }, (_, id) => ({ id, value: count - id })),
           });
     for (const type of [
+        'focusChanged',
         'columnStateChanged',
         'sortChanged',
         'filterChanged',
@@ -114,6 +123,24 @@ function create(options: Readonly<CreateOptions> = {}): void {
 
 const fixture = {
     create,
+    createSecondary(): void {
+        secondary?.destroy();
+        secondaryHost?.remove();
+        secondaryHost = document.createElement('div');
+        secondaryHost.id = 'secondary-grid';
+        secondaryHost.style.width = '400px';
+        secondaryHost.style.height = '240px';
+        document.querySelector('#after')!.after(secondaryHost);
+        secondary = new Grid({
+            container: secondaryHost,
+            columnDefs: [{ key: 'value', colId: 'c0' }],
+            rowData: [{ id: 0, value: 1 }],
+            ariaLabel: 'Secondary grid',
+        });
+    },
+    get secondary(): Grid<Row> | null {
+        return secondary;
+    },
     get grid(): Grid<Row> {
         return grid;
     },

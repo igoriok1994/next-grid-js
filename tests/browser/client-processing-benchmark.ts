@@ -13,7 +13,13 @@ import { GridStateModel } from '../../src/grid/GridStateModel.ts';
 import { ColumnModel } from '../../src/model/ColumnModel.ts';
 import { ClientSideRowModel, type ClientDisplayView } from '../../src/model/RowModel.ts';
 import { ValueService } from '../../src/model/ValueService.ts';
-import type { ColumnDef, GridEventMap, GridEventType, GridState, LegacyGridState } from '../../src/types.ts';
+import type {
+    ColumnDef,
+    GridEventMap,
+    GridEventType,
+    GridState,
+    LegacyGridState,
+} from '../../src/types.ts';
 
 interface BenchmarkRow {
     id: number;
@@ -567,6 +573,7 @@ function createCommandOperation(
             state,
             view: reference.view,
             versions: {
+                focusVersion: before.versions.focusVersion,
                 transactionVersion: before.versions.transactionVersion + Number(mutation),
                 modelVersion: before.versions.modelVersion + Number(mutation),
                 processingVersion: before.versions.processingVersion + Number(mutation),
@@ -706,9 +713,7 @@ function readClientView(
     };
 }
 
-function captureCommandSnapshot(
-    pipeline: GridCommandPipeline<BenchmarkRow>,
-): CommandSnapshot {
+function captureCommandSnapshot(pipeline: GridCommandPipeline<BenchmarkRow>): CommandSnapshot {
     const rowModel = pipeline.getRowModel();
     if (!(rowModel instanceof ClientSideRowModel))
         throw new Error('Benchmark requires a client row model');

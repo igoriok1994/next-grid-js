@@ -1,4 +1,4 @@
-import type { IndexRange, VerticalScrollState } from '../types';
+import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot, RowSurface } from './RowPool';
 import type { RenderableRowModel } from '../model/RowModel';
@@ -58,6 +58,36 @@ export class RowRenderer<T extends object> {
 
     getActiveRows(): ReadonlyMap<number, RowSlot> {
         return this.activeRows;
+    }
+
+    getBoundCell(displayIndex: number, colId: string): HTMLElement | null {
+        return this.getBoundCellInfo(displayIndex, colId)?.element ?? null;
+    }
+
+    getBoundCellInfo(displayIndex: number, colId: string): Readonly<CellSlot> | null {
+        const row = this.activeRows.get(displayIndex);
+        if (!row) return null;
+        const column = this.columnModel.getProcessingIndex(colId);
+        const cell = column === undefined ? undefined : row.activeCells.get(column);
+        return cell?.colId === colId && cell.displayIndex === displayIndex ? cell : null;
+    }
+
+    paintFocus(position: Readonly<FocusPosition>, version: number): number {
+        let writes = 0;
+        for (const row of this.activeRows.values())
+            for (const cell of row.activeCells.values()) {
+                const active =
+                    position?.kind === 'cell' &&
+                    position.displayIndex === row.displayIndex &&
+                    position.colId === cell.colId;
+                if (cell.focusActive !== active) {
+                    cell.element.classList.toggle('grid-focus-active', active);
+                    cell.focusActive = active;
+                    writes++;
+                }
+                cell.focusVersion = version;
+            }
+        return writes;
     }
 
     setCanvasHeight(height: number): boolean {

@@ -59,6 +59,7 @@ export type {
     CellAddress,
     FocusPosition,
     FocusOptions,
+    FocusChangedEvent,
     ScrollAlignment,
     SimpleColumnFilterModel,
     SortChangedEvent,

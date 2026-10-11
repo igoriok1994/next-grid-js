@@ -1,4 +1,4 @@
-import type { IndexRange, SortDirection, SortModel } from '../types';
+import type { IndexRange, SortDirection, SortModel, FocusPosition } from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { RowSurface } from './RowPool';
 
@@ -36,6 +36,9 @@ interface HeaderSlot {
     width: number;
     ariaIndex: number;
     labelledBy: string | null;
+    focusVersion: number;
+    selectionVersion: number;
+    focusActive: boolean;
 }
 
 export interface HeaderRenderStats {
@@ -118,6 +121,9 @@ export class HeaderRenderer<T extends object> {
                 width: -1,
                 ariaIndex: -1,
                 labelledBy: null,
+                focusVersion: -1,
+                selectionVersion: -1,
+                focusActive: false,
             };
             this.slots.push(slot);
             this.freeCells.push(slot);
@@ -244,6 +250,32 @@ export class HeaderRenderer<T extends object> {
         return this.activeCells.size;
     }
 
+    getBoundHeader(colId: string): HTMLElement | null {
+        return this.activeCells.get(colId)?.element ?? null;
+    }
+
+    getBoundHeaderInfo(
+        colId: string,
+    ): Readonly<
+        Pick<HeaderSlot, 'element' | 'left' | 'width' | 'surface' | 'layoutVersion'>
+    > | null {
+        return this.activeCells.get(colId) ?? null;
+    }
+
+    paintFocus(position: Readonly<FocusPosition>, version: number): number {
+        let writes = 0;
+        for (const [colId, slot] of this.activeCells) {
+            const active = position?.kind === 'header' && position.colId === colId;
+            if (slot.focusActive !== active) {
+                slot.element.classList.toggle('grid-focus-active', active);
+                slot.focusActive = active;
+                writes++;
+            }
+            slot.focusVersion = version;
+        }
+        return writes;
+    }
+
     destroy(): void {
         for (const [id, slot] of this.activeCells) this.releaseCell(id, slot);
         for (const slot of this.slots) slot.element.remove();
@@ -271,6 +303,9 @@ export class HeaderRenderer<T extends object> {
         slot.width = -1;
         slot.ariaIndex = -1;
         slot.labelledBy = null;
+        slot.focusVersion = -1;
+        slot.selectionVersion = -1;
+        slot.focusActive = false;
         slot.label.removeAttribute('id');
         slot.element.removeAttribute('aria-labelledby');
         slot.label.textContent = '';
