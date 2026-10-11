@@ -59,6 +59,7 @@ import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { resolveOverlayState } from '../rendering/OverlayModel.ts';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
 import { ClientSideRowModel, DirectRowModel } from '../model/RowModel';
+import { RowIdentityModel } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
@@ -128,6 +129,26 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.rowMode === 'client'
                 ? new ClientSideRowModel(normalized.rowData, normalized.getRowId)
                 : new DirectRowModel(normalized.rowSource, normalized.getRowId);
+        const owningCrypto = this.container.ownerDocument.defaultView?.crypto;
+        const createUUID = (): string => {
+            if (!owningCrypto?.randomUUID)
+                throw new Error('UUID generation is unavailable in this environment');
+            return owningCrypto.randomUUID();
+        };
+        const identityRequired =
+            normalized.rowSelection !== false || normalized.cellSelection !== false;
+        const identityModel = new RowIdentityModel(currentRowModel, normalized.rowIdentity, {
+            required: identityRequired,
+            createUUID,
+            createEpoch: (): string => {
+                if (!owningCrypto)
+                    throw new Error('Cryptographic row identity epochs are unavailable');
+                return Array.from(owningCrypto.getRandomValues(new Uint32Array(4)), (value) =>
+                    value.toString(16).padStart(8, '0'),
+                ).join('');
+            },
+        });
+        if (identityRequired) identityModel.prepareClient();
         this.stateModel = new GridStateModel(
             initialState?.processing,
             (colId) => this.columnModel.hasColumn(colId),
@@ -184,6 +205,10 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline = new GridCommandPipeline({
             rowModel: currentRowModel,
             rowIdGetter: normalized.getRowId,
+            rowIdentity: normalized.rowIdentity,
+            identityRequired,
+            identityModel,
+            createUUID,
             stateModel: this.stateModel,
             columnModel: this.columnModel,
             valueService: this.valueService,

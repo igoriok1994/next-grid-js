@@ -28,21 +28,17 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     private mappingVersion = 0;
     private acceptedProcessingVersion = 0;
     private displayMapping: Uint32Array | null = null;
+    private reverseDisplayMapping: Uint32Array | null = null;
     private totalRowCount: number;
     private windowStart = 0;
     private windowLength: number;
     private readonly mappingValidationBits: Uint8Array;
     private readonly rows: readonly T[];
-    private readonly rowIdGetter?: RowIdGetter<T>;
+    private rowIdGetter?: RowIdGetter<T>;
 
-    constructor(
-        rows: readonly T[],
-        rowIdGetter?: RowIdGetter<T>,
-    ) {
+    constructor(rows: readonly T[], rowIdGetter?: RowIdGetter<T>) {
         if (rows.length > MAX_CLIENT_ROW_COUNT) {
-            throw new Error(
-                `Client row count ${rows.length} exceeds Uint32Array mapping capacity`,
-            );
+            throw new Error(`Client row count ${rows.length} exceeds Uint32Array mapping capacity`);
         }
         this.rows = rows;
         this.rowIdGetter = rowIdGetter;
@@ -64,9 +60,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     }
 
     getSourceRow(sourceIndex: number): T | undefined {
-        return isIndexInRange(sourceIndex, this.rows.length)
-            ? this.rows[sourceIndex]
-            : undefined;
+        return isIndexInRange(sourceIndex, this.rows.length) ? this.rows[sourceIndex] : undefined;
     }
 
     getRow(displayIndex: number): T | undefined {
@@ -86,6 +80,29 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
             displayIndex,
             sourceIndex,
         };
+    }
+
+    setIdentityGetter(getter: RowIdGetter<T> | undefined): void {
+        this.rowIdGetter = getter;
+    }
+
+    getDisplayIndex(sourceIndex: number): number | undefined {
+        if (this.windowLength === 0 || !isIndexInRange(sourceIndex, this.rows.length))
+            return undefined;
+        let rank = sourceIndex;
+        if (this.displayMapping !== null) {
+            if (this.reverseDisplayMapping === null) {
+                const reverse = new Uint32Array(this.rows.length);
+                reverse.fill(0xffff_ffff);
+                for (let index = 0; index < this.displayMapping.length; index++)
+                    reverse[this.displayMapping[index]] = index;
+                this.reverseDisplayMapping = reverse;
+            }
+            rank = this.reverseDisplayMapping[sourceIndex];
+        }
+        return rank < this.windowStart || rank >= this.windowStart + this.windowLength
+            ? undefined
+            : rank - this.windowStart;
     }
 
     getDataVersion(): number {
@@ -115,16 +132,14 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
 
         const nextMapping = this.normalizeMapping(view.mapping, ownership);
         const expectedTotalRowCount = nextMapping?.length ?? this.rows.length;
-        if (
-            !Number.isSafeInteger(view.totalRowCount) ||
-            view.totalRowCount < 0
-        ) {
+        if (!Number.isSafeInteger(view.totalRowCount) || view.totalRowCount < 0) {
             throw new Error('Display view total row count must be a non-negative safe integer');
         }
         if (view.totalRowCount !== expectedTotalRowCount) {
-            const basis = nextMapping === null
-                ? `source row count ${this.rows.length}`
-                : `mapping length ${nextMapping.length}`;
+            const basis =
+                nextMapping === null
+                    ? `source row count ${this.rows.length}`
+                    : `mapping length ${nextMapping.length}`;
             throw new Error(
                 `Display view total row count ${view.totalRowCount} does not match ${basis}`,
             );
@@ -136,10 +151,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
             this.totalRowCount !== view.totalRowCount ||
             this.windowStart !== view.windowStart ||
             this.windowLength !== view.windowLength;
-        if (
-            processingVersion === this.acceptedProcessingVersion &&
-            viewChanged
-        ) {
+        if (processingVersion === this.acceptedProcessingVersion && viewChanged) {
             throw new Error(
                 `Processing version ${processingVersion} was already accepted with a different display view`,
             );
@@ -148,6 +160,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
         this.acceptedProcessingVersion = processingVersion;
         if (!viewChanged) return false;
 
+        if (!mappingsEqual(this.displayMapping, nextMapping)) this.reverseDisplayMapping = null;
         this.displayMapping = nextMapping;
         this.totalRowCount = view.totalRowCount;
         this.windowStart = view.windowStart;
@@ -165,9 +178,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
         if (processingVersion < this.acceptedProcessingVersion) return false;
         this.assertDisplayWindow(windowStart, windowLength, this.totalRowCount);
 
-        const viewChanged =
-            this.windowStart !== windowStart ||
-            this.windowLength !== windowLength;
+        const viewChanged = this.windowStart !== windowStart || this.windowLength !== windowLength;
         if (processingVersion === this.acceptedProcessingVersion && viewChanged) {
             throw new Error(
                 `Processing version ${processingVersion} was already accepted with a different display view`,
@@ -261,12 +272,9 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
 export class DirectRowModel<T extends object> implements RenderableRowModel<T> {
     private dataVersion = 0;
     private readonly source: RowSource<T>;
-    private readonly rowIdGetter?: RowIdGetter<T>;
+    private rowIdGetter?: RowIdGetter<T>;
 
-    constructor(
-        source: RowSource<T>,
-        rowIdGetter?: RowIdGetter<T>,
-    ) {
+    constructor(source: RowSource<T>, rowIdGetter?: RowIdGetter<T>) {
         this.source = source;
         this.rowIdGetter = rowIdGetter;
         assertValidRowCount(source);
@@ -289,10 +297,36 @@ export class DirectRowModel<T extends object> implements RenderableRowModel<T> {
         return this.source.getRow(displayIndex);
     }
 
+    getSourceRow(sourceIndex: number): T | undefined {
+        return this.getRow(sourceIndex);
+    }
+
+    getDisplayIndex(sourceIndex: number): number | undefined {
+        return this.getSourceIndex(sourceIndex);
+    }
+
+    setIdentityGetter(getter: RowIdGetter<T> | undefined): void {
+        this.rowIdGetter = getter;
+    }
+
+    hasRowIdProvider(): boolean {
+        return typeof this.source.getRowId === 'function';
+    }
+
+    getProvidedRowId(row: T, sourceIndex: number): string | undefined {
+        return this.source.getRowId?.(row, sourceIndex);
+    }
+
+    hasRowIdLookup(): boolean {
+        return typeof this.source.getRowIndexById === 'function';
+    }
+
+    getSourceIndexById(id: string): number | undefined {
+        return this.source.getRowIndexById?.(id);
+    }
+
     getSourceIndex(displayIndex: number): number | undefined {
-        return isIndexInRange(displayIndex, this.getSourceRowCount())
-            ? displayIndex
-            : undefined;
+        return isIndexInRange(displayIndex, this.getSourceRowCount()) ? displayIndex : undefined;
     }
 
     getRowNode(displayIndex: number): RowNode<T> | undefined {

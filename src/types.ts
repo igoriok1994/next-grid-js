@@ -271,6 +271,7 @@ export interface ProcessingChangedEvent extends GridEventBase {
 }
 
 export type GridErrorOperation =
+    | 'rowIdentity'
     | 'valueGetter'
     | 'formatter'
     | 'comparator'
@@ -365,7 +366,30 @@ export interface RowSource<T extends object = Record<string, unknown>> {
     getRowCount(): number;
     getRow(index: number): T | undefined;
     getRowId?(row: T, index: number): string;
+    getRowIndexById?(rowId: string): number | undefined;
 }
+
+export interface RowSelectionOptions {
+    readonly mode: 'single' | 'multiple';
+    readonly selectOnRowClick?: boolean;
+    readonly showCheckbox?: boolean;
+    readonly checkboxPlacement?: 'column' | 'selectionColumn';
+    readonly checkboxColId?: string;
+    readonly checkboxPinned?: 'start' | 'end';
+    readonly retainHiddenSelection?: boolean;
+}
+
+export interface CellSelectionOptions {
+    readonly mode: 'single' | 'range';
+    readonly maxRanges?: number;
+}
+
+export type RowIdentityStrategy<T extends object> =
+    | { getRowId: (row: T, sourceIndex: number) => string; rowKey?: never; generateRowId?: never }
+    | { getRowId?: never; rowKey: string | readonly string[]; generateRowId?: never }
+    | { getRowId?: never; rowKey?: never; generateRowId: 'uuid' | 'index' };
+
+type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> {
     setRowData(rowData: readonly T[]): void;
@@ -407,7 +431,8 @@ interface GridOptionsBase<T extends object> {
     rowHeight?: number;
     rowOverscan?: number;
     columnOverscan?: number;
-    getRowId?: (row: T, sourceIndex: number) => string;
+    ariaLabel?: string;
+    ariaLabelledBy?: string;
     diagnostics?: GridDiagnosticsOptions;
     initialState?: Readonly<GridStatePatch>;
     onSortChanged?: GridEventListener<'sortChanged'>;
@@ -430,5 +455,22 @@ type SourceGridData<T extends object> = {
     rowSource: RowSource<T>;
 };
 
+type SelectionOptions = {
+    rowSelection?: false | Readonly<RowSelectionOptions>;
+    cellSelection?: false | Readonly<CellSelectionOptions>;
+};
+
 export type GridOptions<T extends object = Record<string, unknown>> = GridOptionsBase<T> &
-    (ArrayGridData<T> | SourceGridData<T>);
+    (
+        | ((ArrayGridData<T> | SourceGridData<T>) &
+              (NoRowIdentity | RowIdentityStrategy<T>) & {
+                  rowSelection?: false;
+                  cellSelection?: false;
+              })
+        | ((ArrayGridData<T> | SourceGridData<T>) & RowIdentityStrategy<T> & SelectionOptions)
+        | ({
+              rowSource: RowSource<T> & { getRowId(row: T, index: number): string };
+              rowData?: never;
+          } & NoRowIdentity &
+              SelectionOptions)
+    );

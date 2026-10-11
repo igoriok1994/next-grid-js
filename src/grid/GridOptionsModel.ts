@@ -6,7 +6,10 @@ import type {
     GridDiagnosticsOptions,
     GridOptions,
     RowSource,
+    RowSelectionOptions,
+    CellSelectionOptions,
 } from '../types';
+import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
@@ -26,6 +29,11 @@ interface NormalizedGridOptionsBase<T extends object> {
     direction: 'ltr' | 'rtl';
     minCenterWidth: number;
     getRowId?: RowIdGetter<T>;
+    rowIdentity: Readonly<NormalizedRowIdentity<T>> | null;
+    rowSelection: false | Readonly<RowSelectionOptions>;
+    cellSelection: false | Readonly<CellSelectionOptions>;
+    ariaLabel?: string;
+    ariaLabelledBy?: string;
     diagnostics?: GridDiagnosticsOptions;
 }
 
@@ -79,6 +87,19 @@ export function normalizeGridOptions<T extends object>(
         throw new Error('Grid options cannot contain both rowData and rowSource');
     }
 
+    const rowSelection = normalizeRowSelection(options.rowSelection);
+    const cellSelection = normalizeCellSelection(options.cellSelection);
+    const rowIdentity = normalizeIdentity(options);
+    if ((rowSelection !== false || cellSelection !== false) && rowIdentity === null)
+        throw new Error('Grid selection requires an explicit row identity strategy');
+    for (const name of ['ariaLabel', 'ariaLabelledBy'] as const) {
+        const value = options[name];
+        if (value !== undefined && (typeof value !== 'string' || value.trim().length === 0))
+            throw new Error(`Grid ${name} must be a non-empty string`);
+    }
+    if (options.ariaLabel !== undefined && options.ariaLabelledBy !== undefined)
+        throw new Error('Grid ariaLabel and ariaLabelledBy cannot both be supplied');
+
     const rowHeight = options.rowHeight ?? DEFAULT_ROW_HEIGHT;
     assertPositiveNumber(rowHeight, 'rowHeight');
 
@@ -105,12 +126,139 @@ export function normalizeGridOptions<T extends object>(
         direction,
         minCenterWidth,
         getRowId: options.getRowId,
+        rowIdentity,
+        rowSelection,
+        cellSelection,
+        ariaLabel: options.ariaLabel,
+        ariaLabelledBy: options.ariaLabelledBy,
         diagnostics: options.diagnostics,
     };
 
     return hasRowSource
         ? { ...common, rowMode: 'direct', rowSource: options.rowSource }
         : { ...common, rowMode: 'client', rowData: options.rowData ?? [] };
+}
+
+function normalizeIdentity<T extends object>(
+    options: GridOptions<T>,
+): Readonly<NormalizedRowIdentity<T>> | null {
+    const strategies = [options.getRowId, options.rowKey, options.generateRowId].filter(
+        (value) => value !== undefined,
+    );
+    if (strategies.length > 1)
+        throw new Error('Grid row identity strategies are mutually exclusive');
+    if (options.getRowId !== undefined) {
+        if (typeof options.getRowId !== 'function')
+            throw new Error('Grid getRowId must be a function');
+        return Object.freeze({ kind: 'getter', getRowId: options.getRowId, sourceProvided: false });
+    }
+    if (options.rowKey !== undefined) {
+        const keys = typeof options.rowKey === 'string' ? [options.rowKey] : options.rowKey;
+        if (
+            !Array.isArray(keys) ||
+            keys.length === 0 ||
+            keys.some((key: unknown) => typeof key !== 'string' || key.trim().length === 0) ||
+            new Set(keys).size !== keys.length
+        )
+            throw new Error('Grid rowKey must contain non-empty, unique field names');
+        return Object.freeze({ kind: 'key', keys: Object.freeze([...keys]) });
+    }
+    if (options.generateRowId !== undefined) {
+        if (options.generateRowId !== 'uuid' && options.generateRowId !== 'index')
+            throw new Error('Grid generateRowId must be uuid or index');
+        if (options.rowSource !== undefined && options.generateRowId === 'uuid')
+            throw new Error(
+                'Grid direct sources do not support UUID generation; use index identity',
+            );
+        return Object.freeze({ kind: 'generated', strategy: options.generateRowId });
+    }
+    const source = options.rowSource;
+    if (source?.getRowId !== undefined) {
+        if (typeof source.getRowId !== 'function')
+            throw new Error('RowSource getRowId must be a function');
+        return Object.freeze({
+            kind: 'getter',
+            getRowId: (row: T, index: number): string => source.getRowId!(row, index),
+            sourceProvided: true,
+        });
+    }
+    return null;
+}
+
+function normalizeRowSelection(
+    value: GridOptions<object>['rowSelection'],
+): false | Readonly<RowSelectionOptions> {
+    if (value === undefined || value === false) return false;
+    assertSelectionRecord(value, 'rowSelection', [
+        'mode',
+        'selectOnRowClick',
+        'showCheckbox',
+        'checkboxPlacement',
+        'checkboxColId',
+        'checkboxPinned',
+        'retainHiddenSelection',
+    ]);
+    if (value.mode !== 'single' && value.mode !== 'multiple')
+        throw new Error('Grid rowSelection mode must be single or multiple');
+    for (const key of ['selectOnRowClick', 'showCheckbox', 'retainHiddenSelection'] as const)
+        if (value[key] !== undefined && typeof value[key] !== 'boolean')
+            throw new Error(`Grid rowSelection ${key} must be boolean`);
+    const placement = value.checkboxPlacement ?? 'column';
+    if (placement !== 'column' && placement !== 'selectionColumn')
+        throw new Error('Grid checkboxPlacement must be column or selectionColumn');
+    if (
+        value.checkboxColId !== undefined &&
+        (placement !== 'column' ||
+            typeof value.checkboxColId !== 'string' ||
+            value.checkboxColId.trim().length === 0)
+    )
+        throw new Error(
+            'Grid checkboxColId requires embedded selection placement and a non-empty ID',
+        );
+    if (
+        value.checkboxPinned !== undefined &&
+        (placement !== 'selectionColumn' ||
+            (value.checkboxPinned !== 'start' && value.checkboxPinned !== 'end'))
+    )
+        throw new Error('Grid checkboxPinned requires selectionColumn placement and start or end');
+    return Object.freeze({
+        mode: value.mode,
+        selectOnRowClick: value.selectOnRowClick ?? true,
+        showCheckbox: value.showCheckbox ?? false,
+        checkboxPlacement: placement,
+        ...(value.checkboxColId === undefined ? {} : { checkboxColId: value.checkboxColId }),
+        ...(placement === 'selectionColumn'
+            ? { checkboxPinned: value.checkboxPinned ?? 'start' }
+            : {}),
+        retainHiddenSelection: value.retainHiddenSelection ?? false,
+    });
+}
+
+function normalizeCellSelection(
+    value: GridOptions<object>['cellSelection'],
+): false | Readonly<CellSelectionOptions> {
+    if (value === undefined || value === false) return false;
+    assertSelectionRecord(value, 'cellSelection', ['mode', 'maxRanges']);
+    if (value.mode !== 'single' && value.mode !== 'range')
+        throw new Error('Grid cellSelection mode must be single or range');
+    const maxRanges = value.maxRanges ?? 64;
+    if (!Number.isSafeInteger(maxRanges) || maxRanges < 1)
+        throw new Error('Grid cellSelection maxRanges must be a positive safe integer');
+    return Object.freeze({ mode: value.mode, maxRanges });
+}
+
+function assertSelectionRecord(
+    value: unknown,
+    name: string,
+    keys: readonly string[],
+): asserts value is Record<string, unknown> {
+    if (
+        typeof value !== 'object' ||
+        value === null ||
+        Array.isArray(value) ||
+        Object.keys(value).some((key) => !keys.includes(key))
+    )
+        throw new Error(`Grid ${name} selection must be an options record with known keys`);
 }
 
 function assertOptionsRecord(value: unknown): asserts value is Record<PropertyKey, unknown> {

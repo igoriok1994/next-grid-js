@@ -10,8 +10,10 @@ import {
 } from '../model/ColumnModel.ts';
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import { distributeColumnWidths } from '../model/ColumnLayout.ts';
-import { ClientSideRowModel, DirectRowModel, type RenderableRowModel } from '../model/RowModel.ts';
+import { ClientSideRowModel, DirectRowModel } from '../model/RowModel.ts';
 import { GridValueError, ValueService } from '../model/ValueService.ts';
+import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts';
+import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import type {
     GridErrorEvent,
     GridEventMap,
@@ -58,6 +60,10 @@ export interface GridCommandPipelineHooks<T extends object> {
 export interface GridCommandPipelineOptions<T extends object> {
     readonly rowModel: OwnedRowModel<T>;
     readonly rowIdGetter?: (row: T, sourceIndex: number) => string;
+    readonly rowIdentity?: Readonly<NormalizedRowIdentity<T>> | null;
+    readonly identityRequired?: boolean;
+    readonly identityModel?: RowIdentityModel<T>;
+    readonly createUUID?: () => string;
     readonly stateModel: GridStateModel;
     readonly columnModel: ColumnModel<T>;
     readonly valueService: ValueService<T>;
@@ -75,7 +81,11 @@ export interface GridCommandVersions {
 
 export class GridCommandPipeline<T extends object> {
     private rowModel: OwnedRowModel<T>;
-    private readonly rowIdGetter?: (row: T, sourceIndex: number) => string;
+    private rowIdGetter?: (row: T, sourceIndex: number) => string;
+    private identityConfig: Readonly<NormalizedRowIdentity<T>> | null;
+    private readonly identityRequired: boolean;
+    private createUUID?: () => string;
+    private identityModel: RowIdentityModel<T> | null;
     private readonly stateModel: GridStateModel;
     private readonly columnModel: ColumnModel<T>;
     private readonly valueService: ValueService<T>;
@@ -94,6 +104,18 @@ export class GridCommandPipeline<T extends object> {
     constructor(options: GridCommandPipelineOptions<T>) {
         this.rowModel = options.rowModel;
         this.rowIdGetter = options.rowIdGetter;
+        this.identityConfig =
+            options.rowIdentity ??
+            (options.rowIdGetter
+                ? Object.freeze({
+                      kind: 'getter',
+                      getRowId: options.rowIdGetter,
+                      sourceProvided: false,
+                  })
+                : null);
+        this.identityRequired = options.identityRequired ?? false;
+        this.createUUID = options.createUUID;
+        this.identityModel = options.identityModel ?? null;
         this.stateModel = options.stateModel;
         this.columnModel = options.columnModel;
         this.valueService = options.valueService;
@@ -103,6 +125,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     initialize(): Readonly<GridState> {
+        const identity = this.prepareIdentity(this.rowModel, this.identityModel);
         let state = this.stateModel.getSnapshot();
         if (!(this.rowModel instanceof ClientSideRowModel)) {
             const count = this.captureDisplayedRowCount();
@@ -110,6 +133,7 @@ export class GridCommandPipeline<T extends object> {
             const presentation = this.preparePresentation(state, columns, count);
             if (columns) this.columnModel.commitPrepared(columns);
             presentation.commit?.();
+            this.commitIdentity(identity);
             return this.getState();
         }
 
@@ -132,7 +156,23 @@ export class GridCommandPipeline<T extends object> {
         this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (columns) this.columnModel.commitPrepared(columns);
         presentation.commit?.();
+        this.commitIdentity(identity);
         return this.getState();
+    }
+
+    getIdentityModel(): RowIdentityModel<T> {
+        if (!this.identityModel) throw new Error('Grid row identity is not initialized');
+        return this.identityModel;
+    }
+
+    resolveRowId(id: string): number | undefined {
+        this.assertCanMutate();
+        try {
+            return this.runValueProcessing(() => this.getIdentityModel().getDisplayIndexById(id));
+        } catch (error) {
+            if (error instanceof RowIdentityError) this.emitValueError(error);
+            throw error;
+        }
     }
 
     getState(): Readonly<GridState> {
@@ -305,7 +345,7 @@ export class GridCommandPipeline<T extends object> {
         return this.runValueProcessing(() => this.rowModel.getDisplayedRowCount());
     }
 
-    getRowModel(): RenderableRowModel<T> {
+    getRowModel(): OwnedRowModel<T> {
         return this.rowModel;
     }
 
@@ -321,6 +361,7 @@ export class GridCommandPipeline<T extends object> {
     setRowData(rowData: readonly T[]): void {
         this.assertCanMutate();
         const nextRowModel = new ClientSideRowModel(rowData, this.rowIdGetter);
+        const identity = this.prepareIdentity(nextRowModel);
         const state = this.stateModel.getSnapshot();
         const result = this.createClientView(nextRowModel, state, 'api');
         const stateChange = paginationStatesEqual(state.pagination, result.pagination)
@@ -340,6 +381,7 @@ export class GridCommandPipeline<T extends object> {
         nextRowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         this.replaceRowModel(nextRowModel);
+        this.commitIdentity(identity);
         if (columns) this.columnModel.commitPrepared(columns);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
         this.finishMutation(
@@ -356,6 +398,7 @@ export class GridCommandPipeline<T extends object> {
     setRowSource(rowSource: RowSource<T>): void {
         this.assertCanMutate();
         const nextRowModel = new DirectRowModel(rowSource, this.rowIdGetter);
+        const identity = this.prepareIdentity(nextRowModel);
         const stateChange = this.stateModel.preparePatch({
             version: 1,
             sort: [],
@@ -373,6 +416,7 @@ export class GridCommandPipeline<T extends object> {
             nextRowModel,
         );
         this.replaceRowModel(nextRowModel);
+        this.commitIdentity(identity);
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         if (columns) this.columnModel.commitPrepared(columns);
         if (stateChange) this.hooks.resetScrollTop();
@@ -389,6 +433,11 @@ export class GridCommandPipeline<T extends object> {
 
     refreshRows(): void {
         this.assertCanMutate();
+        const identity = this.prepareIdentity(
+            this.rowModel,
+            null,
+            this.rowModel.getDataVersion() + 1,
+        );
         let stateChange: GridStateChange | null = null;
         let result: Readonly<ClientDataResult> | null = null;
         if (this.rowModel instanceof ClientSideRowModel) {
@@ -414,6 +463,7 @@ export class GridCommandPipeline<T extends object> {
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         if (columns) this.columnModel.commitPrepared(columns);
         this.rowModel.invalidate();
+        this.commitIdentity(identity);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
         this.finishMutation(
             'api',
@@ -557,11 +607,17 @@ export class GridCommandPipeline<T extends object> {
         }
     }
 
-    emitValueError(error: GridValueError, source: GridEventSource = 'api'): void {
+    emitValueError(
+        error: GridValueError | RowIdentityError,
+        source: GridEventSource = 'api',
+    ): void {
         this.emitValueErrors([error], source);
     }
 
-    emitValueErrors(errors: readonly GridValueError[], source: GridEventSource = 'api'): void {
+    emitValueErrors(
+        errors: readonly (GridValueError | RowIdentityError)[],
+        source: GridEventSource = 'api',
+    ): void {
         if (errors.length === 0) return;
         // A failing listener must not suppress later, already-deduplicated cell errors.
         const state = this.getState();
@@ -605,6 +661,11 @@ export class GridCommandPipeline<T extends object> {
         this.assertCanDestroy();
         if (this.destroyed) return;
         this.destroyed = true;
+        this.identityModel?.destroy();
+        this.identityModel = null;
+        this.identityConfig = null;
+        this.rowIdGetter = undefined;
+        this.createUUID = undefined;
         // Release source rows, accepted mappings, and validation buffers even if Grid is retained.
         this.replaceRowModel(new ClientSideRowModel<T>([]));
     }
@@ -669,6 +730,47 @@ export class GridCommandPipeline<T extends object> {
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
         this.rowModel = rowModel;
         this.hooks.onRowModelChanged?.(rowModel);
+    }
+
+    private prepareIdentity(
+        rows: OwnedRowModel<T>,
+        existing: RowIdentityModel<T> | null = null,
+        dataRevision?: number,
+    ): RowIdentityModel<T> {
+        try {
+            return this.runValueProcessing(() => {
+                const identity =
+                    existing ??
+                    new RowIdentityModel(rows, this.identityConfig, {
+                        required: this.identityRequired,
+                        createUUID: this.createUUID,
+                        dataRevision,
+                    });
+                if (this.identityRequired) identity.prepareClient();
+                return identity;
+            });
+        } catch (error) {
+            if (error instanceof RowIdentityError) this.emitValueError(error);
+            throw error;
+        }
+    }
+
+    private commitIdentity(identity: RowIdentityModel<T>): void {
+        if (identity !== this.identityModel) this.identityModel?.destroy();
+        this.identityModel = identity;
+        // Setter performs no user work; all client IDs were prepared before commit.
+        this.rowModel.setIdentityGetter(
+            identity.hasExplicitIdentity()
+                ? (row, index): string => {
+                      try {
+                          return this.runValueProcessing(() => identity.getRowId(index, row))!;
+                      } catch (error) {
+                          if (error instanceof RowIdentityError) this.emitValueError(error);
+                          throw error;
+                      }
+                  }
+                : undefined,
+        );
     }
 
     private assertCanMutate(): void {
