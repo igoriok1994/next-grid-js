@@ -40,6 +40,25 @@ export interface RowDataTransaction<T extends object> {
     readonly addIndex?: number;
 }
 
+export interface RowDataChange {
+    readonly rowId: string;
+    readonly sourceIndex: number;
+}
+
+export interface RowDataUpdateResult extends RowDataChange {
+    readonly previousRowId: string;
+    readonly previousSourceIndex: number;
+}
+
+export interface RowTransactionResult {
+    readonly status: 'applied' | 'unchanged';
+    readonly previousDataEpoch: string;
+    readonly dataEpoch: string;
+    readonly added: readonly Readonly<RowDataChange>[];
+    readonly updated: readonly Readonly<RowDataUpdateResult>[];
+    readonly removed: readonly Readonly<RowDataChange>[];
+}
+
 export interface ValueFormatterParams<T extends object> extends ValueGetterParams<T> {
     readonly value: unknown;
 }
@@ -334,6 +353,11 @@ export interface SelectionChangedEvent extends GridEventBase {
     readonly previousSelection: Readonly<SelectionState>;
 }
 
+export interface RowDataChangedEvent extends GridEventBase {
+    readonly type: 'rowDataChanged';
+    readonly transaction: Readonly<RowTransactionResult>;
+}
+
 export type GridErrorOperation =
     | 'valueMutation'
     | 'isEditable'
@@ -361,6 +385,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    rowDataChanged: RowDataChangedEvent;
     selectionChanged: SelectionChangedEvent;
     focusChanged: FocusChangedEvent;
     columnStateChanged: ColumnStateChangedEvent;
@@ -553,6 +578,9 @@ export interface GridApi<T extends object = Record<string, unknown>> {
     ensureColumnVisible(colId: string, alignment?: ScrollAlignment): boolean;
     ensureCellVisible(cell: Readonly<CellAddress>, alignment?: ScrollAlignment): boolean;
     setRowData(rowData: readonly T[]): void;
+    applyRowTransaction(
+        transaction: Readonly<RowDataTransaction<T>>,
+    ): Readonly<RowTransactionResult>;
     setRowSource(rowSource: RowSource<T>): void;
     refreshRows(): void;
     getState(): Readonly<GridState>;

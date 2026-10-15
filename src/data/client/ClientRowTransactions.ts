@@ -130,7 +130,12 @@ export function prepareClientRowTransaction<T extends object>(
         destination++;
     }
     insert();
-    const rowModel = new ClientSideRowModel(Object.freeze(nextRows));
+    // Error identity must distinguish successive immutable data revisions.
+    const rowModel = new ClientSideRowModel(
+        Object.freeze(nextRows),
+        undefined,
+        rows.getDataVersion() + 1,
+    );
     const nextIdentity = identity.prepareClientTransaction(rowModel, structural);
     return Object.freeze({
         kind: 'changed',

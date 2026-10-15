@@ -24,6 +24,8 @@ import type {
     FocusOptions,
     SelectionState,
     RowSelectionOptions,
+    RowDataTransaction,
+    RowTransactionResult,
 } from '../types';
 import { ColumnModel, SELECTION_COLUMN_WIDTH, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -290,6 +292,8 @@ export class Grid<T extends object> implements GridApi<T> {
                     this.captureColumnContext(),
                 preparePresentation: (candidate): (() => void) =>
                     this.preparePresentation(candidate),
+                prepareRowTransaction: (previous, next): (() => void) =>
+                    this.rowRenderer.prepareRowTransaction(previous, next),
                 assertActive: (): void => this.assertActive(),
                 onRowModelChanged: (rowModel): void => {
                     currentRowModel = rowModel;
@@ -1134,6 +1138,12 @@ export class Grid<T extends object> implements GridApi<T> {
 
     setRowData(rowData: readonly T[]): void {
         this.commandPipeline.setRowData(rowData);
+    }
+
+    applyRowTransaction(
+        transaction: Readonly<RowDataTransaction<T>>,
+    ): Readonly<RowTransactionResult> {
+        return this.commandPipeline.applyRowTransaction(transaction);
     }
 
     getFocusPosition(): Readonly<FocusPosition> {

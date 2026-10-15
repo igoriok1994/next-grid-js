@@ -1,5 +1,9 @@
 import { createClientDataView, type ClientDataResult } from '../data/client/ClientDataPipeline.ts';
 import {
+    prepareClientRowTransaction,
+    type ClientRowTransactionCandidate,
+} from '../data/client/ClientRowTransactions.ts';
+import {
     DEFAULT_PAGE_SIZE,
     createPaginationProjection,
 } from '../data/client/ClientSidePagination.ts';
@@ -46,6 +50,8 @@ import type {
     RowSelectionOptions,
     SelectionState,
     RowIndexInterval,
+    RowDataTransaction,
+    RowTransactionResult,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
@@ -77,6 +83,10 @@ export interface GridCommandPipelineHooks<T extends object> {
     readonly measureColumnWidths?: (ids: readonly string[]) => readonly number[];
     readonly preparePresentation?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
+    ) => () => void;
+    readonly prepareRowTransaction?: (
+        previous: ClientSideRowModel<T>,
+        next: ClientSideRowModel<T>,
     ) => () => void;
 }
 
@@ -458,7 +468,8 @@ export class GridCommandPipeline<T extends object> {
         const replacement = identity !== this.identityModel;
         if (
             replacement &&
-            (!identity.isStable() || (rows instanceof DirectRowModel && !rows.hasRowIdLookup()))
+            (!this.canRetainIdentity(identity) ||
+                (rows instanceof DirectRowModel && !rows.hasRowIdLookup()))
         )
             return this.focusModel.prepareFocus(null);
         const projection =
@@ -1258,7 +1269,7 @@ export class GridCommandPipeline<T extends object> {
             let entries = selection.getRowEntries();
             if (replacement) {
                 if (
-                    !identity.isStable() ||
+                    !this.canRetainIdentity(identity) ||
                     (rows instanceof DirectRowModel && !rows.hasRowIdLookup())
                 ) {
                     entries = [];
@@ -1313,7 +1324,8 @@ export class GridCommandPipeline<T extends object> {
         rows: OwnedRowModel<T>,
         identity: RowIdentityModel<T>,
     ): SelectionState['ranges'] {
-        if (!identity.isStable()) return [];
+        if (!identity.isStable())
+            return this.canRetainIdentity(identity) ? this.getSelectionState().ranges : [];
         const result: Readonly<CellRangeState>[] = [];
         for (const range of this.getSelectionState().ranges) {
             // Direct coordinate cohorts belong to their old epoch, independently of stable IDs.
@@ -1747,6 +1759,91 @@ export class GridCommandPipeline<T extends object> {
             processingVersion: this.processingVersion,
             layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
         });
+    }
+
+    applyRowTransaction(
+        transaction: Readonly<RowDataTransaction<T>>,
+    ): Readonly<RowTransactionResult> {
+        this.assertCanMutate();
+        const previous = this.rowModel;
+        if (!(previous instanceof ClientSideRowModel))
+            throw new Error('Row transactions require an owned client row model');
+        const previousIdentity = this.getIdentityModel();
+        const previousEpoch = previousIdentity.getDataEpoch();
+        const candidate = this.withIdentityErrors('api', () =>
+            prepareClientRowTransaction(previous, previousIdentity, transaction),
+        );
+        let committed = false;
+        try {
+            const report = this.withIdentityErrors('api', () =>
+                describeRowTransaction(candidate, previousEpoch),
+            );
+            if (candidate.kind === 'unchanged') return report;
+            const previousState = this.getState();
+            const state = this.stateModel.getCommittedState();
+            const result = this.createClientView(candidate.rowModel, state, 'api');
+            const processingVersion = this.processingVersion + 1;
+            // This model is still unpublished; a later preparation failure discards it.
+            candidate.rowModel.commitDisplayView(result.view, processingVersion, 'owned');
+            const stateChange = paginationStatesEqual(state.pagination, result.pagination)
+                ? null
+                : this.stateModel.preparePatch({ version: 1, pagination: result.pagination });
+            const columns = this.prepareColumns(undefined, result.view.windowLength);
+            const presentation = this.preparePresentation(
+                stateChange?.state ?? state,
+                columns,
+                result.view.windowLength,
+                result.view.totalRowCount,
+                candidate.rowModel,
+            );
+            const selection = this.prepareSelectionReconcile(
+                candidate.rowModel,
+                candidate.identity,
+                'api',
+                result.view,
+            );
+            const focus = this.prepareFocusReconcile(
+                candidate.rowModel,
+                candidate.identity,
+                presentation.layout,
+                result.view.windowLength,
+                'api',
+                result.view,
+            );
+            const commitRenderer = this.hooks.prepareRowTransaction
+                ? this.runValueProcessing(() =>
+                      this.hooks.prepareRowTransaction!(previous, candidate.rowModel),
+                  )
+                : undefined;
+            committed = true;
+            this.processingVersion = processingVersion;
+            if (stateChange) this.stateModel.commitPrepared(stateChange);
+            this.replaceRowModel(candidate.rowModel);
+            this.commitIdentity(candidate.identity);
+            if (selection) this.selectionModel!.commitPrepared(selection);
+            this.retainSelectedIdentities();
+            if (columns) this.columnModel.commitPrepared(columns);
+            this.commitReconciledFocus(focus);
+            this.cellAnchor = null;
+            commitRenderer?.();
+            if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
+            this.finishMutation(
+                'api',
+                stateChange?.state ?? state,
+                stateChange,
+                null,
+                previousState,
+                true,
+                presentation,
+                selection,
+                focus,
+                report,
+            );
+            return report;
+        } catch (error) {
+            if (!committed && candidate.kind === 'changed') candidate.identity.destroy();
+            throw error;
+        }
     }
 
     setRowData(rowData: readonly T[]): void {
@@ -2198,6 +2295,7 @@ export class GridCommandPipeline<T extends object> {
         presentation?: Readonly<PreparedPresentation<T>>,
         selection?: Readonly<SelectionChange> | null,
         focus?: Readonly<FocusChange> | null,
+        rowTransaction?: Readonly<RowTransactionResult>,
     ): void {
         const committedVersion = ++this.transactionVersion;
         if (rowMutation) this.modelVersion++;
@@ -2214,6 +2312,7 @@ export class GridCommandPipeline<T extends object> {
             selection,
             focus,
             committedVersion,
+            rowTransaction,
         );
     }
 
@@ -2315,6 +2414,12 @@ export class GridCommandPipeline<T extends object> {
         );
     }
 
+    private canRetainIdentity(identity: RowIdentityModel<T>): boolean {
+        return (
+            identity.isStable() || identity.getDataEpoch() === this.identityModel?.getDataEpoch()
+        );
+    }
+
     private assertCanMutate(): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();
@@ -2365,6 +2470,7 @@ export class GridCommandPipeline<T extends object> {
         selection?: Readonly<SelectionChange> | null,
         focus?: Readonly<FocusChange> | null,
         committedVersion?: number,
+        rowTransaction?: Readonly<RowTransactionResult>,
     ): void {
         const transactionVersion = committedVersion ?? ++this.transactionVersion;
         const modelVersion =
@@ -2450,6 +2556,10 @@ export class GridCommandPipeline<T extends object> {
                 }),
             );
         }
+        if (rowTransaction)
+            events.push(
+                Object.freeze({ ...base, type: 'rowDataChanged', transaction: rowTransaction }),
+            );
         if (rowMutation)
             events.push(
                 Object.freeze({
@@ -2470,6 +2580,43 @@ export class GridCommandPipeline<T extends object> {
             this.eventDispatchDepth--;
         }
     }
+}
+
+function describeRowTransaction<T extends object>(
+    candidate: Readonly<ClientRowTransactionCandidate<T>>,
+    previousDataEpoch: string,
+): Readonly<RowTransactionResult> {
+    return Object.freeze({
+        status: candidate.kind === 'changed' ? 'applied' : 'unchanged',
+        previousDataEpoch,
+        dataEpoch: candidate.identity.getDataEpoch(),
+        added: Object.freeze(
+            candidate.added.map((item) =>
+                Object.freeze({
+                    rowId: candidate.identity.getRowId(item.sourceIndex)!,
+                    sourceIndex: item.sourceIndex,
+                }),
+            ),
+        ),
+        updated: Object.freeze(
+            candidate.updated.map((item) =>
+                Object.freeze({
+                    previousRowId: item.rowId,
+                    rowId: candidate.identity.getRowId(item.sourceIndex)!,
+                    previousSourceIndex: item.previousSourceIndex,
+                    sourceIndex: item.sourceIndex,
+                }),
+            ),
+        ),
+        removed: Object.freeze(
+            candidate.removed.map((item) =>
+                Object.freeze({
+                    rowId: item.rowId,
+                    sourceIndex: item.sourceIndex,
+                }),
+            ),
+        ),
+    });
 }
 
 function assertRowAddress(address: Readonly<RowAddress>): void {

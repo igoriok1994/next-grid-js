@@ -36,10 +36,13 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     private readonly rows: readonly T[];
     private rowIdGetter?: RowIdGetter<T>;
 
-    constructor(rows: readonly T[], rowIdGetter?: RowIdGetter<T>) {
+    constructor(rows: readonly T[], rowIdGetter?: RowIdGetter<T>, initialDataVersion = 0) {
         if (rows.length > MAX_CLIENT_ROW_COUNT) {
             throw new Error(`Client row count ${rows.length} exceeds Uint32Array mapping capacity`);
         }
+        if (!Number.isSafeInteger(initialDataVersion) || initialDataVersion < 0)
+            throw new Error('Client data version must be a nonnegative safe integer');
+        this.dataVersion = initialDataVersion;
         this.rows = rows;
         this.rowIdGetter = rowIdGetter;
         this.mappingValidationBits = new Uint8Array(Math.ceil(rows.length / 8));

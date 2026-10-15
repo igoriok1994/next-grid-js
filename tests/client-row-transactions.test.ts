@@ -41,6 +41,36 @@ function data(model: ClientSideRowModel<Row>): readonly Row[] {
 }
 
 describe('Pure client row transactions', () => {
+    test('client revision seeds reject invalid and overflowed transaction versions', () => {
+        for (const version of [-1, 0.5, NaN, Infinity])
+            assert.throws(
+                () => new ClientSideRowModel(initial, undefined, version),
+                /data version/,
+            );
+        const rows = new ClientSideRowModel(initial, undefined, Number.MAX_SAFE_INTEGER);
+        const identity = new RowIdentityModel(rows, { kind: 'key', keys: ['id'] });
+        identity.prepareClient();
+        const rowId = identity.getRowId(0)!;
+        assert.throws(
+            () =>
+                prepareClientRowTransaction(rows, identity, {
+                    update: [{ rowId, data: { id: 'a', value: 2 } }],
+                }),
+            /data version/,
+        );
+        assert.equal(rows.getDataVersion(), Number.MAX_SAFE_INTEGER);
+        assert.equal(rows.getSourceRow(0), initial[0]);
+    });
+    test('immutable replacements advance data revision without changing the accepted revision', () => {
+        const { rows, identity } = harness();
+        rows.invalidate();
+        rows.invalidate();
+        const candidate = prepareClientRowTransaction(rows, identity, {
+            update: [{ rowId: 'b', data: { id: 'b', value: 20 } }],
+        });
+        assert.equal(rows.getDataVersion(), 2);
+        assert.equal(candidate.rowModel.getDataVersion(), 3);
+    });
     test('parsed key edits reach final identity validation without publishing a duplicate', (context) => {
         context.mock.method(console, 'warn', (): void => undefined);
         const { rows, identity } = harness({ kind: 'key', keys: ['id'] });

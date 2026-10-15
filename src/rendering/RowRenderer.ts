@@ -1,7 +1,7 @@
 import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot, RowSurface } from './RowPool';
-import type { RenderableRowModel } from '../model/RowModel';
+import type { ClientSideRowModel, RenderableRowModel } from '../model/RowModel';
 import { GridValueError, type ValueService } from '../model/ValueService';
 import { RowIdentityError, type RowIdentityModel } from '../model/RowIdentityModel.ts';
 import type { SelectionModel } from '../model/SelectionModel.ts';
@@ -73,6 +73,50 @@ export class RowRenderer<T extends object> {
 
     getActiveRows(): ReadonlyMap<number, RowSlot> {
         return this.activeRows;
+    }
+
+    /** Prepare bounded slot metadata; rejected commands must not change live bindings. */
+    prepareRowTransaction(
+        previous: ClientSideRowModel<T>,
+        next: ClientSideRowModel<T>,
+    ): () => void {
+        if (this.activeRowModel !== previous) return (): void => {};
+        const oldDataVersion = previous.getDataVersion();
+        const oldMappingVersion = previous.getMappingVersion();
+        const dataVersion = next.getDataVersion();
+        const mappingVersion = next.getMappingVersion();
+        const patches = [...this.activeRows].map(([displayIndex, slot]) => {
+            const before = previous.getSourceIndex(displayIndex);
+            const after = next.getSourceIndex(displayIndex);
+            const sameRow =
+                before !== undefined &&
+                before === after &&
+                slot.sourceIndex === before &&
+                previous.getSourceRow(before) === next.getSourceRow(after);
+            return {
+                slot,
+                cells: [...slot.activeCells.values()].map((cell) => ({
+                    cell,
+                    current:
+                        sameRow &&
+                        cell.displayIndex === displayIndex &&
+                        cell.rowModelVersion === this.rowModelVersion &&
+                        cell.dataVersion === oldDataVersion &&
+                        cell.mappingVersion === oldMappingVersion,
+                })),
+            };
+        });
+        return (): void => {
+            if (this.activeRowModel !== previous) return;
+            this.activeRowModel = next;
+            for (const patch of patches) {
+                if (patch.slot.selection) patch.slot.selection.rowModelVersion = -1;
+                for (const { cell, current } of patch.cells) {
+                    cell.dataVersion = current ? dataVersion : -1;
+                    if (current) cell.mappingVersion = mappingVersion;
+                }
+            }
+        };
     }
 
     getBoundCell(displayIndex: number, colId: string): HTMLElement | null {

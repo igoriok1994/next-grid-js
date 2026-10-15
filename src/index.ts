@@ -85,6 +85,10 @@ export type {
     ValueChangeOrigin,
     RowDataUpdate,
     RowDataTransaction,
+    RowDataChange,
+    RowDataUpdateResult,
+    RowTransactionResult,
+    RowDataChangedEvent,
     ViewportSnapshot,
 } from './types';
 export { Grid } from './grid/Grid';

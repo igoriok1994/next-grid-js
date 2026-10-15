@@ -2,7 +2,7 @@
 
 NextGrid is a framework-agnostic TypeScript data-grid project focused on bounded DOM usage, deterministic behavior, and a zero-runtime-dependency core. It is also a personal experiment in planning, implementing, and reviewing a non-trivial codebase with AI coding agents.
 
-The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 pure foundations are implemented; editing, transaction commands and remote row models are not active yet. Android and unobserved compositor/overlay environments remain limitations.
+The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 includes pure value foundations and immutable client-row transactions; editing and remote row models are not active yet. Android and unobserved compositor/overlay environments remain limitations.
 
 ## Current Capabilities
 
@@ -21,6 +21,7 @@ The project is under active development. The client-side foundation includes syn
 - Logical keyboard focus, ensure-visible commands and a stable composite navigation root.
 - Opt-in single/multiple row selection, embedded or separate pinned checkboxes and identity-based cell/range cohorts.
 - Atomic interaction reconciliation and v3 selection state with legacy v1/v2 patch migration.
+- Immutable client-row add/update/remove commands with atomic processing, identity reconciliation and bounded visible-row invalidation.
 - Themeable global SCSS styles based on `--next-grid-*` CSS custom properties.
 - Storybook stress scenarios plus Node and Playwright regression suites.
 
@@ -82,6 +83,7 @@ Give the container an explicit width and height. The root entry loads the grid s
 | API                                                                                    | Behavior                                                                                                           |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `setRowData(rows)`                                                                     | Select client mode and reapply compatible current state to a new source.                                           |
+| `applyRowTransaction(transaction)`                                                     | Atomically add, replace or remove owned client rows by ID; return frozen ID/index metadata.                        |
 | `setRowSource(source)`                                                                 | Select direct mode and atomically clear client-only state.                                                         |
 | `refreshRows()`                                                                        | Reevaluate existing data and external callback dependencies, then invalidate rendered content.                     |
 | `getState()` / `applyState(patch)`                                                     | Read schema v3; accept v1/v2/v3 patches. Omitted groups stay unchanged; supplied columns use full restore.         |
@@ -108,7 +110,27 @@ Column identity is `colId ?? String(key)`. Duplicate resolved IDs are rejected; 
 
 Keyless computed definitions require an explicit `colId` and `valueGetter`. `defaultColDef` accepts only shared properties, never identity or a value getter; explicit values override defaults and `undefined` does not erase a default. Default width is 150, minimum width is 40, maximum is unlimited, visible/movable are true, resize/sort/filter are opt-in. **Compatibility change:** narrower widths now need an explicit positive `minWidth` below 40. `editor` is reserved.
 
-Phase5 foundation contracts now normalize `isEditable` (default false), `valueParser`, `valueValidator`, `valueSetter` and `valueEquals`, and export their parameter/origin types plus `RowDataUpdate`/`RowDataTransaction`. The pure candidate helpers are internal and not yet connected to Grid commands. These callbacks remain dormant during ordinary rendering, sorting and column changes; no editing, transaction, clipboard or history API is advertised as active yet. See the [implementation plan](./planning/phase-5-implementation.md) for the exact frozen semantics and remaining integration work.
+Phase5 foundation contracts normalize `isEditable` (default false), `valueParser`, `valueValidator`, `valueSetter` and `valueEquals`, and export their parameter/origin types. Cell mutation callbacks remain dormant during ordinary rendering, sorting, column changes and authoritative full-row transactions. Editing, direct edit requests, clipboard and history are not active yet. See the [implementation plan](./planning/phase-5-implementation.md) for frozen semantics and remaining integration work.
+
+### Row Transactions
+
+`applyRowTransaction()` supports owned client rows only. Updates replace complete rows by their accepted row IDs, not display/page indices. Unknown/repeated/conflicting update/remove IDs and duplicate final IDs reject the whole command. Adds retain input order; `addIndex` is a source-order position **after removals**, defaulting to append.
+
+```ts
+const result = grid.applyRowTransaction({
+    update: [{ rowId: '1', data: { id: 1, name: 'Ada', score: 98 } }],
+    add: [{ id: 2, name: 'Grace', score: 97 }],
+    addIndex: 0,
+});
+```
+
+This data API bypasses cell editability/parsing/validation, like `setRowData()`. It preserves unrelated row references and reprocesses the final candidate before committing identity, view, pagination, selection, focus and geometry. A failed candidate leaves accepted owners/versions untouched; an empty or same-reference update is unchanged and emits nothing. Distinct row objects count as replacements without deep comparison. Caller-owned row graphs are not frozen or mutated; illegal external callback mutation cannot be rolled back.
+
+The frozen `RowTransactionResult` contains applied/unchanged status, old/new data epochs and source-index/ID metadata, not row graphs. Added/removed entries use final/previous indices respectively; updates expose both old and new IDs/indices, including row-key changes. Stable IDs preserve surviving selection/focus. Value-only generated-ID replacements preserve the epoch and assigned IDs; structural generated transactions start a new epoch and clear transient selection/focus. Transient gesture anchors reset on accepted data commands. Direct/lazy structural transactions reject without scanning the source.
+
+Unchanged visible rows retain their content bindings; changed rows and source-index shifts reformat through the normal frame. Cross-row/external formatter dependencies still require explicit `refreshRows()`. After existing column/pagination/selection/focus/state events, one `rowDataChanged` event carries `transaction: RowTransactionResult`, followed by `modelUpdated`, with the same committed versions. Event observers may read state but cannot mutate/destroy the grid; an observer failure does not undo a committed transaction. History and async batching are separate later packages.
+
+### Value And Processing Semantics
 
 Sorting requires `isSortable`; filtering and quick-filter participation require `isFilterable`. A normal header click cycles ascending, descending, then unsorted; Shift-click changes an additive sort. Ties preserve source-index order. `null` and `undefined` sort last in either direction. Explicit data types reject incompatible values instead of coercing them; date comparison uses UTC dates and date-time comparison uses timestamps. See the [filter contract](./planning/phase-2-wp5-filtering-design.md) for operator, blank, and operand semantics.
 
