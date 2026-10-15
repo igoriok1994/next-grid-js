@@ -61,11 +61,11 @@ function harness(
     ] as const satisfies readonly GridEventType[]) {
         events.addEventListener(type, (event) => trace.push(event.type));
     }
-    const pipeline = new GridCommandPipeline({
+    const pipeline = new GridCommandPipeline<TestRow>({
         columnModel: columns,
         stateModel,
         eventService: events,
-        valueService: new ValueService(),
+        valueService: new ValueService<TestRow>(),
         rowModel: direct
             ? new DirectRowModel({
                   getRowCount: (): number => data.length,
@@ -333,7 +333,7 @@ describe('Column commands share the atomic pipeline', () => {
             'stateChanged',
         ]);
         const state = h.pipeline.getState();
-        assert.equal(state.version, 2);
+        assert.equal(state.version, 3);
         assert.equal(state.columns.columns[0].width, 200);
         h.trace.length = 0;
         h.pipeline.applyColumnStatePatch(

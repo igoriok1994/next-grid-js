@@ -32,12 +32,20 @@ function createEventBase(): Omit<
         source: 'api' as const,
         state: Object.freeze({
             ...state,
-            version: 2,
+            version: 3,
             columns: Object.freeze({ version: 1, columns: [] }),
+            selection: Object.freeze({
+                version: 1,
+                rowIdentity: Object.freeze({ kind: 'stable' }),
+                rowIds: [],
+                ranges: [],
+            }),
         }),
         transactionVersion: 1,
         modelVersion: 1,
         layoutVersion: 0,
+        focusVersion: 0,
+        selectionVersion: 0,
     };
 }
 

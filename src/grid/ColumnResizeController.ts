@@ -1,3 +1,5 @@
+import { shouldIgnoreGridKey } from './GridKeyboardController.ts';
+
 interface ResizeColumn {
     readonly colId: string;
     readonly width: number;
@@ -190,6 +192,7 @@ export class ColumnResizeController {
     };
 
     private readonly onKey = (event: KeyboardEvent): void => {
+        if (shouldIgnoreGridKey(event) || event.ctrlKey || event.metaKey || event.altKey) return;
         const handle = this.target(event.target);
         const id = handle?.closest<HTMLElement>('.grid-header-cell')?.dataset.columnId;
         const column = id ? this.options.getColumn(id) : undefined;

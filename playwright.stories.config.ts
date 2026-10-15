@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
 import baseConfig from './playwright.config.ts';
 
 export default defineConfig({
@@ -13,5 +14,10 @@ export default defineConfig({
         url: 'http://127.0.0.1:6008',
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
+        env: {
+            CACHE_DIR: fileURLToPath(
+                new URL('./agent_sandbox/storybook-tests-cache/', import.meta.url),
+            ),
+        },
     },
 });

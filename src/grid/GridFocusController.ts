@@ -1,13 +1,28 @@
 import type { FocusPosition } from '../types.ts';
+import { resolveNearestLeaf } from '../model/GridNavigation';
 
 export interface GridFocusControllerOptions {
     readonly root: HTMLElement;
+    readonly ownedUiRoot?: HTMLElement;
+    readonly isOwnedPopup?: (target: HTMLElement) => boolean;
     readonly ariaLabel?: string;
     readonly ariaLabelledBy?: string;
     readonly getPosition: () => Readonly<FocusPosition>;
     readonly getBoundTarget: (position: NonNullable<FocusPosition>) => HTMLElement | null;
+    readonly getHeaderControls: (colId: string) => readonly HTMLElement[];
+    readonly getBodyControl?: (
+        position: Extract<NonNullable<FocusPosition>, { kind: 'cell' }>,
+    ) => HTMLElement | null;
+    readonly getColumnOrder: () => readonly string[];
+    readonly hasHeaderControls: (colId: string) => boolean;
+    readonly canOpenMenu: (colId: string) => boolean;
+    readonly openMenu: (colId: string) => boolean;
+    readonly onHeaderReturn: (colId: string, previousColIds: readonly string[]) => string | null;
+    readonly cancelHeaderGestures: () => void;
     readonly onEntry: () => void;
+    readonly onBodyCellClick?: (displayIndex: number, colId: string) => boolean;
     readonly requestFrame: () => void;
+    readonly focusElement?: (element: HTMLElement) => void;
 }
 
 /** DOM ownership only; logical focus, visibility and scheduling belong to their existing owners. */
@@ -15,6 +30,13 @@ export class GridFocusController {
     private options: GridFocusControllerOptions | null;
     private explicitFocus = false;
     private revision = '';
+    private control: { colId: string; key: string; previousColIds: readonly string[] } | null =
+        null;
+    private pendingControl = false;
+    private bodyControl: Extract<NonNullable<FocusPosition>, { kind: 'cell' }> | null = null;
+    private pendingBodyControl = false;
+    private headerAnchor: { colId: string; previousColIds: readonly string[] } | null = null;
+    private pendingHeader: { colId: string; kind: 'menu' | 'controls' } | null = null;
 
     constructor(options: GridFocusControllerOptions) {
         this.options = options;
@@ -24,6 +46,9 @@ export class GridFocusController {
         else options.root.setAttribute('aria-label', options.ariaLabel ?? 'Data grid');
         options.root.addEventListener('focus', this.onFocus);
         options.root.addEventListener('blur', this.onBlur);
+        if (options.onBodyCellClick) options.root.addEventListener('click', this.onBodyCellClick);
+        (options.ownedUiRoot ?? options.root).addEventListener('focusin', this.onFocusIn);
+        (options.ownedUiRoot ?? options.root).addEventListener('focusout', this.onFocusOut);
     }
 
     ownsNavigationFocus(): boolean {
@@ -34,20 +59,168 @@ export class GridFocusController {
     }
 
     requestDomFocus(): void {
+        this.bodyControl = null;
+        this.pendingBodyControl = false;
+        this.control = null;
+        this.pendingControl = false;
+        this.headerAnchor = null;
+        this.pendingHeader = null;
+        this.focusRoot();
+        this.afterBind();
+    }
+
+    private focusRoot(): void {
         const options = this.options;
         if (!options) return;
         this.explicitFocus = true;
         try {
-            options.root.focus({ preventScroll: true });
+            this.focusElement(options.root);
         } finally {
             this.explicitFocus = false;
         }
-        this.afterBind();
+    }
+
+    private focusElement(element: HTMLElement): void {
+        if (this.options?.focusElement) this.options.focusElement(element);
+        else element.focus({ preventScroll: true });
+    }
+
+    beforePresentation(): void {
+        const options = this.options;
+        if (!options) return;
+        const active = this.element(options.root.ownerDocument.activeElement);
+        if (!active || !options.root.contains(active)) return;
+        if (this.control && active.closest('[data-header-control]')) {
+            this.pendingControl = true;
+            this.focusRoot();
+        } else if (this.bodyControl && active.classList.contains('grid-row-checkbox')) {
+            this.pendingBodyControl = true;
+            this.focusRoot();
+        }
+        this.clearDescendant();
+    }
+
+    handleControlKey(event: KeyboardEvent): boolean {
+        const options = this.options;
+        if (!options || event.ctrlKey || event.metaKey || event.altKey) return false;
+        const target = this.element(event.target);
+        if (target?.closest('.grid-column-menu')) return false;
+        if (this.ownsNavigationFocus()) {
+            const position = options.getPosition();
+            if (event.key === 'F2' && !event.shiftKey && position?.kind === 'cell') {
+                const control = options.getBodyControl?.(position);
+                if (!control) return false;
+                this.bodyControl = { ...position };
+                this.focusElement(control);
+                return true;
+            }
+            if (event.key !== 'F2' || event.shiftKey || position?.kind !== 'header') return false;
+            const first = options.getHeaderControls(position.colId)[0];
+            if (!first) {
+                if (!options.hasHeaderControls(position.colId)) return false;
+                this.pendingHeader = { colId: position.colId, kind: 'controls' };
+                options.requestFrame();
+                return true;
+            }
+            this.focusElement(first);
+            return true;
+        }
+        if (target?.classList.contains('grid-row-checkbox')) {
+            const position = options.getPosition();
+            if (position?.kind !== 'cell' || options.getBodyControl?.(position) !== target)
+                return false;
+            if (event.key === 'Escape' || (event.key === 'F2' && !event.shiftKey)) {
+                this.requestDomFocus();
+                return true;
+            }
+            return false;
+        }
+        if (!this.control || !target?.closest('[data-header-control]')) return false;
+        if (event.key === 'Escape' || event.key === 'F2') {
+            options.cancelHeaderGestures();
+            options.onHeaderReturn(this.control.colId, this.control.previousColIds);
+            if (this.canRestoreFocus()) this.requestDomFocus();
+            return true;
+        }
+        if (event.key !== 'Tab') return false;
+        const controls = options.getHeaderControls(this.control.colId);
+        if (controls.length === 0) return false;
+        const index = controls.indexOf(target.closest<HTMLElement>('[data-header-control]')!);
+        this.focusElement(
+            controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length],
+        );
+        return true;
+    }
+
+    captureHeaderAnchor(colId: string): void {
+        const options = this.options;
+        if (options) this.headerAnchor = { colId, previousColIds: options.getColumnOrder() };
+    }
+
+    requestHeaderMenu(colId: string): boolean {
+        const options = this.options;
+        if (!options || !this.ownsNavigationFocus() || !options.canOpenMenu(colId)) return false;
+        this.captureHeaderAnchor(colId);
+        if (options.getBoundTarget({ kind: 'header', colId })) options.openMenu(colId);
+        else {
+            this.pendingHeader = { colId, kind: 'menu' };
+            options.requestFrame();
+        }
+        return true;
+    }
+
+    restoreHeaderFocus(colId: string): void {
+        const options = this.options;
+        if (!options || !this.canRestoreFocus()) return;
+        const control = this.control;
+        const previous = control?.previousColIds ?? this.headerAnchor?.previousColIds ?? [];
+        this.headerAnchor = null;
+        // Native menu focus must return to an available control, not an offscreen pool slot.
+        const anchor =
+            control?.key === 'menu'
+                ? resolveNearestLeaf(
+                      colId,
+                      options
+                          .getColumnOrder()
+                          .filter((id) => options.getHeaderControls(id).length > 0),
+                      previous,
+                  )
+                : colId;
+        const resolved = anchor ? options.onHeaderReturn(anchor, previous) : null;
+        if (!this.canRestoreFocus()) return;
+        const controls = resolved ? options.getHeaderControls(resolved) : [];
+        if (control && resolved && controls.length) {
+            const target =
+                controls.find((target) => target.dataset.headerControl === control.key) ??
+                controls[0];
+            this.focusElement(target);
+        } else this.requestDomFocus();
     }
 
     beforeBind(revision: string): void {
         const options = this.options;
         if (!options) return;
+        if (
+            this.bodyControl &&
+            (revision !== this.revision || !options.getBodyControl?.(this.bodyControl)) &&
+            this.element(options.root.ownerDocument.activeElement)?.classList.contains(
+                'grid-row-checkbox',
+            )
+        ) {
+            this.pendingBodyControl = true;
+            this.focusRoot();
+        }
+        // Move owned controls to the stable root before a pool release/reparent; restore only
+        // if the root still owns focus after binding. No pooled element is retained as an anchor.
+        if (
+            this.control &&
+            (revision !== this.revision ||
+                options.getHeaderControls(this.control.colId).length === 0) &&
+            this.element(options.root.ownerDocument.activeElement)?.closest('[data-header-control]')
+        ) {
+            this.pendingControl = true;
+            this.focusRoot();
+        }
         // Mapping/data changes can reuse the same display-position ID for a different row.
         if (
             revision !== this.revision ||
@@ -60,6 +233,45 @@ export class GridFocusController {
     afterBind(): void {
         const options = this.options;
         if (!options) return;
+        if (this.pendingBodyControl) {
+            this.pendingBodyControl = false;
+            const current = options.getPosition();
+            const previous = this.bodyControl;
+            const control =
+                previous &&
+                current?.kind === 'cell' &&
+                current.rowId === previous.rowId &&
+                current.displayIndex === previous.displayIndex &&
+                current.colId === previous.colId
+                    ? options.getBodyControl?.(current)
+                    : null;
+            if (this.ownsNavigationFocus() && control) this.focusElement(control);
+            else this.bodyControl = null;
+        }
+        if (this.pendingControl) {
+            this.pendingControl = false;
+            if (this.ownsNavigationFocus() && this.control)
+                this.restoreHeaderFocus(this.control.colId);
+            else this.control = null;
+        }
+        if (this.pendingHeader) {
+            const pending = this.pendingHeader;
+            const position = options.getPosition();
+            if (
+                !this.ownsNavigationFocus() ||
+                position?.kind !== 'header' ||
+                position.colId !== pending.colId
+            )
+                this.pendingHeader = null;
+            else if (options.getBoundTarget(position)) {
+                this.pendingHeader = null;
+                if (pending.kind === 'menu') options.openMenu(pending.colId);
+                else {
+                    const control = options.getHeaderControls(pending.colId)[0];
+                    if (control) this.focusElement(control);
+                }
+            }
+        }
         const target = this.getTarget();
         if (!target) {
             this.clearDescendant();
@@ -75,12 +287,56 @@ export class GridFocusController {
         this.clearDescendant();
         options.root.removeEventListener('focus', this.onFocus);
         options.root.removeEventListener('blur', this.onBlur);
+        options.root.removeEventListener('click', this.onBodyCellClick);
+        (options.ownedUiRoot ?? options.root).removeEventListener('focusin', this.onFocusIn);
+        (options.ownedUiRoot ?? options.root).removeEventListener('focusout', this.onFocusOut);
         options.root.removeAttribute('tabindex');
         options.root.removeAttribute('aria-label');
         options.root.removeAttribute('aria-labelledby');
         this.options = null;
         this.revision = '';
+        this.control = null;
+        this.pendingControl = false;
+        this.bodyControl = null;
+        this.pendingBodyControl = false;
+        this.headerAnchor = null;
+        this.pendingHeader = null;
     }
+
+    private readonly onBodyCellClick = (event: MouseEvent): void => {
+        const options = this.options;
+        const ElementClass = options?.root.ownerDocument.defaultView?.Element;
+        if (
+            !options?.onBodyCellClick ||
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.altKey ||
+            !ElementClass ||
+            !(event.target instanceof ElementClass)
+        )
+            return;
+        if (
+            event.target.closest(
+                'input, button, select, textarea, a, [contenteditable]:not([contenteditable="false"])',
+            )
+        )
+            return;
+        const cell = event.target.closest<HTMLElement>('.grid-cell');
+        const row = cell?.closest<HTMLElement>('.grid-row');
+        const colId = cell?.dataset.columnId;
+        const displayIndex = Number(row?.dataset.rowIndex);
+        if (
+            !cell ||
+            !row ||
+            !colId ||
+            !Number.isSafeInteger(displayIndex) ||
+            displayIndex < 0 ||
+            !options.root.contains(cell) ||
+            cell.closest('[role="grid"]') !== options.root
+        )
+            return;
+        options.onBodyCellClick(displayIndex, colId);
+    };
 
     private getTarget(): HTMLElement | null {
         const options = this.options;
@@ -89,6 +345,24 @@ export class GridFocusController {
         if (!position) return null;
         const target = options.getBoundTarget(position);
         return target?.id && target.isConnected && options.root.contains(target) ? target : null;
+    }
+
+    private canRestoreFocus(): boolean {
+        const options = this.options;
+        const active = options?.root.ownerDocument.activeElement;
+        return (
+            options !== null &&
+            (!active ||
+                active === options.root.ownerDocument.body ||
+                this.containsInteraction(this.element(active)))
+        );
+    }
+
+    private containsInteraction(target: HTMLElement | null): boolean {
+        const options = this.options;
+        return Boolean(
+            options && target && (options.root.contains(target) || options.isOwnedPopup?.(target)),
+        );
     }
 
     private clearDescendant(): void {
@@ -100,12 +374,71 @@ export class GridFocusController {
     private readonly onFocus = (): void => {
         const options = this.options;
         if (!options) return;
-        if (!this.explicitFocus) options.onEntry();
+        if (!this.explicitFocus) {
+            this.bodyControl = null;
+            this.pendingBodyControl = false;
+            this.control = null;
+            this.pendingControl = false;
+            this.pendingHeader = null;
+            this.headerAnchor = null;
+            options.onEntry();
+        }
         options.requestFrame();
     };
 
     private readonly onBlur = (): void => {
         this.clearDescendant();
         this.options?.requestFrame();
+    };
+
+    private element(target: EventTarget | null): HTMLElement | null {
+        const ElementClass = this.options?.root.ownerDocument.defaultView?.HTMLElement;
+        return ElementClass && target instanceof ElementClass ? target : null;
+    }
+
+    private readonly onFocusIn = (event: FocusEvent): void => {
+        const options = this.options;
+        const body = this.element(event.target);
+        if (
+            options &&
+            body?.classList.contains('grid-row-checkbox') &&
+            options.root.contains(body)
+        ) {
+            const colId = body.closest<HTMLElement>('.grid-cell')?.dataset.columnId;
+            const index = Number(body.closest<HTMLElement>('.grid-row')?.dataset.rowIndex);
+            if (colId && Number.isSafeInteger(index) && index >= 0) {
+                const position = options.getPosition();
+                this.bodyControl = {
+                    kind: 'cell',
+                    displayIndex: index,
+                    colId,
+                    rowId:
+                        position?.kind === 'cell' && position.displayIndex === index
+                            ? position.rowId
+                            : null,
+                };
+            }
+        }
+        const target = this.element(event.target)?.closest<HTMLElement>('[data-header-control]');
+        const colId = target?.closest<HTMLElement>('.grid-header-cell')?.dataset.columnId;
+        if (options && target && colId && options.root.contains(target))
+            this.control = {
+                colId,
+                key: target.dataset.headerControl!,
+                previousColIds: options.getColumnOrder(),
+            };
+    };
+
+    private readonly onFocusOut = (event: FocusEvent): void => {
+        const options = this.options;
+        const next = this.element(event.relatedTarget);
+        if (options && next && !this.containsInteraction(next)) {
+            this.bodyControl = null;
+            this.pendingBodyControl = false;
+            this.control = null;
+            this.pendingControl = false;
+            this.pendingHeader = null;
+            this.headerAnchor = null;
+        }
     };
 }

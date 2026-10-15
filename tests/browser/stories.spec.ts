@@ -7,6 +7,233 @@ async function openStory(page: Page, id: string, theme = 'light'): Promise<void>
     await expect(page.locator('.grid-row[role="row"][data-row-index="0"]')).toBeVisible();
 }
 
+test('interaction keyboard story navigates and exits the composite without selection overhead', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-interaction--keyboard-navigation');
+    const root = page.getByRole('grid', { name: 'Inventory', exact: true });
+    await root.focus();
+    await page.keyboard.press('Control+End');
+    await expect(root).toHaveAttribute('aria-activedescendant', /.+/);
+    await expect(
+        page.locator('.grid-row[data-row-index="999"] [data-column-id="total"]'),
+    ).toBeVisible();
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+        '0 rows selected | 0 ranges',
+    );
+    await expect(root.locator('input[type="checkbox"]')).toHaveCount(0);
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'After grid', exact: true })).toBeFocused();
+});
+
+for (const [story, single] of [
+    ['single-rows', true],
+    ['multiple-rows', false],
+    ['pinned-checkboxes', false],
+] as const) {
+    test(`interaction ${story} uses real row membership and header scope`, async ({ page }) => {
+        await openStory(page, `grid-interaction--${story}`);
+        const checkbox = (index: number): ReturnType<Page['locator']> =>
+            page.locator(`.grid-row[data-row-index="${index}"] .grid-row-checkbox`);
+        await checkbox(2).check();
+        await checkbox(3).check();
+        await expect(checkbox(2)).toBeChecked({ checked: !single });
+        await expect(checkbox(3)).toBeChecked();
+        await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+            single ? '1 row selected' : '2 rows selected',
+        );
+        const header = page.getByRole('checkbox', { name: 'Select all filtered rows' });
+        if (single) await expect(header).toBeDisabled();
+        else {
+            await expect(header).toHaveAttribute('aria-checked', 'mixed');
+            await header.check();
+            await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+                '1000 rows selected',
+            );
+        }
+    });
+}
+
+test('interaction stable restore, generated reset and duplicate rejection are inspectable', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-interaction--state-restore');
+    await page.locator('.grid-row[data-row-index="2"] .grid-row-checkbox').check();
+    await page.getByRole('button', { name: 'Save state', exact: true }).click();
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText('0 rows selected');
+    await page.getByRole('button', { name: 'Restore state', exact: true }).click();
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText('1 row selected');
+    await page.locator('.grid-row[data-row-index="2"] [data-column-id="product"]').click();
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText('1 range');
+    await page.getByRole('button', { name: 'Save state', exact: true }).click();
+    await page.getByRole('button', { name: 'Duplicate IDs', exact: true }).click();
+    await expect(page.locator('.next-grid-interaction-message')).toContainText('Duplicate row ID');
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText('1 range');
+    await openStory(page, 'grid-interaction--generated-uuid');
+    await page.locator('.grid-row[data-row-index="2"] .grid-row-checkbox').check();
+    await page.getByRole('button', { name: 'Save state', exact: true }).click();
+    await page.getByRole('button', { name: 'Refresh rows', exact: true }).click();
+    await page.getByRole('button', { name: 'Restore state', exact: true }).click();
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+        '0 rows selected | 0 ranges',
+    );
+});
+
+const interactionStories = [
+    'keyboard-navigation',
+    'single-rows',
+    'multiple-rows',
+    'pinned-checkboxes',
+    'end-checkboxes',
+    'cell-ranges',
+    'pinned-grouped-rtl',
+    'key-identity',
+    'composite-identity',
+    'generated-index',
+    'generated-uuid',
+    'state-restore',
+    'duplicate-diagnostics',
+    'retained-hidden-rows',
+    'paged-rows',
+    'direct-lazy',
+    'unavailable-rows',
+    'empty-and-errors',
+    'zero-center-recovery',
+];
+
+for (const [story, count] of [
+    ['client-stress', 100_000],
+    ['direct-stress', 1_000_000],
+] as const) {
+    test(`interaction stress story ${story} reaches scaled endpoints with bounded DOM`, async ({
+        page,
+    }) => {
+        await page.goto(`/iframe.html?id=grid-interaction--${story}&viewMode=story`);
+        const root = page.getByRole('grid', { name: 'Inventory', exact: true });
+        await expect(root).toHaveAttribute('aria-rowcount', String(count + 3));
+        await expect(root).toHaveAttribute('aria-colcount', '1001');
+        await root.focus();
+        await page.keyboard.press('Control+End');
+        await expect(
+            page.locator(`.grid-row[data-row-index="${count - 1}"] [data-column-id="total"]`),
+        ).toHaveText('$448.00');
+        expect(await page.locator('.grid-cell').count()).toBeLessThan(2000);
+        expect(await page.locator('.grid-header-cell').count()).toBeLessThan(32);
+        await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    });
+}
+for (const theme of ['light', 'dark']) {
+    for (const story of interactionStories)
+        test(`interaction story ${story} renders without runtime errors (${theme})`, async ({
+            page,
+        }) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await page.goto(
+                `/iframe.html?id=grid-interaction--${story}&viewMode=story&globals=theme:${theme}`,
+            );
+            await expect(page.getByRole('grid', { name: 'Inventory', exact: true })).toHaveCount(1);
+            await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+                '0 rows selected | 0 ranges',
+            );
+            if (story === 'empty-and-errors')
+                await expect(page.locator('.grid-overlay-wrapper')).toHaveAttribute(
+                    'data-overlay-state',
+                    'empty',
+                );
+            else if (story === 'zero-center-recovery')
+                await expect(page.getByRole('button', { name: 'Unpin all columns' })).toBeVisible();
+            else
+                await expect(
+                    page.locator('.grid-row[role="row"][data-row-index="0"]'),
+                ).toBeVisible();
+            expect(errors).toEqual([]);
+        });
+
+    test(`interaction grouped RTL selection layout fits desktop and mobile (${theme})`, async ({
+        page,
+    }, info) => {
+        await openStory(page, 'grid-interaction--pinned-grouped-rtl', theme);
+        await page.locator('.grid-row[data-row-index="2"] .grid-row-checkbox').check();
+        await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+            '1 row selected',
+        );
+        await info.attach(`interaction-${theme}-desktop`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect
+            .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+            .toBeLessThanOrEqual(390);
+        const overflow = await page
+            .locator(
+                '.next-grid-story-toolbar button, .next-grid-story-control, .next-grid-interaction-summary',
+            )
+            .evaluateAll((nodes) =>
+                nodes.some(
+                    (node) =>
+                        node.getBoundingClientRect().right > 390 ||
+                        node.scrollWidth > node.clientWidth + 1,
+                ),
+            );
+        expect(overflow).toBe(false);
+        await expect(page.getByRole('button', { name: 'Unpin all columns' })).toBeVisible();
+        await page.getByRole('button', { name: 'Unpin all columns' }).click();
+        await expect(page.locator('.grid-header-cell[data-column-id="product"]')).toBeVisible();
+        await info.attach(`interaction-${theme}-mobile`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+    });
+}
+
+test('interaction lazy placeholder, empty/filter/error and page-retention recovery use production commands', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-interaction--unavailable-rows');
+    const bodyCheckbox = page.locator('.grid-row[data-row-index="2"] .grid-row-checkbox');
+    await expect(bodyCheckbox).toBeDisabled();
+    await page.getByRole('button', { name: 'Load rows', exact: true }).click();
+    await expect(bodyCheckbox).toBeEnabled();
+    await page.getByRole('button', { name: 'Last row', exact: true }).click();
+    await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+        'Row 1000000, Total',
+    );
+    await page.goto('/iframe.html?id=grid-interaction--empty-and-errors&viewMode=story');
+    await expect(page.getByRole('button', { name: 'Last row', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'Load rows', exact: true }).click();
+    await page.getByRole('button', { name: 'No matches', exact: true }).click();
+    await expect(page.locator('.grid-overlay-wrapper')).toHaveAttribute(
+        'data-overlay-state',
+        'noMatch',
+    );
+    await expect(page.getByRole('button', { name: 'Last row', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+    await page.getByRole('button', { name: 'Fail formatter', exact: true }).click();
+    await expect(
+        page.locator('.grid-row[data-row-index="2"] [data-column-id="total"]'),
+    ).toHaveAttribute('aria-invalid', 'true');
+    await page.getByRole('button', { name: 'Recover formatter', exact: true }).click();
+    await expect(
+        page.locator('.grid-row[data-row-index="2"] [data-column-id="total"]'),
+    ).not.toHaveAttribute('aria-invalid');
+    for (const retained of [false, true]) {
+        await openStory(
+            page,
+            `grid-interaction--${retained ? 'retained-hidden-rows' : 'paged-rows'}`,
+        );
+        await page.locator('.grid-row[data-row-index="2"] .grid-row-checkbox').check();
+        await page.getByRole('button', { name: 'Next page', exact: true }).click();
+        await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+            retained ? '1 row selected' : '0 rows selected',
+        );
+        await page.getByRole('button', { name: 'Last row', exact: true }).click();
+        await expect(page.locator('.next-grid-interaction-summary')).toContainText('Row 25, Total');
+    }
+});
+
 for (const theme of ['light', 'dark']) {
     for (const direction of ['ltr', 'rtl']) {
         test(`nested group story retains leaf controls and labels in ${direction}/${theme}`, async ({
@@ -296,6 +523,8 @@ for (const theme of ['light', 'dark']) {
 }
 
 test('switching stories releases the previous grid observer', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(() => {
         const OriginalObserver = window.ResizeObserver;
         const active = new Set<ResizeObserver>();
@@ -358,6 +587,7 @@ test('switching stories releases the previous grid observer', async ({ page }) =
     expect(await frame.evaluate(() => Reflect.get(window, 'nextGridLifecycleMarker'))).toBe(
         'same-document',
     );
+    expect(errors).toEqual([]);
 });
 
 for (const theme of ['light', 'dark']) {

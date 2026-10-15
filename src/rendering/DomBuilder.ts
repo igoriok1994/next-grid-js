@@ -1,5 +1,6 @@
 export interface GridDom {
     gridContainer: HTMLElement;
+    gridRoot: HTMLElement;
     header: HTMLElement;
     headerViewport: HTMLElement;
     headerContent: HTMLElement;
@@ -32,6 +33,7 @@ export class DomBuilder {
             return node;
         };
         const gridContainer = el('div', 'grid-container');
+        const gridRoot = el('div', 'grid-interaction-root');
 
         // Header
         const headerWrapper = el('div', 'grid-header-wrapper');
@@ -61,6 +63,9 @@ export class DomBuilder {
         const body = el('div', 'grid-body');
         const bodyPinnedLeft = el('div', 'grid-body-pinned-left');
         const bodyViewport = el('div', 'grid-body-viewport');
+        // The root owns composite navigation, including browsers' implicit scroll-container stops.
+        bodyViewport.tabIndex = -1;
+        bodyViewport.setAttribute('role', 'rowgroup');
         const bodyContent = el('div', 'grid-body-content');
         const bodyCenterContent = el('div', 'grid-body-center-content');
         bodyContent.appendChild(bodyCenterContent);
@@ -93,14 +98,16 @@ export class DomBuilder {
         bodyPinnedLeft.style.display = 'none';
         bodyPinnedRight.style.display = 'none';
 
-        gridContainer.appendChild(headerWrapper);
-        gridContainer.appendChild(bodyWrapper);
+        gridRoot.appendChild(headerWrapper);
+        gridRoot.appendChild(bodyWrapper);
+        gridContainer.appendChild(gridRoot);
         gridContainer.appendChild(footerWrapper);
         gridContainer.appendChild(overlayWrapper);
         container.appendChild(gridContainer);
 
         return {
             gridContainer,
+            gridRoot,
             header,
             headerViewport,
             headerContent,

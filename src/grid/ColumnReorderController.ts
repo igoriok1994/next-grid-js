@@ -1,4 +1,5 @@
 import type { ColumnState } from '../types';
+import { shouldIgnoreGridKey } from './GridKeyboardController.ts';
 
 interface Leaf {
     readonly colId: string;
@@ -23,12 +24,15 @@ export function getDropTargetIndex(
     const remaining = state.columns.filter((column) => column.colId !== id);
     for (let i = 0; i < visible.length; i++) {
         if (visible[i].colId !== id && x < offsets[i] + visible[i].width / 2) {
-            return remaining.findIndex((column) => column.colId === visible[i].colId);
+            const index = remaining.findIndex((column) => column.colId === visible[i].colId);
+            if (index >= 0) return index;
         }
     }
     for (let index = visible.length - 1; index >= 0; index--) {
-        if (visible[index].colId !== id)
-            return remaining.findIndex((column) => column.colId === visible[index].colId) + 1;
+        if (visible[index].colId !== id) {
+            const target = remaining.findIndex((column) => column.colId === visible[index].colId);
+            if (target >= 0) return target + 1;
+        }
     }
     return original;
 }
@@ -253,6 +257,7 @@ export class ColumnReorderController {
         this.cancel();
     };
     private readonly onKey = (event: KeyboardEvent): void => {
+        if (shouldIgnoreGridKey(event) || event.ctrlKey || event.metaKey || event.altKey) return;
         const handle = this.target(event.target);
         const id = handle?.closest<HTMLElement>('.grid-header-cell')?.dataset.columnId;
         if (!id || !this.options.getColumn(id)?.isMovable) return;

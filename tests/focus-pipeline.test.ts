@@ -6,6 +6,7 @@ import { GridEventService } from '../src/grid/GridEventService.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
+import type { ColumnLayoutContext } from '../src/model/ColumnLayout.ts';
 import type { FocusChangedEvent, FocusPosition } from '../src/types.ts';
 
 function harness(
@@ -25,7 +26,7 @@ function harness(
     service.addEventListener('focusChanged', (event) => events.push(event));
     service.addEventListener('modelUpdated', () => effects.push('model'));
     service.addEventListener('stateChanged', () => effects.push('state'));
-    const pipeline = new GridCommandPipeline({
+    const pipeline = new GridCommandPipeline<{ id: number }>({
         rowModel: unavailable
             ? new DirectRowModel<{ id: number }>({
                   getRowCount: (): number => 3,
@@ -37,13 +38,19 @@ function harness(
             : { kind: 'getter', sourceProvided: false, getRowId: (row): string => String(row.id) },
         columnModel: columns,
         stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
-        valueService: new ValueService(),
+        valueService: new ValueService<{ id: number }>(),
         eventService: service,
         hooks: {
             resetScrollTop: (): number => effects.push('scroll'),
             scheduleRender: (): number => effects.push('schedule'),
             updatePresentation: (): number => effects.push('presentation'),
             canFocus: (): boolean => reachable,
+            captureColumnContext: (): ColumnLayoutContext => ({
+                availableWidth: 400,
+                minCenterWidth: 80,
+                isMeasurable: true,
+                direction: 'ltr',
+            }),
             ensureVisible: (): boolean => {
                 effects.push('ensure');
                 return reachable;
@@ -72,7 +79,13 @@ describe('Focus command ownership', () => {
         const previous = pipeline.getRowModel();
         pipeline.setRowData([{ id: 4 }]);
         assert.equal(Object.values(pipeline).includes(previous), false);
-        assert.equal(pipeline.isFocusProjectionCurrent(), false);
+        assert.equal(pipeline.isFocusProjectionCurrent(), true);
+        assert.deepEqual(pipeline.getFocusPosition(), {
+            kind: 'cell',
+            displayIndex: 0,
+            rowId: '4',
+            colId: 'a',
+        });
         pipeline.setFocusedCell({ row: { displayIndex: 0 }, colId: 'a' }, { focusDom: false });
         assert.equal(pipeline.isFocusProjectionCurrent(), true);
     });

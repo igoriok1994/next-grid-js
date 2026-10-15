@@ -7,6 +7,7 @@ export interface RowFragmentContainers {
 
 export interface CellSlot {
     element: HTMLElement;
+    content: HTMLElement | null;
     columnIndex: number;
     displayIndex: number;
     rowModelVersion: number;
@@ -25,7 +26,18 @@ export interface CellSlot {
     ariaDisplayIndex: number;
     focusVersion: number;
     selectionVersion: number;
+    selectionActive: boolean | null;
     focusActive: boolean;
+}
+
+export interface RowSelectionSlot {
+    checkbox: HTMLInputElement | null;
+    rowId: string | null;
+    sourceIndex: number;
+    dataVersion: number;
+    rowModelVersion: number;
+    hasData: boolean;
+    selected: boolean | null;
 }
 
 export interface RowSlot {
@@ -40,12 +52,18 @@ export interface RowSlot {
     fragments: RowFragmentContainers | null;
     ariaOwns: string | null;
     ariaDisplayIndex: number;
+    selection: RowSelectionSlot | null;
 }
 
 export class RowPool {
     private slots: RowSlot[] = [];
     private freeRows: RowSlot[] = [];
     private cellCapacity = 0;
+
+    constructor(
+        private readonly rowSelectionEnabled = false,
+        private readonly showCheckbox = false,
+    ) {}
 
     ensureCapacity(
         container: HTMLElement,
@@ -103,6 +121,22 @@ export class RowPool {
         slot.height = -1;
         slot.ariaOwns = null;
         slot.ariaDisplayIndex = -1;
+        if (slot.selection) {
+            const checkbox = slot.selection.checkbox;
+            if (checkbox) {
+                checkbox.remove();
+                checkbox.hidden = true;
+                checkbox.checked = false;
+                checkbox.disabled = true;
+                checkbox.removeAttribute('aria-label');
+            }
+            slot.selection.rowId = null;
+            slot.selection.sourceIndex = -1;
+            slot.selection.dataVersion = -1;
+            slot.selection.rowModelVersion = -1;
+            slot.selection.hasData = false;
+            slot.selection.selected = null;
+        }
         this.resetRowElement(slot.element);
         if (slot.fragments) {
             this.resetRowElement(slot.fragments.start);
@@ -187,6 +221,14 @@ export class RowPool {
         const element = doc.createElement('div');
         element.className = 'grid-row';
         element.style.display = 'none';
+        const checkbox = this.showCheckbox ? doc.createElement('input') : null;
+        if (checkbox) {
+            checkbox.type = 'checkbox';
+            checkbox.tabIndex = -1;
+            checkbox.className = 'grid-row-checkbox';
+            checkbox.hidden = true;
+            checkbox.disabled = true;
+        }
 
         const slot: RowSlot = {
             element,
@@ -200,6 +242,17 @@ export class RowPool {
             fragments: null,
             ariaOwns: null,
             ariaDisplayIndex: -1,
+            selection: this.rowSelectionEnabled
+                ? {
+                      checkbox,
+                      rowId: null,
+                      sourceIndex: -1,
+                      dataVersion: -1,
+                      rowModelVersion: -1,
+                      hasData: false,
+                      selected: null,
+                  }
+                : null,
         };
         this.addCellSlots(slot, this.cellCapacity);
         return slot;
@@ -214,8 +267,14 @@ export class RowPool {
             const element = doc.createElement('div');
             element.className = 'grid-cell';
             element.style.display = 'none';
+            const content = this.showCheckbox ? doc.createElement('span') : null;
+            if (content) {
+                content.className = 'grid-cell-content';
+                element.appendChild(content);
+            }
             const cell: CellSlot = {
                 element,
+                content,
                 columnIndex: -1,
                 displayIndex: -1,
                 rowModelVersion: -1,
@@ -234,6 +293,7 @@ export class RowPool {
                 ariaDisplayIndex: -1,
                 focusVersion: -1,
                 selectionVersion: -1,
+                selectionActive: null,
                 focusActive: false,
             };
             slot.freeCells.push(cell);
@@ -260,10 +320,12 @@ export class RowPool {
         cell.ariaDisplayIndex = -1;
         cell.focusVersion = -1;
         cell.selectionVersion = -1;
+        if (cell.selectionActive !== null) cell.element.removeAttribute('aria-selected');
+        cell.selectionActive = null;
         cell.focusActive = false;
         // Keep the physical parent marker: reset identity, not the reusable fragment structure.
         cell.element.className = 'grid-cell';
-        cell.element.textContent = '';
+        (cell.content ?? cell.element).textContent = '';
         cell.element.removeAttribute('aria-invalid');
         cell.element.removeAttribute('style');
         cell.element.style.display = 'none';
@@ -303,6 +365,7 @@ export class RowPool {
             'role',
             'aria-owns',
             'aria-rowindex',
+            'aria-selected',
         ])
             element.removeAttribute(attribute);
     }

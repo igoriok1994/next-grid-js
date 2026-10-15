@@ -1,4 +1,138 @@
 import { expect, test } from '@playwright/test';
+import type { RowRenderer } from '../../src/rendering/RowRenderer';
+
+test('disabled selection does not mutate selection metadata while rebinding data cells', async ({
+    page,
+}) => {
+    const result = await page.evaluate(async () => {
+        const f = window.nextGridInteractionFixture;
+        f.create({ lazy: true, rows: 1_000_000, columns: 1000, pinned: true, noIdentity: true });
+        const settle = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        await settle();
+        const cells = new WeakSet(document.querySelectorAll('.grid-cell'));
+        const lists = new WeakSet(
+            [...document.querySelectorAll('.grid-cell')].map((cell) => cell.classList),
+        );
+        const original = DOMTokenList.prototype.toggle;
+        const removeAttribute = Element.prototype.removeAttribute;
+        let utilityMutations = 0;
+        let selectionRemovals = 0;
+        DOMTokenList.prototype.toggle = function (token, force): boolean {
+            if (lists.has(this) && token === 'grid-selection-column') utilityMutations++;
+            return force === undefined
+                ? original.call(this, token)
+                : original.call(this, token, force);
+        };
+        Element.prototype.removeAttribute = function (name): void {
+            if (cells.has(this) && name === 'aria-selected') selectionRemovals++;
+            removeAttribute.call(this, name);
+        };
+        try {
+            f.grid.ensureCellVisible({ row: { displayIndex: 999_999 }, colId: 'c998' });
+            await settle();
+            f.grid.ensureCellVisible({ row: { displayIndex: 0 }, colId: 'c1' });
+            await settle();
+            return {
+                utilityMutations,
+                selectionRemovals,
+                utilityCells: document.querySelectorAll('.grid-cell.grid-selection-column').length,
+                ids: f.stats.ids,
+            };
+        } finally {
+            DOMTokenList.prototype.toggle = original;
+            Element.prototype.removeAttribute = removeAttribute;
+        }
+    });
+    expect(result).toEqual({ utilityMutations: 0, selectionRemovals: 0, utilityCells: 0, ids: 0 });
+});
+
+for (const rowClickDisabled of [false, true]) {
+    test(`ordinary cell click changes only focus without row/cell click selection (${rowClickDisabled})`, async ({
+        page,
+    }) => {
+        await page.evaluate((rowClickDisabled) => {
+            const f = window.nextGridInteractionFixture;
+            f.create(
+                rowClickDisabled
+                    ? { rowSelection: { mode: 'multiple', selectOnRowClick: false } }
+                    : { noIdentity: true },
+            );
+            if (rowClickDisabled) f.grid.setRowSelected({ displayIndex: 1 }, true);
+        }, rowClickDisabled);
+        await page.locator('#before').focus();
+        const before = await page.evaluate(() => ({
+            selection: window.nextGridInteractionFixture.grid.getSelectionState(),
+            ids: window.nextGridInteractionFixture.stats.ids,
+            values: window.nextGridInteractionFixture.stats.values,
+            events: window.nextGridInteractionFixture.stats.events.length,
+        }));
+        await page.locator('.grid-row[data-row-index="5"] .grid-cell[data-column-id="c2"]').click();
+        await expect(page.getByRole('grid')).toBeFocused();
+        const after = await page.evaluate(() => ({
+            focus: window.nextGridInteractionFixture.grid.getFocusPosition(),
+            selection: window.nextGridInteractionFixture.grid.getSelectionState(),
+            ids: window.nextGridInteractionFixture.stats.ids,
+            values: window.nextGridInteractionFixture.stats.values,
+            events: window.nextGridInteractionFixture.stats.events,
+        }));
+        expect(after.focus).toMatchObject({ kind: 'cell', displayIndex: 5, colId: 'c2' });
+        expect(after.selection).toEqual(before.selection);
+        expect(after.ids).toBe(before.ids);
+        expect(after.values).toBe(before.values);
+        expect(after.events.slice(before.events)).toEqual(['focusChanged']);
+    });
+}
+
+test('unfocused body paint skips pooled traversal but clears a previously painted cell once', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const f = window.nextGridInteractionFixture;
+        const renderer = Reflect.get(f.grid, 'rowRenderer') as RowRenderer<{
+            id: number;
+            value: number;
+        }>;
+        const rows = renderer.getActiveRows();
+        const values = rows.values;
+        let traversals = 0;
+        Reflect.set(rows, 'values', function (this: typeof rows): ReturnType<typeof values> {
+            traversals++;
+            return values.call(this);
+        });
+        try {
+            renderer.paintFocus(null, 0);
+            renderer.paintFocus({ kind: 'header', colId: 'c0' }, 1);
+            const emptyTraversals = traversals;
+            const painted = renderer.paintFocus(
+                { kind: 'cell', rowId: null, displayIndex: 0, colId: 'c1' },
+                2,
+            );
+            const cleared = renderer.paintFocus(null, 3);
+            const afterClear = traversals;
+            renderer.paintFocus(null, 3);
+            renderer.paintFocus({ kind: 'header', colId: 'c0' }, 4);
+            return {
+                emptyTraversals,
+                painted,
+                cleared,
+                extraClearTraversals: traversals - afterClear,
+                activeCells: document.querySelectorAll('#grid .grid-cell.grid-focus-active').length,
+            };
+        } finally {
+            Reflect.deleteProperty(rows, 'values');
+        }
+    });
+    expect(result).toEqual({
+        emptyTraversals: 0,
+        painted: 1,
+        cleared: 1,
+        extraClearTraversals: 0,
+        activeCells: 0,
+    });
+});
 
 test('focus leaf header remains reachable when the empty body has zero height', async ({
     page,
@@ -323,7 +457,7 @@ for (const theme of ['light', 'dark', 'forced-colors'] as const) {
             await page.evaluate(
                 (theme) =>
                     document
-                        .querySelector('#grid [role="grid"]')!
+                        .querySelector('#grid .grid-container')!
                         .classList.add(`next-grid-theme-${theme}`),
                 theme,
             );

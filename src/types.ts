@@ -5,6 +5,41 @@ export interface ValueGetterParams<T extends object> {
     readonly colId: string;
 }
 
+export type ValueChangeOrigin =
+    | 'edit'
+    | 'paste'
+    | 'cut'
+    | 'delete'
+    | 'fill'
+    | 'api'
+    | 'undo'
+    | 'redo';
+
+export interface CellEditParams<T extends object> extends ValueGetterParams<T> {
+    readonly rowId: string;
+    readonly sourceIndex: number;
+    readonly dataEpoch: string;
+    readonly origin: ValueChangeOrigin;
+}
+
+export interface ValueChangeParams<T extends object> extends CellEditParams<T> {
+    readonly oldValue: unknown;
+    readonly newValue: unknown;
+}
+
+export interface RowDataUpdate<T extends object> {
+    readonly rowId: string;
+    readonly data: T;
+}
+
+export interface RowDataTransaction<T extends object> {
+    readonly add?: readonly T[];
+    readonly update?: readonly RowDataUpdate<T>[];
+    readonly remove?: readonly string[];
+    /** Source-order insertion position after removals; omitted means append. */
+    readonly addIndex?: number;
+}
+
 export interface ValueFormatterParams<T extends object> extends ValueGetterParams<T> {
     readonly value: unknown;
 }
@@ -90,6 +125,11 @@ export interface BaseColumnDef<T extends object = Record<string, unknown>> {
     isSortable?: boolean;
     isResizable?: boolean;
     isFilterable?: boolean;
+    isEditable?: boolean | ((params: CellEditParams<T>) => boolean);
+    valueParser?: (params: ValueChangeParams<T>) => unknown;
+    valueValidator?: (params: ValueChangeParams<T>) => string | null;
+    valueSetter?: (params: ValueChangeParams<T>) => T;
+    valueEquals?: (params: ValueChangeParams<T>) => boolean;
     formatter?: (params: ValueFormatterParams<T>) => string;
     comparator?: (params: ComparatorParams<T>) => number;
     quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
@@ -206,17 +246,27 @@ export interface LegacyGridStatePatch {
     readonly pagination?: Readonly<PaginationState>;
 }
 
-export interface GridState extends Omit<LegacyGridState, 'version'> {
+export interface GridStateV2 extends Omit<LegacyGridState, 'version'> {
     readonly version: 2;
     readonly columns: Readonly<ColumnState>;
 }
 
-export interface CurrentGridStatePatch extends Omit<LegacyGridStatePatch, 'version'> {
+export interface GridStateV2Patch extends Omit<LegacyGridStatePatch, 'version'> {
     readonly version: 2;
     readonly columns?: Readonly<ColumnState>;
 }
 
-export type GridStatePatch = CurrentGridStatePatch | LegacyGridStatePatch;
+export interface GridState extends Omit<GridStateV2, 'version'> {
+    readonly version: 3;
+    readonly selection: Readonly<SelectionState>;
+}
+
+export interface CurrentGridStatePatch extends Omit<GridStateV2Patch, 'version'> {
+    readonly version: 3;
+    readonly selection?: Readonly<SelectionState>;
+}
+
+export type GridStatePatch = CurrentGridStatePatch | GridStateV2Patch | LegacyGridStatePatch;
 
 export type GridEventSource = 'api' | 'ui' | 'stateRestore';
 
@@ -226,6 +276,8 @@ export interface GridEventBase {
     readonly transactionVersion: number;
     readonly modelVersion: number;
     readonly layoutVersion: number;
+    readonly focusVersion: number;
+    readonly selectionVersion: number;
 }
 
 export interface ColumnStateChangedEvent extends GridEventBase {
@@ -274,10 +326,21 @@ export interface FocusChangedEvent extends GridEventBase {
     readonly type: 'focusChanged';
     readonly focus: Readonly<FocusPosition>;
     readonly previousFocus: Readonly<FocusPosition>;
-    readonly focusVersion: number;
+}
+
+export interface SelectionChangedEvent extends GridEventBase {
+    readonly type: 'selectionChanged';
+    readonly selection: Readonly<SelectionState>;
+    readonly previousSelection: Readonly<SelectionState>;
 }
 
 export type GridErrorOperation =
+    | 'valueMutation'
+    | 'isEditable'
+    | 'valueParser'
+    | 'valueValidator'
+    | 'valueSetter'
+    | 'valueEquals'
     | 'rowIdentity'
     | 'valueGetter'
     | 'formatter'
@@ -298,6 +361,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    selectionChanged: SelectionChangedEvent;
     focusChanged: FocusChangedEvent;
     columnStateChanged: ColumnStateChangedEvent;
     sortChanged: SortChangedEvent;
@@ -418,6 +482,49 @@ export interface CellSelectionOptions {
     readonly maxRanges?: number;
 }
 
+export type CellKey =
+    | { readonly kind: 'id'; readonly rowId: string; readonly colId: string }
+    | {
+          readonly kind: 'sourceIndex';
+          readonly sourceIndex: number;
+          readonly dataEpoch: string;
+          readonly colId: string;
+      };
+
+export interface RowIndexInterval {
+    readonly first: number;
+    readonly last: number;
+}
+
+export type SelectionRowCohort =
+    | { readonly kind: 'ids'; readonly rowIds: readonly string[] }
+    | {
+          readonly kind: 'sourceIntervals';
+          readonly dataEpoch: string;
+          readonly intervals: readonly Readonly<RowIndexInterval>[];
+      };
+
+export interface CellRangeState {
+    readonly rangeId: string;
+    readonly rows: Readonly<SelectionRowCohort>;
+    readonly colIds: readonly string[];
+    readonly anchor: Readonly<CellKey>;
+    readonly focus: Readonly<CellKey>;
+}
+
+export interface SelectionState {
+    readonly version: 1;
+    readonly rowIdentity:
+        | { readonly kind: 'stable' }
+        | {
+              readonly kind: 'generated';
+              readonly strategy: 'uuid' | 'index';
+              readonly dataEpoch: string;
+          };
+    readonly rowIds: readonly string[];
+    readonly ranges: readonly Readonly<CellRangeState>[];
+}
+
 export type RowIdentityStrategy<T extends object> =
     | { getRowId: (row: T, sourceIndex: number) => string; rowKey?: never; generateRowId?: never }
     | { getRowId?: never; rowKey: string | readonly string[]; generateRowId?: never }
@@ -426,6 +533,19 @@ export type RowIdentityStrategy<T extends object> =
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> {
+    getSelectionState(): Readonly<SelectionState>;
+    applySelectionState(state: Readonly<SelectionState>): void;
+    setRowSelected(row: Readonly<RowAddress>, selected: boolean): boolean;
+    isRowSelected(row: Readonly<RowAddress>): boolean;
+    selectAllRows(scope?: 'filtered' | 'page' | 'all'): void;
+    clearRowSelection(): void;
+    setCellRange(
+        anchor: Readonly<CellAddress>,
+        focus: Readonly<CellAddress>,
+        add?: boolean,
+    ): boolean;
+    clearCellSelection(): void;
+    clearSelection(): void;
     getFocusPosition(): Readonly<FocusPosition>;
     setFocusedCell(cell: Readonly<CellAddress> | null, options?: Readonly<FocusOptions>): boolean;
     setFocusedHeader(colId: string, options?: Readonly<FocusOptions>): boolean;
@@ -483,6 +603,7 @@ interface GridOptionsBase<T extends object> {
     onModelUpdated?: GridEventListener<'modelUpdated'>;
     onProcessingChanged?: GridEventListener<'processingChanged'>;
     onFocusChanged?: GridEventListener<'focusChanged'>;
+    onSelectionChanged?: GridEventListener<'selectionChanged'>;
     onError?: GridEventListener<'error'>;
 }
 

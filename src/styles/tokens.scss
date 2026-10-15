@@ -4,12 +4,14 @@
     --next-grid-header-hover-bg: #e8e8e8;
     --next-grid-header-hover-text: #111111;
     --next-grid-header-text: #555555;
-    --next-grid-header-sorted-text: #1a73e8;
+    --next-grid-header-sorted-text: #155dbb;
     --next-grid-row-bg: #ffffff;
     --next-grid-row-alt-bg: #fafafa;
     --next-grid-row-hover-bg: #e8f4ff;
     --next-grid-row-selected-bg: #0078d4;
     --next-grid-row-selected-text: #ffffff;
+    --next-grid-cell-selected-bg: #d7eaff;
+    --next-grid-cell-selected-text: #1a1a1a;
     --next-grid-border-color: #dddddd;
     --next-grid-header-divider-color: #cccccc;
     --next-grid-cell-border-color: #f0f0f0;
@@ -40,6 +42,8 @@
     --next-grid-row-hover-bg: #303030;
     --next-grid-row-selected-bg: #0078d4;
     --next-grid-row-selected-text: #ffffff;
+    --next-grid-cell-selected-bg: #16496b;
+    --next-grid-cell-selected-text: #ffffff;
     --next-grid-border-color: #333333;
     --next-grid-header-divider-color: #383838;
     --next-grid-cell-border-color: #2a2a2a;
@@ -66,6 +70,9 @@
     --next-grid-header-row-height: 30px;
     --next-grid-footer-height: 36px;
     --next-grid-cell-padding: 0 10px;
+    --next-grid-checkbox-size: 14px;
+    --next-grid-checkbox-gap: 6px;
+    --next-grid-selection-column-width: 40px;
     --next-grid-font-family: 'Segoe UI', system-ui, sans-serif;
     --next-grid-font-size: 12px;
     --next-grid-font-size-header: 11px;

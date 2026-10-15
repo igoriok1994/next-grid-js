@@ -15,6 +15,7 @@ export class ColumnMeasurement<T extends object> {
         columns: ColumnModel<T>,
         values: ValueService<T>,
         private readonly menusEnabled = false,
+        private readonly getCheckboxColId?: () => string | null,
     ) {
         this.root = root;
         this.columns = columns;
@@ -32,6 +33,7 @@ export class ColumnMeasurement<T extends object> {
         this.root.appendChild(container);
         try {
             const count = Math.min(AUTOSIZE_SAMPLE_ROWS, rows.getDisplayedRowCount());
+            const checkboxColId = this.getCheckboxColId?.();
             return ids.map((id) => {
                 const column = this.columns.getColumnById(id);
                 if (!column) throw new Error(`Unknown column "${id}"`);
@@ -48,12 +50,19 @@ export class ColumnMeasurement<T extends object> {
                             ),
                         );
                 }
-                const header = this.header(column, sort);
+                const hasCheckbox = id === checkboxColId;
+                const header = this.header(column, sort, hasCheckbox);
                 container.appendChild(header);
                 for (const text of texts) {
                     const cell = this.root.ownerDocument.createElement('div');
                     cell.className = 'grid-cell';
-                    cell.textContent = text;
+                    if (hasCheckbox) {
+                        const checkbox = this.checkbox('grid-row-checkbox');
+                        const content = this.root.ownerDocument.createElement('span');
+                        content.className = 'grid-cell-content';
+                        content.textContent = text;
+                        cell.append(checkbox, content);
+                    } else cell.textContent = text;
                     container.appendChild(cell);
                 }
                 // All values/nodes are prepared before this explicit measurement read phase.
@@ -67,10 +76,23 @@ export class ColumnMeasurement<T extends object> {
         }
     }
 
-    private header(column: Readonly<NormalizedColumn<T>>, sort: SortModel): HTMLElement {
+    private checkbox(className: string): HTMLInputElement {
+        const checkbox = this.root.ownerDocument.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = className;
+        checkbox.tabIndex = -1;
+        return checkbox;
+    }
+
+    private header(
+        column: Readonly<NormalizedColumn<T>>,
+        sort: SortModel,
+        hasCheckbox: boolean,
+    ): HTMLElement {
         const doc = this.root.ownerDocument;
         const node = doc.createElement('div');
         node.className = 'grid-header-cell';
+        if (hasCheckbox) node.appendChild(this.checkbox('grid-header-checkbox'));
         if (this.menusEnabled) {
             node.classList.add('grid-header-has-menu');
             node.dataset.resizable = String(column.isResizable);

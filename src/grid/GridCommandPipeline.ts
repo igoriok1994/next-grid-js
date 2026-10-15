@@ -10,12 +10,19 @@ import {
 } from '../model/ColumnModel.ts';
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import { distributeColumnWidths } from '../model/ColumnLayout.ts';
-import { ClientSideRowModel, DirectRowModel } from '../model/RowModel.ts';
+import { ClientSideRowModel, DirectRowModel, type ClientDisplayView } from '../model/RowModel.ts';
 import { GridValueError, ValueService } from '../model/ValueService.ts';
 import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { assertAlignment } from '../rendering/ViewportNavigation.ts';
-import { FocusModel } from '../model/FocusModel.ts';
+import { FocusModel, type FocusChange } from '../model/FocusModel.ts';
+import { getReachableLeafIds } from '../model/GridNavigation.ts';
+import {
+    SelectionModel,
+    normalizeSelectionIdentity,
+    type SelectionChange,
+    type SelectedRowEntry,
+} from '../model/SelectionModel.ts';
 import type {
     GridErrorEvent,
     GridEventMap,
@@ -30,9 +37,15 @@ import type {
     RowSource,
     RowAddress,
     CellAddress,
+    CellKey,
+    CellRangeState,
+    CellSelectionOptions,
     ScrollAlignment,
     FocusPosition,
     FocusOptions,
+    RowSelectionOptions,
+    SelectionState,
+    RowIndexInterval,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
@@ -79,6 +92,8 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly rowIdGetter?: (row: T, sourceIndex: number) => string;
     readonly rowIdentity?: Readonly<NormalizedRowIdentity<T>> | null;
     readonly identityRequired?: boolean;
+    readonly rowSelection?: false | Readonly<RowSelectionOptions>;
+    readonly cellSelection?: false | Readonly<CellSelectionOptions>;
     readonly identityModel?: RowIdentityModel<T>;
     readonly createUUID?: () => string;
     readonly stateModel: GridStateModel;
@@ -87,9 +102,11 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly eventService: GridEventService;
     readonly hooks: GridCommandPipelineHooks<T>;
     readonly initialColumns?: Readonly<ColumnState>;
+    readonly initialSelection?: Readonly<SelectionState>;
 }
 
 export interface GridCommandVersions {
+    readonly selectionVersion: number;
     readonly focusVersion: number;
     readonly transactionVersion: number;
     readonly modelVersion: number;
@@ -97,8 +114,35 @@ export interface GridCommandVersions {
     readonly layoutVersion: number;
 }
 
+export interface RowSelectionSummary {
+    readonly disabled: boolean;
+    readonly checked: boolean;
+    readonly mixed: boolean;
+}
+
+const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
+    disabled: true,
+    checked: false,
+    mixed: false,
+});
+
 export class GridCommandPipeline<T extends object> {
     private readonly focusModel = new FocusModel();
+    private readonly rowSelection: false | Readonly<RowSelectionOptions>;
+    private readonly cellSelection: false | Readonly<CellSelectionOptions>;
+    private rangeSerial = 0;
+    private cellAnchor: {
+        readonly key: Readonly<CellKey>;
+        readonly sourceIndex: number;
+        readonly dataEpoch: string;
+        readonly rangeId: string | null;
+    } | null = null;
+    private selectionModel: SelectionModel | null = null;
+    private emptySelection: Readonly<SelectionState> | null = null;
+    private savedEmptySelection: Readonly<SelectionState> | null = null;
+    private initialSelection?: Readonly<SelectionState>;
+    private rowAnchor: Readonly<SelectedRowEntry & { dataEpoch: string }> | null = null;
+    private rowSummary: { stamp: string; value: Readonly<RowSelectionSummary> } | null = null;
     private rowModelRevision = 0;
     private focusRowModelRevision = -1;
     private focusDataVersion = -1;
@@ -136,7 +180,12 @@ export class GridCommandPipeline<T extends object> {
                       sourceProvided: false,
                   })
                 : null);
-        this.identityRequired = options.identityRequired ?? false;
+        this.rowSelection = options.rowSelection ?? false;
+        this.cellSelection = options.cellSelection ?? false;
+        this.identityRequired =
+            options.identityRequired === true ||
+            this.rowSelection !== false ||
+            this.cellSelection !== false;
         this.createUUID = options.createUUID;
         this.identityModel = options.identityModel ?? null;
         this.stateModel = options.stateModel;
@@ -145,6 +194,7 @@ export class GridCommandPipeline<T extends object> {
         this.eventService = options.eventService;
         this.hooks = options.hooks;
         this.initialColumns = options.initialColumns;
+        this.initialSelection = options.initialSelection;
     }
 
     initialize(): Readonly<GridState> {
@@ -154,9 +204,17 @@ export class GridCommandPipeline<T extends object> {
             const count = this.captureDisplayedRowCount();
             const columns = this.prepareColumns(this.initialColumns, count);
             const presentation = this.preparePresentation(state, columns, count);
+            const initial = this.prepareInitialSelection(
+                identity,
+                columns?.layout ?? this.columnModel.getLayoutSnapshot(),
+            );
             if (columns) this.columnModel.commitPrepared(columns);
             presentation.commit?.();
+            this.selectionModel = initial.model;
             this.commitIdentity(identity);
+            if (initial.change) this.selectionModel!.commitPrepared(initial.change);
+            this.retainSelectedIdentities();
+            this.initialSelection = undefined;
             return this.getState();
         }
 
@@ -175,17 +233,1112 @@ export class GridCommandPipeline<T extends object> {
             result.view.windowLength,
             result.view.totalRowCount,
         );
+        const initial = this.prepareInitialSelection(
+            identity,
+            columns?.layout ?? this.columnModel.getLayoutSnapshot(),
+        );
         if (change) this.stateModel.commitPrepared(change);
         this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (columns) this.columnModel.commitPrepared(columns);
         presentation.commit?.();
+        this.selectionModel = initial.model;
         this.commitIdentity(identity);
+        if (initial.change) this.selectionModel!.commitPrepared(initial.change);
+        this.retainSelectedIdentities();
+        this.initialSelection = undefined;
         return this.getState();
     }
 
     getIdentityModel(): RowIdentityModel<T> {
         if (!this.identityModel) throw new Error('Grid row identity is not initialized');
         return this.identityModel;
+    }
+
+    getSelectionState(): Readonly<SelectionState> {
+        if (this.selectionModel) return this.selectionModel.getSnapshot();
+        return (this.emptySelection ??= Object.freeze({
+            version: 1,
+            rowIdentity: this.getIdentityModel().getSelectionIdentity(),
+            rowIds: Object.freeze([]),
+            ranges: Object.freeze([]),
+        }));
+    }
+
+    private getSavedSelection(): Readonly<SelectionState> {
+        if (!this.identityModel)
+            return Object.freeze({
+                version: 1,
+                rowIdentity: Object.freeze({ kind: 'stable' }),
+                rowIds: Object.freeze([]),
+                ranges: Object.freeze([]),
+            });
+        const selection = this.getSelectionState();
+        if (selection.rowIdentity.kind === 'stable') return selection;
+        return (this.savedEmptySelection ??= Object.freeze({
+            ...selection,
+            rowIds: Object.freeze([]),
+            ranges: Object.freeze([]),
+        }));
+    }
+
+    private prepareInitialSelection(
+        identity: RowIdentityModel<T>,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+    ): {
+        model: SelectionModel | null;
+        change: Readonly<SelectionChange> | null;
+    } {
+        const model =
+            this.rowSelection === false && this.cellSelection === false
+                ? null
+                : new SelectionModel(
+                      this.rowSelection === false ? false : this.rowSelection.mode,
+                      identity.getSelectionIdentity(),
+                      this.cellSelection,
+                  );
+        const change =
+            this.initialSelection === undefined
+                ? null
+                : this.prepareRestoredSelection(
+                      this.initialSelection,
+                      this.rowModel,
+                      identity,
+                      layout,
+                      'stateRestore',
+                      true,
+                      model,
+                  );
+        return { model, change };
+    }
+
+    applySelectionState(state: Readonly<SelectionState>, source: GridEventSource = 'api'): void {
+        this.assertCanMutate();
+        const change = this.prepareRestoredSelection(
+            state,
+            this.rowModel,
+            this.getIdentityModel(),
+            this.columnModel.getLayoutSnapshot(),
+            source,
+            false,
+        );
+        this.commitSelection(change, source);
+    }
+
+    private prepareRestoredSelection(
+        state: Readonly<SelectionState>,
+        rows: OwnedRowModel<T>,
+        identity: RowIdentityModel<T>,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+        source: GridEventSource,
+        saved: boolean,
+        model: SelectionModel | null = this.selectionModel,
+    ): Readonly<SelectionChange> | null {
+        return this.withIdentityErrors(source, () => {
+            if (
+                !state ||
+                typeof state !== 'object' ||
+                Array.isArray(state) ||
+                state.version !== 1 ||
+                Object.keys(state).some(
+                    (key) => !['version', 'rowIdentity', 'rowIds', 'ranges'].includes(key),
+                ) ||
+                !Array.isArray(state.rowIds) ||
+                !Array.isArray(state.ranges)
+            )
+                throw new Error('Invalid selection snapshot');
+            const nonempty = state.rowIds.length > 0 || state.ranges.length > 0;
+            const inputIdentity = normalizeSelectionIdentity(state.rowIdentity);
+            const descriptor = identity.getSelectionIdentity();
+            if (this.rowSelection === false && state.rowIds.length)
+                throw new Error('Row selection is disabled');
+            if (this.cellSelection === false && state.ranges.length)
+                throw new Error('Cell selection is disabled');
+            if (
+                this.rowSelection !== false &&
+                this.rowSelection.mode === 'single' &&
+                state.rowIds.length > 1
+            )
+                throw new Error('Single row selection accepts at most one row');
+            if (
+                this.cellSelection !== false &&
+                state.ranges.length >
+                    (this.cellSelection.mode === 'single'
+                        ? 1
+                        : (this.cellSelection.maxRanges ?? 64))
+            )
+                throw new Error('Cell selection range limit exceeded');
+            if (nonempty) {
+                if (saved && descriptor.kind === 'generated')
+                    throw new Error('Generated selection cannot be restored from saved GridState');
+                if (descriptor.kind !== inputIdentity.kind)
+                    throw new Error('Selection identity strategy does not match the grid');
+                if (
+                    descriptor.kind === 'generated' &&
+                    (inputIdentity.kind !== 'generated' ||
+                        inputIdentity.dataEpoch !== descriptor.dataEpoch ||
+                        inputIdentity.strategy !== descriptor.strategy)
+                )
+                    throw new Error(
+                        'Selection epoch or generated strategy does not match the grid',
+                    );
+            }
+            const resolve = (id: string): SelectedRowEntry => {
+                if (
+                    descriptor.kind === 'stable' &&
+                    rows instanceof DirectRowModel &&
+                    !rows.hasRowIdLookup()
+                )
+                    throw new Error(
+                        'Direct ID selection restore requires authoritative row lookup',
+                    );
+                const sourceIndex = identity.getSourceIndexById(id);
+                if (sourceIndex === undefined) throw new Error(`Unknown selected row "${id}"`);
+                return { rowId: id, sourceIndex };
+            };
+            const entries = state.rowIds.map(resolve);
+            const count = rows.getSourceRowCount();
+            const ranges = state.ranges.map((range) => {
+                if (
+                    !range ||
+                    typeof range !== 'object' ||
+                    !Array.isArray(range.colIds) ||
+                    !range.rows
+                )
+                    throw new Error('Invalid restored cell range');
+                for (const id of range.colIds)
+                    if (!this.columnModel.hasColumn(id))
+                        throw new Error(`Unknown range data column "${id}"`);
+                if (range.rows.kind === 'ids') {
+                    if (!Array.isArray(range.rows.rowIds))
+                        throw new Error('Invalid range row identities');
+                    const cohort: SelectedRowEntry[] = range.rows.rowIds.map(resolve);
+                    cohort.sort((a, b) => a.sourceIndex - b.sourceIndex);
+                    return {
+                        ...range,
+                        rows: { kind: 'ids' as const, rowIds: cohort.map((row) => row.rowId) },
+                    };
+                }
+                if (range.rows.kind !== 'sourceIntervals' || !(rows instanceof DirectRowModel))
+                    throw new Error('Source interval restore requires a direct source');
+                if (range.rows.dataEpoch !== identity.getDataEpoch())
+                    throw new Error('Cell interval epoch does not match the grid');
+                if (
+                    !Array.isArray(range.rows.intervals) ||
+                    range.rows.intervals.some(
+                        (interval: Readonly<RowIndexInterval>) =>
+                            !interval || interval.last >= count,
+                    )
+                )
+                    throw new Error('Cell interval exceeds the source bounds');
+                return range;
+            });
+            // Hidden leaves remain valid cohort members; the final layout controls only paint.
+            void layout;
+            const target = model ?? new SelectionModel(false, descriptor, false);
+            const change = target.prepareSelection(
+                entries,
+                ranges,
+                nonempty ? inputIdentity : descriptor,
+            );
+            return model ? change : null;
+        });
+    }
+
+    private prepareFocusReconcile(
+        rows: OwnedRowModel<T>,
+        identity: RowIdentityModel<T>,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+        count: number,
+        source: GridEventSource,
+        view?: Readonly<ClientDisplayView>,
+        page?: Readonly<{ windowStart: number; windowLength: number }>,
+    ): Readonly<FocusChange> | null {
+        const current = this.getFocusPosition();
+        if (!current) return null;
+        const replacement = identity !== this.identityModel;
+        if (
+            replacement &&
+            (!identity.isStable() || (rows instanceof DirectRowModel && !rows.hasRowIdLookup()))
+        )
+            return this.focusModel.prepareFocus(null);
+        const projection =
+            current.kind === 'cell' &&
+            rows === this.rowModel &&
+            !replacement &&
+            !view &&
+            !page &&
+            current.displayIndex < count &&
+            this.isFocusProjectionCurrent()
+                ? { displayIndex: current.displayIndex, rowId: current.rowId }
+                : current.kind === 'cell' && count > 0
+                  ? this.withIdentityErrors(source, () => {
+                        const index =
+                            current.rowId !== null && identity.hasExplicitIdentity()
+                                ? identity.getSourceIndexById(current.rowId)
+                                : this.rowModel.getSourceIndex(current.displayIndex);
+                        let displayIndex: number | undefined;
+                        if (index !== undefined) {
+                            if (view) {
+                                const rank = view.mapping?.indexOf(index) ?? index;
+                                if (
+                                    rank >= view.windowStart &&
+                                    rank < view.windowStart + view.windowLength
+                                )
+                                    displayIndex = rank - view.windowStart;
+                            } else if (page && rows instanceof ClientSideRowModel)
+                                displayIndex = rows.getDisplayIndexInWindow(
+                                    index,
+                                    page.windowStart,
+                                    page.windowLength,
+                                );
+                            else displayIndex = rows.getDisplayIndex(index);
+                        }
+                        displayIndex ??= Math.min(current.displayIndex, count - 1);
+                        const rank = (view?.windowStart ?? page?.windowStart ?? 0) + displayIndex;
+                        const sourceIndex = view
+                            ? (view.mapping?.[rank] ?? rank)
+                            : page && rows instanceof ClientSideRowModel
+                              ? rows.getProcessedSourceIndex(rank)!
+                              : rows.getSourceIndex(displayIndex)!;
+                        const data = rows.getSourceRow(sourceIndex);
+                        const rowId =
+                            data === undefined
+                                ? null
+                                : identity.hasExplicitIdentity()
+                                  ? (identity.getRowId(sourceIndex, data) ?? null)
+                                  : String(sourceIndex);
+                        return { displayIndex, rowId };
+                    })
+                  : null;
+        return this.focusModel.prepareReconcile({
+            rowCount: count,
+            colIds: this.getReconciliationColumns(layout),
+            previousColIds: this.getReconciliationColumns(this.columnModel.getLayoutSnapshot()),
+            row: projection,
+        });
+    }
+
+    private getReconciliationColumns(layout: Readonly<ColumnLayoutSnapshot<T>>): readonly string[] {
+        // A provisional host clip cannot invalidate an already accepted logical column.
+        return layout.context.isMeasurable
+            ? getReachableLeafIds(layout)
+            : [...layout.start.columns, ...layout.center.columns, ...layout.end.columns].map(
+                  (column) => column.colId,
+              );
+    }
+
+    private commitReconciledFocus(change: Readonly<FocusChange> | null): void {
+        if (change) {
+            this.focusModel.commitPrepared(change);
+            this.cellAnchor = null;
+        }
+        this.stampFocusProjection(this.getFocusPosition());
+    }
+
+    getSelectionModel(): SelectionModel | null {
+        return this.selectionModel;
+    }
+
+    getRowSelectionSummary(): Readonly<RowSelectionSummary> {
+        if (
+            !this.selectionModel ||
+            this.rowSelection === false ||
+            this.rowSelection.mode !== 'multiple' ||
+            !(this.rowModel instanceof ClientSideRowModel)
+        )
+            return DISABLED_ROW_SELECTION;
+        const stamp = `${this.modelVersion}:${this.processingVersion}:${this.selectionModel.getVersion()}`;
+        if (this.rowSummary?.stamp === stamp) return this.rowSummary.value;
+        const count = this.rowModel.getTotalRowCount();
+        let selected = 0;
+        for (const entry of this.selectionModel.getRowEntries())
+            if (this.rowModel.getDisplayIndexInWindow(entry.sourceIndex, 0, count) !== undefined)
+                selected++;
+        const value = Object.freeze({
+            disabled: count === 0,
+            checked: count > 0 && selected === count,
+            mixed: selected > 0 && selected < count,
+        });
+        this.rowSummary = { stamp, value };
+        return value;
+    }
+
+    toggleFilteredRowSelection(): void {
+        this.assertCanMutate();
+        const model = this.assertRowSelection();
+        if (
+            !(this.rowModel instanceof ClientSideRowModel) ||
+            this.rowSelection === false ||
+            this.rowSelection.mode !== 'multiple'
+        )
+            throw new Error('Header row select-all is unsupported');
+        const rowModel = this.rowModel;
+        const summary = this.getRowSelectionSummary();
+        if (summary.disabled) return;
+        const count = rowModel.getTotalRowCount();
+        const retained = model
+            .getRowEntries()
+            .filter(
+                (entry) =>
+                    rowModel.getDisplayIndexInWindow(entry.sourceIndex, 0, count) === undefined,
+            );
+        const entries = summary.checked
+            ? retained
+            : this.withIdentityErrors('ui', () => {
+                  const result: SelectedRowEntry[] = [...retained];
+                  for (let rank = 0; rank < count; rank++) {
+                      const sourceIndex = rowModel.getProcessedSourceIndex(rank)!;
+                      const rowId = this.getIdentityModel().getRowId(sourceIndex);
+                      if (rowId !== undefined) result.push({ rowId, sourceIndex });
+                  }
+                  return result;
+              });
+        this.commitSelection(model.prepareRows(entries), 'ui');
+    }
+
+    selectRowFromUi(
+        displayIndex: number,
+        colId: string,
+        action: 'replace' | 'toggle' | 'extend',
+        focusDom = true,
+    ): boolean {
+        this.assertCanMutate();
+        const model = this.assertRowSelection();
+        this.assertVisibleColumn(colId);
+        if (action !== 'replace' && action !== 'toggle' && action !== 'extend')
+            throw new Error('Invalid row selection gesture');
+        const row = this.resolveSelectionRow({ displayIndex }, 'ui');
+        if (!row) return false;
+        const focus = Object.freeze({
+            kind: 'cell' as const,
+            displayIndex,
+            rowId: row.rowId,
+            colId,
+        });
+        if (!this.hooks.canFocus?.(focus)) return false;
+        const identity = this.getIdentityModel();
+        const anchor =
+            this.rowAnchor?.dataEpoch === identity.getDataEpoch() ? this.rowAnchor : null;
+        const anchorIndex = anchor
+            ? this.withIdentityErrors('ui', () => this.rowModel.getDisplayIndex(anchor.sourceIndex))
+            : undefined;
+        let selection: Readonly<SelectionChange> | null;
+        if (
+            action === 'extend' &&
+            this.rowSelection !== false &&
+            this.rowSelection.mode === 'multiple' &&
+            anchorIndex !== undefined
+        ) {
+            const entries = this.withIdentityErrors('ui', () => {
+                const result: SelectedRowEntry[] = [];
+                for (
+                    let index = Math.min(anchorIndex, displayIndex);
+                    index <= Math.max(anchorIndex, displayIndex);
+                    index++
+                ) {
+                    const sourceIndex = this.rowModel.getSourceIndex(index)!;
+                    const data = this.rowModel.getSourceRow(sourceIndex);
+                    const rowId =
+                        data === undefined ? undefined : identity.getRowId(sourceIndex, data);
+                    if (rowId !== undefined) result.push({ rowId, sourceIndex });
+                }
+                return result;
+            });
+            selection = model.prepareRows(entries);
+        } else {
+            selection = model.prepareRow(
+                row,
+                action === 'toggle' ? !model.isRowSelected(row.rowId) : true,
+                action !== 'toggle',
+            );
+        }
+        const focusChange = this.focusModel.prepareFocus(focus);
+        const previousState = this.getState();
+        if (selection) model.commitPrepared(selection);
+        if (focusChange) this.focusModel.commitPrepared(focusChange);
+        if (selection) this.retainSelectedIdentities();
+        if (action !== 'extend' || anchorIndex === undefined)
+            this.rowAnchor = Object.freeze({ ...row, dataEpoch: identity.getDataEpoch() });
+        this.stampFocusProjection(focus);
+        const committedVersion = selection || focusChange ? ++this.transactionVersion : undefined;
+        if (focusDom && this.hooks.focusDom) {
+            this.eventDispatchDepth++;
+            try {
+                this.hooks.focusDom();
+            } finally {
+                this.eventDispatchDepth--;
+            }
+        }
+        if (selection || focusChange) {
+            this.hooks.scheduleRender();
+            this.emitMutation(
+                'ui',
+                null,
+                null,
+                previousState,
+                false,
+                undefined,
+                selection,
+                focusChange,
+                committedVersion,
+            );
+        }
+        return true;
+    }
+
+    setRowSelected(
+        address: Readonly<RowAddress>,
+        selected: boolean,
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        if (typeof selected !== 'boolean') throw new Error('Row selected flag must be boolean');
+        const model = this.assertRowSelection();
+        const row = this.resolveSelectionRow(address, source);
+        if (!row) return false;
+        this.commitSelection(model.prepareRow(row, selected), source);
+        return true;
+    }
+
+    toggleRowSelected(address: Readonly<RowAddress>, source: GridEventSource = 'ui'): boolean {
+        this.assertCanMutate();
+        const model = this.assertRowSelection();
+        const row = this.resolveSelectionRow(address, source);
+        if (!row) return false;
+        this.commitSelection(model.prepareRow(row, !model.isRowSelected(row.rowId)), source);
+        return true;
+    }
+
+    isRowSelected(address: Readonly<RowAddress>): boolean {
+        if (this.destroyed) throw new Error('Cannot use a destroyed grid');
+        this.hooks.assertActive?.();
+        assertRowAddress(address);
+        if (!this.selectionModel) return false;
+        const row = this.resolveSelectionRow(address, 'api');
+        return row !== undefined && this.selectionModel.isRowSelected(row.rowId);
+    }
+
+    selectAllRows(
+        scope: 'filtered' | 'page' | 'all' = 'filtered',
+        source: GridEventSource = 'api',
+    ): void {
+        this.assertCanMutate();
+        const selection = this.assertRowSelection();
+        if (scope !== 'filtered' && scope !== 'page' && scope !== 'all')
+            throw new Error('Invalid row select-all scope');
+        if (!(this.rowModel instanceof ClientSideRowModel))
+            throw new Error('Direct source row select-all is unsupported');
+        const rowModel = this.rowModel;
+        const count =
+            scope === 'all'
+                ? rowModel.getSourceRowCount()
+                : scope === 'page'
+                  ? rowModel.getDisplayedRowCount()
+                  : rowModel.getTotalRowCount();
+        const entries = this.withIdentityErrors(source, () => {
+            const result: SelectedRowEntry[] = [];
+            for (let index = 0; index < count; index++) {
+                const sourceIndex =
+                    scope === 'all'
+                        ? index
+                        : scope === 'page'
+                          ? rowModel.getSourceIndex(index)!
+                          : rowModel.getProcessedSourceIndex(index)!;
+                const rowId = this.getIdentityModel().getRowId(sourceIndex);
+                if (rowId !== undefined) result.push({ rowId, sourceIndex });
+            }
+            return result;
+        });
+        this.commitSelection(selection.prepareRows(entries), source);
+    }
+
+    clearRowSelection(source: GridEventSource = 'api'): void {
+        this.assertCanMutate();
+        this.rowAnchor = null;
+        if (!this.selectionModel) return;
+        this.commitSelection(this.selectionModel.prepareRows([]), source);
+    }
+
+    canStartCellRange(
+        hit: Readonly<{ displayIndex: number; colId: string }>,
+        add: boolean,
+    ): boolean {
+        this.assertCanMutate();
+        if (
+            this.cellSelection === false ||
+            this.cellSelection.mode !== 'range' ||
+            !this.columnModel.hasColumn(hit.colId)
+        )
+            return false;
+        if (add && !this.canAddCellRange()) return false;
+        const end = this.resolveRangeEndpoint(
+            { row: { displayIndex: hit.displayIndex }, colId: hit.colId },
+            'ui',
+        );
+        return (
+            end !== undefined &&
+            (this.hooks.canFocus?.({
+                kind: 'cell',
+                displayIndex: end.displayIndex,
+                colId: hit.colId,
+                rowId: end.key.kind === 'id' ? end.key.rowId : null,
+            }) ??
+                false)
+        );
+    }
+
+    canAddCellRange(): boolean {
+        return (
+            this.cellSelection !== false &&
+            this.cellSelection.mode === 'range' &&
+            (this.selectionModel?.getSnapshot().ranges.length ?? 0) <
+                (this.cellSelection.maxRanges ?? 64)
+        );
+    }
+
+    getCellGestureAnchor(
+        fallback: Readonly<{ displayIndex: number; colId: string }>,
+    ): Readonly<{ displayIndex: number; colId: string; rangeId?: string | null }> {
+        const anchor = this.cellAnchor;
+        const current = this.getFocusPosition();
+        const index =
+            anchor && anchor.dataEpoch === this.getIdentityModel().getDataEpoch()
+                ? this.withIdentityErrors('ui', () =>
+                      this.rowModel.getDisplayIndex(anchor.sourceIndex),
+                  )
+                : !anchor && current?.kind === 'cell' && this.isFocusProjectionCurrent()
+                  ? current.displayIndex
+                  : undefined;
+        const colId = anchor?.key.colId ?? (current?.kind === 'cell' ? current.colId : undefined);
+        if (
+            index === undefined ||
+            !colId ||
+            !this.columnModel.hasColumn(colId) ||
+            !this.hooks.canFocus?.({ kind: 'cell', displayIndex: index, colId, rowId: null })
+        )
+            return fallback;
+        return { displayIndex: index, colId, rangeId: anchor?.rangeId ?? null };
+    }
+
+    selectCellFromUi(
+        displayIndex: number,
+        colId: string,
+        action: 'replace' | 'add' | 'extend',
+        selectRow = false,
+        ensureVisible = false,
+        gestureStart?: Readonly<CellAddress>,
+    ): boolean {
+        this.assertCanMutate();
+        const model = this.assertCellSelection();
+        if (action !== 'replace' && action !== 'add' && action !== 'extend')
+            throw new Error('Invalid cell selection gesture');
+        const end = this.resolveRangeEndpoint({ row: { displayIndex }, colId }, 'ui');
+        if (!end) return false;
+        const identity = this.getIdentityModel();
+        const sourceIndex =
+            end.key.kind === 'sourceIndex'
+                ? end.key.sourceIndex
+                : this.withIdentityErrors('ui', () => this.rowModel.getSourceIndex(displayIndex)!);
+        const rowId =
+            end.key.kind === 'id'
+                ? end.key.rowId
+                : this.withIdentityErrors('ui', () => identity.getRowId(sourceIndex)!);
+        const focus = Object.freeze({ kind: 'cell' as const, displayIndex, rowId, colId });
+        if (!this.hooks.canFocus?.(focus)) return false;
+        const columns = this.getSelectableColumns();
+        const extending =
+            action === 'extend' &&
+            this.cellSelection !== false &&
+            this.cellSelection.mode === 'range';
+        const adding =
+            action === 'add' && this.cellSelection !== false && this.cellSelection.mode === 'range';
+        let anchor = extending ? this.cellAnchor : null;
+        let startIndex =
+            anchor &&
+            anchor.dataEpoch === identity.getDataEpoch() &&
+            columns.includes(anchor.key.colId)
+                ? this.withIdentityErrors('ui', () =>
+                      this.rowModel.getDisplayIndex(anchor!.sourceIndex),
+                  )
+                : undefined;
+        if (gestureStart && !extending) {
+            const start = this.resolveRangeEndpoint(gestureStart, 'ui');
+            if (!start) return false;
+            startIndex = start.displayIndex;
+            anchor = {
+                key: start.key,
+                sourceIndex:
+                    start.key.kind === 'sourceIndex'
+                        ? start.key.sourceIndex
+                        : this.withIdentityErrors(
+                              'ui',
+                              () => this.rowModel.getSourceIndex(start.displayIndex)!,
+                          ),
+                dataEpoch: identity.getDataEpoch(),
+                rangeId: null,
+            };
+        }
+        if (extending && !anchor) {
+            const current = this.getFocusPosition();
+            if (
+                current?.kind === 'cell' &&
+                columns.includes(current.colId) &&
+                this.isFocusProjectionCurrent()
+            ) {
+                const start = this.resolveRangeEndpoint(
+                    { row: { displayIndex: current.displayIndex }, colId: current.colId },
+                    'ui',
+                );
+                if (start) {
+                    startIndex = start.displayIndex;
+                    anchor = {
+                        key: start.key,
+                        sourceIndex:
+                            start.key.kind === 'sourceIndex'
+                                ? start.key.sourceIndex
+                                : this.withIdentityErrors(
+                                      'ui',
+                                      () => this.rowModel.getSourceIndex(start.displayIndex)!,
+                                  ),
+                        dataEpoch: identity.getDataEpoch(),
+                        rangeId: null,
+                    };
+                }
+            }
+        }
+        if (startIndex === undefined) {
+            startIndex = displayIndex;
+            anchor = null;
+        }
+        const startKey = anchor?.key ?? end.key;
+        const a = columns.indexOf(startKey.colId);
+        const b = columns.indexOf(colId);
+        const range = this.createCellRange(
+            Math.min(startIndex, displayIndex),
+            Math.max(startIndex, displayIndex),
+            columns.slice(Math.min(a, b), Math.max(a, b) + 1),
+            startKey,
+            end.key,
+            'ui',
+            adding,
+        );
+        const previousRanges = model.getSnapshot().ranges;
+        const activeIndex =
+            extending && anchor?.rangeId
+                ? previousRanges.findIndex((item) => item.rangeId === anchor.rangeId)
+                : -1;
+        const activeRange =
+            activeIndex < 0 ? range : { ...range, rangeId: previousRanges[activeIndex].rangeId };
+        const ranges = adding
+            ? [...previousRanges, activeRange]
+            : activeIndex < 0
+              ? [activeRange]
+              : previousRanges.map((item, index) => (index === activeIndex ? activeRange : item));
+        let entries = model.getRowEntries();
+        const rowGesture = selectRow && this.rowSelection !== false && !extending;
+        if (rowGesture) {
+            const row = { rowId, sourceIndex };
+            const toggle = action === 'add';
+            if (toggle && model.isRowSelected(rowId))
+                entries = entries.filter((entry) => entry.rowId !== rowId);
+            else if (!toggle || this.rowSelection.mode === 'single') entries = [row];
+            else entries = [...entries, row];
+        }
+        // All participants validate before any focus, selection or scroll effect.
+        const selection = model.prepareSelection(entries, ranges);
+        const focusChange = this.focusModel.prepareFocus(focus);
+        const nextSerial = previousRanges.some((item) => item.rangeId === activeRange.rangeId)
+            ? undefined
+            : this.nextRangeSerial(previousRanges);
+        const nextAnchor = Object.freeze({
+            key: startKey,
+            sourceIndex: anchor?.sourceIndex ?? sourceIndex,
+            dataEpoch: identity.getDataEpoch(),
+            rangeId: activeRange.rangeId,
+        });
+        if (ensureVisible && !this.requestVisibility({ colId, displayIndex, alignment: 'nearest' }))
+            return false;
+        const previousState = this.getState();
+        if (selection) model.commitPrepared(selection);
+        if (focusChange) this.focusModel.commitPrepared(focusChange);
+        if (selection) this.retainSelectedIdentities();
+        if (nextSerial !== undefined) this.rangeSerial = nextSerial;
+        this.cellAnchor = nextAnchor;
+        if (rowGesture)
+            this.rowAnchor = Object.freeze({
+                rowId,
+                sourceIndex,
+                dataEpoch: identity.getDataEpoch(),
+            });
+        this.stampFocusProjection(focus);
+        const committedVersion = selection || focusChange ? ++this.transactionVersion : undefined;
+        if (this.hooks.focusDom) this.runDomFocus(this.hooks.focusDom);
+        if (selection || focusChange) {
+            this.hooks.scheduleRender();
+            this.emitMutation(
+                'ui',
+                null,
+                null,
+                previousState,
+                false,
+                undefined,
+                selection,
+                focusChange,
+                committedVersion,
+            );
+        }
+        return true;
+    }
+
+    setCellRange(
+        anchor: Readonly<CellAddress>,
+        focus: Readonly<CellAddress>,
+        add = false,
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const model = this.assertCellSelection();
+        if (typeof add !== 'boolean') throw new Error('Cell range add flag must be boolean');
+        const start = this.resolveRangeEndpoint(anchor, source);
+        const end = this.resolveRangeEndpoint(focus, source);
+        if (!start || !end) return false;
+        const columns = this.getSelectableColumns();
+        const a = columns.indexOf(anchor.colId);
+        const b = columns.indexOf(focus.colId);
+        const range = this.createCellRange(
+            Math.min(start.displayIndex, end.displayIndex),
+            Math.max(start.displayIndex, end.displayIndex),
+            columns.slice(Math.min(a, b), Math.max(a, b) + 1),
+            start.key,
+            end.key,
+            source,
+            add,
+        );
+        this.publishCellRange(model, range, add, source);
+        return true;
+    }
+
+    selectAllCells(source: GridEventSource = 'ui'): void {
+        this.assertCanMutate();
+        this.selectExtentCells(this.getSelectableColumns(), source);
+    }
+
+    selectColumnCells(colId: string, source: GridEventSource = 'ui'): void {
+        this.assertCanMutate();
+        this.assertVisibleColumn(colId);
+        if (!this.columnModel.hasColumn(colId))
+            throw new Error('Utility columns cannot belong to cell ranges');
+        this.selectExtentCells([colId], source);
+    }
+
+    private selectExtentCells(columns: readonly string[], source: GridEventSource): void {
+        this.assertCanMutate();
+        const model = this.assertCellSelection();
+        if (this.cellSelection !== false && this.cellSelection.mode !== 'range')
+            throw new Error('Cell select-all requires range mode');
+        const count = this.captureDisplayedRowCount();
+        if (count === 0 || columns.length === 0) return;
+        const identity = this.getIdentityModel();
+        const startIndex =
+            this.rowModel instanceof DirectRowModel ? 0 : this.rowModel.getSourceIndex(0)!;
+        const endIndex =
+            this.rowModel instanceof DirectRowModel
+                ? count - 1
+                : this.rowModel.getSourceIndex(count - 1)!;
+        const key = (index: number, colId: string): Readonly<CellKey> =>
+            this.rowModel instanceof DirectRowModel
+                ? {
+                      kind: 'sourceIndex',
+                      sourceIndex: index,
+                      dataEpoch: identity.getDataEpoch(),
+                      colId,
+                  }
+                : { kind: 'id', rowId: identity.getRowId(index)!, colId };
+        const [anchor, focus] = this.withIdentityErrors(source, () => [
+            key(startIndex, columns[0]),
+            key(endIndex, columns.at(-1)!),
+        ]);
+        const range = this.createCellRange(0, count - 1, columns, anchor, focus, source, false);
+        this.publishCellRange(model, range, false, source);
+    }
+
+    clearCellSelection(source: GridEventSource = 'api'): void {
+        this.assertCanMutate();
+        this.cellAnchor = null;
+        if (this.selectionModel)
+            this.commitSelection(this.selectionModel.prepareRanges([]), source);
+    }
+
+    clearSelection(source: GridEventSource = 'api'): void {
+        this.assertCanMutate();
+        this.cellAnchor = null;
+        this.rowAnchor = null;
+        if (this.selectionModel)
+            this.commitSelection(this.selectionModel.prepareSelection([], []), source);
+    }
+
+    private assertCellSelection(): SelectionModel {
+        if (!this.selectionModel || this.cellSelection === false)
+            throw new Error('Cell selection is disabled');
+        return this.selectionModel;
+    }
+
+    private getSelectableColumns(): readonly string[] {
+        const layout = this.columnModel.getLayoutSnapshot();
+        return [...layout.start.columns, ...layout.center.columns, ...layout.end.columns]
+            .filter((column) => column.kind !== 'selection')
+            .map((column) => column.colId);
+    }
+
+    private resolveRangeEndpoint(
+        cell: Readonly<CellAddress>,
+        source: GridEventSource,
+    ): { readonly displayIndex: number; readonly key: Readonly<CellKey> } | undefined {
+        if (
+            cell === null ||
+            typeof cell !== 'object' ||
+            Array.isArray(cell) ||
+            Object.keys(cell).some((key) => key !== 'row' && key !== 'colId')
+        )
+            throw new Error('Cell address must contain only row and colId');
+        this.assertVisibleColumn(cell.colId);
+        if (!this.columnModel.hasColumn(cell.colId))
+            throw new Error('Selection utility columns cannot belong to cell ranges');
+        const row = this.resolveSelectionRow(cell.row, source);
+        if (!row) return undefined;
+        const displayIndex = this.withIdentityErrors(source, () =>
+            this.rowModel.getDisplayIndex(row.sourceIndex),
+        );
+        if (displayIndex === undefined) return undefined;
+        const key: CellKey =
+            this.rowModel instanceof DirectRowModel
+                ? {
+                      kind: 'sourceIndex',
+                      sourceIndex: row.sourceIndex,
+                      dataEpoch: this.getIdentityModel().getDataEpoch(),
+                      colId: cell.colId,
+                  }
+                : { kind: 'id', rowId: row.rowId, colId: cell.colId };
+        return { displayIndex, key };
+    }
+
+    private createCellRange(
+        first: number,
+        last: number,
+        colIds: readonly string[],
+        anchor: Readonly<CellKey>,
+        focus: Readonly<CellKey>,
+        source: GridEventSource,
+        add: boolean,
+    ): Readonly<CellRangeState> {
+        const identity = this.getIdentityModel();
+        const previous = this.getSelectionState().ranges;
+        const rangeId =
+            !add && previous.length === 1
+                ? previous[0].rangeId
+                : `range-${this.nextRangeSerial(previous)}`;
+        if (this.rowModel instanceof DirectRowModel)
+            return {
+                rangeId,
+                colIds,
+                anchor,
+                focus,
+                rows: {
+                    kind: 'sourceIntervals',
+                    dataEpoch: identity.getDataEpoch(),
+                    intervals: [
+                        {
+                            first,
+                            last,
+                        },
+                    ],
+                },
+            };
+        const rowIds = this.withIdentityErrors(source, () => {
+            const rows: SelectedRowEntry[] = [];
+            for (let index = first; index <= last; index++) {
+                const sourceIndex = this.rowModel.getSourceIndex(index)!;
+                rows.push({ rowId: identity.getRowId(sourceIndex)!, sourceIndex });
+            }
+            rows.sort((a, b) => a.sourceIndex - b.sourceIndex);
+            return rows.map((row) => row.rowId);
+        });
+        return { rangeId, rows: { kind: 'ids', rowIds }, colIds, anchor, focus };
+    }
+
+    private publishCellRange(
+        model: SelectionModel,
+        range: Readonly<CellRangeState>,
+        add: boolean,
+        source: GridEventSource,
+    ): void {
+        const change = model.prepareRanges(add ? [...model.getSnapshot().ranges, range] : [range]);
+        if (!change) return;
+        // Reserve creation identity before event callbacks, including failing listeners.
+        if (!change.previousSelection.ranges.some((item) => item.rangeId === range.rangeId))
+            this.rangeSerial = this.nextRangeSerial(change.previousSelection.ranges);
+        this.commitSelection(change, source);
+    }
+
+    private nextRangeSerial(ranges: SelectionState['ranges']): number {
+        const ids = new Set(ranges.map((range) => range.rangeId));
+        let serial = this.rangeSerial + 1;
+        while (ids.has(`range-${serial}`)) serial++;
+        if (!Number.isSafeInteger(serial))
+            throw new Error('Cell range identity sequence exhausted');
+        return serial;
+    }
+
+    private assertRowSelection(): SelectionModel {
+        if (!this.selectionModel || this.rowSelection === false)
+            throw new Error('Row selection is disabled');
+        return this.selectionModel;
+    }
+
+    private resolveSelectionRow(
+        address: Readonly<RowAddress>,
+        source: GridEventSource,
+    ): SelectedRowEntry | undefined {
+        assertRowAddress(address);
+        return this.withIdentityErrors(source, () => {
+            const identity = this.getIdentityModel();
+            const sourceIndex =
+                address.rowId !== undefined
+                    ? identity.getSourceIndexById(address.rowId)
+                    : this.rowModel.getSourceIndex(address.displayIndex);
+            if (sourceIndex === undefined) return undefined;
+            const data = this.rowModel.getSourceRow(sourceIndex);
+            if (data === undefined) return undefined;
+            const rowId = identity.getRowId(sourceIndex, data);
+            return rowId === undefined ? undefined : { rowId, sourceIndex };
+        });
+    }
+
+    private withIdentityErrors<R>(source: GridEventSource, operation: () => R): R {
+        try {
+            return this.runValueProcessing(operation);
+        } catch (error) {
+            if (error instanceof RowIdentityError) this.emitValueError(error, source);
+            throw error;
+        }
+    }
+
+    private commitSelection(
+        change: Readonly<SelectionChange> | null,
+        source: GridEventSource,
+    ): void {
+        if (!change) return;
+        const previousState = this.getState();
+        this.selectionModel!.commitPrepared(change);
+        if (change.selection.ranges !== change.previousSelection.ranges) this.cellAnchor = null;
+        this.retainSelectedIdentities();
+        if (change.selection === change.previousSelection) return;
+        this.hooks.scheduleRender();
+        this.emitMutation(source, null, null, previousState, false, undefined, change);
+    }
+
+    private retainSelectedIdentities(): void {
+        if (this.selectionModel)
+            this.getIdentityModel().retainSourceIndices(
+                this.selectionModel.getRowEntries().map((entry) => entry.sourceIndex),
+            );
+    }
+
+    private prepareSelectionReconcile(
+        rows: OwnedRowModel<T>,
+        identity: RowIdentityModel<T>,
+        source: GridEventSource,
+        view?: Readonly<ClientDisplayView>,
+        page?: Readonly<{ windowStart: number; windowLength: number }>,
+    ): Readonly<SelectionChange> | null {
+        const selection = this.selectionModel;
+        if (!selection) return null;
+        return this.withIdentityErrors(source, () => {
+            const replacement = identity !== this.identityModel;
+            let entries = selection.getRowEntries();
+            if (replacement) {
+                if (
+                    !identity.isStable() ||
+                    (rows instanceof DirectRowModel && !rows.hasRowIdLookup())
+                ) {
+                    entries = [];
+                } else {
+                    const reconciled: SelectedRowEntry[] = [];
+                    for (const entry of entries) {
+                        const sourceIndex = identity.getSourceIndexById(entry.rowId);
+                        if (sourceIndex !== undefined)
+                            reconciled.push({ rowId: entry.rowId, sourceIndex });
+                    }
+                    entries = reconciled;
+                }
+            }
+            if (
+                this.rowSelection !== false &&
+                !this.rowSelection.retainHiddenSelection &&
+                entries.length
+            ) {
+                if (view) {
+                    const selected = new Set(entries.map((entry) => entry.sourceIndex));
+                    const visible = new Set<number>();
+                    for (
+                        let rank = view.windowStart;
+                        rank < view.windowStart + view.windowLength;
+                        rank++
+                    ) {
+                        const index = view.mapping?.[rank] ?? rank;
+                        if (selected.has(index)) visible.add(index);
+                        if (visible.size === selected.size) break;
+                    }
+                    entries = entries.filter((entry) => visible.has(entry.sourceIndex));
+                } else if (rows instanceof ClientSideRowModel && page) {
+                    entries = entries.filter(
+                        (entry) =>
+                            rows.getDisplayIndexInWindow(
+                                entry.sourceIndex,
+                                page.windowStart,
+                                page.windowLength,
+                            ) !== undefined,
+                    );
+                }
+            }
+            if (replacement) {
+                const ranges = this.reconcileRanges(rows, identity);
+                return selection.prepareSelection(entries, ranges, identity.getSelectionIdentity());
+            }
+            return selection.prepareRows(entries, identity.getSelectionIdentity());
+        });
+    }
+
+    private reconcileRanges(
+        rows: OwnedRowModel<T>,
+        identity: RowIdentityModel<T>,
+    ): SelectionState['ranges'] {
+        if (!identity.isStable()) return [];
+        const result: Readonly<CellRangeState>[] = [];
+        for (const range of this.getSelectionState().ranges) {
+            // Direct coordinate cohorts belong to their old epoch, independently of stable IDs.
+            if (range.rows.kind !== 'ids') continue;
+            if (rows instanceof DirectRowModel && !rows.hasRowIdLookup()) continue;
+            const surviving = range.rows.rowIds
+                .flatMap((rowId) => {
+                    const sourceIndex = identity.getSourceIndexById(rowId);
+                    return sourceIndex === undefined ? [] : [{ rowId, sourceIndex }];
+                })
+                .sort((a, b) => a.sourceIndex - b.sourceIndex);
+            if (surviving.length === 0) continue;
+            const ids = new Set(surviving.map((row) => row.rowId));
+            const recover = (key: Readonly<CellKey>, fallback: string): Readonly<CellKey> =>
+                key.kind === 'id' && ids.has(key.rowId)
+                    ? key
+                    : { kind: 'id', rowId: fallback, colId: key.colId };
+            result.push({
+                ...range,
+                rows: { kind: 'ids', rowIds: [...ids] },
+                anchor: recover(range.anchor, surviving[0].rowId),
+                focus: recover(range.focus, surviving.at(-1)!.rowId),
+            });
+        }
+        return result;
     }
 
     getFocusPosition(): Readonly<FocusPosition> {
@@ -276,9 +1429,8 @@ export class GridCommandPipeline<T extends object> {
             this.transactionVersion++;
             this.hooks.scheduleRender();
         }
-        this.focusRowModelRevision = focus?.kind === 'cell' ? this.rowModelRevision : -1;
-        this.focusDataVersion = this.rowModel.getDataVersion();
-        this.focusMappingVersion = this.rowModel.getMappingVersion();
+        this.stampFocusProjection(focus);
+        this.cellAnchor = null;
         if (options.focusDom && this.hooks.focusDom) {
             // Native focus handlers run synchronously and must obey the same transaction guard.
             this.eventDispatchDepth++;
@@ -298,11 +1450,18 @@ export class GridCommandPipeline<T extends object> {
                     modelVersion: this.modelVersion,
                     layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
                     focusVersion: this.focusModel.getVersion(),
+                    selectionVersion: this.selectionModel?.getVersion() ?? 0,
                     focus: change.focus,
                     previousFocus: change.previousFocus,
                 }),
             ]);
         return true;
+    }
+
+    private stampFocusProjection(focus: Readonly<FocusPosition>): void {
+        this.focusRowModelRevision = focus?.kind === 'cell' ? this.rowModelRevision : -1;
+        this.focusDataVersion = this.rowModel.getDataVersion();
+        this.focusMappingVersion = this.rowModel.getMappingVersion();
     }
 
     resolveRowId(id: string): number | undefined {
@@ -396,8 +1555,9 @@ export class GridCommandPipeline<T extends object> {
     getState(): Readonly<GridState> {
         return Object.freeze({
             ...this.stateModel.getSnapshot(),
-            version: 2,
+            version: 3,
             columns: this.columnModel.getColumnState(),
+            selection: this.getSavedSelection(),
         });
     }
 
@@ -419,7 +1579,15 @@ export class GridCommandPipeline<T extends object> {
             columns,
             count,
         );
+        const focus = this.prepareFocusReconcile(
+            this.rowModel,
+            this.getIdentityModel(),
+            columns.layout,
+            count,
+            source,
+        );
         this.columnModel.commitPrepared(columns);
+        this.commitReconciledFocus(focus);
         this.finishMutation(
             source,
             this.stateModel.getCommittedState(),
@@ -428,6 +1596,8 @@ export class GridCommandPipeline<T extends object> {
             previousState,
             false,
             presentation,
+            null,
+            focus,
         );
     }
 
@@ -553,6 +1723,7 @@ export class GridCommandPipeline<T extends object> {
         return ids.map((id) => {
             const column = this.columnModel.getColumnById(id);
             if (!column) throw new Error(`Unknown column "${id}"`);
+            if (column.kind === 'selection') throw new Error('Selection column cannot be sized');
             if (seen.has(id)) throw new Error(`Duplicate column "${id}"`);
             seen.add(id);
             return column;
@@ -569,6 +1740,7 @@ export class GridCommandPipeline<T extends object> {
 
     getVersions(): Readonly<GridCommandVersions> {
         return Object.freeze({
+            selectionVersion: this.selectionModel?.getVersion() ?? 0,
             focusVersion: this.focusModel.getVersion(),
             transactionVersion: this.transactionVersion,
             modelVersion: this.modelVersion,
@@ -579,6 +1751,7 @@ export class GridCommandPipeline<T extends object> {
 
     setRowData(rowData: readonly T[]): void {
         this.assertCanMutate();
+        const previousState = this.getState();
         const nextRowModel = new ClientSideRowModel(rowData, this.rowIdGetter);
         const identity = this.prepareIdentity(nextRowModel);
         const state = this.stateModel.getSnapshot();
@@ -597,25 +1770,45 @@ export class GridCommandPipeline<T extends object> {
             result.view.totalRowCount,
             nextRowModel,
         );
+        const selection = this.prepareSelectionReconcile(
+            nextRowModel,
+            identity,
+            'api',
+            result.view,
+        );
+        const focus = this.prepareFocusReconcile(
+            nextRowModel,
+            identity,
+            presentation.layout,
+            result.view.windowLength,
+            'api',
+            result.view,
+        );
         nextRowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         this.replaceRowModel(nextRowModel);
         this.commitIdentity(identity);
+        if (selection) this.selectionModel!.commitPrepared(selection);
+        this.retainSelectedIdentities();
         if (columns) this.columnModel.commitPrepared(columns);
+        this.commitReconciledFocus(focus);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
         this.finishMutation(
             'api',
             stateChange?.state ?? state,
             stateChange,
             null,
-            undefined,
+            previousState,
             true,
             presentation,
+            selection,
+            focus,
         );
     }
 
     setRowSource(rowSource: RowSource<T>): void {
         this.assertCanMutate();
+        const previousState = this.getState();
         const nextRowModel = new DirectRowModel(rowSource, this.rowIdGetter);
         const identity = this.prepareIdentity(nextRowModel);
         const stateChange = this.stateModel.preparePatch({
@@ -634,24 +1827,38 @@ export class GridCommandPipeline<T extends object> {
             count,
             nextRowModel,
         );
+        const selection = this.prepareSelectionReconcile(nextRowModel, identity, 'api');
+        const focus = this.prepareFocusReconcile(
+            nextRowModel,
+            identity,
+            presentation.layout,
+            count,
+            'api',
+        );
         this.replaceRowModel(nextRowModel);
         this.commitIdentity(identity);
+        if (selection) this.selectionModel!.commitPrepared(selection);
+        this.retainSelectedIdentities();
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         if (columns) this.columnModel.commitPrepared(columns);
+        this.commitReconciledFocus(focus);
         if (stateChange) this.hooks.resetScrollTop();
         this.finishMutation(
             'api',
             stateChange?.state ?? this.stateModel.getSnapshot(),
             stateChange,
             null,
-            undefined,
+            previousState,
             true,
             presentation,
+            selection,
+            focus,
         );
     }
 
     refreshRows(): void {
         this.assertCanMutate();
+        const previousState = this.getState();
         const identity = this.prepareIdentity(
             this.rowModel,
             null,
@@ -677,21 +1884,40 @@ export class GridCommandPipeline<T extends object> {
             count,
             result?.view.totalRowCount,
         );
+        const selection = this.prepareSelectionReconcile(
+            this.rowModel,
+            identity,
+            'api',
+            result?.view,
+        );
+        const focus = this.prepareFocusReconcile(
+            this.rowModel,
+            identity,
+            presentation.layout,
+            count,
+            'api',
+            result?.view,
+        );
         if (result && this.rowModel instanceof ClientSideRowModel)
             this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         if (columns) this.columnModel.commitPrepared(columns);
         this.rowModel.invalidate();
         this.commitIdentity(identity);
+        if (selection) this.selectionModel!.commitPrepared(selection);
+        this.retainSelectedIdentities();
+        this.commitReconciledFocus(focus);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
         this.finishMutation(
             'api',
             stateChange?.state ?? this.stateModel.getSnapshot(),
             stateChange,
             null,
-            undefined,
+            previousState,
             true,
             presentation,
+            selection,
+            focus,
         );
     }
 
@@ -706,6 +1932,8 @@ export class GridCommandPipeline<T extends object> {
         let commitRows: (() => void) | null = null;
         let finalRowCount = this.captureDisplayedRowCount();
         let totalRowCount: number | undefined;
+        let candidateView: Readonly<ClientDisplayView> | undefined;
+        let candidatePage: Readonly<{ windowStart: number; windowLength: number }> | undefined;
         if (requestedChange && this.rowModel instanceof ClientSideRowModel) {
             const rowModel = this.rowModel;
             const paginationOnly =
@@ -722,6 +1950,7 @@ export class GridCommandPipeline<T extends object> {
                     projection.pagination,
                 );
                 change = normalizedChange;
+                candidatePage = projection;
                 finalRowCount = projection.windowLength;
                 totalRowCount = this.rowModel.getTotalRowCount();
                 if (change)
@@ -739,6 +1968,7 @@ export class GridCommandPipeline<T extends object> {
                     result.pagination,
                 );
                 change = normalizedChange;
+                candidateView = result.view;
                 finalRowCount = result.view.windowLength;
                 totalRowCount = result.view.totalRowCount;
                 if (change)
@@ -749,17 +1979,62 @@ export class GridCommandPipeline<T extends object> {
         }
         const columns = this.prepareColumns(input.columns, finalRowCount);
         const columnChange = columns?.state !== previousState.columns ? columns : null;
-        if (!change && !columnChange) return;
+        if (!change && !columnChange) {
+            if (input.selection !== undefined)
+                this.commitSelection(
+                    this.prepareRestoredSelection(
+                        input.selection,
+                        this.rowModel,
+                        this.getIdentityModel(),
+                        this.columnModel.getLayoutSnapshot(),
+                        source,
+                        true,
+                    ),
+                    source,
+                );
+            return;
+        }
         const presentation = this.preparePresentation(
             change?.state ?? this.stateModel.getCommittedState(),
             columns,
             finalRowCount,
             totalRowCount,
         );
+        const selection =
+            input.selection !== undefined
+                ? this.prepareRestoredSelection(
+                      input.selection,
+                      this.rowModel,
+                      this.getIdentityModel(),
+                      presentation.layout,
+                      source,
+                      true,
+                  )
+                : change
+                  ? this.prepareSelectionReconcile(
+                        this.rowModel,
+                        this.getIdentityModel(),
+                        source,
+                        candidateView,
+                        candidatePage,
+                    )
+                  : null;
+        const focus = this.prepareFocusReconcile(
+            this.rowModel,
+            this.getIdentityModel(),
+            presentation.layout,
+            finalRowCount,
+            source,
+            candidateView,
+            candidatePage,
+        );
         // Every fallible candidate is prepared before the first commit; no user callback here.
         commitRows?.();
         if (change) this.stateModel.commitPrepared(change);
         if (columns) this.columnModel.commitPrepared(columns);
+        if (selection) this.selectionModel!.commitPrepared(selection);
+        if (selection) this.retainSelectedIdentities();
+        this.commitReconciledFocus(focus);
         if (change && (change.sortChanged || change.filterChanged || change.paginationChanged)) {
             this.hooks.resetScrollTop();
         }
@@ -771,7 +2046,18 @@ export class GridCommandPipeline<T extends object> {
             previousState,
             change !== null,
             presentation,
+            selection,
+            focus,
         );
+    }
+
+    runDomFocus(operation: () => void): void {
+        this.eventDispatchDepth++;
+        try {
+            operation();
+        } finally {
+            this.eventDispatchDepth--;
+        }
     }
 
     runValueProcessing<R>(operation: () => R): R {
@@ -812,6 +2098,8 @@ export class GridCommandPipeline<T extends object> {
             transactionVersion: this.transactionVersion,
             modelVersion: this.modelVersion,
             layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
+            focusVersion: this.focusModel.getVersion(),
+            selectionVersion: this.selectionModel?.getVersion() ?? 0,
             operation,
             colId,
             message: error.message,
@@ -848,6 +2136,8 @@ export class GridCommandPipeline<T extends object> {
                 transactionVersion: this.transactionVersion,
                 modelVersion: this.modelVersion,
                 layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
+                focusVersion: this.focusModel.getVersion(),
+                selectionVersion: this.selectionModel?.getVersion() ?? 0,
                 message: error.message,
                 operation: error.operation,
                 colId: error.colId,
@@ -881,6 +2171,13 @@ export class GridCommandPipeline<T extends object> {
         if (this.destroyed) return;
         this.destroyed = true;
         this.focusModel.destroy();
+        this.selectionModel?.destroy();
+        this.rowSummary = null;
+        this.rowAnchor = null;
+        this.cellAnchor = null;
+        this.initialSelection = undefined;
+        this.savedEmptySelection = null;
+        this.emptySelection = null;
         this.focusRowModelRevision = -1;
         this.identityModel?.destroy();
         this.identityModel = null;
@@ -899,11 +2196,25 @@ export class GridCommandPipeline<T extends object> {
         previousState?: Readonly<GridState>,
         rowMutation = true,
         presentation?: Readonly<PreparedPresentation<T>>,
+        selection?: Readonly<SelectionChange> | null,
+        focus?: Readonly<FocusChange> | null,
     ): void {
+        const committedVersion = ++this.transactionVersion;
+        if (rowMutation) this.modelVersion++;
         if (presentation?.commit) presentation.commit();
         else this.hooks.updatePresentation(this.getState());
         this.hooks.scheduleRender();
-        this.emitMutation(source, change, columns, previousState, rowMutation, presentation);
+        this.emitMutation(
+            source,
+            change,
+            columns,
+            previousState,
+            rowMutation,
+            presentation,
+            selection,
+            focus,
+            committedVersion,
+        );
     }
 
     private captureColumnContext(rowCount: number): Readonly<ColumnLayoutContext> {
@@ -978,8 +2289,17 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private commitIdentity(identity: RowIdentityModel<T>): void {
+        if (identity !== this.identityModel) this.rowAnchor = null;
         if (identity !== this.identityModel) this.identityModel?.destroy();
         this.identityModel = identity;
+        this.emptySelection = null;
+        this.savedEmptySelection = null;
+        if ((this.rowSelection !== false || this.cellSelection !== false) && !this.selectionModel)
+            this.selectionModel = new SelectionModel(
+                this.rowSelection === false ? false : this.rowSelection.mode,
+                identity.getSelectionIdentity(),
+                this.cellSelection,
+            );
         // Setter performs no user work; all client IDs were prepared before commit.
         this.rowModel.setIdentityGetter(
             identity.hasExplicitIdentity()
@@ -1042,12 +2362,24 @@ export class GridCommandPipeline<T extends object> {
         previousState?: Readonly<GridState>,
         rowMutation = true,
         presentation?: Readonly<PreparedPresentation<T>>,
+        selection?: Readonly<SelectionChange> | null,
+        focus?: Readonly<FocusChange> | null,
+        committedVersion?: number,
     ): void {
-        const transactionVersion = ++this.transactionVersion;
-        const modelVersion = rowMutation ? ++this.modelVersion : this.modelVersion;
+        const transactionVersion = committedVersion ?? ++this.transactionVersion;
+        const modelVersion =
+            rowMutation && committedVersion === undefined ? ++this.modelVersion : this.modelVersion;
         const state = this.getState();
         const layoutVersion = this.columnModel.getLayoutSnapshot().layoutVersion;
-        const base = { source, state, transactionVersion, modelVersion, layoutVersion } as const;
+        const base = {
+            source,
+            state,
+            transactionVersion,
+            modelVersion,
+            layoutVersion,
+            focusVersion: this.focusModel.getVersion(),
+            selectionVersion: this.selectionModel?.getVersion() ?? 0,
+        } as const;
         const events: GridEventMap[GridEventType][] = [];
 
         if (columns)
@@ -1082,7 +2414,27 @@ export class GridCommandPipeline<T extends object> {
                 }),
             );
         }
-        if (change || columns) {
+        const changedSelection =
+            selection?.selection !== selection?.previousSelection ? selection : null;
+        if (changedSelection)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'selectionChanged',
+                    selection: changedSelection.selection,
+                    previousSelection: changedSelection.previousSelection,
+                }),
+            );
+        if (focus)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'focusChanged',
+                    focus: focus.focus,
+                    previousFocus: focus.previousFocus,
+                }),
+            );
+        if (change || columns || changedSelection) {
             events.push(
                 Object.freeze({
                     ...base,
@@ -1091,8 +2443,9 @@ export class GridCommandPipeline<T extends object> {
                         previousState ??
                         Object.freeze({
                             ...change!.previousState,
-                            version: 2,
+                            version: 3,
                             columns: state.columns,
+                            selection: this.getSavedSelection(),
                         }),
                 }),
             );
@@ -1117,6 +2470,23 @@ export class GridCommandPipeline<T extends object> {
             this.eventDispatchDepth--;
         }
     }
+}
+
+function assertRowAddress(address: Readonly<RowAddress>): void {
+    if (address === null || typeof address !== 'object' || Array.isArray(address))
+        throw new Error('Row address requires a display index or identity');
+    const keys = Object.keys(address);
+    if (keys.length !== 1 || (keys[0] !== 'displayIndex' && keys[0] !== 'rowId'))
+        throw new Error('Row address requires exactly one display index or identity');
+    if (keys[0] === 'rowId') {
+        if (typeof address.rowId !== 'string' || address.rowId.length === 0)
+            throw new Error('Row address identity must be nonempty');
+    } else if (
+        address.displayIndex === undefined ||
+        !Number.isSafeInteger(address.displayIndex) ||
+        address.displayIndex < 0
+    )
+        throw new Error('Row address requires a non-negative safe display index');
 }
 
 function normalizeFocusOptions(value: Readonly<FocusOptions>): Required<FocusOptions> {

@@ -11,12 +11,15 @@ import type {
     QuickFilterTextGetterParams,
     ValueFormatterParams,
     ValueGetterParams,
+    CellEditParams,
+    ValueChangeParams,
     IndexRange,
 } from '../types';
 import { INITIAL_COLUMN_CONTEXT, resolveColumnLayout, sameLayoutContext } from './ColumnLayout.ts';
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from './ColumnLayout';
 
 const DEFAULT_WIDTH = 150;
+export const SELECTION_COLUMN_WIDTH = 40;
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
 const CELL_DATA_TYPES = new Set<CellDataType>([
     'auto',
@@ -28,6 +31,7 @@ const CELL_DATA_TYPES = new Set<CellDataType>([
 ]);
 
 export interface NormalizedColumn<T extends object> {
+    readonly kind?: 'selection';
     readonly colId: string;
     readonly key?: keyof T & string;
     readonly name: string;
@@ -42,6 +46,11 @@ export interface NormalizedColumn<T extends object> {
     readonly isSortable: boolean;
     readonly isResizable: boolean;
     readonly isFilterable: boolean;
+    readonly isEditable: boolean | ((params: CellEditParams<T>) => boolean);
+    readonly valueParser?: (params: ValueChangeParams<T>) => unknown;
+    readonly valueValidator?: (params: ValueChangeParams<T>) => string | null;
+    readonly valueSetter?: (params: ValueChangeParams<T>) => T;
+    readonly valueEquals?: (params: ValueChangeParams<T>) => boolean;
     readonly valueVersion: number;
     readonly valueGetter?: (params: ValueGetterParams<T>) => unknown;
     readonly formatter?: (params: ValueFormatterParams<T>) => string;
@@ -58,18 +67,27 @@ export interface PreparedColumnTransaction<T extends object> {
 }
 
 export class ColumnModel<T extends object> {
+    private selectionColumn: Readonly<NormalizedColumn<T>> | null;
     private columns: readonly Readonly<NormalizedColumn<T>>[];
     private columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
-    private readonly initialState: Readonly<ColumnState>;
-    private readonly processingIndices: ReadonlyMap<string, number>;
+    private initialState: Readonly<ColumnState>;
+    private processingIndices: ReadonlyMap<string, number>;
     private state: Readonly<ColumnState>;
     private layout: Readonly<ColumnLayoutSnapshot<T>>;
-    private readonly prepared = new WeakMap<PreparedColumnTransaction<T>, {
-        readonly columns: readonly Readonly<NormalizedColumn<T>>[];
-        readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
-    }>();
+    private destroyed = false;
+    private prepared = new WeakMap<
+        PreparedColumnTransaction<T>,
+        {
+            readonly columns: readonly Readonly<NormalizedColumn<T>>[];
+            readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+        }
+    >();
 
-    constructor(columnDefs: readonly ColumnDef<T>[], defaultColDef?: Readonly<BaseColumnDef<T>>) {
+    constructor(
+        columnDefs: readonly ColumnDef<T>[],
+        defaultColDef?: Readonly<BaseColumnDef<T>>,
+        selection?: Readonly<{ pinned: 'start' | 'end' }>,
+    ) {
         assertDefinitions(columnDefs);
         if (defaultColDef !== undefined) {
             assertRecord(defaultColDef, 'defaultColDef');
@@ -163,6 +181,11 @@ export class ColumnModel<T extends object> {
                     isSortable,
                     isResizable,
                     isFilterable,
+                    isEditable: shared.isEditable ?? false,
+                    valueParser: shared.valueParser,
+                    valueValidator: shared.valueValidator,
+                    valueSetter: shared.valueSetter,
+                    valueEquals: shared.valueEquals,
                     valueVersion: 0,
                     valueGetter,
                     formatter,
@@ -176,12 +199,54 @@ export class ColumnModel<T extends object> {
             }),
         );
         this.columnsById = columnsById;
-        this.processingIndices = new Map(this.columns.map((column, index) => [column.colId, index]));
+        this.processingIndices = new Map(
+            this.columns.map((column, index) => [column.colId, index]),
+        );
+        if (selection && selection.pinned !== 'start' && selection.pinned !== 'end')
+            throw new Error('Selection column must be pinned to start or end');
+        let utilityId = '__next_grid_selection__';
+        for (let suffix = 1; columnsById.has(utilityId); suffix++)
+            utilityId = `__next_grid_selection__${suffix}`;
+        this.selectionColumn = selection
+            ? Object.freeze({
+                  kind: 'selection',
+                  colId: utilityId,
+                  name: 'Row selection',
+                  width: SELECTION_COLUMN_WIDTH,
+                  minWidth: SELECTION_COLUMN_WIDTH,
+                  maxWidth: SELECTION_COLUMN_WIDTH,
+                  flex: null,
+                  pinned: selection.pinned,
+                  isVisible: true,
+                  isMovable: false,
+                  isSortable: false,
+                  isResizable: false,
+                  isFilterable: false,
+                  isEditable: false,
+                  cellDataType: 'boolean',
+                  valueVersion: 0,
+              })
+            : null;
 
-        this.state = freezeState(this.columns.map(({ colId, width, isVisible, pinned, flex }) =>
-            ({ colId, width, isVisible, pinned, flex })));
+        this.state = freezeState(
+            this.columns.map(({ colId, width, isVisible, pinned, flex }) => ({
+                colId,
+                width,
+                isVisible,
+                pinned,
+                flex,
+            })),
+        );
         this.initialState = this.state;
-        this.layout = resolveColumnLayout(this.state, this.columnsById, INITIAL_COLUMN_CONTEXT, 0, true);
+        this.layout = resolveColumnLayout(
+            this.state,
+            this.columnsById,
+            INITIAL_COLUMN_CONTEXT,
+            0,
+            true,
+            undefined,
+            this.selectionColumn ?? undefined,
+        );
     }
 
     getColumnState(): Readonly<ColumnState> {
@@ -193,8 +258,10 @@ export class ColumnModel<T extends object> {
     }
 
     prepareColumnState(
-        patch: Readonly<ColumnStatePatch>, context: Readonly<ColumnLayoutContext> = this.layout.context,
+        patch: Readonly<ColumnStatePatch>,
+        context: Readonly<ColumnLayoutContext> = this.layout.context,
     ): PreparedColumnTransaction<T> | null {
+        this.assertActive();
         assertRecord(patch, 'Column state patch');
         assertProperties(patch, ['version', 'columns', 'applyOrder'], 'Column state patch');
         if (patch.version !== 1) throw new Error('Unsupported column state version');
@@ -227,7 +294,12 @@ export class ColumnModel<T extends object> {
             itemsById.set(entry.colId, Object.freeze(next));
         }
         const order = patch.applyOrder
-            ? [...ordered, ...this.state.columns.filter((item) => !seen.has(item.colId)).map((item) => item.colId)]
+            ? [
+                  ...ordered,
+                  ...this.state.columns
+                      .filter((item) => !seen.has(item.colId))
+                      .map((item) => item.colId),
+              ]
             : this.state.columns.map((item) => item.colId);
         const items = order.map((id) => {
             const item = itemsById.get(id);
@@ -239,24 +311,35 @@ export class ColumnModel<T extends object> {
     }
 
     prepareColumnRestore(
-        state: Readonly<ColumnState>, context: Readonly<ColumnLayoutContext> = this.layout.context,
+        state: Readonly<ColumnState>,
+        context: Readonly<ColumnLayoutContext> = this.layout.context,
     ): PreparedColumnTransaction<T> | null {
+        this.assertActive();
         assertRecord(state, 'Column state');
         assertProperties(state, ['version', 'columns'], 'Column state');
         assertDefinitions(state.columns);
-        if (state.columns.length !== this.columns.length) throw new Error('Full column state must be complete');
+        if (state.columns.length !== this.columns.length)
+            throw new Error('Full column state must be complete');
         for (const item of state.columns) {
             assertRecord(item, 'Column state item');
             for (const field of STATE_FIELDS) {
-                if (!Object.prototype.hasOwnProperty.call(item, field) || item[field as keyof ColumnStateItem] === undefined) {
+                if (
+                    !Object.prototype.hasOwnProperty.call(item, field) ||
+                    item[field as keyof ColumnStateItem] === undefined
+                ) {
                     throw new Error(`Full column state is missing "${field}"`);
                 }
             }
         }
-        return this.prepareColumnState({ version: state.version, columns: state.columns, applyOrder: true }, context);
+        return this.prepareColumnState(
+            { version: state.version, columns: state.columns, applyOrder: true },
+            context,
+        );
     }
 
-    prepareReset(context: Readonly<ColumnLayoutContext> = this.layout.context): PreparedColumnTransaction<T> | null {
+    prepareReset(
+        context: Readonly<ColumnLayoutContext> = this.layout.context,
+    ): PreparedColumnTransaction<T> | null {
         return this.prepareColumnRestore(this.initialState, context);
     }
 
@@ -265,9 +348,11 @@ export class ColumnModel<T extends object> {
     }
 
     commitPrepared(change: PreparedColumnTransaction<T>): void {
+        this.assertActive();
         const prepared = this.prepared.get(change);
         if (!prepared) throw new Error('Foreign or unprepared column transaction');
-        if (change.baseVersion !== this.layout.layoutVersion) throw new Error('Stale column transaction');
+        if (change.baseVersion !== this.layout.layoutVersion)
+            throw new Error('Stale column transaction');
         this.prepared.delete(change);
         this.state = change.state;
         this.layout = change.layout;
@@ -276,23 +361,67 @@ export class ColumnModel<T extends object> {
     }
 
     private prepare(
-        state: Readonly<ColumnState>, context: Readonly<ColumnLayoutContext>, external: boolean,
+        state: Readonly<ColumnState>,
+        context: Readonly<ColumnLayoutContext>,
+        external: boolean,
     ): PreparedColumnTransaction<T> | null {
+        this.assertActive();
         if (state === this.state && sameLayoutContext(context, this.layout.context)) return null;
-        const layout = resolveColumnLayout(state, this.columnsById, context,
-            this.layout.layoutVersion + 1, external, this.layout);
+        const layout = resolveColumnLayout(
+            state,
+            this.columnsById,
+            context,
+            this.layout.layoutVersion + 1,
+            external,
+            this.layout,
+            this.selectionColumn ?? undefined,
+        );
         const stateById = new Map(state.columns.map((item) => [item.colId, item]));
-        const columns = state === this.state ? this.columns : Object.freeze(this.columns.map((column) => {
-            const item = stateById.get(column.colId);
-            return Object.freeze({ ...column, ...item });
-        }));
+        const columns =
+            state === this.state
+                ? this.columns
+                : Object.freeze(
+                      this.columns.map((column) => {
+                          const item = stateById.get(column.colId);
+                          return Object.freeze({ ...column, ...item });
+                      }),
+                  );
         const change = Object.freeze({
-            baseVersion: this.layout.layoutVersion, state, layout,
+            baseVersion: this.layout.layoutVersion,
+            state,
+            layout,
         });
-        this.prepared.set(change, { columns,
-            columnsById: state === this.state ? this.columnsById : new Map(columns.map((column) => [column.colId, column])),
+        this.prepared.set(change, {
+            columns,
+            columnsById:
+                state === this.state
+                    ? this.columnsById
+                    : new Map(columns.map((column) => [column.colId, column])),
         });
         return change;
+    }
+
+    destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.selectionColumn = null;
+        this.columns = Object.freeze([]);
+        this.columnsById = new Map();
+        this.processingIndices = new Map();
+        this.state = freezeState([]);
+        this.initialState = this.state;
+        this.prepared = new WeakMap();
+        this.layout = resolveColumnLayout(
+            this.state,
+            this.columnsById,
+            INITIAL_COLUMN_CONTEXT,
+            this.layout.layoutVersion + 1,
+            true,
+        );
+    }
+
+    private assertActive(): void {
+        if (this.destroyed) throw new Error('Column model has been destroyed');
     }
 
     getColumns(): readonly Readonly<NormalizedColumn<T>>[] {
@@ -300,7 +429,25 @@ export class ColumnModel<T extends object> {
     }
 
     getColumnById(colId: string): Readonly<NormalizedColumn<T>> | undefined {
-        return this.columnsById.get(colId);
+        return this.selectionColumn?.colId === colId
+            ? this.selectionColumn
+            : this.columnsById.get(colId);
+    }
+
+    getSelectionColumn(): Readonly<NormalizedColumn<T>> | null {
+        return this.selectionColumn;
+    }
+
+    getRenderIndex(colId: string): number | undefined {
+        return this.selectionColumn?.colId === colId
+            ? this.columns.length
+            : this.getProcessingIndex(colId);
+    }
+
+    getRenderColumn(index: number): Readonly<NormalizedColumn<T>> | undefined {
+        return index === this.columns.length
+            ? (this.selectionColumn ?? undefined)
+            : this.columns[index];
     }
 
     hasColumn(colId: string): boolean {
@@ -340,10 +487,7 @@ export class ColumnModel<T extends object> {
 
         const right = scrollLeft + viewportWidth;
         let firstCol = 0;
-        while (
-            firstCol < n - 1 &&
-            offsets[firstCol] + columns[firstCol].width <= scrollLeft
-        ) {
+        while (firstCol < n - 1 && offsets[firstCol] + columns[firstCol].width <= scrollLeft) {
             firstCol++;
         }
 
@@ -388,27 +532,42 @@ export class ColumnModel<T extends object> {
 
 const STATE_FIELDS = ['colId', 'width', 'isVisible', 'pinned', 'flex'] as const;
 
-export function getMovedColumnPatch(state: Readonly<ColumnState>, id: string, index: number): Readonly<ColumnStatePatch> {
+export function getMovedColumnPatch(
+    state: Readonly<ColumnState>,
+    id: string,
+    index: number,
+): Readonly<ColumnStatePatch> {
     const source = state.columns.findIndex((column) => column.colId === id);
     if (source < 0) throw new Error(`Unknown column "${id}"`);
-    if (!Number.isInteger(index) || index < 0 || index >= state.columns.length) throw new Error('Column target index is out of range');
+    if (!Number.isInteger(index) || index < 0 || index >= state.columns.length)
+        throw new Error('Column target index is out of range');
     const ids = state.columns.map((column) => column.colId);
-    ids.splice(source, 1); ids.splice(index, 0, id);
+    ids.splice(source, 1);
+    ids.splice(index, 0, id);
     return { version: 1, applyOrder: true, columns: ids.map((colId) => ({ colId })) };
 }
 
 function freezeState(items: readonly Readonly<ColumnStateItem>[]): Readonly<ColumnState> {
-    return Object.freeze({ version: 1, columns: Object.freeze(items.map((item) => Object.freeze({ ...item }))) });
+    return Object.freeze({
+        version: 1,
+        columns: Object.freeze(items.map((item) => Object.freeze({ ...item }))),
+    });
 }
 
-function sameState(a: readonly Readonly<ColumnStateItem>[], b: readonly Readonly<ColumnStateItem>[]): boolean {
-    return a.length === b.length && a.every((item, index) =>
-        STATE_FIELDS.every((field) => item[field] === b[index][field]));
+function sameState(
+    a: readonly Readonly<ColumnStateItem>[],
+    b: readonly Readonly<ColumnStateItem>[],
+): boolean {
+    return (
+        a.length === b.length &&
+        a.every((item, index) => STATE_FIELDS.every((field) => item[field] === b[index][field]))
+    );
 }
 
 function assertProperties(value: object, allowed: readonly string[], name: string): void {
     for (const property of Object.keys(value)) {
-        if (!allowed.includes(property)) throw new Error(`${name} has unknown property "${property}"`);
+        if (!allowed.includes(property))
+            throw new Error(`${name} has unknown property "${property}"`);
     }
 }
 
@@ -430,6 +589,11 @@ const SHARED_PROPERTIES = new Set([
     'quickFilterTextGetter',
     'filterPredicate',
     'editor',
+    'isEditable',
+    'valueParser',
+    'valueValidator',
+    'valueSetter',
+    'valueEquals',
 ]);
 
 function assertDefinitions(value: unknown): void {
@@ -443,6 +607,13 @@ function assertRecord(value: unknown, name: string): asserts value is Record<str
 }
 
 function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId: string): void {
+    if (
+        def.isEditable !== undefined &&
+        typeof def.isEditable !== 'boolean' &&
+        typeof def.isEditable !== 'function'
+    ) {
+        throw new Error(`Column "${colId}" isEditable must be a boolean or function`);
+    }
     for (const property of ['width', 'minWidth', 'maxWidth'] as const) {
         const value = def[property];
         if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
@@ -495,6 +666,10 @@ function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId
         'quickFilterTextGetter',
         'filterPredicate',
         'editor',
+        'valueParser',
+        'valueValidator',
+        'valueSetter',
+        'valueEquals',
     ] as const) {
         assertOptionalFunction(def[property], colId, property);
     }

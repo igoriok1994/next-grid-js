@@ -2,7 +2,7 @@
 
 NextGrid is a framework-agnostic TypeScript data-grid project focused on bounded DOM usage, deterministic behavior, and a zero-runtime-dependency core. It is also a personal experiment in planning, implementing, and reviewing a non-trivial codebase with AI coding agents.
 
-The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Selection, editing and remote row models belong to later phases. Android and actual screen-reader verification are explicitly deferred, not passed; unobserved compositor/overlay environments remain limitations. The final review was the author's source/spec review, selected by the user as an alternative to an external review, not independent approval.
+The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 pure foundations are implemented; editing, transaction commands and remote row models are not active yet. Android and unobserved compositor/overlay environments remain limitations.
 
 ## Current Capabilities
 
@@ -18,6 +18,9 @@ The project is under active development. The client-side foundation includes syn
 - Typed column filters, compound filters, custom predicates, and token-based quick filtering.
 - Pagination over the complete filtered/sorted mapping, with retained footer controls.
 - Isolated getter/formatter failures with recoverable cell error state.
+- Logical keyboard focus, ensure-visible commands and a stable composite navigation root.
+- Opt-in single/multiple row selection, embedded or separate pinned checkboxes and identity-based cell/range cohorts.
+- Atomic interaction reconciliation and v3 selection state with legacy v1/v2 patch migration.
 - Themeable global SCSS styles based on `--next-grid-*` CSS custom properties.
 - Storybook stress scenarios plus Node and Playwright regression suites.
 
@@ -76,39 +79,46 @@ Give the container an explicit width and height. The root entry loads the grid s
 
 `Grid<T>` implements `GridApi<T>` for object rows. Public commands and frozen, detached snapshots do not expose model or DOM ownership. The [exported types](./src/types.ts) define the complete API.
 
-| API                                                            | Behavior                                                                                                           |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `setRowData(rows)`                                             | Select client mode and reapply compatible current state to a new source.                                           |
-| `setRowSource(source)`                                         | Select direct mode and atomically clear client-only state.                                                         |
-| `refreshRows()`                                                | Reevaluate existing data and external callback dependencies, then invalidate rendered content.                     |
-| `getState()` / `applyState(patch)`                             | Read schema v2; accept v1/v2 patches. Omitted groups stay unchanged; supplied columns use full restore.            |
-| `getColumnState()` / `applyColumnState(state)`                 | Read/restore a complete ordered ColumnState v1 snapshot; exact current ID membership is required.                  |
-| `applyColumnStatePatch(patch)` / `resetColumnState()`          | Patch supplied fields; order changes only with `applyOrder: true`. Reset to definition defaults.                   |
-| `setColumnWidth()` / `setColumnVisibility()` / `moveColumn()`  | Change authored width, visibility or canonical index (including hidden columns). Width clears target flex.         |
-| `setColumnPinned(colId, pinned)`                               | Pin to logical start/end or unpin with null; validate final geometry atomically.                                   |
-| `setColumnFlex()` / `sizeColumnsToFit()` / `autoSizeColumns()` | Resolve center flex, fit eligible targets, or measure bounded sampled content explicitly.                          |
-| `getSortModel()` / `setSortModel(model)`                       | Priority-ordered sort; an empty model restores source order after filtering.                                       |
-| `getFilterModel()` / `setFilterModel(model)`                   | Filters keyed by `colId`; an empty model clears column filters.                                                    |
-| `setQuickFilter(text)`                                         | Token-AND search across participating filterable columns using column-OR matching.                                 |
-| `getPaginationState()` / `setPaginationState(state)`           | Zero-based pages and positive safe-integer page sizes, with page clamping after processing.                        |
-| `addEventListener()` / `removeEventListener()`                 | Typed subscriptions; remove using the original listener reference.                                                 |
-| `destroy()`                                                    | Idempotently release owned DOM, listeners, observers, and pending frames. Further commands and reads are rejected. |
+| API                                                                                    | Behavior                                                                                                           |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `setRowData(rows)`                                                                     | Select client mode and reapply compatible current state to a new source.                                           |
+| `setRowSource(source)`                                                                 | Select direct mode and atomically clear client-only state.                                                         |
+| `refreshRows()`                                                                        | Reevaluate existing data and external callback dependencies, then invalidate rendered content.                     |
+| `getState()` / `applyState(patch)`                                                     | Read schema v3; accept v1/v2/v3 patches. Omitted groups stay unchanged; supplied columns use full restore.         |
+| `getFocusPosition()` / `setFocusedCell()` / `setFocusedHeader()`                       | Logical focus, independent of pooled DOM; optional native focus and ensure-visible behavior.                       |
+| `ensureRowVisible()` / `ensureColumnVisible()` / `ensureCellVisible()`                 | Scroll through the existing sole owner without changing page, processing, focus or selection.                      |
+| `getSelectionState()` / `applySelectionState()`                                        | Read/restore a frozen live selection snapshot independently of processing/columns and DOM focus.                   |
+| `setRowSelected()` / `isRowSelected()` / `selectAllRows()`                             | Explicit identity-based row membership; bulk client scopes default to current filtered rows across pages.          |
+| `setCellRange()` / `clearCellSelection()` / `clearRowSelection()` / `clearSelection()` | Independent identity cohorts; clearing both uses one transaction.                                                  |
+| `getColumnState()` / `applyColumnState(state)`                                         | Read/restore a complete ordered ColumnState v1 snapshot; exact current ID membership is required.                  |
+| `applyColumnStatePatch(patch)` / `resetColumnState()`                                  | Patch supplied fields; order changes only with `applyOrder: true`. Reset to definition defaults.                   |
+| `setColumnWidth()` / `setColumnVisibility()` / `moveColumn()`                          | Change authored width, visibility or canonical index (including hidden columns). Width clears target flex.         |
+| `setColumnPinned(colId, pinned)`                                                       | Pin to logical start/end or unpin with null; validate final geometry atomically.                                   |
+| `setColumnFlex()` / `sizeColumnsToFit()` / `autoSizeColumns()`                         | Resolve center flex, fit eligible targets, or measure bounded sampled content explicitly.                          |
+| `getSortModel()` / `setSortModel(model)`                                               | Priority-ordered sort; an empty model restores source order after filtering.                                       |
+| `getFilterModel()` / `setFilterModel(model)`                                           | Filters keyed by `colId`; an empty model clears column filters.                                                    |
+| `setQuickFilter(text)`                                                                 | Token-AND search across participating filterable columns using column-OR matching.                                 |
+| `getPaginationState()` / `setPaginationState(state)`                                   | Zero-based pages and positive safe-integer page sizes, with page clamping after processing.                        |
+| `addEventListener()` / `removeEventListener()`                                         | Typed subscriptions; remove using the original listener reference.                                                 |
+| `destroy()`                                                                            | Idempotently release owned DOM, listeners, observers, and pending frames. Further commands and reads are rejected. |
 
 The synchronous client pipeline is `source -> column filters -> quick filter -> stable sort -> page window`. Different column filters combine with AND; a compound filter declares AND or OR. Pagination keeps the full accepted mapping and changes its window rather than slicing row objects. Page and page-size changes do not rerun processing callbacks; visible cells still evaluate getters/formatters when rebound. Call `refreshRows()` after changing existing rows or external callback dependencies, or replace data with `setRowData()`.
 
-Column identity is `colId ?? String(key)`. Duplicate resolved IDs are rejected; use explicit `colId` values for multiple columns backed by the same key. State refers to column IDs, never visible positions. `name` controls the label. Default row identity is the source index; provide `getRowId` for identity that survives source replacement. Source index, display index, row ID, and recycled DOM slot are separate concepts.
+Column identity is `colId ?? String(key)`. Duplicate resolved IDs are rejected; use explicit `colId` values for multiple columns backed by the same key. State refers to column IDs, never visible positions. `name` controls the label. Selection-disabled display/focus/navigation retains source-index fallback; enabled row or cell selection requires an explicit identity strategy described below. Source index, current-page display index, row ID, and recycled DOM slot are separate concepts.
 
 Keyless computed definitions require an explicit `colId` and `valueGetter`. `defaultColDef` accepts only shared properties, never identity or a value getter; explicit values override defaults and `undefined` does not erase a default. Default width is 150, minimum width is 40, maximum is unlimited, visible/movable are true, resize/sort/filter are opt-in. **Compatibility change:** narrower widths now need an explicit positive `minWidth` below 40. `editor` is reserved.
+
+Phase5 foundation contracts now normalize `isEditable` (default false), `valueParser`, `valueValidator`, `valueSetter` and `valueEquals`, and export their parameter/origin types plus `RowDataUpdate`/`RowDataTransaction`. The pure candidate helpers are internal and not yet connected to Grid commands. These callbacks remain dormant during ordinary rendering, sorting and column changes; no editing, transaction, clipboard or history API is advertised as active yet. See the [implementation plan](./planning/phase-5-implementation.md) for the exact frozen semantics and remaining integration work.
 
 Sorting requires `isSortable`; filtering and quick-filter participation require `isFilterable`. A normal header click cycles ascending, descending, then unsorted; Shift-click changes an additive sort. Ties preserve source-index order. `null` and `undefined` sort last in either direction. Explicit data types reject incompatible values instead of coercing them; date comparison uses UTC dates and date-time comparison uses timestamps. See the [filter contract](./planning/phase-2-wp5-filtering-design.md) for operator, blank, and operand semantics.
 
 `valueGetter`, `formatter`, `comparator`, `quickFilterTextGetter`, and `filterPredicate` receive the exported parameter objects. Callbacks run synchronously and must not issue grid mutations or call `destroy()` during evaluation. Callback results are not a general retained value cache. Render-time getter/formatter failures clear only the affected cell, set its error class/ARIA state, and emit deduplicated contextual errors; a later refresh can recover the cell. Processing failures throw and retain the previously committed state/view. Strings render through `textContent`.
 
-For a changed mixed command, events occur in order: `columnStateChanged`, `sortChanged`, `filterChanged`, `paginationChanged` (only changed groups), `stateChanged`, then `modelUpdated`. Column-only changes emit column/state events, preserve processing and row-model versions/mapping, and never rerun sort/filter callbacks. Events describe committed state and share transaction/model/layout versions. `applyState` uses source `stateRestore`, setters use `api`, and header/footer commands use `ui`. Normalized identical commands emit nothing and schedule no render. `modelUpdated.rowCount` is page-local; `totalRowCount` is the complete matched result. Grid mutations and destroy are rejected during event delivery. `processingChanged` is reserved and not emitted by the synchronous pipeline.
+For a changed mixed command, events occur in order: `columnStateChanged`, `sortChanged`, `filterChanged`, `paginationChanged`, `selectionChanged`, `focusChanged` (only changed groups), `stateChanged`, then `modelUpdated`. Pure focus emits no persisted-state/model update; selection changes emit selection/state events without recomputing processing or layout. Column-only changes preserve processing and row-model versions/mapping and never rerun sort/filter callbacks, but can reconcile selection/focus. Events describe final committed state and share transaction/model/layout/focus/selection versions. `applyState` uses source `stateRestore`, setters use `api`, and delegated interactions use `ui`. Normalized identical commands emit nothing and schedule no render. `modelUpdated.rowCount` is page-local; `totalRowCount` is the complete matched result. Grid mutations and destroy are rejected during event delivery and diagnostics `onFrame`; readonly observations remain allowed. Listener failures do not roll back committed state and do not prevent the remaining listeners from running. `processingChanged` is reserved and not emitted by the synchronous pipeline.
 
 ### Column State And Sizing
 
-`getState()` emits `version: 2` and a complete `columns: { version: 1, columns: [...] }` snapshot. Each ordered column item contains `colId`, authored `width`, `isVisible`, `pinned`, and `flex`. A legacy v1 patch leaves columns unchanged; legacy constructor state uses definition defaults. Full column restore always restores order; partial patches preserve omitted order/fields/flex unless explicitly requested.
+`getState()` emits `version: 3`, a complete `columns: { version: 1, columns: [...] }` snapshot and a selection snapshot. Each ordered column item contains `colId`, authored `width`, `isVisible`, `pinned`, and `flex`. Legacy v1/v2 patches leave omitted columns/selection unchanged; legacy constructor state uses definition defaults and empty selection. Full column restore always restores order; partial patches preserve omitted order/fields/flex unless explicitly requested. Focus is transient, not serialized.
 
 ```ts
 const columns = grid.getColumnState();
@@ -129,7 +139,7 @@ Autosize requires known unique IDs and samples the header (including controls/so
 
 ### Direct And Lazy Sources
 
-`rowData` and `rowSource` are mutually exclusive. A synchronous `RowSource<T>` supplies `getRowCount()`, `getRow(index)`, and optionally `getRowId()`. It can access a million logical rows without materializing them; an unavailable row keeps its loading placeholder geometry.
+`rowData` and `rowSource` are mutually exclusive. A synchronous `RowSource<T>` supplies `getRowCount()`, `getRow(index)`, and optionally `getRowId()` and `getRowIndexById(id)`. It can access a million logical rows without materializing them; an unavailable row keeps its loading placeholder geometry. ID-addressed focus/ensure/restore requires the authoritative reverse lookup; no full-source scan is a fallback. A missing ID returns false; invalid indices, throws or ID mismatches reject. Index navigation can reach an unavailable placeholder, but selecting it cannot invent an identity.
 
 Local sort, column filters, quick filter, and enabled pagination require `rowData`. In direct mode, unsupported state is rejected before mutation, including constructor `initialState`. Switching with `setRowSource()` clears that state; `setRowData()` enables client operations again. Remote fetching/query delegation and asynchronous processing are not implemented in this phase.
 
@@ -177,7 +187,7 @@ DOM/value callbacks. Leaves omitted from the forest remain ungrouped. The forest
 is copied/frozen once; leaf hide/reorder/pin changes split its visible fragments
 without changing membership or canonical processing order. State snapshots store
 leaf properties/order, not groups. Collapse/reparent/whole-group drag are not
-implemented. With groups, set `--next-grid-header-row-height` on the grid root for
+implemented. With groups, set `--next-grid-header-row-height` on the visual `.grid-container` for
 one shared row metric (default 30 px); total header height includes every group
 level plus the bottom leaf row. Short branches leave blank levels. Existing leaf
 sort/resize/reorder controls stay on that bottom row.
@@ -221,6 +231,134 @@ a thousand-node column picker. Filter-builder/picker UI remains later work.
 `WithoutMenus` demonstrates opt-out. Theme tokens include
 `--next-grid-menu-width` (240px) and `--next-grid-menu-trigger-width` (16px).
 
+### Focus, Selection And Identity
+
+Both selection modes default to `false`; keyboard navigation remains enabled.
+Enabling either mode requires exactly one grid-level identity strategy:
+`getRowId`, `rowKey` or `generateRowId`. Direct sources may instead provide
+`RowSource.getRowId`; a grid-level strategy overrides that provider. This is a
+TypeScript/runtime migration requirement for applications enabling selection,
+not a new identity requirement for selection-disabled grids.
+
+```ts
+const selectable = new Grid<Member>({
+    container,
+    ariaLabel: 'Members',
+    columnDefs: [
+        { key: 'id', name: 'ID', pinned: 'start' },
+        { key: 'name', name: 'Name' },
+        { key: 'score', name: 'Score', isSortable: true },
+    ],
+    rowData: [{ id: 1, name: 'Ada', score: 95 }],
+    rowKey: 'id',
+    rowSelection: {
+        mode: 'multiple',
+        showCheckbox: true,
+        checkboxPlacement: 'selectionColumn',
+        checkboxPinned: 'start',
+    },
+    cellSelection: { mode: 'range', maxRanges: 64 },
+});
+
+selectable.setRowSelected({ displayIndex: 0 }, true);
+selectable.setCellRange(
+    { row: { displayIndex: 0 }, colId: 'name' },
+    { row: { displayIndex: 0 }, colId: 'score' },
+);
+const selection = selectable.getSelectionState();
+selectable.clearSelection();
+selectable.applySelectionState(selection); // Live restore, without taking DOM focus.
+```
+
+Use a separate host or destroy the previous example grid before mounting this
+one. `getRowId(row, sourceIndex)` must return a nonempty string.
+`rowKey: 'id'` or `rowKey: ['tenant', 'id']` encodes ordered, typed field values,
+not a delimiter-joined string. Fields must be present own top-level properties
+containing strings, finite numbers or booleans; nested paths/null/objects are not
+keys. Composite numeric/string values remain distinct. Key-derived IDs are
+opaque: use display addresses or IDs from snapshots, not hand-built encodings.
+
+Client identity validates the complete candidate source; duplicates warn with
+strategy/epoch/ID/source indices and reject atomically, never last-write-wins.
+Invalid constructor identity rejects construction. Direct identity checks only
+observed/cache-retained entries, not source-global uniqueness; a conflicting
+observed ID is rejected. Identity and diagnostics caches clear on teardown.
+
+`generateRowId: 'index'` creates epoch-qualified temporary IDs; `'uuid'` is
+client-only and requires owner-window cryptographic UUID support. Generated
+selection resets on data replacement/refresh. `getSelectionState()` is the live
+snapshot; its same-epoch `applySelectionState()` restore is distinct from durable
+state. `getState()` exports generated selection with empty `rowIds`/`ranges`;
+nonempty generated `applyState()` restore rejects. Stable client getter/key IDs
+preserve matching membership across replacement and cross-grid full restore;
+removed IDs are pruned. All saved snapshots are copied/frozen.
+
+`showCheckbox` defaults to false. Embedded placement (`'column'`, the default)
+uses `checkboxColId` or the first visible data leaf, preserving its text. Separate
+placement (`'selectionColumn'`) creates one collision-safe fixed 40 px utility
+leaf, pinned to logical start by default or end. It shares normal pin budget,
+pooling and keyboard controls, but has no data key, sort/filter/menu/resize/reorder
+capability and is excluded from persisted data-column order/groups/cell ranges.
+The header checkbox reflects the current filtered client cohort; unsupported
+single/direct bulk is disabled, not implemented as a source scan.
+
+Normal body clicks also select rows by default when row selection is enabled;
+`selectOnRowClick: false` opts out of row membership, not cell focus. Ordinary
+data-cell clicks still enter navigation mode when selection is disabled; native
+controls retain their own pointer/focus behavior. Ctrl/Cmd toggles row membership; Shift extends
+the current view interval. With cell selection enabled, the same ordinary click
+commits row/cell/focus once. Checkbox/header controls do not duplicate row clicks.
+`selectAllRows()` defaults to `'filtered'` across pages; `'page'` and `'all'`
+mean current page and entire client source. Bulk selection is a one-time snapshot,
+not automatic inclusion of later rows. Direct bulk is unsupported.
+`retainHiddenSelection` defaults to false: filters/pages prune hidden row
+membership; true preserves it. Explicit selection in a mixed restore takes
+precedence for that transaction only.
+
+Cell ranges store row cohorts and column IDs, not one entry per Cartesian cell.
+Shift navigation from a separate checkbox column keeps the current body row.
+Entering an adjacent data leaf starts the data range there; vertical navigation
+within the utility column does not alter an existing range.
+Sort/filter/reorder can make a stable cohort visually discontinuous without
+changing membership. Ctrl/Cmd adds ranges, Shift extends the active range;
+overflow of `maxRanges` (default 64) rejects atomically. Direct large ranges use
+compact epoch-scoped source intervals, not fetched stable-ID lists. Interval
+restore requires the same data epoch and resets on direct source replacement;
+it does not promise cross-source lazy-range identity persistence.
+
+`displayIndex` is zero-based within the **current displayed page**. `colId` is
+the column identity, not necessarily its data key. Focus/ensure return false for
+valid missing/off-page/unmeasurable or fully clipped targets; malformed addresses,
+unknown/hidden columns and unsupported ID lookup throw before mutation.
+`setFocusedCell`/`setFocusedHeader` default to `focusDom: true` and
+`ensureVisible: true`. Pass `focusDom: false` for logical focus without taking
+native focus. `ensure*` supports `nearest` (default), `start`, `center`, `end`,
+uses the sole native viewport and never changes pages or selection.
+Accepted visibility/focus may finish binding on the existing Grid frame.
+
+The visual/theme frame remains `.grid-container`; `.grid-interaction-root`
+contains header/body and owns the named `role=grid`, one Tab stop and
+`aria-activedescendant`. Footer, popup and status remain separate semantic UI.
+`ariaLabel` defaults to `Data grid`; `ariaLabelledBy` references external labels;
+supplying both or blank naming options rejects. Actual screen-reader announcements
+are not yet accepted. Automated scanner/DOM/native AX evidence and its scoped
+limitations are recorded in the [active Phase 4 plan](./planning/phase-4-implementation.md).
+
+| Navigation/control mode | Keys                                                                                                                                                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Enter/leave composite   | Tab/Shift+Tab enter or leave; arrows stay inside, never loop through every cell with Tab                                                                                                                                                                   |
+| Move                    | Arrows (physical left/right in RTL), Home/End, Ctrl/Cmd+Home/End, PageUp/PageDown; remain on current page                                                                                                                                                  |
+| Select                  | Shift+arrows extend ranges; Shift+Space toggles a row; Ctrl/Cmd+A selects the cohort in range mode, or supported client rows when cell selection is disabled (unhandled in single-cell mode); Ctrl/Cmd+Space selects the focused data column in range mode |
+| Clear                   | Escape clears cell ranges first, then row membership; active drag/menu/control mode handles its own cancellation first                                                                                                                                     |
+| Header/control          | Enter/Space sorts the logical header; Shift is additive. F2 enters/cycles available native controls; Escape/F2 returns. Native checkbox Space toggles; Tab leaves body control mode                                                                        |
+| Menu                    | Alt+Down or Shift+F10 opens the logical leaf menu; Escape/Tab closes with valid recovery                                                                                                                                                                   |
+
+Mouse/pen ranges preview and edge-scroll through the existing scheduler, committing
+once on release without changing independent row membership. Escape, capture loss,
+external focus and newer revisions cancel stale previews. Synthetic/browser pen
+checks are not a physical pen or Android support claim. Editors, clipboard/paste,
+delete and undo remain Phase 5 work.
+
 ## Development
 
 ```bash
@@ -233,6 +371,14 @@ npm run test:stories
 ```
 
 Install Chromium once with `npm run test:browser:install`. `npm run test:browser` reruns the inherited virtualization/lifecycle gates and combined 100k-row / 1,000-column processing stress case. `npm run test:stories` starts live Storybook on port 6008 and verifies sorting, filtering, state restore, footer controls, overlays, errors, and light/dark themes. `npm run test:processing-benchmark` records 10k/100k synchronous processing distributions; timing values are diagnostic, not portable CI thresholds. Raw browser gate data is attached to the Playwright report.
+
+The Storybook test server uses `agent_sandbox/storybook-tests-cache/` through its `CACHE_DIR` environment, keeping its generated modules and dependency cache separate from a running developer Storybook instance.
+
+`Grid/Interaction` contains keyboard, row/range selection, checkbox, identity,
+state restore, error/recovery, pinned/grouped RTL and client/direct stress stories.
+Its controls call the public Grid API. `npm run test:interaction` runs the
+three-engine interaction and 100k-client / million-direct x1000-column stress
+matrix; scanner and DOM results do not establish actual screen-reader support.
 
 See [the roadmap](./planning/roadmap.md) for completed work, active work packages, and planned capabilities.
 

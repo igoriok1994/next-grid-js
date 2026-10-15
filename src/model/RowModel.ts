@@ -87,8 +87,16 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     }
 
     getDisplayIndex(sourceIndex: number): number | undefined {
-        if (this.windowLength === 0 || !isIndexInRange(sourceIndex, this.rows.length))
-            return undefined;
+        return this.getDisplayIndexInWindow(sourceIndex, this.windowStart, this.windowLength);
+    }
+
+    /** Query a prepared page against the accepted mapping without allocating a new mapping. */
+    getDisplayIndexInWindow(
+        sourceIndex: number,
+        windowStart: number,
+        windowLength: number,
+    ): number | undefined {
+        if (windowLength === 0 || !isIndexInRange(sourceIndex, this.rows.length)) return undefined;
         let rank = sourceIndex;
         if (this.displayMapping !== null) {
             if (this.reverseDisplayMapping === null) {
@@ -100,9 +108,14 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
             }
             rank = this.reverseDisplayMapping[sourceIndex];
         }
-        return rank < this.windowStart || rank >= this.windowStart + this.windowLength
+        return rank < windowStart || rank >= windowStart + windowLength
             ? undefined
-            : rank - this.windowStart;
+            : rank - windowStart;
+    }
+
+    getProcessedSourceIndex(rank: number): number | undefined {
+        if (!isIndexInRange(rank, this.totalRowCount)) return undefined;
+        return this.displayMapping?.[rank] ?? rank;
     }
 
     getDataVersion(): number {

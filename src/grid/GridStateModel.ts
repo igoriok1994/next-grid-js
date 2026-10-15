@@ -8,6 +8,7 @@ import type {
     LegacyGridStatePatch as GridStatePatch,
     GridStatePatch as GridStateInput,
     ColumnState,
+    SelectionState,
     NumberColumnFilterModel,
     PaginationState,
     SimpleColumnFilterModel,
@@ -33,17 +34,30 @@ const COMPOUND_FILTER_KEYS = new Set(['type', 'operator', 'conditions']);
 export function splitGridStateInput(input: Readonly<GridStateInput>): {
     readonly processing: Readonly<GridStatePatch>;
     readonly columns?: Readonly<ColumnState>;
+    readonly selection?: Readonly<SelectionState>;
 } {
     assertRecord(input, 'Grid state patch');
-    const allowed = input.version === 2 ? new Set([...PATCH_KEYS, 'columns']) : PATCH_KEYS;
+    const allowed =
+        input.version === 3
+            ? new Set([...PATCH_KEYS, 'columns', 'selection'])
+            : input.version === 2
+              ? new Set([...PATCH_KEYS, 'columns'])
+              : PATCH_KEYS;
     assertKnownKeys(input, allowed, 'Grid state patch');
-    if (input.version !== 1 && input.version !== 2) throw new Error('Grid state version must be 1 or 2');
+    if (input.version !== 1 && input.version !== 2 && input.version !== 3)
+        throw new Error('Grid state version must be 1, 2 or 3');
     if (input.version === 1) return { processing: input };
-    const { columns, ...processing } = input;
-    if (Object.prototype.hasOwnProperty.call(input, 'columns') && columns === undefined) {
+    if (Object.prototype.hasOwnProperty.call(input, 'columns') && input.columns === undefined) {
         throw new Error('Supplied grid column state must be complete');
     }
-    return { processing: { ...processing, version: 1 }, columns };
+    if (input.version === 2) {
+        const { columns, ...processing } = input;
+        return { processing: { ...processing, version: 1 }, columns };
+    }
+    const { columns, selection, ...processing } = input;
+    if (Object.prototype.hasOwnProperty.call(input, 'selection') && selection === undefined)
+        throw new Error('Supplied grid selection must be complete');
+    return { processing: { ...processing, version: 1 }, columns, selection };
 }
 
 const TEXT_FILTER_OPERATORS = new Set<TextFilterOperator>([
@@ -89,13 +103,16 @@ export class GridStateModel {
     ) {
         this.hasColumn = hasColumn;
         this.validateState = validateState;
-        const defaultState = createState({
-            version: 1,
-            sort: [],
-            filters: {},
-            quickFilter: '',
-            pagination: { enabled: false, page: 0, pageSize: DEFAULT_PAGE_SIZE },
-        }, hasColumn);
+        const defaultState = createState(
+            {
+                version: 1,
+                sort: [],
+                filters: {},
+                quickFilter: '',
+                pagination: { enabled: false, page: 0, pageSize: DEFAULT_PAGE_SIZE },
+            },
+            hasColumn,
+        );
         const state = initialState
             ? createState({ ...defaultState, ...initialState }, hasColumn)
             : defaultState;
@@ -125,8 +142,7 @@ export class GridStateModel {
         const filterChanged =
             !statesEqual(previousState.filters, nextState.filters) ||
             previousState.quickFilter !== nextState.quickFilter;
-        const paginationChanged =
-            !statesEqual(previousState.pagination, nextState.pagination);
+        const paginationChanged = !statesEqual(previousState.pagination, nextState.pagination);
 
         return Object.freeze({
             previousState: cloneState(previousState),
@@ -189,26 +205,25 @@ function cloneState(state: Readonly<GridState>): Readonly<GridState> {
     });
 }
 
-function cloneSortModel(
-    sort: SortModel,
-    hasColumn: (colId: string) => boolean,
-): SortModel {
+function cloneSortModel(sort: SortModel, hasColumn: (colId: string) => boolean): SortModel {
     if (!Array.isArray(sort)) throw new Error('Grid state sort must be an array');
     const seen = new Set<string>();
-    return Object.freeze(sort.map((item, index) => {
-        assertRecord(item, `Sort item ${index}`);
-        assertKnownKeys(item, SORT_KEYS, `Sort item ${index}`);
-        if (typeof item.colId !== 'string' || item.colId.trim().length === 0) {
-            throw new Error(`Sort item ${index} colId must be a non-empty string`);
-        }
-        if (!hasColumn(item.colId)) throw new Error(`Unknown sort column "${item.colId}"`);
-        if (seen.has(item.colId)) throw new Error(`Duplicate sort column "${item.colId}"`);
-        if (item.direction !== 'asc' && item.direction !== 'desc') {
-            throw new Error(`Sort item ${index} direction must be "asc" or "desc"`);
-        }
-        seen.add(item.colId);
-        return Object.freeze({ colId: item.colId, direction: item.direction });
-    }));
+    return Object.freeze(
+        sort.map((item, index) => {
+            assertRecord(item, `Sort item ${index}`);
+            assertKnownKeys(item, SORT_KEYS, `Sort item ${index}`);
+            if (typeof item.colId !== 'string' || item.colId.trim().length === 0) {
+                throw new Error(`Sort item ${index} colId must be a non-empty string`);
+            }
+            if (!hasColumn(item.colId)) throw new Error(`Unknown sort column "${item.colId}"`);
+            if (seen.has(item.colId)) throw new Error(`Duplicate sort column "${item.colId}"`);
+            if (item.direction !== 'asc' && item.direction !== 'desc') {
+                throw new Error(`Sort item ${index} direction must be "asc" or "desc"`);
+            }
+            seen.add(item.colId);
+            return Object.freeze({ colId: item.colId, direction: item.direction });
+        }),
+    );
 }
 
 function cloneFilterModel(
@@ -217,7 +232,7 @@ function cloneFilterModel(
 ): FilterModel {
     assertRecord(filters, 'Grid state filters');
     const entries = Object.entries(filters)
-        .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
         .map(([colId, model]) => {
             if (colId.trim().length === 0) throw new Error('Filter colId must be non-empty');
             if (!hasColumn(colId)) throw new Error(`Unknown filter column "${colId}"`);
@@ -309,14 +324,10 @@ function cloneDateFilter(
     return Object.freeze(createRangeFilter(model));
 }
 
-function assertNormalizedDateFilter(
-    model: Readonly<DateColumnFilterModel>,
-    colId: string,
-): void {
+function assertNormalizedDateFilter(model: Readonly<DateColumnFilterModel>, colId: string): void {
     if (model.operator === 'blank' || model.operator === 'notBlank') return;
-    const normalize = model.type === 'date'
-        ? normalizeDateFilterOperand
-        : normalizeDateTimeFilterOperand;
+    const normalize =
+        model.type === 'date' ? normalizeDateFilterOperand : normalizeDateTimeFilterOperand;
     const value = normalizeStateDateOperand(normalize, model.value, model.type, colId);
     if (model.operator !== 'inRange') return;
     const valueTo = normalizeStateDateOperand(normalize, model.valueTo, model.type, colId);
@@ -419,9 +430,7 @@ function assertFilterValue(
     }
 }
 
-function clonePaginationState(
-    pagination: Readonly<PaginationState>,
-): Readonly<PaginationState> {
+function clonePaginationState(pagination: Readonly<PaginationState>): Readonly<PaginationState> {
     assertRecord(pagination, 'Grid state pagination');
     assertKnownKeys(pagination, PAGINATION_KEYS, 'Grid state pagination');
     if (typeof pagination.enabled !== 'boolean') {

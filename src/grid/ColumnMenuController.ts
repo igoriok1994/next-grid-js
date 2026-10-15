@@ -1,4 +1,5 @@
 import { assertSynchronousMenuResult, getNextEnabledMenuIndex } from './ColumnMenuItems';
+import { shouldIgnoreGridKey } from './GridKeyboardController.ts';
 
 export interface ColumnMenuEntry {
     readonly key: string;
@@ -16,6 +17,8 @@ interface MenuOptions {
     readonly isAnchorVisible: (id: string) => boolean;
     readonly getDirection: () => 'ltr' | 'rtl';
     readonly requestFrame: () => void;
+    readonly onReturnFocus?: (id: string) => void;
+    readonly onOpen?: (id: string) => void;
     readonly onError: (
         operation: 'columnMenuProvider' | 'columnMenuCommand' | 'columnMenuAction',
         id: string,
@@ -59,6 +62,7 @@ export class ColumnMenuController {
         const options = this.options;
         if (!options || !this.menu) return;
         this.anchorId = null;
+        this.pendingFocus = null;
         this.entries = [];
         this.menu.hidden = true;
         this.menu.removeAttribute('aria-label');
@@ -77,6 +81,10 @@ export class ColumnMenuController {
         if (returnFocus && id) this.restoreFocus(id);
     }
 
+    ownsTarget(target: Node): boolean {
+        return this.menu?.contains(target) ?? false;
+    }
+
     cancel(requestFrame = true): void {
         const options = this.options;
         const id = this.anchorId;
@@ -84,7 +92,7 @@ export class ColumnMenuController {
         const ownsFocus = this.menu?.contains(options.root.ownerDocument.activeElement);
         this.close();
         if (ownsFocus) {
-            this.pendingFocus = id;
+            this.queueFocus(id);
             if (requestFrame) options.requestFrame();
         }
     }
@@ -102,7 +110,18 @@ export class ColumnMenuController {
         if (this.pendingFocus) {
             const id = this.pendingFocus;
             this.pendingFocus = null;
-            this.restoreFocus(id);
+            options.root.ownerDocument.removeEventListener(
+                'pointerdown',
+                this.onOutsidePointer,
+                true,
+            );
+            const active = options.root.ownerDocument.activeElement;
+            if (
+                !active ||
+                active === options.root.ownerDocument.body ||
+                options.root.contains(active)
+            )
+                this.restoreFocus(id);
         }
     }
 
@@ -121,15 +140,15 @@ export class ColumnMenuController {
         this.options = null;
     }
 
-    private open(id: string): void {
+    open(id: string): boolean {
         const options = this.options;
         const menu = this.menu;
-        if (!options || !menu || this.busy || !options.isAnchorVisible(id)) return;
+        if (!options || !menu || this.busy || !options.isAnchorVisible(id)) return false;
         const trigger = this.findTrigger(id);
-        if (!trigger) return;
+        if (!trigger) return false;
         if (this.anchorId === id) {
             this.close(true);
-            return;
+            return true;
         }
         this.close();
         this.pendingFocus = null;
@@ -143,11 +162,12 @@ export class ColumnMenuController {
                 anchorRect.bottom <= rootRect.top ||
                 anchorRect.top >= rootRect.bottom
             )
-                return;
+                return false;
             const entries = options.getItems(id);
             if (entries.length > 43) throw new Error('Column menu item capacity exceeded');
             this.entries = entries;
             this.anchorId = id;
+            options.onOpen?.(id);
             this.version = options.getLayoutVersion();
             const header = trigger.closest<HTMLElement>('.grid-header-cell');
             menu.setAttribute(
@@ -196,6 +216,7 @@ export class ColumnMenuController {
         } finally {
             this.busy = false;
         }
+        return this.anchorId === id;
     }
 
     private activate(index: number): void {
@@ -224,7 +245,7 @@ export class ColumnMenuController {
                     options.root.contains(active)
                 ) {
                     if (version !== options.getLayoutVersion()) {
-                        this.pendingFocus = id;
+                        this.queueFocus(id);
                         options.requestFrame();
                     } else this.restoreFocus(id);
                 }
@@ -263,6 +284,10 @@ export class ColumnMenuController {
     private restoreFocus(id: string): void {
         const options = this.options;
         if (!options) return;
+        if (options.onReturnFocus) {
+            options.onReturnFocus(id);
+            return;
+        }
         const original = options.isAnchorVisible(id) ? this.findTrigger(id) : null;
         const fallback =
             original ??
@@ -279,6 +304,16 @@ export class ColumnMenuController {
         }
     }
 
+    private queueFocus(id: string): void {
+        this.pendingFocus = id;
+        // Keep outside intent observable until the existing frame resolves this handoff.
+        this.options?.root.ownerDocument.addEventListener(
+            'pointerdown',
+            this.onOutsidePointer,
+            true,
+        );
+    }
+
     private target(event: Event): Element | null {
         const ElementClass = this.options?.root.ownerDocument.defaultView?.Element;
         return ElementClass && event.target instanceof ElementClass ? event.target : null;
@@ -290,10 +325,11 @@ export class ColumnMenuController {
             this.open(id);
     };
     private readonly onHeaderKey = (event: KeyboardEvent): void => {
+        if (shouldIgnoreGridKey(event) || event.ctrlKey || event.metaKey) return;
         if (
             !(
-                (event.key === 'ArrowDown' && event.altKey) ||
-                (event.key === 'F10' && event.shiftKey)
+                (event.key === 'ArrowDown' && event.altKey && !event.shiftKey) ||
+                (event.key === 'F10' && event.shiftKey && !event.altKey)
             )
         )
             return;
@@ -309,6 +345,7 @@ export class ColumnMenuController {
         if (index !== undefined) this.activate(Number(index));
     };
     private readonly onMenuKey = (event: KeyboardEvent): void => {
+        if (shouldIgnoreGridKey(event) || event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.key === 'Escape') {
             event.preventDefault();
             this.close(true);
@@ -332,7 +369,11 @@ export class ColumnMenuController {
     };
     private readonly onOutsidePointer = (event: PointerEvent): void => {
         const target = this.target(event);
-        if (!target || this.menu?.contains(target) || target.closest('.grid-column-menu-trigger'))
+        if (
+            !target ||
+            this.menu?.contains(target) ||
+            (this.options?.header.contains(target) && target.closest('.grid-column-menu-trigger'))
+        )
             return;
         this.close();
     };

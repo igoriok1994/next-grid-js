@@ -66,6 +66,37 @@ describe('Row identity transaction integration', () => {
         assert.equal(pipeline.getRowModel().getRowNode(0)?.id, first);
     });
 
+    test('scalar/composite key mutation publishes only on refresh; a later collision preserves the accepted index', (context) => {
+        context.mock.method(console, 'warn', () => undefined);
+        for (const keys of [['id'], ['id', 'name']]) {
+            const input = rows.map((row) => ({ ...row }));
+            const { pipeline } = harness({ kind: 'key', keys }, true, input);
+            pipeline.initialize();
+            const previousIdentity = pipeline.getIdentityModel();
+            const previousId = pipeline.getRowModel().getRowNode(0)!.id;
+            input[0].id = 40;
+            input[0].name = 'changed';
+            assert.equal(pipeline.getRowModel().getRowNode(0)!.id, previousId);
+            pipeline.refreshRows();
+            const acceptedId = pipeline.getRowModel().getRowNode(0)!.id;
+            assert.notEqual(acceptedId, previousId);
+            assert.equal(pipeline.resolveRowAddress({ rowId: previousId }), undefined);
+            assert.equal(pipeline.resolveRowAddress({ rowId: acceptedId }), 0);
+            assert.equal(previousIdentity.getCacheSize(), 0);
+            const model = pipeline.getRowModel();
+            const state = pipeline.getState();
+            const versions = pipeline.getVersions();
+            input[0].id = input[1].id;
+            input[0].name = input[1].name;
+            assert.throws(() => pipeline.refreshRows(), /Duplicate row ID/);
+            assert.equal(pipeline.getRowModel(), model);
+            assert.deepEqual(pipeline.getState(), state);
+            assert.deepEqual(pipeline.getVersions(), versions);
+            assert.equal(pipeline.getRowModel().getRowNode(0)!.id, acceptedId);
+            pipeline.destroy();
+        }
+    });
+
     test('getter IDs are validated once per accepted data revision, not once per row binding', () => {
         let calls = 0;
         const { pipeline } = harness({
@@ -408,6 +439,51 @@ describe('Row identity projection and bounded capabilities', () => {
         identity.destroy();
         assert.equal(identity.getCacheSize(), 0);
         assert.throws(() => identity.getRowId(0), /destroyed/);
+    });
+
+    test('destroy clears client UUID storage, reverse index and generator even if retained', () => {
+        const identity = new RowIdentityModel(
+            new ClientSideRowModel(rows),
+            { kind: 'generated', strategy: 'uuid' },
+            { createEpoch: (): string => 'epoch', createUUID: (): string => crypto.randomUUID() },
+        );
+        identity.getRowId(0);
+        identity.prepareClient();
+        identity.retainSourceIndices([0, 1]);
+        assert.equal(identity.getCacheSize(), 3);
+        assert.equal((Reflect.get(identity, 'byId') as ReadonlyMap<string, number>).size, 3);
+        identity.destroy();
+        identity.destroy();
+        for (const field of ['rows', 'config', 'createUUID', 'clientIds'])
+            assert.equal(Reflect.get(identity, field), null);
+        for (const field of ['byId', 'byIndex', 'conflicts', 'retained'])
+            assert.equal((Reflect.get(identity, field) as { readonly size: number }).size, 0);
+        assert.throws(() => identity.prepareClient(), /destroyed/);
+        assert.throws(() => identity.retainSourceIndices([0]), /destroyed/);
+    });
+
+    test('destroy clears bounded direct collision diagnostics and retained entries', (context) => {
+        context.mock.method(console, 'warn', () => undefined);
+        const identity = new RowIdentityModel(
+            new DirectRowModel({
+                getRowCount: (): number => 3,
+                getRow: (): Row => rows[0],
+                getRowId: (): string => 'duplicate',
+            }),
+            null,
+            { required: true },
+        );
+        identity.getRowId(0);
+        identity.retainSourceIndices([0]);
+        assert.throws(() => identity.getRowId(1), /Duplicate row ID/);
+        assert.equal((Reflect.get(identity, 'conflicts') as ReadonlyMap<string, unknown>).size, 1);
+        identity.destroy();
+        for (const field of ['byId', 'byIndex', 'conflicts', 'retained'])
+            assert.equal((Reflect.get(identity, field) as { readonly size: number }).size, 0);
+        assert.equal(identity.getCacheSize(), 0);
+        assert.equal(Reflect.get(identity, 'rows'), null);
+        assert.equal(Reflect.get(identity, 'config'), null);
+        assert.throws(() => identity.getSourceIndexById('duplicate'), /destroyed/);
     });
 
     test('observed direct collisions reject both identities and log once', (context) => {

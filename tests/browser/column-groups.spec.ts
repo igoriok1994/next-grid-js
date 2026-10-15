@@ -27,7 +27,7 @@ for (const direction of ['ltr', 'rtl'] as const) {
         await expect(
             page.locator('.grid-body-center-content .grid-row[data-row-index="0"]'),
         ).toHaveAttribute('aria-rowindex', '5');
-        await expect(page.locator('.grid-container')).toHaveAttribute('aria-rowcount', '1004');
+        await expect(page.getByRole('grid')).toHaveAttribute('aria-rowcount', '1004');
         const relationships = await page
             .locator('.grid-header-cell[data-column-id="c3"]')
             .evaluate((node) =>

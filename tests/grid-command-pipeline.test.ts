@@ -194,6 +194,7 @@ describe('GridCommandPipeline', () => {
         assert.deepEqual(pipeline.getVersions(), {
             transactionVersion: 1,
             focusVersion: 0,
+            selectionVersion: 0,
             modelVersion: 1,
             processingVersion: 2,
             layoutVersion: 0,
@@ -274,6 +275,7 @@ describe('GridCommandPipeline', () => {
         assert.deepEqual(pipeline.getVersions(), {
             transactionVersion: 2,
             focusVersion: 0,
+            selectionVersion: 0,
             modelVersion: 2,
             processingVersion: 3,
             layoutVersion: 0,
@@ -409,6 +411,7 @@ describe('GridCommandPipeline', () => {
         assert.deepEqual(pipeline.getVersions(), {
             transactionVersion: 2,
             focusVersion: 0,
+            selectionVersion: 0,
             modelVersion: 2,
             processingVersion: 3,
             layoutVersion: 0,
@@ -475,6 +478,7 @@ describe('GridCommandPipeline', () => {
         assert.deepEqual(pipeline.getVersions(), {
             transactionVersion: 2,
             focusVersion: 0,
+            selectionVersion: 0,
             modelVersion: 2,
             processingVersion: 3,
             layoutVersion: 0,
@@ -541,6 +545,7 @@ describe('GridCommandPipeline', () => {
         assert.deepEqual(pipeline.getVersions(), {
             transactionVersion: 0,
             focusVersion: 0,
+            selectionVersion: 0,
             modelVersion: 0,
             processingVersion: 1,
             layoutVersion: 0,

@@ -22,8 +22,10 @@ import type {
     ScrollAlignment,
     FocusPosition,
     FocusOptions,
+    SelectionState,
+    RowSelectionOptions,
 } from '../types';
-import { ColumnModel, type NormalizedColumn } from '../model/ColumnModel';
+import { ColumnModel, SELECTION_COLUMN_WIDTH, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
 import { GroupHeaderRenderer } from '../rendering/GroupHeaderRenderer';
 import { assertFilterModelCompatible } from '../data/client/ClientSideFilter.ts';
@@ -73,8 +75,15 @@ import { RowPool } from '../rendering/RowPool';
 import { RowRenderer } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
-import { getReachableLeafIds } from '../model/GridNavigation';
+import {
+    getReachableLeafIds,
+    resolveNearestLeaf,
+    type NavigationContext,
+    type NavigationTarget,
+} from '../model/GridNavigation';
 import { GridFocusController } from './GridFocusController';
+import { GridKeyboardController } from './GridKeyboardController';
+import { GridSelectionController } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
 
 export class Grid<T extends object> implements GridApi<T> {
@@ -96,9 +105,9 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly columnResizeController: ColumnResizeController;
     private readonly columnReorderController: ColumnReorderController;
     private readonly columnMenuController: ColumnMenuController | null;
-    private readonly columnMenuOptions: false | Readonly<ColumnMenuOptions<T>>;
+    private columnMenuOptions: false | Readonly<ColumnMenuOptions<T>>;
     private readonly resizeObserver: ResizeObserver;
-    private readonly diagnostics?: GridDiagnosticsOptions;
+    private diagnostics?: GridDiagnosticsOptions;
     private readonly eventService = new GridEventService();
     private readonly stateModel: GridStateModel;
     private rafId: number | null = null;
@@ -110,18 +119,47 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly surfaceCoordinator: SurfaceCoordinator;
     private readonly pinnedInput: PinnedInputController;
     private readonly focusController: GridFocusController;
+    private readonly keyboardController: GridKeyboardController;
+    private readonly selectionController: GridSelectionController | null;
+    private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
+    private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
     private reportedHeaderOffsetWrites = 0;
     private destroyed = false;
 
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
+        // Long-lived input closures must not capture options containing the original dataset.
+        const { rowHeight, rowSelection, cellSelection } = normalized;
         this.diagnostics = normalized.diagnostics;
         this.container = normalized.container;
         this.direction = normalized.direction;
         this.minCenterWidth = normalized.minCenterWidth;
         this.columnMenuOptions = normalized.columnMenu;
-        this.columnModel = new ColumnModel(normalized.columnDefs, normalized.defaultColDef);
+        this.rowSelectionOptions = normalized.rowSelection;
+        this.cellSelectionEnabled = normalized.cellSelection !== false;
+        const selectionColumn =
+            normalized.rowSelection !== false &&
+            normalized.rowSelection.showCheckbox &&
+            normalized.rowSelection.checkboxPlacement === 'selectionColumn';
+        this.columnModel = new ColumnModel(
+            normalized.columnDefs,
+            normalized.defaultColDef,
+            selectionColumn
+                ? {
+                      pinned:
+                          normalized.rowSelection !== false
+                              ? (normalized.rowSelection.checkboxPinned ?? 'start')
+                              : 'start',
+                  }
+                : undefined,
+        );
+        if (
+            normalized.rowSelection !== false &&
+            normalized.rowSelection.checkboxColId !== undefined &&
+            !this.columnModel.hasColumn(normalized.rowSelection.checkboxColId)
+        )
+            throw new Error(`Unknown checkbox column "${normalized.rowSelection.checkboxColId}"`);
         const groups = new ColumnGroupModel(
             normalized.columnGroups,
             this.columnModel.getColumnState().columns.map((column) => column.colId),
@@ -173,6 +211,11 @@ export class Grid<T extends object> implements GridApi<T> {
         this.dom = DomBuilder.build(this.container);
         this.dom.gridContainer.dir = this.direction;
         this.dom.gridContainer.classList.add('grid-separated-surfaces');
+        if (selectionColumn)
+            this.dom.gridContainer.style.setProperty(
+                '--next-grid-selection-column-width',
+                `${SELECTION_COLUMN_WIDTH}px`,
+            );
         if (groups.getDepth() > 0) {
             this.dom.gridContainer.classList.add('grid-grouped-headers');
             this.dom.gridContainer.style.setProperty(
@@ -189,11 +232,14 @@ export class Grid<T extends object> implements GridApi<T> {
         );
 
         this.valueService = new ValueService();
+        const showCheckbox =
+            normalized.rowSelection !== false && normalized.rowSelection.showCheckbox === true;
         const columnMeasurement = new ColumnMeasurement(
             this.dom.gridContainer,
             this.columnModel,
             this.valueService,
             normalized.columnMenu !== false,
+            showCheckbox ? (): string | null => this.getCheckboxColumnId() : undefined,
         );
         this.viewportModel = new ViewportModel(
             normalized.rowHeight,
@@ -201,7 +247,10 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.columnOverscan,
         );
 
-        this.rowPool = new RowPool();
+        this.rowPool = new RowPool(
+            normalized.rowSelection !== false || this.cellSelectionEnabled,
+            showCheckbox,
+        );
         this.rowRenderer = new RowRenderer(
             this.rowPool,
             this.columnModel,
@@ -209,6 +258,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.bodyContent,
             normalized.rowHeight,
             this.headerRowCount,
+            this.dom.bodyViewport,
         );
         this.footerRenderer = new FooterRenderer(this.dom.footerWrapper, this.dom.footer);
         this.overlayRenderer = new OverlayRenderer(
@@ -222,6 +272,8 @@ export class Grid<T extends object> implements GridApi<T> {
             rowIdentity: normalized.rowIdentity,
             identityRequired,
             identityModel,
+            rowSelection: normalized.rowSelection,
+            cellSelection: normalized.cellSelection,
             createUUID,
             stateModel: this.stateModel,
             columnModel: this.columnModel,
@@ -253,6 +305,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 focusDom: (): void => this.focusController.requestDomFocus(),
             },
             initialColumns: initialState?.columns,
+            initialSelection: initialState?.selection,
         });
         this.columnMenuController =
             normalized.columnMenu === false
@@ -263,9 +316,12 @@ export class Grid<T extends object> implements GridApi<T> {
                       getItems: (id): readonly ColumnMenuEntry[] => this.getMenuEntries(id),
                       getLayoutVersion: (): number =>
                           this.columnModel.getLayoutSnapshot().layoutVersion,
-                      isAnchorVisible: (id): boolean => this.isMenuAnchorVisible(id),
+                      isAnchorVisible: (id): boolean =>
+                          this.columnModel.hasColumn(id) && this.isMenuAnchorVisible(id),
                       getDirection: (): 'ltr' | 'rtl' => this.direction,
                       requestFrame: (): void => this.scheduleRender(),
+                      onReturnFocus: (id): void => this.focusController.restoreHeaderFocus(id),
+                      onOpen: (id): void => this.focusController.captureHeaderAnchor(id),
                       onError: (operation, id, cause): void => {
                           if (!(cause instanceof GridValueError))
                               this.commandPipeline.emitMenuError(operation, id, cause);
@@ -276,6 +332,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.headerRow,
             this.headerRowCount,
             this.columnMenuController?.getId(),
+            showCheckbox,
         );
         this.headerInteractionController = new HeaderInteractionController({
             root: this.dom.header,
@@ -420,20 +477,306 @@ export class Grid<T extends object> implements GridApi<T> {
 
         this.resizeObserver = new ResizeObserver(() => {
             this.pinnedInput.cancel();
-            this.columnMenuController?.cancel();
+            // Initial/unchanged observer delivery is not a geometry change. The measured
+            // presentation commit owns menu cancellation when dimensions actually change.
             this.scheduleRender();
         });
         this.resizeObserver.observe(this.dom.bodyViewport);
 
         this.focusController = new GridFocusController({
-            root: this.dom.gridContainer,
+            root: this.dom.gridRoot,
+            ownedUiRoot: this.dom.gridContainer,
+            isOwnedPopup: (target): boolean =>
+                this.columnMenuController?.ownsTarget(target) ?? false,
             ariaLabel: normalized.ariaLabel,
             ariaLabelledBy: normalized.ariaLabelledBy,
             getPosition: (): Readonly<FocusPosition> => this.commandPipeline.getFocusPosition(),
             getBoundTarget: (position): HTMLElement | null => this.getBoundFocusTarget(position),
+            getBodyControl: (position): HTMLElement | null =>
+                this.getBoundFocusTarget(position)
+                    ? this.rowRenderer.getBoundCheckbox(position.displayIndex, position.colId)
+                    : null,
+            getHeaderControls: (id): readonly HTMLElement[] =>
+                this.isMenuAnchorVisible(id)
+                    ? Array.from(
+                          this.headerRenderer
+                              .getBoundHeader(id)
+                              ?.querySelectorAll<HTMLElement>('[data-header-control]') ?? [],
+                      ).filter(
+                          (control) =>
+                              !control.hidden &&
+                              !control.hasAttribute('disabled') &&
+                              control.getAttribute('aria-disabled') !== 'true',
+                      )
+                    : [],
+            getColumnOrder: (): readonly string[] =>
+                getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
+            hasHeaderControls: (id): boolean => {
+                const column = this.columnModel.getColumnById(id);
+                return (
+                    this.canFocus({ kind: 'header', colId: id }) &&
+                    Boolean(
+                        column?.isResizable ||
+                        column?.isMovable ||
+                        (this.columnMenuController && column?.kind !== 'selection') ||
+                        (this.getCheckboxColumnId() === id &&
+                            !this.commandPipeline.getRowSelectionSummary().disabled),
+                    )
+                );
+            },
+            canOpenMenu: (id): boolean =>
+                this.columnMenuController !== null &&
+                this.columnModel.hasColumn(id) &&
+                this.canFocus({ kind: 'header', colId: id }),
+            openMenu: (id): boolean =>
+                this.columnModel.hasColumn(id) && (this.columnMenuController?.open(id) ?? false),
+            onHeaderReturn: (id, previous): string | null => {
+                const resolved = resolveNearestLeaf(
+                    id,
+                    getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
+                    previous,
+                );
+                if (resolved)
+                    this.commandPipeline.setFocusedHeader(
+                        resolved,
+                        { focusDom: false, ensureVisible: false },
+                        'ui',
+                    );
+                else
+                    this.commandPipeline.setFocusedCell(
+                        null,
+                        { focusDom: false, ensureVisible: false },
+                        'ui',
+                    );
+                return resolved ?? null;
+            },
+            cancelHeaderGestures: (): void => {
+                this.columnResizeController.cancel();
+                this.columnReorderController.cancel();
+            },
             onEntry: (): void => this.enterNavigationFocus(),
+            onBodyCellClick:
+                cellSelection === false &&
+                (rowSelection === false || !rowSelection.selectOnRowClick)
+                    ? (displayIndex, colId): boolean =>
+                          this.commandPipeline.setFocusedCell(
+                              { row: { displayIndex }, colId },
+                              { ensureVisible: false },
+                              'ui',
+                          )
+                    : undefined,
             requestFrame: (): void => this.scheduleRender(),
+            focusElement: (element): void =>
+                this.commandPipeline.runDomFocus(() => element.focus({ preventScroll: true })),
         });
+        this.keyboardController = new GridKeyboardController({
+            root: this.dom.gridRoot,
+            getPosition: (): Readonly<NavigationTarget> => this.commandPipeline.getFocusPosition(),
+            getContext: (): Readonly<NavigationContext> => ({
+                colIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
+                rowCount: this.commandPipeline.runValueProcessing(() =>
+                    this.commandPipeline.getRowModel().getDisplayedRowCount(),
+                ),
+                direction: this.direction,
+                bodyHeight: this.dom.bodyViewport.clientHeight,
+                rowHeight,
+            }),
+            getRangeContext:
+                cellSelection !== false && cellSelection.mode === 'range'
+                    ? (): Readonly<NavigationContext> => ({
+                          colIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()).filter(
+                              (id) => this.columnModel.hasColumn(id),
+                          ),
+                          rowCount: this.displayedRowCount,
+                          direction: this.direction,
+                          bodyHeight: this.committedMetrics?.nativeHeight ?? 0,
+                          rowHeight,
+                      })
+                    : undefined,
+            onNavigate: (target, extend): boolean =>
+                extend && target?.kind === 'cell'
+                    ? this.commandPipeline.selectCellFromUi(
+                          target.displayIndex,
+                          target.colId,
+                          'extend',
+                          false,
+                          true,
+                      )
+                    : target?.kind === 'header'
+                      ? this.commandPipeline.setFocusedHeader(
+                            target.colId,
+                            { focusDom: false },
+                            'ui',
+                        )
+                      : this.commandPipeline.setFocusedCell(
+                            target
+                                ? {
+                                      row: { displayIndex: target.displayIndex },
+                                      colId: target.colId,
+                                  }
+                                : null,
+                            { focusDom: false },
+                            'ui',
+                        ),
+            onControlKey: (event): boolean => this.focusController.handleControlKey(event),
+            onHeaderSort: (id, additive): boolean =>
+                this.headerInteractionController.activateColumn(id, additive),
+            onHeaderMenu: (id): boolean => this.focusController.requestHeaderMenu(id),
+            onSelectionKey: (event, position): boolean => {
+                if (position?.kind !== 'cell' || event.altKey) return false;
+                if (
+                    event.key === ' ' &&
+                    event.shiftKey &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    rowSelection !== false
+                )
+                    return this.commandPipeline.toggleRowSelected(
+                        { displayIndex: position.displayIndex },
+                        'ui',
+                    );
+                if (
+                    (event.ctrlKey || event.metaKey) &&
+                    !event.shiftKey &&
+                    event.key.toLowerCase() === 'a'
+                ) {
+                    if (cellSelection !== false) {
+                        if (cellSelection.mode !== 'range') return false;
+                        this.commandPipeline.selectAllCells('ui');
+                        return true;
+                    }
+                    if (
+                        rowSelection === false ||
+                        rowSelection.mode === 'single' ||
+                        !(this.commandPipeline.getRowModel() instanceof ClientSideRowModel)
+                    )
+                        return false;
+                    this.commandPipeline.selectAllRows('filtered', 'ui');
+                    return true;
+                }
+                if (
+                    event.key === ' ' &&
+                    (event.ctrlKey || event.metaKey) &&
+                    !event.shiftKey &&
+                    cellSelection !== false &&
+                    cellSelection.mode === 'range' &&
+                    this.columnModel.hasColumn(position.colId)
+                ) {
+                    this.commandPipeline.selectColumnCells(position.colId, 'ui');
+                    return true;
+                }
+                if (event.key === 'Escape' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                    const selection = this.commandPipeline.getSelectionState();
+                    if (selection.ranges.length > 0) {
+                        this.commandPipeline.clearCellSelection('ui');
+                        return true;
+                    }
+                    if (selection.rowIds.length === 0) return false;
+                    this.commandPipeline.clearRowSelection('ui');
+                    return true;
+                }
+                return false;
+            },
+        });
+        this.selectionController =
+            normalized.rowSelection === false && normalized.cellSelection === false
+                ? null
+                : new GridSelectionController({
+                      root: this.dom.gridRoot,
+                      selectOnRowClick:
+                          normalized.rowSelection !== false &&
+                          (normalized.rowSelection.selectOnRowClick ?? true),
+                      cellSelectionEnabled: normalized.cellSelection !== false,
+                      showCheckbox:
+                          normalized.rowSelection !== false && normalized.rowSelection.showCheckbox,
+                      rangeEnabled:
+                          normalized.cellSelection !== false &&
+                          normalized.cellSelection.mode === 'range',
+                      getStamp: (): string => {
+                          const versions = this.commandPipeline.getVersions();
+                          return `${versions.modelVersion}:${versions.processingVersion}:${versions.layoutVersion}:${versions.selectionVersion}:${versions.focusVersion}`;
+                      },
+                      canStartRange: (hit, add): boolean =>
+                          Boolean(
+                              this.getBoundFocusTarget({ kind: 'cell', ...hit, rowId: null }),
+                          ) && this.commandPipeline.canStartCellRange(hit, add),
+                      getRangeAnchor: (
+                          hit,
+                      ): Readonly<{
+                          displayIndex: number;
+                          colId: string;
+                          rangeId?: string | null;
+                      }> => this.commandPipeline.getCellGestureAnchor(hit),
+                      cancelMotion: (): void => this.pinnedInput.cancel(),
+                      requestFrame: (): void => this.scheduleRender(),
+                      guardDom: (operation): void => this.commandPipeline.runDomFocus(operation),
+                      onDrag: (start, end, action): boolean =>
+                          this.commandPipeline.selectCellFromUi(
+                              end.displayIndex,
+                              end.colId,
+                              action,
+                              false,
+                              false,
+                              { row: { displayIndex: start.displayIndex }, colId: start.colId },
+                          ),
+                      onCheckbox: (index, id, extend): boolean =>
+                          Boolean(
+                              this.getBoundFocusTarget({
+                                  kind: 'cell',
+                                  displayIndex: index,
+                                  colId: id,
+                                  rowId: null,
+                              }),
+                          ) &&
+                          this.commandPipeline.selectRowFromUi(
+                              index,
+                              id,
+                              extend ? 'extend' : 'toggle',
+                              false,
+                          ),
+                      onHeaderCheckbox: (): void =>
+                          this.commandPipeline.toggleFilteredRowSelection(),
+                      onRowClick: (index, id, action): boolean => {
+                          if (
+                              !this.getBoundFocusTarget({
+                                  kind: 'cell',
+                                  displayIndex: index,
+                                  colId: id,
+                                  rowId: null,
+                              })
+                          )
+                              return false;
+                          if (
+                              action === 'toggle' &&
+                              cellSelection !== false &&
+                              cellSelection.mode === 'range' &&
+                              this.columnModel.hasColumn(id) &&
+                              !this.commandPipeline.canAddCellRange()
+                          )
+                              return false;
+                          return cellSelection !== false && this.columnModel.hasColumn(id)
+                              ? this.commandPipeline.selectCellFromUi(
+                                    index,
+                                    id,
+                                    action === 'toggle' ? 'add' : action,
+                                    rowSelection !== false &&
+                                        (rowSelection.selectOnRowClick ?? true),
+                                )
+                              : rowSelection !== false && (rowSelection.selectOnRowClick ?? true)
+                                ? this.commandPipeline.selectRowFromUi(index, id, action)
+                                : false;
+                      },
+                  });
+        if (normalized.rowSelection !== false || normalized.cellSelection !== false)
+            this.dom.gridRoot.setAttribute(
+                'aria-multiselectable',
+                String(
+                    (normalized.rowSelection !== false &&
+                        normalized.rowSelection.mode === 'multiple') ||
+                        (normalized.cellSelection !== false &&
+                            normalized.cellSelection.mode === 'range'),
+                ),
+            );
 
         try {
             this.commandPipeline.initialize();
@@ -467,37 +810,44 @@ export class Grid<T extends object> implements GridApi<T> {
 
     private scheduleRender(): void {
         if (this.destroyed || this.rafId !== null) return;
-        this.rafId = requestAnimationFrame((time) => {
+        this.rafId = this.container.ownerDocument.defaultView!.requestAnimationFrame((time) => {
             this.rafId = null;
             try {
                 this.pinnedInput.advance(time);
-                this.renderFrame();
+                this.renderFrame(time);
             } catch (error) {
                 // Value errors have already been delivered through the public error event.
                 if (!(error instanceof GridValueError)) throw error;
             }
-            if (this.pinnedInput.isActive()) this.scheduleRender();
+            if (this.pinnedInput.isActive() || this.selectionController?.needsFrame())
+                this.scheduleRender();
         });
     }
 
-    private renderFrame(): void {
+    private renderFrame(
+        time = this.container.ownerDocument.defaultView?.performance.now() ?? 0,
+    ): void {
         if (this.destroyed) return;
 
         try {
-            this.renderFrameUnsafe();
+            this.renderFrameUnsafe(time);
         } catch (error) {
             if (error instanceof GridValueError) this.commandPipeline.emitValueError(error);
             throw error;
         }
     }
 
-    private renderFrameUnsafe(): void {
+    private renderFrameUnsafe(time: number): void {
         const startedAt = this.diagnostics ? performance.now() : 0;
         const viewport = this.dom.bodyViewport;
         const hostSize = { width: this.container.clientWidth, height: this.container.clientHeight };
         const width = viewport.clientWidth;
         const height = viewport.clientHeight;
         const gutter = Math.max(0, viewport.offsetWidth - width);
+        const selectionRect = this.selectionController?.isActive()
+            ? viewport.getBoundingClientRect()
+            : null;
+        const bottomLane = selectionRect ? Math.max(0, viewport.offsetHeight - height) : 0;
         const rowModel = this.commandPipeline.getRowModel();
         const rowCount = this.commandPipeline.runValueProcessing(() =>
             rowModel.getDisplayedRowCount(),
@@ -530,10 +880,46 @@ export class Grid<T extends object> implements GridApi<T> {
         }
         this.columnResizeController.validateActive();
         this.columnReorderController.onFrame();
-        const snapshot = this.captureViewport();
+        let snapshot = this.captureViewport();
         this.viewportModel.update(
             this.calibration.isMeasurable ? snapshot : { ...snapshot, height: 0 },
         );
+        if (selectionRect) {
+            this.selectionController?.advance(
+                {
+                    layout: this.columnModel.getLayoutSnapshot(),
+                    geometry: this.surfaceCoordinator.getGeometry(),
+                    rowCount,
+                    rowHeight: this.viewportModel.getRowHeight(),
+                    logicalTop:
+                        this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop,
+                    logicalLeft: snapshot.scrollLeft,
+                    bodyHeight: snapshot.height,
+                    bottomLane,
+                    left: selectionRect.left,
+                    top: selectionRect.top,
+                    physicalTop: snapshot.scrollTop,
+                    maxPhysicalTop: Math.max(
+                        0,
+                        this.viewportModel.getPhysicalCanvasHeight(rowCount) - snapshot.height,
+                    ),
+                    writeOffsets: (left, top) => {
+                        this.surfaceCoordinator.writeOffsets(left, top);
+                        const actual = this.captureViewport();
+                        this.viewportModel.update(actual);
+                        return {
+                            logicalLeft: actual.scrollLeft,
+                            logicalTop:
+                                this.viewportModel.getVerticalScrollState(rowCount)
+                                    .logicalScrollTop,
+                            physicalTop: actual.scrollTop,
+                        };
+                    },
+                },
+                time,
+            );
+            snapshot = this.captureViewport();
+        }
         const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
         const canvasHeightWrite = this.rowRenderer.setCanvasHeight(
             this.viewportModel.getPhysicalCanvasHeight(rowCount),
@@ -578,9 +964,25 @@ export class Grid<T extends object> implements GridApi<T> {
             `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
         );
         const rowStats = this.commandPipeline.runValueProcessing(() =>
-            this.rowRenderer.render(rowModel, rowRange, columnRange, verticalScroll, {
-                centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
-            }),
+            this.rowRenderer.render(
+                rowModel,
+                rowRange,
+                columnRange,
+                verticalScroll,
+                {
+                    centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
+                },
+                this.commandPipeline.getSelectionModel()
+                    ? {
+                          model: this.commandPipeline.getSelectionModel()!,
+                          identity: this.commandPipeline.getIdentityModel(),
+                          checkboxColId: this.getCheckboxColumnId(),
+                          rowEnabled: this.rowSelectionOptions !== false,
+                          cellEnabled: this.cellSelectionEnabled,
+                          preview: this.selectionController?.getPreview() ?? null,
+                      }
+                    : undefined,
+            ),
         );
         const headerStats = this.headerRenderer.render(
             columnRange,
@@ -591,14 +993,17 @@ export class Grid<T extends object> implements GridApi<T> {
                 centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
                 groupLabels,
             },
+            this.getCheckboxColumnId() !== null
+                ? {
+                      colId: this.getCheckboxColumnId(),
+                      summary: this.commandPipeline.getRowSelectionSummary(),
+                  }
+                : undefined,
         );
         this.columnMenuController?.afterRender();
-        this.dom.gridContainer.setAttribute('role', 'grid');
-        this.dom.gridContainer.setAttribute(
-            'aria-rowcount',
-            String(rowCount + this.headerRowCount),
-        );
-        this.dom.gridContainer.setAttribute(
+        this.dom.gridRoot.setAttribute('role', 'grid');
+        this.dom.gridRoot.setAttribute('aria-rowcount', String(rowCount + this.headerRowCount));
+        this.dom.gridRoot.setAttribute(
             'aria-colcount',
             String(
                 layout.start.columns.length +
@@ -641,7 +1046,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 },
                 renderDurationMs: performance.now() - startedAt,
             };
-            this.diagnostics.onFrame(diagnostics);
+            this.commandPipeline.runDomFocus(() => this.diagnostics?.onFrame(diagnostics));
         }
         this.commandPipeline.emitValueErrors(rowStats.errors);
     }
@@ -686,6 +1091,8 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.gridContainer,
         );
         return (): void => {
+            this.focusController?.beforePresentation();
+            this.selectionController?.cancel();
             this.pinnedInput.cancel();
             this.columnMenuController?.cancel();
             this.committedMetrics = metrics;
@@ -734,12 +1141,69 @@ export class Grid<T extends object> implements GridApi<T> {
         return this.commandPipeline.getFocusPosition();
     }
 
+    getSelectionState(): Readonly<SelectionState> {
+        this.assertActive();
+        return this.commandPipeline.getSelectionState();
+    }
+
+    setRowSelected(row: Readonly<RowAddress>, selected: boolean): boolean {
+        return this.commandPipeline.setRowSelected(row, selected);
+    }
+
+    isRowSelected(row: Readonly<RowAddress>): boolean {
+        return this.commandPipeline.isRowSelected(row);
+    }
+
+    selectAllRows(scope?: 'filtered' | 'page' | 'all'): void {
+        this.commandPipeline.selectAllRows(scope);
+    }
+
+    clearRowSelection(): void {
+        this.commandPipeline.clearRowSelection();
+    }
+
+    applySelectionState(state: Readonly<SelectionState>): void {
+        this.commandPipeline.applySelectionState(state);
+    }
+
+    setCellRange(
+        anchor: Readonly<CellAddress>,
+        focus: Readonly<CellAddress>,
+        add = false,
+    ): boolean {
+        return this.commandPipeline.setCellRange(anchor, focus, add);
+    }
+
+    clearCellSelection(): void {
+        this.commandPipeline.clearCellSelection();
+    }
+
+    clearSelection(): void {
+        this.commandPipeline.clearSelection();
+    }
+
     setFocusedCell(cell: Readonly<CellAddress> | null, options?: Readonly<FocusOptions>): boolean {
         return this.commandPipeline.setFocusedCell(cell, options);
     }
 
     setFocusedHeader(colId: string, options?: Readonly<FocusOptions>): boolean {
         return this.commandPipeline.setFocusedHeader(colId, options);
+    }
+
+    private getCheckboxColumnId(): string | null {
+        const options = this.rowSelectionOptions;
+        if (options === false || !options.showCheckbox) return null;
+        if (options.checkboxPlacement === 'selectionColumn')
+            return this.columnModel.getSelectionColumn()?.colId ?? null;
+        const layout = this.columnModel.getLayoutSnapshot();
+        return options.checkboxColId !== undefined
+            ? this.columnModel.getColumnById(options.checkboxColId)?.isVisible
+                ? options.checkboxColId
+                : null
+            : (layout.start.columns[0]?.colId ??
+                  layout.center.columns[0]?.colId ??
+                  layout.end.columns[0]?.colId ??
+                  null);
     }
 
     private canFocus(position: NonNullable<FocusPosition>): boolean {
@@ -813,9 +1277,17 @@ export class Grid<T extends object> implements GridApi<T> {
                 ? target.element
                 : null;
         this.viewportModel.update(snapshot);
-        const logical = this.viewportModel.getVerticalScrollState(
-            this.displayedRowCount,
-        ).logicalScrollTop;
+        const verticalScroll = this.viewportModel.getVerticalScrollState(this.displayedRowCount);
+        if (
+            !this.rowRenderer.isBindingCurrent(
+                this.commandPipeline.getRowModel(),
+                position.displayIndex,
+                position.colId,
+                verticalScroll,
+            )
+        )
+            return null;
+        const logical = verticalScroll.logicalScrollTop;
         const top = position.displayIndex * this.viewportModel.getRowHeight();
         if (top >= logical + snapshot.height || top + this.viewportModel.getRowHeight() <= logical)
             return null;
@@ -997,6 +1469,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.assertCanDestroy();
         if (this.destroyed) return;
         this.destroyed = true;
+        this.keyboardController.destroy();
+        this.selectionController?.destroy();
         this.focusController.destroy();
         this.dom.bodyViewport.removeEventListener('scroll', this.onScroll);
         this.headerInteractionController.destroy();
@@ -1005,7 +1479,9 @@ export class Grid<T extends object> implements GridApi<T> {
         this.columnReorderController.destroy();
         this.columnMenuController?.destroy();
         this.resizeObserver.disconnect();
-        if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+        if (this.rafId !== null)
+            this.container.ownerDocument.defaultView?.cancelAnimationFrame(this.rafId);
+        this.rafId = null;
         this.eventService.destroy();
         this.rowRenderer.destroy();
         this.commandPipeline.destroy();
@@ -1016,6 +1492,9 @@ export class Grid<T extends object> implements GridApi<T> {
         this.rowPool.destroy();
         this.pinnedInput.destroy();
         this.surfaceCoordinator.destroy();
+        this.columnModel.destroy();
+        this.diagnostics = undefined;
+        this.columnMenuOptions = false;
         this.dom.gridContainer.remove();
     }
 
@@ -1175,6 +1654,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private registerOptionListeners(options: GridOptions<T>): void {
+        if (options.onSelectionChanged)
+            this.eventService.addEventListener('selectionChanged', options.onSelectionChanged);
         if (options.onFocusChanged)
             this.eventService.addEventListener('focusChanged', options.onFocusChanged);
         if (options.onColumnStateChanged) {

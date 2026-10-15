@@ -1,4 +1,5 @@
 import { ClientSideRowModel, DirectRowModel } from './RowModel.ts';
+import type { SelectionState } from '../types.ts';
 
 export type NormalizedRowIdentity<T extends object> =
     | {
@@ -101,6 +102,15 @@ export class RowIdentityModel<T extends object> {
     getDataEpoch(): string {
         return this.epoch;
     }
+    getSelectionIdentity(): SelectionState['rowIdentity'] {
+        return this.isStable()
+            ? Object.freeze({ kind: 'stable' })
+            : Object.freeze({
+                  kind: 'generated',
+                  strategy: this.config?.kind === 'generated' ? this.config.strategy : 'index',
+                  dataEpoch: this.epoch,
+              });
+    }
     isStable(): boolean {
         return this.config?.kind === 'key' || this.config?.kind === 'getter';
     }
@@ -109,6 +119,44 @@ export class RowIdentityModel<T extends object> {
     }
     getCacheSize(): number {
         return this.clientIds?.length ?? this.byIndex.size;
+    }
+
+    ownsRowModel(rows: OwnedRows<T>): boolean {
+        return this.assertActive() === rows;
+    }
+
+    /** Prepare identity for owned immutable rows without publishing or changing accepted IDs. */
+    prepareClientTransaction(
+        rows: ClientSideRowModel<T>,
+        structural: boolean,
+    ): RowIdentityModel<T> {
+        const current = this.assertActive();
+        if (!(current instanceof ClientSideRowModel) || !(rows instanceof ClientSideRowModel))
+            throw new Error('Row transactions require client row models');
+        if (!structural && rows.getSourceRowCount() !== current.getSourceRowCount())
+            throw new Error('Non-structural row transactions must preserve source row count');
+        const candidate = new RowIdentityModel(rows, this.config, {
+            createUUID: this.createUUID!,
+            createEpoch: this.isStable() || !structural ? (): string => this.epoch : undefined,
+            dataRevision: this.revision + 1,
+        });
+        try {
+            if (
+                !structural &&
+                this.config?.kind === 'generated' &&
+                this.config.strategy === 'uuid'
+            ) {
+                for (let index = 0; index < current.getSourceRowCount(); index++) {
+                    const id = this.clientIds?.[index] ?? this.byIndex.get(index);
+                    if (id !== undefined) candidate.byIndex.set(index, id);
+                }
+            }
+            candidate.prepareClient();
+            return candidate;
+        } catch (error) {
+            candidate.destroy();
+            throw error;
+        }
     }
 
     prepareClient(): void {

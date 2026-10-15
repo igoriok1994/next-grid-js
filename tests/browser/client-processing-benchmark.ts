@@ -574,6 +574,7 @@ function createCommandOperation(
             view: reference.view,
             versions: {
                 focusVersion: before.versions.focusVersion,
+                selectionVersion: before.versions.selectionVersion,
                 transactionVersion: before.versions.transactionVersion + Number(mutation),
                 modelVersion: before.versions.modelVersion + Number(mutation),
                 processingVersion: before.versions.processingVersion + Number(mutation),

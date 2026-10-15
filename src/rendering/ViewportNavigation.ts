@@ -1,5 +1,167 @@
 import type { ScrollAlignment } from '../types.ts';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
+import type { PinnedSurfaceGeometry } from '../model/PinnedSurfaceGeometry.ts';
+
+export interface SelectionPoint {
+    readonly x: number;
+    readonly y: number;
+}
+export interface SelectionHit {
+    readonly displayIndex: number;
+    readonly colId: string;
+}
+export interface SelectionHitContext<T extends object> {
+    readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
+    readonly geometry: Readonly<PinnedSurfaceGeometry>;
+    readonly rowCount: number;
+    readonly rowHeight: number;
+    readonly logicalTop: number;
+    readonly logicalLeft: number;
+    readonly bodyHeight: number;
+    readonly bottomLane: number;
+}
+
+export function hitTestSelectionCell<T extends object>(
+    context: Readonly<SelectionHitContext<T>>,
+    point: Readonly<SelectionPoint>,
+): Readonly<SelectionHit> | null {
+    const { layout, geometry } = context;
+    if (
+        !layout.context.isMeasurable ||
+        context.rowCount === 0 ||
+        context.bodyHeight <= 0 ||
+        geometry.usableWidth <= 0 ||
+        !Number.isFinite(point.x) ||
+        !Number.isFinite(point.y)
+    )
+        return null;
+    if (
+        (point.x >= geometry.usableWidth &&
+            point.x < geometry.usableWidth + geometry.protectedRightLane) ||
+        (point.y >= context.bodyHeight && point.y < context.bodyHeight + context.bottomLane)
+    )
+        return null;
+    const x = Math.max(0, Math.min(geometry.usableWidth - 1e-6, point.x));
+    const y = Math.max(0, Math.min(context.bodyHeight - 1e-6, point.y));
+    const rtl = layout.context.direction === 'rtl';
+    const leftPartition = rtl ? layout.end : layout.start;
+    const rightPartition = rtl ? layout.start : layout.end;
+    const inLeft = x < geometry.physicalLeftWidth;
+    const inCenter = !inLeft && x < geometry.physicalLeftWidth + geometry.centerWidth;
+    const partition = inLeft ? leftPartition : inCenter ? layout.center : rightPartition;
+    const local = inLeft
+        ? x
+        : inCenter
+          ? x - geometry.physicalLeftWidth
+          : x - geometry.physicalLeftWidth - geometry.centerWidth;
+    const offset = inCenter ? context.logicalLeft : partition.clipOffset;
+    const logical = offset + (rtl ? partition.clipWidth - local - 1e-6 : local);
+    let first = 0;
+    let last = partition.columns.length;
+    while (first < last) {
+        const middle = (first + last) >>> 1;
+        if (partition.offsets[middle] + partition.columns[middle].width <= logical)
+            first = middle + 1;
+        else last = middle;
+    }
+    let column = partition.columns[first];
+    if (!column || logical < partition.offsets[first]) return null;
+    if (column.kind === 'selection') {
+        const data = [layout.start, layout.center, layout.end]
+            .flatMap((part) => part.columns)
+            .filter((leaf) => leaf.kind !== 'selection');
+        column = column.pinned === 'start' ? data[0] : data.at(-1)!;
+        if (!column) return null;
+    }
+    return {
+        displayIndex: Math.min(
+            context.rowCount - 1,
+            Math.max(0, Math.floor((context.logicalTop + y) / context.rowHeight)),
+        ),
+        colId: column.colId,
+    };
+}
+
+export interface SelectionScrollInput {
+    readonly point: Readonly<SelectionPoint>;
+    readonly centerLeft: number;
+    readonly centerWidth: number;
+    readonly rightPinnedWidth: number;
+    readonly height: number;
+    readonly x: number;
+    readonly y: number;
+    readonly maxX: number;
+    readonly maxY: number;
+    readonly direction: 'ltr' | 'rtl';
+    readonly previousTime: number | null;
+    readonly time: number;
+}
+
+export interface SelectionScrollResult {
+    readonly x: number;
+    readonly y: number;
+    readonly continue: boolean;
+    readonly cancelled: boolean;
+}
+
+export function advanceSelectionAutoscroll(
+    input: Readonly<SelectionScrollInput>,
+): Readonly<SelectionScrollResult> {
+    const { point, time, previousTime } = input;
+    if (
+        ![
+            point.x,
+            point.y,
+            time,
+            input.x,
+            input.y,
+            input.maxX,
+            input.maxY,
+            input.centerLeft,
+            input.centerWidth,
+            input.rightPinnedWidth,
+            input.height,
+        ].every(Number.isFinite) ||
+        [
+            input.maxX,
+            input.maxY,
+            input.centerLeft,
+            input.centerWidth,
+            input.rightPinnedWidth,
+            input.height,
+        ].some((value) => value < 0) ||
+        (previousTime !== null && (!Number.isFinite(previousTime) || time < previousTime))
+    )
+        return { x: input.x, y: input.y, continue: false, cancelled: true };
+    const velocity = (position: number, length: number): number => {
+        if (length <= 0) return 0;
+        const band = Math.min(24, length / 2);
+        if (position < band) return -Math.min(1, (band - position) / band);
+        if (position > length - band) return Math.min(1, (position - length + band) / band);
+        return 0;
+    };
+    const inCenter =
+        (point.x >= input.centerLeft || input.centerLeft === 0) &&
+        (point.x <= input.centerLeft + input.centerWidth || input.rightPinnedWidth === 0);
+    const vx = inCenter
+        ? velocity(point.x - input.centerLeft, input.centerWidth) *
+          (input.direction === 'rtl' ? -1 : 1)
+        : 0;
+    const vy = velocity(point.y, input.height);
+    const dt = previousTime === null ? 0 : Math.min(32, time - previousTime);
+    const x = Math.max(0, Math.min(input.maxX, input.x + vx * dt));
+    const y = Math.max(0, Math.min(input.maxY, input.y + vy * dt));
+    return {
+        x,
+        y,
+        cancelled: false,
+        continue:
+            (vx < 0 && x > 0) ||
+            (vx > 0 && x < input.maxX) ||
+            (vy < 0 && y > 0) ||
+            (vy > 0 && y < input.maxY),
+    };
+}
 
 const ALIGNMENTS: ReadonlySet<string> = new Set(['nearest', 'start', 'center', 'end']);
 

@@ -3,6 +3,9 @@ import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot, RowSurface } from './RowPool';
 import type { RenderableRowModel } from '../model/RowModel';
 import { GridValueError, type ValueService } from '../model/ValueService';
+import { RowIdentityError, type RowIdentityModel } from '../model/RowIdentityModel.ts';
+import type { SelectionModel } from '../model/SelectionModel.ts';
+import type { CellSelectionPreview } from '../grid/GridSelectionController.ts';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -11,7 +14,16 @@ export interface RowRenderStats {
 }
 
 export interface RowRenderResult extends RowRenderStats {
-    readonly errors: readonly GridValueError[];
+    readonly errors: readonly (GridValueError | RowIdentityError)[];
+}
+
+export interface RowSelectionRenderContext<T extends object> {
+    readonly model: SelectionModel;
+    readonly identity: RowIdentityModel<T>;
+    readonly checkboxColId?: string | null;
+    readonly rowEnabled?: boolean;
+    readonly cellEnabled?: boolean;
+    readonly preview?: Readonly<CellSelectionPreview> | null;
 }
 
 export interface RowSurfaceContext {
@@ -40,6 +52,8 @@ export class RowRenderer<T extends object> {
     private activeRowModel: RenderableRowModel<T> | null = null;
     private rowModelVersion = 0;
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
+    private ownershipRange: Readonly<IndexRange> | null = null;
+    private hasBodyFocus = false;
 
     constructor(
         private readonly pool: RowPool,
@@ -48,6 +62,7 @@ export class RowRenderer<T extends object> {
         private readonly bodyContent: HTMLElement,
         private rowHeight: number,
         private readonly headerRowCount = 1,
+        private readonly rowOwner?: HTMLElement,
     ) {}
 
     setRowHeight(height: number): void {
@@ -64,15 +79,51 @@ export class RowRenderer<T extends object> {
         return this.getBoundCellInfo(displayIndex, colId)?.element ?? null;
     }
 
+    getBoundCheckbox(displayIndex: number, colId: string): HTMLInputElement | null {
+        const row = this.activeRows.get(displayIndex);
+        const checkbox = row?.selection?.checkbox;
+        const cell = this.getBoundCell(displayIndex, colId);
+        return checkbox && !checkbox.hidden && !checkbox.disabled && checkbox.parentElement === cell
+            ? checkbox
+            : null;
+    }
+
     getBoundCellInfo(displayIndex: number, colId: string): Readonly<CellSlot> | null {
         const row = this.activeRows.get(displayIndex);
         if (!row) return null;
-        const column = this.columnModel.getProcessingIndex(colId);
+        const column = this.columnModel.getRenderIndex(colId);
         const cell = column === undefined ? undefined : row.activeCells.get(column);
         return cell?.colId === colId && cell.displayIndex === displayIndex ? cell : null;
     }
 
+    isBindingCurrent(
+        rowModel: RenderableRowModel<T>,
+        displayIndex: number,
+        colId: string,
+        verticalScroll: Readonly<VerticalScrollState>,
+    ): boolean {
+        const cell = this.getBoundCellInfo(displayIndex, colId);
+        const row = this.activeRows.get(displayIndex);
+        return (
+            this.activeRowModel === rowModel &&
+            Boolean(
+                cell &&
+                row &&
+                cell.dataVersion === rowModel.getDataVersion() &&
+                cell.mappingVersion === rowModel.getMappingVersion() &&
+                cell.layoutVersion === this.columnModel.getLayoutSnapshot().layoutVersion &&
+                row.top ===
+                    displayIndex * this.rowHeight -
+                        verticalScroll.logicalScrollTop +
+                        verticalScroll.physicalScrollTop,
+            )
+        );
+    }
+
     paintFocus(position: Readonly<FocusPosition>, version: number): number {
+        const hasBodyFocus = position?.kind === 'cell';
+        // Released cells reset focus paint; an empty target only needs to clear prior paint once.
+        if (!hasBodyFocus && !this.hasBodyFocus) return 0;
         let writes = 0;
         for (const row of this.activeRows.values())
             for (const cell of row.activeCells.values()) {
@@ -87,6 +138,7 @@ export class RowRenderer<T extends object> {
                 }
                 cell.focusVersion = version;
             }
+        this.hasBodyFocus = hasBodyFocus;
         return writes;
     }
 
@@ -103,13 +155,14 @@ export class RowRenderer<T extends object> {
         columnRange: IndexRange,
         verticalScroll: VerticalScrollState,
         surfaces?: Readonly<RowSurfaceContext>,
+        selection?: Readonly<RowSelectionRenderContext<T>>,
     ): Readonly<RowRenderResult> {
         if (
             surfaces &&
             (!Number.isFinite(surfaces.centerCanvasWidth) || surfaces.centerCanvasWidth < 0)
         )
             throw new Error('Row surface center canvas width must be nonnegative and finite');
-        const errors: GridValueError[] = [];
+        const errors: (GridValueError | RowIdentityError)[] = [];
         this.stats.rowLayoutWrites = 0;
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
@@ -118,7 +171,10 @@ export class RowRenderer<T extends object> {
             this.rowModelVersion++;
         }
         this.releaseRowsOutside(rowRange);
-        if (rowRange.last < rowRange.first) return this.createResult(errors);
+        if (rowRange.last < rowRange.first) {
+            this.bindRowOwnership(rowRange);
+            return this.createResult(errors);
+        }
 
         const dataVersion = rowModel.getDataVersion();
         const mappingVersion = rowModel.getMappingVersion();
@@ -135,11 +191,12 @@ export class RowRenderer<T extends object> {
             if (this.bindRow(slot, displayIndex, sourceIndex, verticalScroll)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
             }
+            const data = bindings.length ? rowModel.getRow(displayIndex) : undefined;
             this.syncCells(
                 slot,
                 displayIndex,
                 sourceIndex,
-                rowModel.getRow(displayIndex),
+                data,
                 bindings,
                 dataVersion,
                 mappingVersion,
@@ -147,8 +204,122 @@ export class RowRenderer<T extends object> {
                 desired,
             );
             if (surfaces) this.bindAriaOwnership(slot, bindings);
+            if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
         }
+        this.bindRowOwnership(bindings.length ? rowRange : { first: 0, last: -1 });
         return this.createResult(errors);
+    }
+
+    private bindRowOwnership(range: Readonly<IndexRange>): void {
+        if (
+            !this.rowOwner ||
+            (this.ownershipRange?.first === range.first && this.ownershipRange.last === range.last)
+        )
+            return;
+        const ids: string[] = [];
+        for (let index = range.first; index <= range.last; index++)
+            ids.push(this.activeRows.get(index)!.element.id);
+        if (ids.length) this.rowOwner.setAttribute('aria-owns', ids.join(' '));
+        else this.rowOwner.removeAttribute('aria-owns');
+        this.ownershipRange = { ...range };
+    }
+
+    private paintRowSelection(
+        slot: RowSlot,
+        data: T | undefined,
+        dataVersion: number,
+        context: Readonly<RowSelectionRenderContext<T>>,
+        errors: (GridValueError | RowIdentityError)[],
+    ): void {
+        const state = slot.selection;
+        if (!state) throw new Error('Missing enabled row-selection pool metadata');
+        const hasData = data !== undefined;
+        if (
+            state.sourceIndex !== slot.sourceIndex ||
+            state.dataVersion !== dataVersion ||
+            state.rowModelVersion !== this.rowModelVersion ||
+            state.hasData !== hasData
+        ) {
+            state.rowId = null;
+            try {
+                if (hasData)
+                    state.rowId = context.identity.getRowId(slot.sourceIndex, data) ?? null;
+            } catch (error) {
+                if (!(error instanceof RowIdentityError)) throw error;
+                errors.push(error);
+            }
+            state.sourceIndex = slot.sourceIndex;
+            state.dataVersion = dataVersion;
+            state.rowModelVersion = this.rowModelVersion;
+            state.hasData = hasData;
+        }
+        const selected =
+            context.rowEnabled !== false &&
+            state.rowId !== null &&
+            context.model.isRowSelected(state.rowId);
+        for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end]) {
+            if (element && element.classList.contains('grid-row-selected') !== selected)
+                element.classList.toggle('grid-row-selected', selected);
+        }
+        const aria = context.rowEnabled === false || state.rowId === null ? null : selected;
+        if (state.selected !== aria) {
+            if (aria === null) slot.element.removeAttribute('aria-selected');
+            else slot.element.setAttribute('aria-selected', String(aria));
+            state.selected = aria;
+        }
+        if (context.cellEnabled) {
+            const epoch = context.identity.getDataEpoch();
+            const version = context.model.getVersion();
+            for (const cell of slot.activeCells.values()) {
+                if (this.columnModel.getColumnById(cell.colId!)?.kind === 'selection') continue;
+                const preview = context.preview;
+                const committed = context.model.isCellSelected(
+                    state.rowId,
+                    slot.sourceIndex,
+                    epoch,
+                    cell.colId!,
+                    preview?.excludedRangeId,
+                );
+                const active = preview
+                    ? (slot.displayIndex >= preview.first &&
+                          slot.displayIndex <= preview.last &&
+                          preview.colIds.has(cell.colId!)) ||
+                      (preview.add && committed)
+                    : committed;
+                if (cell.selectionActive !== active) {
+                    cell.element.classList.toggle('grid-cell-selected', active);
+                    cell.element.setAttribute('aria-selected', String(active));
+                    cell.selectionActive = active;
+                }
+                cell.selectionVersion = version;
+            }
+        }
+        const checkbox = state.checkbox;
+        if (checkbox) {
+            const index = context.checkboxColId
+                ? this.columnModel.getRenderIndex(context.checkboxColId)
+                : undefined;
+            const target = index === undefined ? undefined : slot.activeCells.get(index);
+            for (const cell of slot.activeCells.values()) {
+                const placed = cell === target;
+                if (cell.element.classList.contains('grid-cell-has-checkbox') !== placed)
+                    cell.element.classList.toggle('grid-cell-has-checkbox', placed);
+            }
+            if (target) {
+                if (checkbox.parentElement !== target.element)
+                    target.element.insertBefore(checkbox, target.element.firstChild);
+                if (checkbox.hidden) checkbox.hidden = false;
+            } else if (checkbox.parentElement) {
+                checkbox.remove();
+                checkbox.hidden = true;
+            }
+            if (checkbox.checked !== selected) checkbox.checked = selected;
+            if (checkbox.disabled !== (state.rowId === null))
+                checkbox.disabled = state.rowId === null;
+            const label = state.rowId === null ? 'Unavailable row' : `Select row ${state.rowId}`;
+            if (checkbox.getAttribute('aria-label') !== label)
+                checkbox.setAttribute('aria-label', label);
+        }
     }
 
     destroy(): void {
@@ -157,6 +328,9 @@ export class RowRenderer<T extends object> {
         }
         this.activeRows.clear();
         this.activeRowModel = null;
+        this.rowOwner?.removeAttribute('aria-owns');
+        this.ownershipRange = null;
+        this.hasBodyFocus = false;
     }
 
     private releaseRowsOutside(range: IndexRange): void {
@@ -214,7 +388,7 @@ export class RowRenderer<T extends object> {
         bindings: readonly RowBinding<T>[],
         dataVersion: number,
         mappingVersion: number,
-        errors: GridValueError[],
+        errors: (GridValueError | RowIdentityError)[],
         desired: ReadonlySet<number>,
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
@@ -282,6 +456,8 @@ export class RowRenderer<T extends object> {
         if (cell.left !== offset) cell.element.style.left = `${offset}px`;
         cell.element.dataset.columnIndex = String(binding.visualIndex);
         cell.element.dataset.columnId = column.colId;
+        // Pool release clears classes before a slot changes column ownership.
+        if (column.kind === 'selection') cell.element.classList.add('grid-selection-column');
         cell.colId = column.colId;
         cell.width = column.width;
         cell.left = offset;
@@ -320,7 +496,7 @@ export class RowRenderer<T extends object> {
         for (const { surface, partition, range, base } of partitions) {
             for (let index = range.first; index <= range.last; index++) {
                 const column = partition.columns[index];
-                const columnIndex = this.columnModel.getProcessingIndex(column.colId);
+                const columnIndex = this.columnModel.getRenderIndex(column.colId);
                 if (columnIndex === undefined) throw new Error(`Missing column "${column.colId}"`);
                 const canvasWidth =
                     surface === 'center'
@@ -344,6 +520,15 @@ export class RowRenderer<T extends object> {
     }
 
     private bindAriaOwnership(slot: RowSlot, bindings: readonly RowBinding<T>[]): void {
+        if (!bindings.length) {
+            if (slot.ariaDisplayIndex !== -1) {
+                for (const attribute of ['role', 'aria-rowindex', 'aria-owns', 'id'])
+                    slot.element.removeAttribute(attribute);
+                slot.ariaDisplayIndex = -1;
+                slot.ariaOwns = null;
+            }
+            return;
+        }
         if (slot.ariaDisplayIndex !== slot.displayIndex) {
             slot.element.id = `${this.idPrefix}-row-${slot.displayIndex}`;
             slot.element.setAttribute('role', 'row');
@@ -386,7 +571,7 @@ export class RowRenderer<T extends object> {
         mappingVersion: number,
     ): boolean {
         const hasData = rowData !== undefined;
-        const column = this.columnModel.getColumns()[cell.columnIndex];
+        const column = this.columnModel.getRenderColumn(cell.columnIndex)!;
         if (
             cell.displayIndex === displayIndex &&
             cell.rowModelVersion === this.rowModelVersion &&
@@ -399,10 +584,10 @@ export class RowRenderer<T extends object> {
         }
 
         const content =
-            rowData === undefined
+            rowData === undefined || column.kind === 'selection'
                 ? ''
                 : this.valueService.formatValue(column, rowData, sourceIndex);
-        cell.element.textContent = content;
+        (cell.content ?? cell.element).textContent = content;
         this.clearCellError(cell);
         cell.displayIndex = displayIndex;
         cell.rowModelVersion = this.rowModelVersion;
@@ -422,7 +607,7 @@ export class RowRenderer<T extends object> {
         dataVersion: number,
         mappingVersion: number,
     ): boolean {
-        const column = this.columnModel.getColumns()[cell.columnIndex];
+        const column = this.columnModel.getRenderColumn(cell.columnIndex)!;
         const identity = [
             error.operation,
             error.colId,
@@ -434,7 +619,7 @@ export class RowRenderer<T extends object> {
         ].join('\u0000');
         const changed = cell.errorIdentity !== identity;
 
-        cell.element.textContent = '';
+        (cell.content ?? cell.element).textContent = '';
         cell.element.classList.add('grid-cell-error');
         cell.element.setAttribute('aria-invalid', 'true');
         cell.displayIndex = displayIndex;
@@ -454,7 +639,9 @@ export class RowRenderer<T extends object> {
         cell.element.removeAttribute('aria-invalid');
     }
 
-    private createResult(errors: readonly GridValueError[]): Readonly<RowRenderResult> {
+    private createResult(
+        errors: readonly (GridValueError | RowIdentityError)[],
+    ): Readonly<RowRenderResult> {
         return Object.freeze({
             rowLayoutWrites: this.stats.rowLayoutWrites,
             cellLayoutWrites: this.stats.cellLayoutWrites,

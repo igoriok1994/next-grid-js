@@ -36,25 +36,25 @@ export class HeaderInteractionController {
         this.root.removeEventListener('click', this.onClick);
     }
 
+    activateColumn(colId: string, additive = false): boolean {
+        if (this.destroyed || !this.options.isClientSide()) return false;
+        const column = this.options.getColumn(colId);
+        if (!column?.isSortable) return false;
+        this.options.onCommand({
+            type: 'setSort',
+            sort: getNextSortModelForColumn(this.options.getSortModel(), column.colId, additive),
+        });
+        return true;
+    }
+
     private readonly onClick = (event: MouseEvent): void => {
         if (event.defaultPrevented || closestTarget(event.target, '[data-header-control]')) return;
-        if (!this.options.isClientSide()) return;
         const headerCell = closestTarget(event.target, '.grid-header-cell');
         if (!headerCell || !this.root.contains(headerCell as Node)) return;
 
         const colId = readDatasetValue(headerCell, 'columnId');
         if (!colId) return;
-        const column = this.options.getColumn(colId);
-        if (!column?.isSortable) return;
-
-        this.options.onCommand({
-            type: 'setSort',
-            sort: getNextSortModelForColumn(
-                this.options.getSortModel(),
-                column.colId,
-                event.shiftKey,
-            ),
-        });
+        this.activateColumn(colId, event.shiftKey);
     };
 }
 
@@ -81,4 +81,3 @@ function readDatasetValue(target: object, key: string): string | undefined {
 function isObject(value: unknown): value is object {
     return typeof value === 'object' && value !== null;
 }
-

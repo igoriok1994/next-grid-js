@@ -43,7 +43,7 @@ export class GroupHeaderRenderer {
                 row.className = 'grid-header-group-row';
                 row.dataset.groupLevel = String(level);
                 row.setAttribute('role', surface === 'center' ? 'row' : 'presentation');
-                if (surface === 'center') row.setAttribute('aria-rowindex', String(level + 1));
+                if (surface === 'center') row.removeAttribute('role');
                 leaf.before(row);
                 this.rows[surface].push(row);
             }
@@ -119,6 +119,15 @@ export class GroupHeaderRenderer {
                 .map((fragment) => this.active.get(fragment.key)!.element.id)
                 .join(' ');
             const row = this.rows.center[level];
+            if (!owns) {
+                for (const attribute of ['role', 'aria-rowindex', 'aria-owns'])
+                    row.removeAttribute(attribute);
+                continue;
+            }
+            if (row.getAttribute('role') !== 'row') {
+                row.setAttribute('role', 'row');
+                row.setAttribute('aria-rowindex', String(level + 1));
+            }
             if (row.getAttribute('aria-owns') !== owns) row.setAttribute('aria-owns', owns);
         }
         return labels;

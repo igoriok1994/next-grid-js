@@ -1,6 +1,7 @@
 import type { IndexRange, SortDirection, SortModel, FocusPosition } from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { RowSurface } from './RowPool';
+import type { RowSelectionSummary } from '../grid/GridCommandPipeline';
 
 export interface HeaderSurfaceContext {
     readonly start: HTMLElement;
@@ -19,6 +20,7 @@ interface HeaderBinding<T extends object> {
 }
 
 interface HeaderSlot {
+    checkbox: HTMLInputElement | null;
     element: HTMLElement;
     label: HTMLElement;
     sortIndicator: HTMLElement;
@@ -61,6 +63,7 @@ export class HeaderRenderer<T extends object> {
         private readonly headerRow: HTMLElement,
         private readonly headerRowCount = 1,
         private readonly menuId?: string,
+        private readonly showCheckbox = false,
     ) {}
 
     ensureCapacity(requiredSize: number): void {
@@ -86,24 +89,37 @@ export class HeaderRenderer<T extends object> {
             resizeHandle.dataset.headerControl = 'resize';
             resizeHandle.setAttribute('role', 'separator');
             resizeHandle.setAttribute('aria-orientation', 'vertical');
-            resizeHandle.tabIndex = 0;
+            resizeHandle.tabIndex = -1;
             resizeHandle.hidden = true;
             const reorderHandle = doc.createElement('button');
             reorderHandle.type = 'button';
+            reorderHandle.tabIndex = -1;
             reorderHandle.className = 'grid-column-reorder-handle';
             reorderHandle.dataset.headerControl = 'reorder';
             reorderHandle.textContent = '\u2194';
             reorderHandle.hidden = true;
             element.append(reorderHandle, label, sortIndicator, resizeHandle);
+            const checkbox = this.showCheckbox ? doc.createElement('input') : null;
+            if (checkbox) {
+                checkbox.type = 'checkbox';
+                checkbox.tabIndex = -1;
+                checkbox.className = 'grid-header-checkbox';
+                checkbox.dataset.headerControl = 'selection';
+                checkbox.hidden = true;
+                checkbox.disabled = true;
+                element.prepend(checkbox);
+            }
             const menuTrigger = this.menuId ? doc.createElement('button') : null;
             if (menuTrigger) {
                 menuTrigger.type = 'button';
+                menuTrigger.tabIndex = -1;
                 menuTrigger.className = 'grid-column-menu-trigger';
                 menuTrigger.dataset.headerControl = 'menu';
                 menuTrigger.textContent = '\u22ee';
                 element.appendChild(menuTrigger);
             }
             const slot: HeaderSlot = {
+                checkbox,
                 element,
                 label,
                 sortIndicator,
@@ -136,6 +152,7 @@ export class HeaderRenderer<T extends object> {
         range: IndexRange,
         sortModel: SortModel = [],
         surfaces?: Readonly<HeaderSurfaceContext>,
+        selection?: Readonly<{ colId: string | null; summary: Readonly<RowSelectionSummary> }>,
     ): Readonly<HeaderRenderStats> {
         if (
             surfaces &&
@@ -166,6 +183,9 @@ export class HeaderRenderer<T extends object> {
                 slot.element.dataset.columnId = column.colId;
                 slot.element.dataset.sortable = String(column.isSortable);
                 if (slot.menuTrigger) {
+                    slot.menuTrigger.hidden = column.kind === 'selection';
+                }
+                if (slot.menuTrigger && column.kind !== 'selection') {
                     slot.element.classList.add('grid-header-has-menu');
                     slot.element.dataset.resizable = String(column.isResizable);
                     slot.menuTrigger.setAttribute('aria-label', `Column menu for ${column.name}`);
@@ -174,7 +194,10 @@ export class HeaderRenderer<T extends object> {
                     slot.menuTrigger.setAttribute('aria-controls', this.menuId!);
                     slot.menuTrigger.setAttribute('aria-expanded', 'false');
                 }
-                slot.label.textContent = column.name;
+                slot.label.textContent = column.kind === 'selection' ? '' : column.name;
+                slot.element.classList.toggle('grid-selection-column', column.kind === 'selection');
+                if (column.kind === 'selection')
+                    slot.element.setAttribute('aria-label', column.name);
                 slot.resizeHandle.hidden = !column.isResizable;
                 slot.resizeHandle.setAttribute('aria-label', `Resize ${column.name}`);
                 slot.resizeHandle.title = `Resize ${column.name}`;
@@ -221,6 +244,28 @@ export class HeaderRenderer<T extends object> {
                 bindingChanged = true;
             }
             if (this.bindSortState(slot, sortModel)) bindingChanged = true;
+            if (slot.checkbox) {
+                const checkbox = slot.checkbox;
+                const visible = selection?.colId === column.colId;
+                if (checkbox.hidden !== !visible) {
+                    checkbox.hidden = !visible;
+                    slot.element.classList.toggle('grid-header-has-checkbox', visible);
+                    bindingChanged = true;
+                }
+                const checked = visible && selection!.summary.checked;
+                const mixed = visible && selection!.summary.mixed;
+                const disabled = !visible || selection!.summary.disabled;
+                if (checkbox.checked !== checked) checkbox.checked = checked;
+                if (checkbox.indeterminate !== mixed) checkbox.indeterminate = mixed;
+                if (checkbox.disabled !== disabled) checkbox.disabled = disabled;
+                if (visible) {
+                    if (checkbox.getAttribute('aria-label') !== 'Select all filtered rows')
+                        checkbox.setAttribute('aria-label', 'Select all filtered rows');
+                    const aria = mixed ? 'mixed' : String(checked);
+                    if (checkbox.getAttribute('aria-checked') !== aria)
+                        checkbox.setAttribute('aria-checked', aria);
+                }
+            }
             const labelId = `${this.idPrefix}-label-${binding.processingIndex}`;
             const labelledBy = surfaces?.groupLabels
                 ? [...(surfaces.groupLabels.get(column.colId) ?? []), labelId].join(' ')
@@ -306,7 +351,16 @@ export class HeaderRenderer<T extends object> {
         slot.focusVersion = -1;
         slot.selectionVersion = -1;
         slot.focusActive = false;
+        if (slot.checkbox) {
+            slot.checkbox.hidden = true;
+            slot.checkbox.checked = false;
+            slot.checkbox.indeterminate = false;
+            slot.checkbox.disabled = true;
+            slot.checkbox.removeAttribute('aria-label');
+            slot.checkbox.removeAttribute('aria-checked');
+        }
         slot.label.removeAttribute('id');
+        slot.element.removeAttribute('aria-label');
         slot.element.removeAttribute('aria-labelledby');
         slot.label.textContent = '';
         slot.sortIndicator.textContent = '';
@@ -378,7 +432,7 @@ export class HeaderRenderer<T extends object> {
                     : partition.totalWidth;
             for (let index = range.first; index <= range.last; index++) {
                 const column = partition.columns[index];
-                const processingIndex = this.columnModel.getProcessingIndex(column.colId);
+                const processingIndex = this.columnModel.getRenderIndex(column.colId);
                 if (processingIndex === undefined)
                     throw new Error(`Missing column "${column.colId}"`);
                 bindings.push({
@@ -402,12 +456,22 @@ export class HeaderRenderer<T extends object> {
         surfaces: Readonly<HeaderSurfaceContext>,
     ): void {
         if (!this.surfaces) {
-            this.headerRow.setAttribute('role', 'row');
-            this.headerRow.setAttribute('aria-rowindex', String(this.headerRowCount));
             surfaces.start.setAttribute('role', 'presentation');
             surfaces.end.setAttribute('role', 'presentation');
         }
         this.surfaces = surfaces;
+        if (!bindings.length) {
+            if (this.ariaOwns !== null) {
+                for (const attribute of ['role', 'aria-rowindex', 'aria-owns'])
+                    this.headerRow.removeAttribute(attribute);
+                this.ariaOwns = null;
+            }
+            return;
+        }
+        if (this.ariaOwns === null) {
+            this.headerRow.setAttribute('role', 'row');
+            this.headerRow.setAttribute('aria-rowindex', String(this.headerRowCount));
+        }
         const owns = bindings
             .map((binding) => `${this.idPrefix}-cell-${binding.processingIndex}`)
             .join(' ');
@@ -443,6 +507,7 @@ export class HeaderRenderer<T extends object> {
             slot.element.removeAttribute('data-sort-direction');
             slot.element.removeAttribute('data-sort-priority');
             slot.element.removeAttribute('aria-sort');
+            slot.element.removeAttribute('aria-label');
         } else {
             slot.element.dataset.sortDirection = direction;
             slot.element.dataset.sortPriority = String(priority);

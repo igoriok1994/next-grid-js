@@ -40,6 +40,7 @@ export function resolveColumnLayout<T extends object>(
     layoutVersion: number,
     external = false,
     previous?: Readonly<ColumnLayoutSnapshot<T>>,
+    selectionColumn?: Readonly<NormalizedColumn<T>>,
 ): Readonly<ColumnLayoutSnapshot<T>> {
     assertContext(context);
     const start: Readonly<NormalizedColumn<T>>[] = [];
@@ -51,6 +52,10 @@ export function resolveColumnLayout<T extends object>(
         if (!definition) throw new Error(`Unknown column "${item.colId}"`);
         const column = Object.freeze({ ...definition, ...item });
         (item.pinned === 'start' ? start : item.pinned === 'end' ? end : center).push(column);
+    }
+    if (selectionColumn) {
+        if (selectionColumn.pinned === 'start') start.unshift(selectionColumn);
+        else end.push(selectionColumn);
     }
     const startWidth = sumWidths(start);
     const endWidth = sumWidths(end);

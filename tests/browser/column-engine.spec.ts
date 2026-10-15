@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Grid } from '../../src/grid/Grid.ts';
 
 test.beforeEach(async ({ page }) => {
     await page.goto('/column-engine.html');
@@ -11,6 +12,71 @@ test.beforeEach(async ({ page }) => {
             true,
         ),
     );
+});
+
+test('mutation callbacks stay dormant through normal rendering, sorting and column transactions', async ({
+    page,
+}) => {
+    const result = await page.evaluate(async () => {
+        const fixture = window.nextGridColumnFixture;
+        const ProductionGrid = fixture.grid.constructor as typeof Grid;
+        fixture.grid.destroy();
+        let mutations = 0;
+        const fail = (): never => {
+            mutations++;
+            throw new Error('Unexpected mutation callback');
+        };
+        const rows = [
+            Object.freeze({ value: 3 }),
+            Object.freeze({ value: 1 }),
+            Object.freeze({ value: 2 }),
+        ];
+        const grid = new ProductionGrid<{ value: number }>({
+            container: document.querySelector<HTMLElement>('#grid')!,
+            rowData: rows,
+            columnDefs: [
+                {
+                    key: 'value',
+                    colId: 'value',
+                    cellDataType: 'number',
+                    isSortable: true,
+                    isFilterable: true,
+                    isEditable: true,
+                    valueParser: fail,
+                    valueValidator: fail,
+                    valueSetter: fail,
+                    valueEquals: fail,
+                    editor: fail,
+                },
+            ],
+        });
+        try {
+            grid.setSortModel([{ colId: 'value', direction: 'asc' }]);
+            grid.setColumnWidth('value', 200);
+            grid.setFocusedCell({ row: { displayIndex: 0 }, colId: 'value' });
+            await new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+            return {
+                mutations,
+                original: rows.map((row) => row.value),
+                text: document.querySelector('.grid-row[data-row-index="0"] .grid-cell')
+                    ?.textContent,
+                controls: document.querySelectorAll(
+                    '.grid-cell input, .grid-cell textarea, .grid-cell select',
+                ).length,
+            };
+        } finally {
+            grid.destroy();
+        }
+    });
+    expect(result).toEqual({
+        mutations: 0,
+        original: [3, 1, 2],
+        text: '1',
+        controls: 0,
+    });
+    await expect(page.locator('.grid-container')).toHaveCount(0);
 });
 
 test('production DOM exposes inactive pin shells and a center wrapper for one native owner', async ({
@@ -792,7 +858,7 @@ test('hidden active columns retain processing; full restore and constructor rest
         window.nextGridColumnFixture.restoreConstructor();
     });
     await expect(page.locator('.grid-header-cell[data-column-id="c2"]')).toHaveCSS('left', '0px');
-    expect(await page.evaluate(() => window.nextGridColumnFixture.grid.getState().version)).toBe(2);
+    expect(await page.evaluate(() => window.nextGridColumnFixture.grid.getState().version)).toBe(3);
     expect(await page.evaluate(() => window.nextGridColumnFixture.grid.getSortModel())).toEqual([
         { colId: 'c0', direction: 'asc' },
     ]);

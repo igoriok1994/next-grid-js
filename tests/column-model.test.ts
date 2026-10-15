@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
+import { ColumnGroupModel } from '../src/model/ColumnGroupModel.ts';
 import { GridValueError, ValueService } from '../src/model/ValueService.ts';
 import type { ColumnDef, BaseColumnDef } from '../src/types.ts';
 import { isKernelEligible } from '../src/data/client/ClientProcessingPreparation.ts';
@@ -11,6 +12,117 @@ interface Row {
 }
 
 describe('Phase 3 column definitions', () => {
+    test('destroy clears definitions, prepared candidates and utility geometry idempotently', () => {
+        const model = new ColumnModel<Row>(
+            [{ key: 'amount', formatter: ({ value }): string => String(value), pinned: 'end' }],
+            undefined,
+            { pinned: 'start' },
+        );
+        const candidate = model.prepareColumnState({
+            version: 1,
+            columns: [{ colId: 'amount', width: 200 }],
+        })!;
+        model.destroy();
+        model.destroy();
+        assert.deepEqual(model.getColumns(), []);
+        assert.deepEqual(model.getColumnState().columns, []);
+        assert.equal(model.getColumnById('amount'), undefined);
+        assert.equal(model.getProcessingIndex('amount'), undefined);
+        assert.equal(model.getSelectionColumn(), null);
+        for (const partition of ['start', 'center', 'end'] as const) {
+            assert.deepEqual(model.getLayoutSnapshot()[partition].columns, []);
+            assert.equal(model.getLayoutSnapshot()[partition].totalWidth, 0);
+        }
+        assert.throws(() => model.commitPrepared(candidate), /destroyed/i);
+        assert.throws(() => model.prepareReset(), /destroyed/i);
+        assert.throws(() => model.prepareReflow(model.getLayoutSnapshot().context), /destroyed/i);
+    });
+    test('selection utility is a collision-safe layout leaf, never a processing or persisted column', () => {
+        const model = new ColumnModel<Row>(
+            [
+                { key: 'amount', colId: '__next_grid_selection__' },
+                { key: 'label', pinned: 'start' },
+            ],
+            undefined,
+            { pinned: 'start' },
+        );
+        const utility = model.getSelectionColumn()!;
+        assert.notEqual(utility.colId, '__next_grid_selection__');
+        assert.equal(utility.kind, 'selection');
+        assert.equal(utility.width, 40);
+        assert.equal(utility.key, undefined);
+        assert.equal(utility.valueGetter, undefined);
+        assert.equal(
+            utility.isSortable || utility.isFilterable || utility.isResizable || utility.isMovable,
+            false,
+        );
+        assert.equal(model.hasColumn(utility.colId), false);
+        assert.equal(model.getProcessingIndex(utility.colId), undefined);
+        assert.equal(model.getColumnById(utility.colId), utility);
+        assert.equal(model.getRenderIndex(utility.colId), 2);
+        assert.equal(model.getRenderColumn(2), utility);
+        assert.equal(model.getColumns().length, 2);
+        assert.equal(model.getColumnState().columns.length, 2);
+        assert.equal(model.getLayoutSnapshot().start.columns[0].colId, utility.colId);
+        assert.throws(
+            () =>
+                model.prepareColumnState({
+                    version: 1,
+                    columns: [{ colId: utility.colId, width: 80 }],
+                }),
+            /unknown/i,
+        );
+        const restore = model.prepareColumnRestore(model.getColumnState(), {
+            availableWidth: 600,
+            minCenterWidth: 80,
+            isMeasurable: true,
+            direction: 'rtl',
+        })!;
+        model.commitPrepared(restore);
+        assert.equal(model.getSelectionColumn(), utility);
+        assert.equal(model.getLayoutSnapshot().start.totalWidth, 190);
+        const groups = new ColumnGroupModel(
+            [{ groupId: 'data', children: ['__next_grid_selection__', 'label'] }],
+            model.getColumns().map((column) => column.colId),
+        );
+        assert.equal(groups.getPath(utility.colId).length, 0);
+    });
+
+    test('end utility remains at logical end and participates in normal pin budget/recovery', () => {
+        const model = new ColumnModel<Row>(
+            [{ key: 'amount', pinned: 'end', width: 100 }],
+            undefined,
+            { pinned: 'end' },
+        );
+        const utility = model.getSelectionColumn()!;
+        assert.equal(model.getLayoutSnapshot().end.columns.at(-1)?.colId, utility.colId);
+        assert.throws(
+            () =>
+                model.prepareColumnRestore(model.getColumnState(), {
+                    availableWidth: 210,
+                    minCenterWidth: 80,
+                    isMeasurable: true,
+                    direction: 'ltr',
+                }),
+            /pin budget/i,
+        );
+        const reflow = model.prepareReflow({
+            availableWidth: 30,
+            minCenterWidth: 80,
+            isMeasurable: true,
+            direction: 'ltr',
+        })!;
+        model.commitPrepared(reflow);
+        assert.equal(model.getLayoutSnapshot().pinBudgetExceeded, true);
+        const recovery = model.prepareColumnState({
+            version: 1,
+            columns: [{ colId: 'amount', pinned: null }],
+        })!;
+        model.commitPrepared(recovery);
+        assert.equal(model.getLayoutSnapshot().end.totalWidth, 40);
+        assert.equal(model.getSelectionColumn(), utility);
+    });
+
     test('normalizes keyless computed identity and contextual values', () => {
         const model = new ColumnModel<Row>([
             {

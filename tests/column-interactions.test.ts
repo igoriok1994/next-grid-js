@@ -75,4 +75,18 @@ describe('Canonical column reorder', () => {
         assert.equal(getDropTargetIndex(state, start, [0, 100], 'a', 190), 2);
         assert.equal(getDropTargetIndex(state, [{ colId: 'a', width: 100 }], [0], 'a', 190), 0);
     });
+    test('utility leaves reserve geometry but cannot become persisted drop targets', () => {
+        const start = [
+            { colId: 'utility', width: 40 },
+            { colId: 'a', width: 100 },
+            { colId: 'b', width: 100 },
+        ];
+        assert.equal(getDropTargetIndex(state, start, [0, 40, 140], 'b', 0), 0);
+        const end = [
+            { colId: 'b', width: 100 },
+            { colId: 'c', width: 100 },
+            { colId: 'utility', width: 40 },
+        ];
+        assert.equal(getDropTargetIndex(state, end, [0, 100, 200], 'b', 240), 3);
+    });
 });

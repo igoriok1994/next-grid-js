@@ -14,6 +14,7 @@ export default defineConfig({
         '**/column-groups.spec.ts',
         '**/column-menu.spec.ts',
         '**/phase3-stress.spec.ts',
+        '**/phase4-stress.spec.ts',
         '**/stories.spec.ts',
     ],
     fullyParallel: false,
