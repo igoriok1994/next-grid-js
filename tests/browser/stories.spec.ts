@@ -82,6 +82,201 @@ test('editing transactions expose immutable add/remove and grouped async flush',
     await expect(page.locator('.next-grid-editing-summary')).toContainText('100 rows');
 });
 
+test('editing queued demo updates disable for removed IDs and recover through undo/reset', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--transactions');
+    const queue = page.getByRole('button', { name: 'Queue updates', exact: true });
+    await page.locator('.grid-row[data-row-index="0"] .grid-row-checkbox').check();
+    await page.getByRole('button', { name: 'Remove selected', exact: true }).click();
+    await expect(queue).toBeDisabled();
+    await expect(queue).toHaveAttribute('title', /Rows 1 and 2/);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(queue).toBeEnabled();
+    await queue.click();
+    await expect(page.locator('.next-grid-editing-message')).toContainText('applied batch');
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="quantity"]'),
+    ).toHaveText('25');
+    await page.getByRole('checkbox', { name: 'Select all filtered rows', exact: true }).check();
+    await page.getByRole('button', { name: 'Remove selected', exact: true }).click();
+    await expect(queue).toBeDisabled();
+    await page.getByRole('button', { name: 'Reset data', exact: true }).click();
+    await expect(queue).toBeEnabled();
+    await queue.click();
+    await expect(page.locator('.next-grid-editing-message')).toContainText('applied batch');
+});
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`editing custom textarea has a centered unclipped first line (${theme})`, async ({
+        page,
+    }, info) => {
+        await openStory(page, 'grid-editing--custom-editors', theme);
+        await page.locator('.grid-row[data-row-index="4"] [data-column-id="product"]').dblclick();
+        const editor = page.locator('.grid-editor textarea');
+        const metrics = await editor.evaluate((element) => {
+            const css = getComputedStyle(element);
+            const height = element.getBoundingClientRect().height;
+            const probe = element.ownerDocument.createElement('div');
+            probe.textContent = 'Hg';
+            Object.assign(probe.style, { position: 'fixed', visibility: 'hidden', font: css.font });
+            element.ownerDocument.body.appendChild(probe);
+            const line = probe.getBoundingClientRect().height;
+            probe.remove();
+            const top = parseFloat(css.borderTopWidth) + parseFloat(css.paddingTop);
+            return {
+                centerError: Math.abs(top + line / 2 - height / 2),
+                fits: element.scrollHeight <= element.clientHeight,
+            };
+        });
+        expect(metrics.centerError).toBeLessThanOrEqual(1);
+        expect(metrics.fits).toBe(true);
+        await info.attach(`custom-editor-${theme}`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+        await editor.fill('Aligned product');
+        await page.keyboard.press('Control+Enter');
+        await expect(
+            page.locator('.grid-row[data-row-index="4"] [data-column-id="product"]'),
+        ).toHaveText('Aligned product');
+    });
+}
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`showcase portfolio formats and edits badges, progress and raw budget (${theme})`, async ({
+        page,
+    }, info) => {
+        await page.goto(
+            `/iframe.html?id=grid-showcase--project-portfolio&viewMode=story&globals=theme:${theme}`,
+        );
+        await expect(
+            page.getByRole('grid', { name: 'Project portfolio', exact: true }),
+        ).toHaveCount(1, { timeout: 5000 });
+        const cell = (key: string): ReturnType<Page['locator']> =>
+            page.locator(`.grid-row[data-row-index="0"] [data-column-id="${key}"]`);
+        await expect(cell('department').locator('.next-grid-showcase-badge')).toHaveText(
+            'Engineering',
+        );
+        await expect(cell('progress').getByRole('progressbar')).toHaveAttribute(
+            'aria-valuenow',
+            '68',
+        );
+        expect(
+            await page
+                .locator('.next-grid-showcase-progress > span:last-child')
+                .evaluateAll((labels) =>
+                    labels.every((label) => label.scrollWidth <= label.clientWidth),
+                ),
+        ).toBe(true);
+        await cell('budget').dblclick();
+        const budget = page.getByRole('textbox', { name: 'Budget', exact: true });
+        await expect(budget).toHaveValue('125000.25');
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+        await cell('department').dblclick();
+        await page
+            .getByRole('combobox', { name: 'Department', exact: true })
+            .selectOption('Marketing');
+        await page.keyboard.press('Enter');
+        await expect(cell('department').locator('.next-grid-showcase-badge')).toHaveText(
+            'Marketing',
+        );
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await expect(cell('department').locator('.next-grid-showcase-badge')).toHaveText(
+            'Engineering',
+        );
+        await cell('progress').dblclick();
+        const slider = page.getByRole('slider', { name: 'Completion', exact: true });
+        await slider.press('Home');
+        for (let step = 0; step < 5; step++) await slider.press('ArrowRight');
+        await expect(page.locator('.next-grid-showcase-range-editor output')).toHaveText('5%');
+        await page.keyboard.press('Enter');
+        await expect(cell('progress').getByRole('progressbar')).toHaveAttribute(
+            'aria-valuenow',
+            '5',
+        );
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await expect(cell('progress').getByRole('progressbar')).toHaveAttribute(
+            'aria-valuenow',
+            '68',
+        );
+        await cell('status').dblclick();
+        await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('Complete');
+        await page.keyboard.press('Enter');
+        await expect(cell('status').locator('.next-grid-showcase-badge')).toHaveText('Complete');
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await cell('budget').dblclick();
+        await budget.fill('-1');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.grid-editor-error')).toHaveText(
+            'Budget must be a nonnegative number',
+        );
+        await budget.fill('140500.5');
+        await page.keyboard.press('Enter');
+        await expect(cell('budget')).toHaveText('$140,501');
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await expect(cell('budget')).toHaveText('$125,000');
+        await info.attach(`portfolio-${theme}`, {
+            body: await page.screenshot(),
+            contentType: 'image/png',
+        });
+        await page
+            .getByRole('combobox', { name: 'Department filter', exact: true })
+            .selectOption('Finance');
+        await expect(page.locator('.next-grid-story-status')).toHaveText('40 projects');
+        const departments = page.locator('.grid-cell[data-column-id="department"]');
+        await expect(departments.first()).toHaveText('Finance');
+        expect(new Set(await departments.allTextContents())).toEqual(new Set(['Finance']));
+    });
+}
+
+test('showcase portfolio reaches and edits its last row with bounded recycled DOM', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-showcase--project-portfolio');
+    await expect(page.locator('.next-grid-story-status')).toHaveText('240 projects', {
+        timeout: 3000,
+    });
+    const rows = page.locator('.grid-body-center-content .grid-row[role="row"]');
+    expect(await rows.count()).toBeLessThan(64);
+    await page.locator('.grid-body-viewport').evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+    });
+    const project = page.locator('.grid-row[data-row-index="239"] [data-column-id="project"]');
+    await expect(project).toContainText('PRJ-240');
+    await expect(project).toContainText('API observability');
+    await project.dblclick();
+    await page.locator('.grid-editor input').fill('Last portfolio project');
+    await page.keyboard.press('Enter');
+    await expect(project).toContainText('Last portfolio project');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(project).toContainText('API observability');
+    expect(await rows.count()).toBeLessThan(64);
+    await page.getByRole('button', { name: 'Reset', exact: true }).click();
+    await expect(page.locator('.next-grid-story-status')).toHaveText('240 projects');
+});
+
+test('showcase portfolio stays within a mobile viewport and exposes native editors', async ({
+    page,
+}, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openStory(page, 'grid-showcase--project-portfolio', 'dark');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+        true,
+    );
+    await expect(page.getByRole('grid', { name: 'Project portfolio', exact: true })).toBeVisible();
+    const project = page.locator('.grid-row[data-row-index="0"] [data-column-id="project"]');
+    await project.dblclick();
+    await page.locator('.grid-editor input').fill('Mobile project');
+    await page.keyboard.press('Enter');
+    await expect(project).toContainText('Mobile project');
+    await info.attach('portfolio-mobile', {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+    });
+});
+
 test('editing direct requests acknowledge external updates without claiming local writes', async ({
     page,
 }) => {

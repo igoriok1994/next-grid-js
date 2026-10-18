@@ -6,6 +6,7 @@
     z-index: 1;
     display: flex;
     background: var(--next-grid-editor-background, var(--next-grid-bg-color, #ffffff));
+    color: var(--next-grid-editor-text, var(--next-grid-text-primary, #1a1a1a));
     box-shadow: inset 0 0 0 2px
         var(--next-grid-editor-border, var(--next-grid-focus-color, #1a73e8));
 
@@ -24,6 +25,22 @@
         color: var(--next-grid-editor-text, var(--next-grid-text-primary, #1a1a1a));
         font: inherit;
         resize: none;
+    }
+
+    > textarea {
+        line-height: var(--next-grid-editor-line-height, 1.5em);
+        padding-inline: var(--next-grid-editor-padding-inline, 8px);
+        // The row has a 1px separator and the native control has two 2px borders.
+        padding-block: max(
+            0px,
+            calc(
+                (
+                        var(--next-grid-row-height, 26px) -
+                            5px - var(--next-grid-editor-line-height, 1.5em)
+                    ) /
+                    2
+            )
+        );
     }
 
     &.grid-editor-invalid {

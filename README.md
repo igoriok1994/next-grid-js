@@ -542,7 +542,9 @@ matrix; scanner and DOM results do not establish actual screen-reader support.
   fill, keyboard/handle interaction and grouped undo/redo. Clipboard API access
   still depends on browser permission; the TSV field also works without it.
 - `Transactions`: immutable add/update/remove and aggregate asynchronous updates
-  with explicit flush and one history entry per accepted batch.
+  with explicit flush and one history entry per accepted batch. The queued sample
+  targets IDs1/2 and is disabled when either is removed; undo/reset restores it.
+  Same-turn commands auto-flush in a microtask, so a later Flush can have no work.
 - `DirectRequests`: lazy source owners explicitly accept or decline requests;
   the grid never writes directly into that source.
 - `RendererLifecycle`: native renderer controls, same-owner updates and exactly-once
@@ -553,6 +555,29 @@ All seven support the shared light/dark theme. `Grid/Basic` also enables editing
 and history; large-data baseline stories keep those features disabled. These
 stories are interactive examples, not proof of physical IME/Android/screen-reader
 behavior; those environments remain in the deferred-work register.
+
+`Grid/Showcase/ProjectPortfolio` contains240 deterministic projects with unique IDs,
+varied regional cohorts, owners, budgets, dates and completion values. It combines
+colored department/status badges, owner
+initials, accessible progress bars, formatted dates/currency and native/custom
+editors. Department/status selects, a completion slider and the raw-value budget
+editor use the existing atomic mutation/history pipeline. Display rounding never
+replaces the stored budget. Search, department filtering, undo/redo and responsive
+light/dark layouts use the public API; no new runtime dependency is introduced.
+
+Five additional `Grid/Showcase` stories each contain80 deterministic records and
+share search, domain filtering, Undo/Redo, reset and responsive light/dark styling:
+
+| Story            | Formatter and editor examples                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Orders`         | Payment/delivery badges, quantity/price/discount editors and computed totals.                                                                           |
+| `SupportQueue`   | Priority/SLA badges, assignee selects and working per-ticket Close actions. SLA is measured against the displayed fixed UTC snapshot, not a live timer. |
+| `TeamCapacity`   | Employee initials, department badges, workload/overload meters and validated weekly hours.                                                              |
+| `BudgetPlanner`  | Currency/variance colors, budget utilization, raw numeric editors and explicit zero-plan handling.                                                      |
+| `ReleaseControl` | Version/environment/status badges, native feature-flag checkboxes, rollout sliders and UTC date editing.                                                |
+
+These are local UI examples using the existing public mutation/history and
+renderer/editor lifecycle contracts, not backend-connected management tools.
 
 See [the roadmap](./planning/roadmap.md) for completed work, active work packages, and planned capabilities.
 

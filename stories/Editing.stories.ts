@@ -76,6 +76,7 @@ function renderEditing(mode: Mode, direction: 'ltr' | 'rtl' = 'ltr'): HTMLElemen
     let multipleRangesInput: HTMLInputElement | null = null;
     const overrides = new Map<string, InventoryRow>();
     const buttons = new Map<string, HTMLButtonElement>();
+    const queuedDemoIds = new Set(['1', '2']);
     const isMounted = (): boolean =>
         host.isConnected && host.querySelector('.grid-container') !== null;
     const syncResources = (): void => {
@@ -91,9 +92,16 @@ function renderEditing(mode: Mode, direction: 'ltr' | 'rtl' = 'ltr'): HTMLElemen
         const undo = buttons.get('Undo');
         const redo = buttons.get('Redo');
         const remove = buttons.get('Remove selected');
+        const queue = buttons.get('Queue updates');
         if (undo) undo.disabled = !grid.canUndo();
         if (redo) redo.disabled = !grid.canRedo();
         if (remove) remove.disabled = selection.rowIds.length === 0;
+        if (queue) {
+            queue.disabled = !queuedDemoIds.has('1') || !queuedDemoIds.has('2');
+            queue.title = queue.disabled
+                ? 'Rows 1 and 2 are required for this batch'
+                : 'Queue updates for rows 1 and 2';
+        }
     };
     const fail = (error: unknown): void => {
         message.textContent = error instanceof Error ? error.message : String(error);
@@ -368,6 +376,14 @@ function renderEditing(mode: Mode, direction: 'ltr' | 'rtl' = 'ltr'): HTMLElemen
               };
     grid = createStoryGrid(options);
     const api = grid;
+    if (mode === 'transactions')
+        api.addEventListener('rowDataChanged', ({ transaction }): void => {
+            for (const row of transaction.removed) queuedDemoIds.delete(row.rowId);
+            for (const row of transaction.updated) queuedDemoIds.delete(row.previousRowId);
+            for (const row of [...transaction.added, ...transaction.updated])
+                if (row.rowId === '1' || row.rowId === '2') queuedDemoIds.add(row.rowId);
+            sync();
+        });
     api.addEventListener('historyChanged', sync);
     api.addEventListener('editSessionChanged', (event): void => {
         editorSessions = event.session ? 1 : 0;
@@ -424,7 +440,11 @@ function renderEditing(mode: Mode, direction: 'ltr' | 'rtl' = 'ltr'): HTMLElemen
         if (mode === 'direct') {
             overrides.clear();
             api.refreshRows();
-        } else api.setRowData(Array.from({ length: 100 }, (_, index) => inventoryRow(index)));
+        } else {
+            api.setRowData(Array.from({ length: 100 }, (_, index) => inventoryRow(index)));
+            queuedDemoIds.add('1');
+            queuedDemoIds.add('2');
+        }
         nextId = 101;
     });
     if (mode !== 'direct') {
