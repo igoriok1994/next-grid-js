@@ -259,8 +259,11 @@ export class HeaderRenderer<T extends object> {
                 if (checkbox.indeterminate !== mixed) checkbox.indeterminate = mixed;
                 if (checkbox.disabled !== disabled) checkbox.disabled = disabled;
                 if (visible) {
-                    if (checkbox.getAttribute('aria-label') !== 'Select all filtered rows')
-                        checkbox.setAttribute('aria-label', 'Select all filtered rows');
+                    const label = selection.summary.loadedOnly
+                        ? 'Select all loaded rows'
+                        : 'Select all filtered rows';
+                    if (checkbox.getAttribute('aria-label') !== label)
+                        checkbox.setAttribute('aria-label', label);
                     const aria = mixed ? 'mixed' : String(checked);
                     if (checkbox.getAttribute('aria-checked') !== aria)
                         checkbox.setAttribute('aria-checked', aria);

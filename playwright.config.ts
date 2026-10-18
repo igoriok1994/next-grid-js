@@ -17,6 +17,7 @@ export default defineConfig({
         '**/phase4-stress.spec.ts',
         '**/stories.spec.ts',
         '**/showcase.spec.ts',
+        '**/remote-models.spec.ts',
     ],
     fullyParallel: false,
     forbidOnly: Boolean(process.env.CI),

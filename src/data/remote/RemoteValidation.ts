@@ -1,0 +1,189 @@
+import type {
+    RemoteCacheOptions,
+    RemoteQuery,
+    RemoteRowCount,
+    RemoteRowsRequest,
+} from './RemoteTypes';
+import type {
+    RemoteDataOptions,
+    ViewportDataOptions,
+    RemoteDatasource,
+    ViewportDatasource,
+} from './RemoteTypes';
+
+export type NormalizedRemoteOptions = Readonly<
+    Required<RemoteCacheOptions> & RemoteDataOptions & { initialRowCount: Readonly<RemoteRowCount> }
+>;
+
+export function normalizeRemoteOptions(
+    input: Readonly<RemoteDataOptions> = {},
+): NormalizedRemoteOptions {
+    assertOptions(input, [
+        'blockSize',
+        'maxBlocks',
+        'maxConcurrentRequests',
+        'prefetchBlocks',
+        'retryCount',
+        'retryDelayMs',
+        'initialRowCount',
+        'context',
+        'groupKeys',
+        'rowGroupCols',
+        'valueCols',
+    ]);
+    const groupKeys = names(input.groupKeys, false);
+    const rowGroupCols = names(input.rowGroupCols, true);
+    const valueCols = input.valueCols ?? [];
+    if (
+        !Array.isArray(valueCols) ||
+        valueCols.length > 64 ||
+        valueCols.some(
+            (item) =>
+                !item ||
+                typeof item.colId !== 'string' ||
+                !item.colId.trim() ||
+                typeof item.aggFunc !== 'string' ||
+                !item.aggFunc.trim(),
+        ) ||
+        new Set(valueCols.map((item) => item.colId)).size !== valueCols.length
+    )
+        throw new TypeError('Remote valueCols require unique colId and string aggFunc entries');
+    return Object.freeze({
+        ...normalizeRemoteCache(input),
+        initialRowCount: snapshotRowCount(
+            input.initialRowCount ?? { kind: 'estimated', count: 1000 },
+        ),
+        context: input.context,
+        groupKeys,
+        rowGroupCols,
+        valueCols: Object.freeze(
+            valueCols.map((item) => Object.freeze({ colId: item.colId, aggFunc: item.aggFunc })),
+        ),
+    });
+}
+
+export function normalizeViewportOptions(
+    input: Readonly<ViewportDataOptions> = {},
+): Readonly<ViewportDataOptions & { initialRowCount: Readonly<RemoteRowCount> }> {
+    assertOptions(input, ['initialRowCount', 'context']);
+    return Object.freeze({
+        initialRowCount: snapshotRowCount(
+            input.initialRowCount ?? { kind: 'estimated', count: 1000 },
+        ),
+        context: input.context,
+    });
+}
+
+export function assertRemoteDatasource<T extends object>(
+    input: unknown,
+): asserts input is RemoteDatasource<T> {
+    if (
+        !input ||
+        typeof input !== 'object' ||
+        !('getRows' in input) ||
+        typeof input.getRows !== 'function' ||
+        ('destroy' in input && input.destroy !== undefined && typeof input.destroy !== 'function')
+    )
+        throw new TypeError('Remote datasource must implement getRows and optional destroy');
+}
+export function assertViewportDatasource<T extends object>(
+    input: unknown,
+): asserts input is ViewportDatasource<T> {
+    if (
+        !input ||
+        typeof input !== 'object' ||
+        !('connect' in input) ||
+        typeof input.connect !== 'function'
+    )
+        throw new TypeError('Viewport datasource must implement connect');
+}
+function assertOptions(input: object, keys: readonly string[]): void {
+    if (
+        !input ||
+        typeof input !== 'object' ||
+        Array.isArray(input) ||
+        Reflect.ownKeys(input).some((key) => typeof key !== 'string' || !keys.includes(key))
+    )
+        throw new TypeError('Remote options must be an options record with known keys');
+}
+function names(input: readonly string[] | undefined, unique: boolean): readonly string[] {
+    const values = input ?? [];
+    if (
+        !Array.isArray(values) ||
+        values.length > 64 ||
+        values.some((value) => typeof value !== 'string' || !value.trim()) ||
+        (unique && new Set(values).size !== values.length)
+    )
+        throw new TypeError('Remote grouping fields require bounded nonempty strings');
+    return Object.freeze([...values]);
+}
+
+export function normalizeRemoteCache(
+    input: RemoteCacheOptions,
+): Readonly<Required<RemoteCacheOptions>> {
+    const defaults = {
+        blockSize: 100,
+        maxBlocks: 10,
+        maxConcurrentRequests: 2,
+        prefetchBlocks: 1,
+        retryCount: 2,
+        retryDelayMs: 100,
+    };
+    const maxima = {
+        blockSize: 10_000,
+        maxBlocks: 1000,
+        maxConcurrentRequests: 32,
+        prefetchBlocks: 1000,
+        retryCount: 10,
+        retryDelayMs: 60_000,
+    };
+    const result = { ...defaults };
+    for (const key of Object.keys(defaults) as (keyof RemoteCacheOptions)[]) {
+        const value = input[key] === undefined ? defaults[key] : input[key];
+        const minimum =
+            key === 'prefetchBlocks' || key === 'retryCount' || key === 'retryDelayMs' ? 0 : 1;
+        if (!Number.isSafeInteger(value) || value! < minimum || value! > maxima[key])
+            throw new RangeError(
+                `Remote ${key} must be an integer from ${minimum} to ${maxima[key]}`,
+            );
+        result[key] = value!;
+    }
+    return Object.freeze(result);
+}
+
+export function snapshotRowCount(input: Readonly<RemoteRowCount>): Readonly<RemoteRowCount> {
+    if (
+        !input ||
+        !['estimated', 'known', 'final'].includes(input.kind) ||
+        !Number.isSafeInteger(input.count) ||
+        input.count < 0
+    )
+        throw new RangeError('Remote row count must have a valid kind and nonnegative safe count');
+    return Object.freeze({ kind: input.kind, count: input.count });
+}
+
+export function snapshotRemoteQuery(
+    input: Readonly<RemoteQuery>,
+): Pick<
+    RemoteRowsRequest,
+    'sort' | 'filters' | 'quickFilter' | 'context' | 'groupKeys' | 'rowGroupCols' | 'valueCols'
+> {
+    return Object.freeze({
+        sort: Object.freeze(input.sort.map((item) => Object.freeze({ ...item }))),
+        filters: freezeClone(structuredClone(input.filters)),
+        quickFilter: input.quickFilter,
+        context: input.context,
+        groupKeys: Object.freeze([...(input.groupKeys ?? [])]),
+        rowGroupCols: Object.freeze([...(input.rowGroupCols ?? [])]),
+        valueCols: Object.freeze((input.valueCols ?? []).map((item) => Object.freeze({ ...item }))),
+    });
+}
+
+function freezeClone<T>(input: T, seen = new Set<object>()): T {
+    if (input !== null && typeof input === 'object' && !seen.has(input)) {
+        seen.add(input);
+        for (const value of Object.values(input)) freezeClone(value, seen);
+        Object.freeze(input);
+    }
+    return input;
+}

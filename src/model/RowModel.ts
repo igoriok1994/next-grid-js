@@ -12,7 +12,25 @@ export interface RenderableRowModel<T extends object> {
     getRow(displayIndex: number): T | undefined;
     getDataVersion(): number;
     getMappingVersion(): number;
+    getRowStatus?(displayIndex: number): 'idle' | 'loading' | 'loaded' | 'error';
 }
+
+/** Non-client strategies expose only available source rows, never eager materialization. */
+export interface SourceRowModel<T extends object> extends RenderableRowModel<T> {
+    getSourceRow(sourceIndex: number): T | undefined;
+    getDisplayIndex(sourceIndex: number): number | undefined;
+    getRowNode(displayIndex: number): RowNode<T> | undefined;
+    setIdentityGetter(getter: RowIdGetter<T> | undefined): void;
+    hasRowIdProvider(): boolean;
+    getProvidedRowId(row: T, sourceIndex: number): string | undefined;
+    hasRowIdLookup(): boolean;
+    getSourceIndexById(id: string): number | undefined;
+    getAcceptedRowId?(sourceIndex: number): string | undefined;
+    getAcceptedProcessingVersion(): number;
+    invalidate(): void;
+}
+
+export type OwnedRowModel<T extends object> = ClientSideRowModel<T> | SourceRowModel<T>;
 
 export interface ClientDisplayView {
     readonly mapping: Uint32Array | null;
@@ -285,7 +303,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     }
 }
 
-export class DirectRowModel<T extends object> implements RenderableRowModel<T> {
+export class DirectRowModel<T extends object> implements SourceRowModel<T> {
     private dataVersion = 0;
     private readonly source: RowSource<T>;
     private rowIdGetter?: RowIdGetter<T>;

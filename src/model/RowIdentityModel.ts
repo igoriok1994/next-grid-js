@@ -1,4 +1,5 @@
 import { ClientSideRowModel, DirectRowModel } from './RowModel.ts';
+import type { OwnedRowModel } from './RowModel.ts';
 import type { SelectionState } from '../types.ts';
 
 export type NormalizedRowIdentity<T extends object> =
@@ -10,7 +11,7 @@ export type NormalizedRowIdentity<T extends object> =
     | { readonly kind: 'key'; readonly keys: readonly string[] }
     | { readonly kind: 'generated'; readonly strategy: 'uuid' | 'index' };
 
-type OwnedRows<T extends object> = ClientSideRowModel<T> | DirectRowModel<T>;
+type OwnedRows<T extends object> = OwnedRowModel<T>;
 
 export class RowIdentityError extends Error {
     readonly operation = 'rowIdentity' as const;
@@ -268,6 +269,13 @@ export class RowIdentityModel<T extends object> {
         this.evictDirectEntries();
     }
 
+    invalidateSourceCache(): void {
+        if (this.assertActive() instanceof ClientSideRowModel) return;
+        this.byIndex.clear();
+        this.byId.clear();
+        this.conflicts.clear();
+    }
+
     destroy(): void {
         this.rows = null;
         this.config = null;
@@ -294,24 +302,14 @@ export class RowIdentityModel<T extends object> {
     private computeId(data: T, index: number): string {
         try {
             let id: string;
-            if (this.config?.kind === 'getter') id = this.config.getRowId(data, index);
+            const rows = this.assertActive();
+            if (!(rows instanceof ClientSideRowModel) && rows.getAcceptedRowId && this.isStable()) {
+                const accepted = rows.getAcceptedRowId(index);
+                assertId(accepted, [index]);
+                id = accepted;
+            } else if (this.config?.kind === 'getter') id = this.config.getRowId(data, index);
             else if (this.config?.kind === 'key') {
-                const record = data as Record<string, unknown>;
-                const parts = this.config.keys.map((key) => {
-                    if (!Object.prototype.hasOwnProperty.call(record, key))
-                        throw new Error(`rowKey field "${key}" is missing`);
-                    const value = record[key];
-                    if (
-                        typeof value !== 'string' &&
-                        typeof value !== 'boolean' &&
-                        !(typeof value === 'number' && Number.isFinite(value))
-                    )
-                        throw new Error(
-                            `rowKey field "${key}" requires a string, finite number or boolean`,
-                        );
-                    return [typeof value, value];
-                });
-                id = `key:${JSON.stringify(parts)}`;
+                id = getRowKeyId(data, this.config.keys);
             } else
                 id = `generated:${this.epoch}:${this.config?.strategy === 'uuid' ? this.generateUUID() : index}`;
             assertId(id, [index]);
@@ -371,7 +369,7 @@ export class RowIdentityModel<T extends object> {
     }
 
     private evictDirectEntries(): void {
-        if (!(this.rows instanceof DirectRowModel)) return;
+        if (this.rows === null || this.rows instanceof ClientSideRowModel) return;
         for (const [index, id] of this.byIndex) {
             if (this.byIndex.size <= this.limit + this.retained.size) break;
             if (this.retained.has(index)) continue;
@@ -384,4 +382,21 @@ export class RowIdentityModel<T extends object> {
 function assertId(value: unknown, indices: readonly number[]): asserts value is string {
     if (typeof value !== 'string' || value.trim().length === 0)
         throw new RowIdentityError('Row identity must be a non-empty string', indices);
+}
+
+export function getRowKeyId(data: object, keys: readonly string[]): string {
+    const record = data as Record<string, unknown>;
+    const parts = keys.map((key) => {
+        if (!Object.prototype.hasOwnProperty.call(record, key))
+            throw new Error(`rowKey field "${key}" is missing`);
+        const value = record[key];
+        if (
+            typeof value !== 'string' &&
+            typeof value !== 'boolean' &&
+            !(typeof value === 'number' && Number.isFinite(value))
+        )
+            throw new Error(`rowKey field "${key}" requires a string, finite number or boolean`);
+        return [typeof value, value];
+    });
+    return `key:${JSON.stringify(parts)}`;
 }

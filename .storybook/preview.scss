@@ -62,6 +62,31 @@ body.sb-main-centered #storybook-root {
     padding: 0 0 12px;
 }
 
+.next-grid-remote-story {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+
+    .remote-diagnostics,
+    .remote-request {
+        display: block;
+        max-height: 60px;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        margin: 4px 0;
+        font: 11px/1.4 monospace;
+    }
+
+    .next-grid-story-toolbar > label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font:
+            12px/1.4 system-ui,
+            sans-serif;
+    }
+}
+
 .next-grid-story:has(.next-grid-story-after) {
     grid-template-rows: auto minmax(0, 1fr) auto;
 }

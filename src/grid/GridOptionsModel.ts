@@ -15,6 +15,19 @@ import type {
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { normalizeHistoryOptions } from '../model/UndoRedoModel.ts';
 import { normalizeFillOptions } from '../data/client/CellFill.ts';
+import type {
+    RemoteDatasource,
+    ViewportDatasource,
+    ViewportDataOptions,
+    RemoteRowCount,
+} from '../data/remote/RemoteTypes';
+import {
+    normalizeRemoteOptions,
+    normalizeViewportOptions,
+    assertRemoteDatasource,
+    assertViewportDatasource,
+    type NormalizedRemoteOptions,
+} from '../data/remote/RemoteValidation.ts';
 
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
@@ -55,9 +68,22 @@ type NormalizedDirectGridOptions<T extends object> = NormalizedGridOptionsBase<T
     rowSource: RowSource<T>;
 };
 
+type NormalizedRemoteGridOptions<T extends object> = NormalizedGridOptionsBase<T> & {
+    rowMode: 'infinite' | 'serverSide';
+    datasource: RemoteDatasource<T>;
+    remoteOptions: NormalizedRemoteOptions;
+};
+type NormalizedViewportGridOptions<T extends object> = NormalizedGridOptionsBase<T> & {
+    rowMode: 'viewport';
+    viewportDatasource: ViewportDatasource<T>;
+    viewportOptions: Readonly<ViewportDataOptions & { initialRowCount: Readonly<RemoteRowCount> }>;
+};
+
 export type NormalizedGridOptions<T extends object> =
     | NormalizedClientGridOptions<T>
-    | NormalizedDirectGridOptions<T>;
+    | NormalizedDirectGridOptions<T>
+    | NormalizedRemoteGridOptions<T>
+    | NormalizedViewportGridOptions<T>;
 
 export function normalizeGridOptions<T extends object>(
     options: GridOptions<T>,
@@ -90,6 +116,35 @@ export function normalizeGridOptions<T extends object>(
 
     const hasRowData = options.rowData !== undefined;
     const hasRowSource = options.rowSource !== undefined;
+    const rowModelType = options.rowModelType;
+    if (
+        rowModelType !== undefined &&
+        rowModelType !== 'infinite' &&
+        rowModelType !== 'serverSide' &&
+        rowModelType !== 'viewport'
+    )
+        throw new TypeError('Unknown rowModelType');
+    if (rowModelType !== undefined && (hasRowData || hasRowSource))
+        throw new TypeError('Remote rowModelType cannot combine synchronous data options');
+    if (rowModelType !== undefined && options.history !== undefined && options.history !== false)
+        throw new TypeError('Remote models do not support local history');
+    if (rowModelType !== undefined && options.fill !== undefined && options.fill !== false)
+        throw new TypeError('Remote models do not support local fill');
+    if (rowModelType === 'infinite' || rowModelType === 'serverSide') {
+        assertRemoteDatasource<T>(options.datasource);
+        if (options.viewportDatasource !== undefined || options.viewportOptions !== undefined)
+            throw new TypeError('Remote datasource cannot combine viewport data options');
+    } else if (rowModelType === 'viewport') {
+        assertViewportDatasource<T>(options.viewportDatasource);
+        if (options.datasource !== undefined || options.remoteOptions !== undefined)
+            throw new TypeError('Viewport datasource cannot combine remoteOptions');
+    } else if (
+        options.datasource !== undefined ||
+        options.viewportDatasource !== undefined ||
+        options.remoteOptions !== undefined ||
+        options.viewportOptions !== undefined
+    )
+        throw new TypeError('Datasource data options require explicit rowModelType');
 
     if (hasRowData && hasRowSource) {
         throw new Error('Grid options cannot contain both rowData and rowSource');
@@ -145,6 +200,20 @@ export function normalizeGridOptions<T extends object>(
         diagnostics: options.diagnostics,
     };
 
+    if (rowModelType === 'infinite' || rowModelType === 'serverSide')
+        return {
+            ...common,
+            rowMode: rowModelType,
+            datasource: options.datasource,
+            remoteOptions: normalizeRemoteOptions(options.remoteOptions),
+        };
+    if (rowModelType === 'viewport')
+        return {
+            ...common,
+            rowMode: 'viewport',
+            viewportDatasource: options.viewportDatasource,
+            viewportOptions: normalizeViewportOptions(options.viewportOptions),
+        };
     return hasRowSource
         ? { ...common, rowMode: 'direct', rowSource: options.rowSource }
         : { ...common, rowMode: 'client', rowData: options.rowData ?? [] };
@@ -206,7 +275,10 @@ function normalizeIdentity<T extends object>(
     if (options.generateRowId !== undefined) {
         if (options.generateRowId !== 'uuid' && options.generateRowId !== 'index')
             throw new Error('Grid generateRowId must be uuid or index');
-        if (options.rowSource !== undefined && options.generateRowId === 'uuid')
+        if (
+            (options.rowSource !== undefined || options.rowModelType !== undefined) &&
+            options.generateRowId === 'uuid'
+        )
             throw new Error(
                 'Grid direct sources do not support UUID generation; use index identity',
             );

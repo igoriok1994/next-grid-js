@@ -2,13 +2,24 @@
 
 NextGrid is a framework-agnostic TypeScript data-grid project focused on bounded DOM usage, deterministic behavior, and a zero-runtime-dependency core. It is also a personal experiment in planning, implementing, and reviewing a non-trivial codebase with AI coding agents.
 
-The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 completed its desktop-first gate on2026-10-18: immutable client-row transactions, editor lifecycle, async batching, opt-in text clipboard commands, fill/history and custom renderer lifecycles, including refreshed stories and an independent review with author-verified fixes. Exact verification provenance and benchmark limitations are in the [Phase 5 record](./planning/phase-5-implementation.md#phase-gate). Remote row models, Android and unobserved compositor/overlay environments remain limitations.
+The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 completed its desktop-first gate on2026-10-18: immutable client-row transactions, editor lifecycle, async batching, opt-in text clipboard commands, fill/history and custom renderer lifecycles, including refreshed stories and an independent review with author-verified fixes. Exact verification provenance and benchmark limitations are in the [Phase 5 record](./planning/phase-5-implementation.md#phase-gate). Android and unobserved compositor/overlay environments remain limitations.
+
+Phase 6 completed its admitted desktop-first scope on2026-10-19: infinite,
+server-side and live viewport models with bounded loading, cancellation, retry,
+query delegation and frame-coalesced pushes. The [Phase 6 record](./planning/phase-6-implementation.md#phase-gate)
+retains the independent review and author-verified fixes, all verification counts,
+and the user-accepted composed Storybook gate. Both full Storybook runs had a
+different startup-loading timeout; successful coverage of all140 scenarios does
+not imply a clean single run or resolution of DF-005. Existing actual-device/AT
+limitations remain explicitly unverified in [Deferred Work](./planning/deferred-work.md).
 
 ## Current Capabilities
 
 - Recycled row, cell, and header pools bounded by the visible viewport and overscan.
 - Vertical and horizontal virtualization with lazy access to million-row sources.
-- Client array and direct/lazy row-model strategies.
+- Client array, synchronous direct/lazy, asynchronous infinite/server-side and live viewport strategies.
+- Bounded remote block caching, prefetch, cancellable retries and generation-safe query/count updates.
+- Versioned live viewport pushes coalesced through the existing grid frame.
 - Typed column definitions with stable IDs, value getters, formatters, comparators, and data types.
 - Keyless computed columns, shared defaults, transactional column state and retained header interactions.
 - Separate pinned header/body surfaces with one outer-right native scrollbar and logical RTL layout.
@@ -81,6 +92,158 @@ grid.applyState(JSON.parse(savedState));
 Give the container an explicit width and height. The root entry loads the grid stylesheet; `next-grid-js/styles.css` is also exported for explicit stylesheet consumption.
 
 ## Public Contracts
+
+### Asynchronous Row Models (Phase 6)
+
+The asynchronous strategies use the same native viewport, pooled cells and Grid
+frame as client/direct sources; synchronous
+`rowSource` remains a different strategy. Do not combine their data options.
+
+```ts
+const remote = new Grid<Member>({
+    container,
+    columnDefs: [{ key: 'name', isSortable: true, isFilterable: true }],
+    getRowId: (row) => String(row.id),
+    rowModelType: 'infinite',
+    datasource: {
+        async getRows(request) {
+            const response = await fetch('/members/query', {
+                method: 'POST',
+                signal: request.signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    startRow: request.startRow,
+                    endRow: request.endRow,
+                    sort: request.sort,
+                    filters: request.filters,
+                    quickFilter: request.quickFilter,
+                    context: request.context,
+                    groupKeys: request.groupKeys,
+                    rowGroupCols: request.rowGroupCols,
+                    valueCols: request.valueCols,
+                }),
+            });
+            if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+            // Validate the application's JSON schema before returning these values.
+            const result = await response.json();
+            return {
+                startRow: request.startRow,
+                rows: result.rows,
+                rowCount: { kind: 'final', count: result.count },
+            };
+        },
+    },
+    remoteOptions: {
+        blockSize: 100,
+        maxBlocks: 10,
+        maxConcurrentRequests: 2,
+        prefetchBlocks: 1,
+        retryCount: 2,
+        retryDelayMs: 100,
+        initialRowCount: { kind: 'estimated', count: 1000 },
+    },
+});
+```
+
+`rowModelType: 'serverSide'` accepts the same datasource and options, and delegates
+all sort/filter/page processing to it. For example, use the options above with
+`initialState: { version: 1, pagination: { enabled: true, page: 0, pageSize: 25 } }`.
+`groupKeys`, `rowGroupCols` and `valueCols` are request metadata only: grouping and
+aggregation UI/execution belong to Phase 7. The grid does not implement HTTP,
+authentication or a network serialization policy. Use serializable public filter
+models; function predicates cannot cross this asynchronous query boundary.
+
+Ranges are absolute source indices, with exclusive `endRow`. Requests have a
+monotonic generation, request ID and cancellation signal. Results must echo
+`startRow` and fill the requested range, or report an exact terminal count that
+explains a short result. Sparse rows, duplicate loaded IDs, wrong ranges and
+unexplained partial responses reject the complete incoming block. There is no
+silent partial success. `known`/`final` counts are exact; `estimated` is a growing
+scroll horizon, not a total. Estimated ARIA row count is unknown (`-1`); pagination
+labels say "about" and disable last-page navigation until the count is exact.
+
+The block cache retains at most `max(maxBlocks, visible demand blocks)`; prefetch
+uses spare capacity. Active/queued work is bounded by demand and concurrency.
+Default retries use bounded exponential backoff. Errors are stable while cached;
+`retryFailedRows()` explicitly retries them. Eviction forgets an error along with
+its block, so revisiting can load it again. Aborted/evicted/destroyed tickets detach
+grid/request references even if application promises ignore abort.
+The concurrency budget limits current grid-owned requests. Transport must honor
+`AbortSignal` to stop real I/O; the grid cannot terminate an opaque Promise or
+bound buffering owned by the application.
+
+For live telemetry, use the separate push-window strategy:
+
+```ts
+const live = new Grid<Member>({
+    container,
+    columnDefs: [{ key: 'name' }],
+    getRowId: (row) => String(row.id),
+    rowModelType: 'viewport',
+    viewportOptions: { initialRowCount: { kind: 'known', count: 1_000_000 } },
+    viewportDatasource: {
+        connect(consumer) {
+            // Messages echo the original range generation and per-row versions.
+            const subscription = transport.subscribe((message) => consumer.push(message));
+            return {
+                setViewport(request) {
+                    subscription.setRange(request);
+                },
+                destroy() {
+                    subscription.close();
+                },
+            };
+        },
+    },
+});
+```
+
+`firstRow`/`lastRow` are inclusive and include the render overscan. A new range or
+query has a new delivery generation; stale/out-of-range pushes are ignored.
+Versions are nonnegative safe integers, monotonic per row (count metadata has its
+own version). Repeated pushes coalesce in bounded pending storage and publish in
+the existing Grid frame. `consumer.error(generation, message)` reports a failed
+subscription; refresh/retry reconnects it. A datasource/subscription instance has
+one owning model; replacement/destroy releases it exactly once. Do not share one
+owned instance across grids.
+
+| API                             | Async behavior                                                    |
+| ------------------------------- | ----------------------------------------------------------------- |
+| `getDatasourceState()`          | Frozen bounded diagnostics, or `null` for client/direct.          |
+| `setRemoteDatasource(source)`   | Replace infinite/server-side source, cancel and reset generation. |
+| `setViewportDatasource(source)` | Replace live subscription; wrong strategy rejects.                |
+| `setDatasourceContext(context)` | New query generation with caller-owned opaque context.            |
+| `refreshRows()`                 | Cancel/reset asynchronous cache or reconnect live source.         |
+| `retryFailedRows()`             | Retry cached terminal blocks; reconnect viewport subscription.    |
+| `datasourceChanged`             | Accepted data/loading/count state, emitted after frame binding.   |
+
+Availability rules are deliberately local to the loaded cache:
+
+- An explicit identity strategy is required only with row/cell selection.
+  Prefer `getRowId` or `rowKey`; `generateRowId: 'index'` is epoch-scoped and cannot
+  preserve selection across query/source resets. UUID mode is rejected here.
+- ID lookup and row/cell selection never enumerate the remote dataset. Select-all
+  means **loaded rows**, even with scope `all`; scope `page` additionally intersects
+  the current page. The header checkbox is labelled "Select all loaded rows".
+- Cell-range cohorts include available rows only, not unloaded holes. Cache
+  eviction removes unavailable selections. Query/source/context reset clears
+  selection; retaining hidden selection cannot make it durable server selection.
+- A mixed `applyState()` that changes the remote query and supplies nonempty
+  selection rejects before commit. Restore the query without that selection,
+  wait for the addressed rows to load, then restore their selection separately.
+- Pagination-only changes reuse compatible blocks. Exact count shrink clamps the
+  page. Missing rows retain native scroll geometry and show loading/error state.
+- Editing loaded rows emits `cellEditRequest`; the grid never writes into the
+  remote cache. The application accepts externally, then refreshes or pushes data.
+- Local row transactions, history and fill are unsupported. Clipboard commands
+  remain bounded to available addressed values and do not fetch unloaded rows.
+  There is no server-wide export API in this phase.
+- Existing Android/NVDA and unobserved compositor limitations remain deferred;
+  synthetic remote tests do not establish those environments.
+
+`Grid/Remote` includes Infinite, Estimated, ServerSide, Failures, LiveViewport,
+Wide, RtlServerSide and RowSelection. Run `npm run test:remote` for the focused
+three-engine gate.
 
 `Grid<T>` implements `GridApi<T>` for object rows. Public commands and frozen, detached snapshots do not expose model or DOM ownership. The [exported types](./src/types.ts) define the complete API.
 
@@ -291,7 +454,7 @@ Autosize requires known unique IDs and samples the header (including controls/so
 
 `rowData` and `rowSource` are mutually exclusive. A synchronous `RowSource<T>` supplies `getRowCount()`, `getRow(index)`, and optionally `getRowId()` and `getRowIndexById(id)`. It can access a million logical rows without materializing them; an unavailable row keeps its loading placeholder geometry. ID-addressed focus/ensure/restore requires the authoritative reverse lookup; no full-source scan is a fallback. A missing ID returns false; invalid indices, throws or ID mismatches reject. Index navigation can reach an unavailable placeholder, but selecting it cannot invent an identity.
 
-Local sort, column filters, quick filter, and enabled pagination require `rowData`. In direct mode, unsupported state is rejected before mutation, including constructor `initialState`. Switching with `setRowSource()` clears that state; `setRowData()` enables client operations again. Remote fetching/query delegation and asynchronous processing are not implemented in this phase.
+Local sort, column filters, quick filter, and enabled pagination require `rowData`. In direct mode, unsupported state is rejected before mutation, including constructor `initialState`. Switching with `setRowSource()` clears that state; `setRowData()` enables client operations again. Asynchronous sources use the separate infinite/server-side/viewport strategies described above; they delegate query processing rather than sorting or filtering a partial local cache.
 
 Column layout/sizing/pinning commands and static groups work in direct mode; unavailable rows are not prefetched. Direct editing emits validated requests rather than local writes; owners acknowledge externally through refresh/replacement. Production pinning follows the separate-surface [ADR](./planning/adr-001-pinned-surfaces-dom-contract.md) and the admitted desktop-first gate. Physical Android, actual AT and unobserved overlay/compositor environments remain unverified. Worker processing remains an optional Phase 10 candidate.
 

@@ -75,6 +75,7 @@ export class RowRenderer<T extends object> {
     };
     private canvasHeight = -1;
     private activeRowModel: RenderableRowModel<T> | null = null;
+    private hasAsyncStatus = false;
     private rowModelVersion = 0;
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
     private ownershipRange: Readonly<IndexRange> | null = null;
@@ -252,6 +253,14 @@ export class RowRenderer<T extends object> {
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
         if (this.activeRowModel !== rowModel) {
+            if (this.hasAsyncStatus && !rowModel.getRowStatus) {
+                for (const row of this.activeRows.values())
+                    for (const cell of row.activeCells.values()) {
+                        cell.element.classList.remove('grid-cell-loading', 'grid-cell-data-error');
+                        cell.element.removeAttribute('aria-busy');
+                    }
+            }
+            this.hasAsyncStatus = rowModel.getRowStatus !== undefined;
             this.activeRowModel = rowModel;
             this.rowModelVersion++;
         }
@@ -287,6 +296,7 @@ export class RowRenderer<T extends object> {
                 mappingVersion,
                 errors,
                 desired,
+                data !== undefined ? 'loaded' : (rowModel.getRowStatus?.(displayIndex) ?? 'idle'),
             );
             if (surfaces) this.bindAriaOwnership(slot, bindings);
             if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
@@ -486,6 +496,7 @@ export class RowRenderer<T extends object> {
         mappingVersion: number,
         errors: (GridValueError | RowIdentityError)[],
         desired: ReadonlySet<number>,
+        status: 'idle' | 'loading' | 'loaded' | 'error',
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
             if (!desired.has(columnIndex)) {
@@ -495,6 +506,10 @@ export class RowRenderer<T extends object> {
             }
         }
 
+        const placeholderColumn =
+            status === 'loading' || status === 'error'
+                ? bindings.find((item) => item.column.kind !== 'selection')
+                : undefined;
         for (const binding of bindings) {
             const columnIndex = binding.columnIndex;
             let cell = slot.activeCells.get(columnIndex);
@@ -513,6 +528,8 @@ export class RowRenderer<T extends object> {
                         dataVersion,
                         mappingVersion,
                         errors,
+                        status,
+                        binding === placeholderColumn,
                     )
                 ) {
                     this.stats.cellContentWrites++;
@@ -670,6 +687,8 @@ export class RowRenderer<T extends object> {
         dataVersion: number,
         mappingVersion: number,
         errors: (GridValueError | RowIdentityError)[],
+        status: 'idle' | 'loading' | 'loaded' | 'error',
+        showPlaceholder: boolean,
     ): boolean {
         const hasData = rowData !== undefined;
         const column = this.columnModel.getRenderColumn(cell.columnIndex)!;
@@ -690,11 +709,25 @@ export class RowRenderer<T extends object> {
             if (this.renderers) this.disposeRenderer(cell, errors);
             const content =
                 rowData === undefined || column.kind === 'selection'
-                    ? ''
+                    ? rowData === undefined &&
+                      showPlaceholder &&
+                      status !== 'loaded' &&
+                      status !== 'idle'
+                        ? status === 'error'
+                            ? 'Unable to load'
+                            : 'Loading...'
+                        : ''
                     : this.valueService.formatValue(column, rowData, sourceIndex);
             (cell.content ?? cell.element).textContent = content;
         }
         this.clearCellError(cell);
+        if (this.hasAsyncStatus) {
+            const missing = rowData === undefined && status !== 'idle';
+            cell.element.classList.toggle('grid-cell-loading', missing && status === 'loading');
+            cell.element.classList.toggle('grid-cell-data-error', missing && status === 'error');
+            if (missing && status === 'loading') cell.element.setAttribute('aria-busy', 'true');
+            else cell.element.removeAttribute('aria-busy');
+        }
         cell.displayIndex = displayIndex;
         cell.rowModelVersion = this.rowModelVersion;
         cell.dataVersion = dataVersion;

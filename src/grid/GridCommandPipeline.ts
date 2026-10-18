@@ -16,6 +16,18 @@ import {
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import { distributeColumnWidths } from '../model/ColumnLayout.ts';
 import { ClientSideRowModel, DirectRowModel, type ClientDisplayView } from '../model/RowModel.ts';
+import type { OwnedRowModel } from '../model/RowModel.ts';
+import { isAsyncRowModel } from '../model/AsyncRowModel.ts';
+import type {
+    DatasourceState,
+    RemoteDatasource,
+    ViewportDatasource,
+} from '../data/remote/RemoteTypes';
+import type { PreparedRemoteState } from '../model/RemoteRowModel';
+import {
+    assertRemoteDatasource,
+    assertViewportDatasource,
+} from '../data/remote/RemoteValidation.ts';
 import { GridValueError, ValueService } from '../model/ValueService.ts';
 import { prepareCellChanges, snapshotCellMutationOptions } from '../model/CellMutationService.ts';
 import { EditModel, inspectEditableValue } from '../model/EditModel.ts';
@@ -81,8 +93,6 @@ import {
     type FillSelection,
 } from '../data/client/CellFill.ts';
 import { prepareClipboardTargets } from '../data/clipboard/ClipboardTargets.ts';
-
-type OwnedRowModel<T extends object> = ClientSideRowModel<T> | DirectRowModel<T>;
 
 export interface GridPresentationCandidate<T extends object> {
     readonly state: Readonly<LegacyGridState>;
@@ -164,9 +174,18 @@ export interface GridCommandVersions {
 }
 
 export interface RowSelectionSummary {
+    readonly loadedOnly?: boolean;
     readonly disabled: boolean;
     readonly checked: boolean;
     readonly mixed: boolean;
+}
+
+export interface PreparedDatasourceFrame<T extends object> {
+    readonly state: Readonly<LegacyGridState>;
+    readonly prepare: (layout: Readonly<ColumnLayoutSnapshot<T>>) => {
+        readonly commit: () => void;
+        readonly emit: () => void;
+    };
 }
 
 const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
@@ -226,6 +245,7 @@ export class GridCommandPipeline<T extends object> {
     private editRequestSerial = 0;
     private editModel: EditModel | null = null;
     private committingEditToken: number | null = null;
+    private reportedDatasourceErrors = new Set<string>();
 
     constructor(options: GridCommandPipelineOptions<T>) {
         this.fillOptions = normalizeFillOptions(options.fill);
@@ -261,6 +281,32 @@ export class GridCommandPipeline<T extends object> {
     initialize(): Readonly<GridState> {
         const identity = this.prepareIdentity(this.rowModel, this.identityModel);
         let state = this.stateModel.getSnapshot();
+        if (isAsyncRowModel(this.rowModel)) {
+            const candidate = this.rowModel.prepareState(state);
+            const change = paginationStatesEqual(state.pagination, candidate.pagination)
+                ? null
+                : this.stateModel.preparePatch({ version: 1, pagination: candidate.pagination });
+            const columns = this.prepareColumns(this.initialColumns, candidate.rowCount);
+            const presentation = this.preparePresentation(
+                change?.state ?? state,
+                columns,
+                candidate.rowCount,
+                candidate.totalRowCount,
+            );
+            const initial = this.prepareInitialSelection(
+                identity,
+                columns?.layout ?? this.columnModel.getLayoutSnapshot(),
+            );
+            candidate.commit();
+            if (change) this.stateModel.commitPrepared(change);
+            if (columns) this.columnModel.commitPrepared(columns);
+            presentation.commit?.();
+            this.selectionModel = initial.model;
+            this.commitIdentity(identity);
+            if (initial.change) this.selectionModel!.commitPrepared(initial.change);
+            this.initialSelection = undefined;
+            return this.getState();
+        }
         if (!(this.rowModel instanceof ClientSideRowModel)) {
             const count = this.captureDisplayedRowCount();
             const columns = this.prepareColumns(this.initialColumns, count);
@@ -606,11 +652,26 @@ export class GridCommandPipeline<T extends object> {
             !this.selectionModel ||
             this.rowSelection === false ||
             this.rowSelection.mode !== 'multiple' ||
-            !(this.rowModel instanceof ClientSideRowModel)
+            (!(this.rowModel instanceof ClientSideRowModel) && !isAsyncRowModel(this.rowModel))
         )
             return DISABLED_ROW_SELECTION;
         const stamp = `${this.modelVersion}:${this.processingVersion}:${this.selectionModel.getVersion()}`;
         if (this.rowSummary?.stamp === stamp) return this.rowSummary.value;
+        if (isAsyncRowModel(this.rowModel)) {
+            const loaded = Array.from(this.rowModel.getLoadedSourceIndices());
+            const selected = loaded.filter((index) => {
+                const id = this.getIdentityModel().getRowId(index);
+                return id !== undefined && this.selectionModel!.isRowSelected(id);
+            }).length;
+            const value = Object.freeze({
+                loadedOnly: true,
+                disabled: loaded.length === 0,
+                checked: loaded.length > 0 && selected === loaded.length,
+                mixed: selected > 0 && selected < loaded.length,
+            });
+            this.rowSummary = { stamp, value };
+            return value;
+        }
         const count = this.rowModel.getTotalRowCount();
         let selected = 0;
         for (const entry of this.selectionModel.getRowEntries())
@@ -628,6 +689,16 @@ export class GridCommandPipeline<T extends object> {
     toggleFilteredRowSelection(): void {
         this.assertCanMutate();
         const model = this.assertRowSelection();
+        if (
+            isAsyncRowModel(this.rowModel) &&
+            this.rowSelection !== false &&
+            this.rowSelection.mode === 'multiple'
+        ) {
+            if (this.getRowSelectionSummary().checked)
+                this.commitSelection(model.prepareRows([]), 'ui');
+            else this.selectAllRows('filtered', 'ui');
+            return;
+        }
         if (
             !(this.rowModel instanceof ClientSideRowModel) ||
             this.rowSelection === false ||
@@ -693,17 +764,21 @@ export class GridCommandPipeline<T extends object> {
         ) {
             const entries = this.withIdentityErrors('ui', () => {
                 const result: SelectedRowEntry[] = [];
-                for (
-                    let index = Math.min(anchorIndex, displayIndex);
-                    index <= Math.max(anchorIndex, displayIndex);
-                    index++
-                ) {
+                const first = Math.min(anchorIndex, displayIndex);
+                const last = Math.max(anchorIndex, displayIndex);
+                const include = (index: number): void => {
                     const sourceIndex = this.rowModel.getSourceIndex(index)!;
                     const data = this.rowModel.getSourceRow(sourceIndex);
                     const rowId =
                         data === undefined ? undefined : identity.getRowId(sourceIndex, data);
                     if (rowId !== undefined) result.push({ rowId, sourceIndex });
-                }
+                };
+                if (isAsyncRowModel(this.rowModel)) {
+                    for (const sourceIndex of this.rowModel.getLoadedSourceIndices()) {
+                        const index = this.rowModel.getDisplayIndex(sourceIndex);
+                        if (index !== undefined && index >= first && index <= last) include(index);
+                    }
+                } else for (let index = first; index <= last; index++) include(index);
                 return result;
             });
             selection = model.prepareRows(entries);
@@ -788,6 +863,19 @@ export class GridCommandPipeline<T extends object> {
         const selection = this.assertRowSelection();
         if (scope !== 'filtered' && scope !== 'page' && scope !== 'all')
             throw new Error('Invalid row select-all scope');
+        if (isAsyncRowModel(this.rowModel)) {
+            const rows = this.rowModel;
+            const entries = this.withIdentityErrors(source, () =>
+                Array.from(rows.getLoadedSourceIndices()).flatMap((sourceIndex) => {
+                    if (scope === 'page' && rows.getDisplayIndex(sourceIndex) === undefined)
+                        return [];
+                    const rowId = this.getIdentityModel().getRowId(sourceIndex);
+                    return rowId === undefined ? [] : [{ rowId, sourceIndex }];
+                }),
+            );
+            this.commitSelection(selection.prepareRows(entries), source);
+            return;
+        }
         if (!(this.rowModel instanceof ClientSideRowModel))
             throw new Error('Direct source row select-all is unsupported');
         const rowModel = this.rowModel;
@@ -1100,6 +1188,36 @@ export class GridCommandPipeline<T extends object> {
             throw new Error('Cell select-all requires range mode');
         const count = this.captureDisplayedRowCount();
         if (count === 0 || columns.length === 0) return;
+        if (isAsyncRowModel(this.rowModel)) {
+            const rows = this.rowModel;
+            const indices = Array.from(rows.getLoadedSourceIndices())
+                .flatMap((index) => {
+                    const display = rows.getDisplayIndex(index);
+                    return display === undefined ? [] : [display];
+                })
+                .sort((a, b) => a - b);
+            if (!indices.length) return;
+            const first = indices[0];
+            const last = indices.at(-1)!;
+            const identity = this.getIdentityModel();
+            const anchor: CellKey = {
+                kind: 'id',
+                rowId: identity.getRowId(rows.getSourceIndex(first)!)!,
+                colId: columns[0],
+            };
+            const focus: CellKey = {
+                kind: 'id',
+                rowId: identity.getRowId(rows.getSourceIndex(last)!)!,
+                colId: columns.at(-1)!,
+            };
+            this.publishCellRange(
+                model,
+                this.createCellRange(first, last, columns, anchor, focus, source, false),
+                false,
+                source,
+            );
+            return;
+        }
         const identity = this.getIdentityModel();
         const startIndex =
             this.rowModel instanceof DirectRowModel ? 0 : this.rowModel.getSourceIndex(0)!;
@@ -1218,10 +1336,24 @@ export class GridCommandPipeline<T extends object> {
             };
         const rowIds = this.withIdentityErrors(source, () => {
             const rows: SelectedRowEntry[] = [];
-            for (let index = first; index <= last; index++) {
+            const model = this.rowModel;
+            const indices = isAsyncRowModel(model)
+                ? Array.from(model.getLoadedSourceIndices()).flatMap((sourceIndex) => {
+                      const displayIndex = model.getDisplayIndex(sourceIndex);
+                      return displayIndex !== undefined &&
+                          displayIndex >= first &&
+                          displayIndex <= last
+                          ? [displayIndex]
+                          : [];
+                  })
+                : undefined;
+            const include = (index: number): void => {
                 const sourceIndex = this.rowModel.getSourceIndex(index)!;
-                rows.push({ rowId: identity.getRowId(sourceIndex)!, sourceIndex });
-            }
+                const rowId = identity.getRowId(sourceIndex);
+                if (rowId !== undefined) rows.push({ rowId, sourceIndex });
+            };
+            if (indices) indices.forEach(include);
+            else for (let index = first; index <= last; index++) include(index);
             rows.sort((a, b) => a.sourceIndex - b.sourceIndex);
             return rows.map((row) => row.rowId);
         });
@@ -1340,18 +1472,27 @@ export class GridCommandPipeline<T extends object> {
                 entries.length
             ) {
                 if (view) {
-                    const selected = new Set(entries.map((entry) => entry.sourceIndex));
-                    const visible = new Set<number>();
-                    for (
-                        let rank = view.windowStart;
-                        rank < view.windowStart + view.windowLength;
-                        rank++
-                    ) {
-                        const index = view.mapping?.[rank] ?? rank;
-                        if (selected.has(index)) visible.add(index);
-                        if (visible.size === selected.size) break;
+                    if (isAsyncRowModel(rows)) {
+                        entries = entries.filter(
+                            (entry) =>
+                                entry.sourceIndex >= view.windowStart &&
+                                entry.sourceIndex < view.windowStart + view.windowLength &&
+                                rows.getSourceRow(entry.sourceIndex) !== undefined,
+                        );
+                    } else {
+                        const selected = new Set(entries.map((entry) => entry.sourceIndex));
+                        const visible = new Set<number>();
+                        for (
+                            let rank = view.windowStart;
+                            rank < view.windowStart + view.windowLength;
+                            rank++
+                        ) {
+                            const index = view.mapping?.[rank] ?? rank;
+                            if (selected.has(index)) visible.add(index);
+                            if (visible.size === selected.size) break;
+                        }
+                        entries = entries.filter((entry) => visible.has(entry.sourceIndex));
                     }
-                    entries = entries.filter((entry) => visible.has(entry.sourceIndex));
                 } else if (rows instanceof ClientSideRowModel && page) {
                     entries = entries.filter(
                         (entry) =>
@@ -1375,7 +1516,7 @@ export class GridCommandPipeline<T extends object> {
         rows: OwnedRowModel<T>,
         identity: RowIdentityModel<T>,
     ): SelectionState['ranges'] {
-        if (!identity.isStable())
+        if (!identity.isStable() && !isAsyncRowModel(rows))
             return this.canRetainIdentity(identity) ? this.getSelectionState().ranges : [];
         const result: Readonly<CellRangeState>[] = [];
         for (const range of this.getSelectionState().ranges) {
@@ -1805,6 +1946,166 @@ export class GridCommandPipeline<T extends object> {
         return this.rowModel;
     }
 
+    getDatasourceState(): Readonly<DatasourceState> | null {
+        const rows = this.rowModel;
+        if (!isAsyncRowModel(rows)) return null;
+        return Object.freeze({
+            ...rows.getRemoteDataState(),
+            rowModelType: rows.kind,
+        }) as Readonly<DatasourceState>;
+    }
+
+    setRemoteDatasource(datasource: RemoteDatasource<T>): void {
+        this.assertCanMutate();
+        const rows = this.rowModel;
+        if (!isAsyncRowModel(rows) || rows.kind === 'viewport')
+            throw new Error('setRemoteDatasource requires infinite or serverSide row model');
+        assertRemoteDatasource<T>(datasource);
+        this.resetDatasource(rows.prepareRefresh(datasource));
+    }
+    setViewportDatasource(datasource: ViewportDatasource<T>): void {
+        this.assertCanMutate();
+        const rows = this.rowModel;
+        if (!isAsyncRowModel(rows) || rows.kind !== 'viewport')
+            throw new Error('setViewportDatasource requires viewport row model');
+        assertViewportDatasource<T>(datasource);
+        this.resetDatasource(rows.prepareRefresh(datasource));
+    }
+    setDatasourceContext(context: unknown): void {
+        this.assertCanMutate();
+        const rows = this.rowModel;
+        if (!isAsyncRowModel(rows))
+            throw new Error('Datasource context requires an asynchronous row model');
+        this.resetDatasource(rows.prepareRefresh(undefined, { value: context }));
+    }
+    retryFailedRows(): void {
+        this.assertCanMutate();
+        const rows = this.rowModel;
+        if (!isAsyncRowModel(rows)) throw new Error('Retry requires an asynchronous row model');
+        if (rows.kind === 'viewport') this.resetDatasource(rows.prepareRefresh());
+        else this.runValueProcessing(() => rows.retryFailedRows());
+    }
+    private resetDatasource(candidate: Readonly<PreparedRemoteState>): void {
+        const previousState = this.getState();
+        const change = paginationStatesEqual(previousState.pagination, candidate.pagination)
+            ? null
+            : this.stateModel.preparePatch({ version: 1, pagination: candidate.pagination });
+        const identity = this.prepareIdentity(this.rowModel);
+        const columns = this.prepareColumns(undefined, candidate.rowCount);
+        const presentation = this.preparePresentation(
+            change?.state ?? this.stateModel.getCommittedState(),
+            columns,
+            candidate.rowCount,
+            candidate.totalRowCount,
+        );
+        const selection =
+            this.selectionModel?.prepareSelection([], [], identity.getSelectionIdentity()) ?? null;
+        const focus = this.focusModel.prepareReconcile({
+            rowCount: candidate.rowCount,
+            colIds: this.getReconciliationColumns(presentation.layout),
+            previousColIds: this.getReconciliationColumns(this.columnModel.getLayoutSnapshot()),
+            row: null,
+        });
+        this.runValueProcessing(candidate.commit);
+        if (change) this.stateModel.commitPrepared(change);
+        this.commitIdentity(identity);
+        if (selection) this.selectionModel!.commitPrepared(selection);
+        this.retainSelectedIdentities();
+        if (columns) this.columnModel.commitPrepared(columns);
+        this.commitReconciledFocus(focus);
+        if (change?.paginationChanged) this.hooks.resetScrollTop();
+        this.finishMutation(
+            'api',
+            change?.state ?? this.stateModel.getCommittedState(),
+            change,
+            null,
+            previousState,
+            true,
+            presentation,
+            selection,
+            focus,
+        );
+    }
+
+    /** Prepare metadata around accepted asynchronous rows, using the grid's one frame. */
+    prepareDatasourceFrame(): Readonly<PreparedDatasourceFrame<T>> | null {
+        const rows = this.rowModel;
+        if (!isAsyncRowModel(rows) || !rows.consumeChanges()) return null;
+        const previousState = this.getState();
+        const pagination = rows.getPaginationState();
+        const change = paginationStatesEqual(previousState.pagination, pagination)
+            ? null
+            : this.stateModel.preparePatch({ version: 1, pagination });
+        const state = change?.state ?? this.stateModel.getCommittedState();
+        const revision = rows.getDataVersion();
+        const identity = this.getIdentityModel();
+        identity.invalidateSourceCache();
+        return Object.freeze({
+            state,
+            prepare: (
+                layout: Readonly<ColumnLayoutSnapshot<T>>,
+            ): { commit: () => void; emit: () => void } => {
+                const entries =
+                    this.selectionModel?.getRowEntries().flatMap((entry) => {
+                        const sourceIndex = identity.getSourceIndexById(entry.rowId);
+                        return sourceIndex === undefined
+                            ? []
+                            : [{ rowId: entry.rowId, sourceIndex }];
+                    }) ?? [];
+                const ranges = this.reconcileRanges(rows, identity);
+                const selection =
+                    this.selectionModel?.prepareSelection(
+                        entries,
+                        ranges,
+                        identity.getSelectionIdentity(),
+                    ) ?? null;
+                const focus = this.prepareFocusReconcile(
+                    rows,
+                    identity,
+                    layout,
+                    rows.getDisplayedRowCount(),
+                    'datasource',
+                );
+                let transactionVersion = -1;
+                return {
+                    commit: (): void => {
+                        if (transactionVersion >= 0)
+                            throw new Error('Datasource frame already committed');
+                        if (this.rowModel !== rows || rows.getDataVersion() !== revision)
+                            throw new Error('Stale datasource frame');
+                        if (change) this.stateModel.commitPrepared(change);
+                        if (selection) this.selectionModel!.commitPrepared(selection);
+                        this.retainSelectedIdentities();
+                        this.commitReconciledFocus(focus);
+                        transactionVersion = ++this.transactionVersion;
+                        this.modelVersion++;
+                    },
+                    emit: (): void => {
+                        if (transactionVersion < 0)
+                            throw new Error('Datasource frame was not committed');
+                        const data = this.getDatasourceState();
+                        if (data)
+                            this.emitMutation(
+                                'datasource',
+                                change,
+                                null,
+                                previousState,
+                                true,
+                                undefined,
+                                selection,
+                                focus,
+                                transactionVersion,
+                                undefined,
+                                undefined,
+                                undefined,
+                                data,
+                            );
+                    },
+                };
+            },
+        });
+    }
+
     getEditSession(): Readonly<EditSession> | null {
         return this.editModel?.getSnapshot() ?? null;
     }
@@ -1861,7 +2162,7 @@ export class GridCommandPipeline<T extends object> {
                     column,
                     Object.freeze({ data, colId, sourceIndex, rowId, dataEpoch, origin: 'edit' }),
                     this.valueService,
-                    this.rowModel instanceof DirectRowModel,
+                    !(this.rowModel instanceof ClientSideRowModel),
                 );
                 const prepared =
                     value === null
@@ -2712,6 +3013,10 @@ export class GridCommandPipeline<T extends object> {
 
     refreshRows(): void {
         this.assertCanMutate();
+        if (isAsyncRowModel(this.rowModel)) {
+            this.resetDatasource(this.rowModel.prepareRefresh());
+            return;
+        }
         const previousState = this.getState();
         const identity = this.prepareIdentity(
             this.rowModel,
@@ -2792,6 +3097,26 @@ export class GridCommandPipeline<T extends object> {
         let totalRowCount: number | undefined;
         let candidateView: Readonly<ClientDisplayView> | undefined;
         let candidatePage: Readonly<{ windowStart: number; windowLength: number }> | undefined;
+        let asyncIdentity: RowIdentityModel<T> | undefined;
+        let asyncQueryChanged = false;
+        if (requestedChange && isAsyncRowModel(this.rowModel)) {
+            const candidate = this.rowModel.prepareState(requestedChange.state);
+            change = this.normalizePaginationChange(requestedChange, candidate.pagination);
+            finalRowCount = candidate.rowCount;
+            totalRowCount = candidate.totalRowCount;
+            asyncQueryChanged = candidate.queryChanged;
+            if (candidate.queryChanged) asyncIdentity = this.prepareIdentity(this.rowModel);
+            else
+                candidateView = {
+                    mapping: null,
+                    totalRowCount: candidate.totalRowCount,
+                    windowStart: candidate.pagination.enabled
+                        ? candidate.pagination.page * candidate.pagination.pageSize
+                        : 0,
+                    windowLength: candidate.rowCount,
+                };
+            if (change) commitRows = candidate.commit;
+        }
         if (requestedChange && this.rowModel instanceof ClientSideRowModel) {
             const rowModel = this.rowModel;
             const paginationOnly =
@@ -2858,36 +3183,58 @@ export class GridCommandPipeline<T extends object> {
             finalRowCount,
             totalRowCount,
         );
-        const selection =
-            input.selection !== undefined
-                ? this.prepareRestoredSelection(
-                      input.selection,
+        if (
+            asyncQueryChanged &&
+            input.selection &&
+            (input.selection.rowIds.length || input.selection.ranges.length)
+        )
+            throw new Error('Cannot restore unloaded selection while changing a remote query');
+        const selection = asyncQueryChanged
+            ? (this.selectionModel?.prepareSelection(
+                  [],
+                  [],
+                  asyncIdentity!.getSelectionIdentity(),
+              ) ?? null)
+            : input.selection !== undefined
+              ? this.prepareRestoredSelection(
+                    input.selection,
+                    this.rowModel,
+                    this.getIdentityModel(),
+                    presentation.layout,
+                    source,
+                    true,
+                )
+              : change
+                ? this.prepareSelectionReconcile(
                       this.rowModel,
                       this.getIdentityModel(),
-                      presentation.layout,
                       source,
-                      true,
+                      candidateView,
+                      candidatePage,
                   )
-                : change
-                  ? this.prepareSelectionReconcile(
-                        this.rowModel,
-                        this.getIdentityModel(),
-                        source,
-                        candidateView,
-                        candidatePage,
-                    )
-                  : null;
-        const focus = this.prepareFocusReconcile(
-            this.rowModel,
-            this.getIdentityModel(),
-            presentation.layout,
-            finalRowCount,
-            source,
-            candidateView,
-            candidatePage,
-        );
-        // Every fallible candidate is prepared before the first commit; no user callback here.
-        commitRows?.();
+                : null;
+        const focus = asyncQueryChanged
+            ? this.focusModel.prepareReconcile({
+                  rowCount: finalRowCount,
+                  colIds: this.getReconciliationColumns(presentation.layout),
+                  previousColIds: this.getReconciliationColumns(
+                      this.columnModel.getLayoutSnapshot(),
+                  ),
+                  row: null,
+              })
+            : this.prepareFocusReconcile(
+                  this.rowModel,
+                  this.getIdentityModel(),
+                  presentation.layout,
+                  finalRowCount,
+                  source,
+                  candidateView,
+                  candidatePage,
+              );
+        // Async commits can synchronously dispatch application AbortSignal listeners.
+        // Keep their reentrant commands outside the accepted prepare/commit transaction.
+        if (commitRows) this.runValueProcessing(commitRows);
+        if (asyncIdentity) this.commitIdentity(asyncIdentity);
         if (change) this.stateModel.commitPrepared(change);
         if (columns) this.columnModel.commitPrepared(columns);
         if (selection) this.selectionModel!.commitPrepared(selection);
@@ -2916,6 +3263,11 @@ export class GridCommandPipeline<T extends object> {
         } finally {
             this.eventDispatchDepth--;
         }
+    }
+
+    runDatasourceCallback<R>(operation: () => R): R {
+        // Synchronous viewport pushes already run inside the frame's demand guard.
+        return this.valueProcessing ? operation() : this.runValueProcessing(operation);
     }
 
     runValueProcessing<R>(operation: () => R): R {
@@ -3066,6 +3418,10 @@ export class GridCommandPipeline<T extends object> {
         this.historyModel = null;
         this.fillSelectionCache = null;
         this.destroyed = true;
+        if (isAsyncRowModel(this.rowModel))
+            this.runValueProcessing(() => {
+                if (isAsyncRowModel(this.rowModel)) this.rowModel.destroy();
+            });
         this.editModel?.stop();
         this.editModel = null;
         this.focusModel.destroy();
@@ -3154,11 +3510,8 @@ export class GridCommandPipeline<T extends object> {
             state,
             layout: columns?.layout ?? this.columnModel.getLayoutSnapshot(),
             rowCount,
-            totalRowCount:
-                totalRowCount ??
-                (model instanceof ClientSideRowModel ? model.getTotalRowCount() : rowCount),
-            sourceRowCount:
-                model instanceof ClientSideRowModel ? model.getSourceRowCount() : rowCount,
+            totalRowCount: totalRowCount ?? model.getTotalRowCount(),
+            sourceRowCount: model.getSourceRowCount(),
         });
         const commit = this.hooks.preparePresentation
             ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
@@ -3167,9 +3520,12 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
+        const previous = this.rowModel;
         this.rowModel = rowModel;
         this.rowModelRevision++;
         this.hooks.onRowModelChanged?.(rowModel);
+        if (previous !== rowModel && isAsyncRowModel(previous))
+            this.runValueProcessing(() => previous.destroy());
     }
 
     private prepareIdentity(
@@ -3287,6 +3643,7 @@ export class GridCommandPipeline<T extends object> {
             changes: readonly Readonly<CellValueChangeRecord>[];
         }>,
         historyReason?: HistoryChangedEvent['reason'],
+        datasource?: Readonly<DatasourceState>,
     ): void {
         const transactionVersion = committedVersion ?? ++this.transactionVersion;
         const modelVersion =
@@ -3416,6 +3773,37 @@ export class GridCommandPipeline<T extends object> {
                     totalRowCount: presentation?.totalRowCount ?? this.rowModel.getTotalRowCount(),
                 }),
             );
+        if (datasource) {
+            events.push(Object.freeze({ ...base, type: 'datasourceChanged', data: datasource }));
+            const failures =
+                datasource.rowModelType === 'viewport'
+                    ? datasource.error
+                        ? [
+                              {
+                                  key: `${datasource.generation}:${datasource.error}`,
+                                  message: datasource.error,
+                              },
+                          ]
+                        : []
+                    : datasource.blocks
+                          .filter((block) => block.status === 'error')
+                          .map((block) => ({
+                              key: `${datasource.generation}:${block.startRow}:${block.error}`,
+                              message: block.error ?? 'Datasource block failed',
+                          }));
+            const previous = this.reportedDatasourceErrors;
+            this.reportedDatasourceErrors = new Set(failures.map((failure) => failure.key));
+            for (const failure of failures)
+                if (!previous.has(failure.key))
+                    events.push(
+                        Object.freeze({
+                            ...base,
+                            type: 'error',
+                            operation: 'datasource',
+                            message: failure.message,
+                        }),
+                    );
+        }
         this.emitEvents(events);
     }
 

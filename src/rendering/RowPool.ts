@@ -329,6 +329,7 @@ export class RowPool {
         cell.element.className = 'grid-cell';
         (cell.content ?? cell.element).textContent = '';
         cell.element.removeAttribute('aria-invalid');
+        cell.element.removeAttribute('aria-busy');
         cell.element.removeAttribute('style');
         cell.element.style.display = 'none';
         cell.element.removeAttribute('data-column-index');

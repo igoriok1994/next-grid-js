@@ -1,0 +1,130 @@
+import type { FilterModel, SortModel } from '../../types';
+
+export interface RemoteRowCount {
+    readonly kind: 'estimated' | 'known' | 'final';
+    readonly count: number;
+}
+
+export interface RemoteValueColumn {
+    readonly colId: string;
+    readonly aggFunc: string;
+}
+
+export interface RemoteQuery {
+    readonly sort: SortModel;
+    readonly filters: FilterModel;
+    readonly quickFilter: string;
+    readonly context?: unknown;
+    readonly groupKeys?: readonly string[];
+    readonly rowGroupCols?: readonly string[];
+    readonly valueCols?: readonly Readonly<RemoteValueColumn>[];
+}
+
+export interface RemoteRowsRequest extends RemoteQuery {
+    readonly startRow: number;
+    readonly endRow: number;
+    readonly generation: number;
+    readonly requestId: number;
+    readonly signal: AbortSignal;
+    readonly groupKeys: readonly string[];
+    readonly rowGroupCols: readonly string[];
+    readonly valueCols: readonly Readonly<RemoteValueColumn>[];
+}
+
+export interface RemoteRowsResult<T extends object> {
+    readonly startRow: number;
+    readonly rows: readonly T[];
+    readonly rowCount?: Readonly<RemoteRowCount>;
+}
+
+/** A datasource instance is owned by one attached row model until replacement/destruction. */
+export interface RemoteDatasource<T extends object = Record<string, unknown>> {
+    getRows(request: Readonly<RemoteRowsRequest>): Promise<Readonly<RemoteRowsResult<T>>>;
+    destroy?(): void;
+}
+
+export interface RemoteCacheOptions {
+    readonly blockSize?: number;
+    readonly maxBlocks?: number;
+    readonly maxConcurrentRequests?: number;
+    readonly prefetchBlocks?: number;
+    readonly retryCount?: number;
+    readonly retryDelayMs?: number;
+}
+
+export type RemoteBlockStatus = 'queued' | 'loading' | 'retrying' | 'loaded' | 'error';
+
+export interface RemoteBlockState {
+    readonly startRow: number;
+    readonly endRow: number;
+    readonly status: RemoteBlockStatus;
+    readonly attempts: number;
+    readonly error?: string;
+}
+
+export interface RemoteDataState {
+    readonly generation: number;
+    readonly rowCount: Readonly<RemoteRowCount>;
+    readonly blocks: readonly Readonly<RemoteBlockState>[];
+    readonly loadedRows: number;
+    readonly pendingRequests: number;
+    readonly queuedBlocks: number;
+    readonly cacheCapacity: number;
+    readonly callbackError?: string;
+}
+
+export interface RemoteDataOptions extends RemoteCacheOptions {
+    readonly initialRowCount?: Readonly<RemoteRowCount>;
+    readonly context?: unknown;
+    readonly groupKeys?: readonly string[];
+    readonly rowGroupCols?: readonly string[];
+    readonly valueCols?: readonly Readonly<RemoteValueColumn>[];
+}
+
+export interface ViewportRowsRequest extends RemoteQuery {
+    readonly firstRow: number;
+    readonly lastRow: number;
+    readonly generation: number;
+}
+
+export interface ViewportRowsUpdate<T extends object> {
+    readonly generation: number;
+    readonly version: number;
+    readonly startRow: number;
+    readonly rows: readonly T[];
+    readonly rowCount?: Readonly<RemoteRowCount>;
+}
+
+export interface ViewportConsumer<T extends object> {
+    push(update: Readonly<ViewportRowsUpdate<T>>): void;
+    error(generation: number, message: string): void;
+}
+
+export interface ViewportSubscription {
+    setViewport(request: Readonly<ViewportRowsRequest>): void;
+    destroy(): void;
+}
+
+export interface ViewportDatasource<T extends object = Record<string, unknown>> {
+    connect(consumer: Readonly<ViewportConsumer<T>>): ViewportSubscription;
+}
+
+export interface ViewportDataOptions {
+    readonly initialRowCount?: Readonly<RemoteRowCount>;
+    readonly context?: unknown;
+}
+
+export interface ViewportDataState {
+    readonly generation: number;
+    readonly rowCount: Readonly<RemoteRowCount>;
+    readonly firstRow: number;
+    readonly lastRow: number;
+    readonly loadedRows: number;
+    readonly pendingRows: number;
+    readonly connected: boolean;
+    readonly error?: string;
+}
+
+export type DatasourceState =
+    | (RemoteDataState & { readonly rowModelType: 'infinite' | 'serverSide' })
+    | (ViewportDataState & { readonly rowModelType: 'viewport' });

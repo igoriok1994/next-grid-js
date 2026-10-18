@@ -57,6 +57,7 @@ export class FooterRenderer {
         pagination: Readonly<PaginationState>,
         totalRowCount: number,
         pinBudgetExceeded = false,
+        estimated = false,
     ): void {
         if (
             !this.wrapper ||
@@ -82,15 +83,21 @@ export class FooterRenderer {
         setDisabled(this.firstButton, navigationDisabled || atFirstPage);
         setDisabled(this.previousButton, navigationDisabled || atFirstPage);
         setDisabled(this.nextButton, navigationDisabled || atLastPage);
-        setDisabled(this.lastButton, navigationDisabled || atLastPage);
+        setDisabled(this.lastButton, estimated || navigationDisabled || atLastPage);
 
-        setText(this.pageLabel, `Page ${pagination.page + 1} of ${pageCount}`);
+        setText(
+            this.pageLabel,
+            `Page ${pagination.page + 1} of ${estimated ? 'about ' : ''}${pageCount}`,
+        );
         if (totalRowCount === 0) {
             setText(this.rangeLabel, '0 rows');
         } else {
             const firstRow = pagination.page * pagination.pageSize + 1;
             const lastRow = Math.min(totalRowCount, firstRow + pagination.pageSize - 1);
-            setText(this.rangeLabel, `Rows ${firstRow}-${lastRow} of ${totalRowCount}`);
+            setText(
+                this.rangeLabel,
+                `Rows ${firstRow}-${lastRow} of ${estimated ? 'about ' : ''}${totalRowCount}`,
+            );
         }
 
         const sizes = PAGE_SIZE_OPTIONS.includes(pagination.pageSize)

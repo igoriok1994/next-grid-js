@@ -7,13 +7,13 @@ import type {
     ValueChangeParams,
 } from '../types.ts';
 import { ColumnModel, type NormalizedColumn } from './ColumnModel.ts';
-import { ClientSideRowModel, DirectRowModel } from './RowModel.ts';
+import { ClientSideRowModel, type OwnedRowModel } from './RowModel.ts';
 import { RowIdentityModel, RowIdentityError } from './RowIdentityModel.ts';
 import { ValueMutationService } from './ValueMutationService.ts';
 import { GridValueError, ValueService } from './ValueService.ts';
 
 export const MAX_CELL_CHANGES = 10_000;
-type Rows<T extends object> = ClientSideRowModel<T> | DirectRowModel<T>;
+type Rows<T extends object> = OwnedRowModel<T>;
 interface ResolvedCell<T extends object> {
     readonly column: Readonly<NormalizedColumn<T>>;
     readonly data: T;

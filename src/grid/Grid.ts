@@ -35,6 +35,9 @@ import type {
     CellMutationOptions,
     CellMutationResult,
     EditSession,
+    DatasourceState,
+    RemoteDatasource,
+    ViewportDatasource,
 } from '../types';
 import { ColumnModel, SELECTION_COLUMN_WIDTH, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -81,7 +84,9 @@ import { GridStateModel, splitGridStateInput } from './GridStateModel';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { resolveOverlayState } from '../rendering/OverlayModel.ts';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
-import { ClientSideRowModel, DirectRowModel } from '../model/RowModel';
+import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel';
+import { isAsyncRowModel } from '../model/AsyncRowModel';
+import { createGridRowModel } from './GridRowModels';
 import { RowIdentityModel } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer } from '../rendering/RowRenderer';
@@ -195,10 +200,11 @@ export class Grid<T extends object> implements GridApi<T> {
             initialState?.columns ?? this.columnModel.getColumnState(),
             this.calibration,
         );
-        let currentRowModel =
-            normalized.rowMode === 'client'
-                ? new ClientSideRowModel(normalized.rowData, normalized.getRowId)
-                : new DirectRowModel(normalized.rowSource, normalized.getRowId);
+        let currentRowModel = createGridRowModel(
+            normalized,
+            (): void => this.scheduleRender(),
+            (work) => this.commandPipeline.runDatasourceCallback(work),
+        );
         const owningCrypto = this.container.ownerDocument.defaultView?.crypto;
         const createUUID = (): string => {
             if (!owningCrypto?.randomUUID)
@@ -381,8 +387,7 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.headerInteractionController = new HeaderInteractionController({
             root: this.dom.header,
-            isClientSide: (): boolean =>
-                this.commandPipeline.getRowModel() instanceof ClientSideRowModel,
+            isClientSide: (): boolean => this.supportsProcessing(),
             getColumn: (colId): Readonly<NormalizedColumn<T>> | undefined =>
                 this.columnModel.getColumnById(colId),
             getSortModel: (): SortModel => this.stateModel.getSnapshot().sort,
@@ -751,7 +756,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     if (
                         rowSelection === false ||
                         rowSelection.mode === 'single' ||
-                        !(this.commandPipeline.getRowModel() instanceof ClientSideRowModel)
+                        !this.supportsProcessing()
                     )
                         return false;
                     this.commandPipeline.selectAllRows('filtered', 'ui');
@@ -962,6 +967,8 @@ export class Grid<T extends object> implements GridApi<T> {
 
     private renderFrameUnsafe(time: number): void {
         const startedAt = this.diagnostics ? performance.now() : 0;
+        const datasourceFrame = this.commandPipeline.prepareDatasourceFrame();
+        let emitDatasource: (() => void) | undefined;
         const viewport = this.dom.bodyViewport;
         const hostSize = { width: this.container.clientWidth, height: this.container.clientHeight };
         const width = viewport.clientWidth;
@@ -977,6 +984,7 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.displayedRowCount = rowCount;
         if (
+            datasourceFrame ||
             !this.committedMetrics ||
             this.calibration.hostWidth !== hostSize.width ||
             this.calibration.hostHeight !== hostSize.height ||
@@ -987,19 +995,18 @@ export class Grid<T extends object> implements GridApi<T> {
             this.captureColumnContext(hostSize);
             const reflow = this.columnModel.prepareReflow(this.calibration);
             const candidate = {
-                state: this.stateModel.getCommittedState(),
+                state: datasourceFrame?.state ?? this.stateModel.getCommittedState(),
                 layout: reflow?.layout ?? this.columnModel.getLayoutSnapshot(),
                 rowCount,
-                totalRowCount:
-                    rowModel instanceof ClientSideRowModel ? rowModel.getTotalRowCount() : rowCount,
-                sourceRowCount:
-                    rowModel instanceof ClientSideRowModel
-                        ? rowModel.getSourceRowCount()
-                        : rowCount,
+                totalRowCount: rowModel.getTotalRowCount(),
+                sourceRowCount: rowModel.getSourceRowCount(),
             };
             const commit = this.preparePresentation(candidate);
+            const dataCommit = datasourceFrame?.prepare(candidate.layout);
+            dataCommit?.commit();
             if (reflow) this.columnModel.commitPrepared(reflow);
             commit();
+            emitDatasource = dataCommit?.emit;
         }
         this.columnResizeController.validateActive();
         this.columnReorderController.onFrame();
@@ -1091,6 +1098,8 @@ export class Grid<T extends object> implements GridApi<T> {
         const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
         this.reportedHeaderOffsetWrites = headerOffsetWrites;
         const rowRange = this.viewportModel.getRowRange(rowCount);
+        if (isAsyncRowModel(rowModel))
+            this.commandPipeline.runValueProcessing(() => rowModel.setRange(rowRange));
         this.editController?.beforeBind((session) => {
             if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
                 return false;
@@ -1144,7 +1153,14 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.columnMenuController?.afterRender();
         this.dom.gridRoot.setAttribute('role', 'grid');
-        this.dom.gridRoot.setAttribute('aria-rowcount', String(rowCount + this.headerRowCount));
+        this.dom.gridRoot.setAttribute(
+            'aria-rowcount',
+            String(
+                isAsyncRowModel(rowModel) && rowModel.getRowCountState().kind === 'estimated'
+                    ? -1
+                    : rowCount + this.headerRowCount,
+            ),
+        );
         this.dom.gridRoot.setAttribute(
             'aria-colcount',
             String(
@@ -1192,6 +1208,7 @@ export class Grid<T extends object> implements GridApi<T> {
             };
             this.commandPipeline.runDomFocus(() => this.diagnostics?.onFrame(diagnostics));
         }
+        emitDatasource?.();
         this.commandPipeline.emitValueErrors(rowStats.errors);
     }
 
@@ -1245,6 +1262,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 candidate.state.pagination,
                 candidate.totalRowCount,
                 candidate.layout.pinBudgetExceeded,
+                this.hasEstimatedCount(),
             );
             this.surfaceCoordinator.commitLayout(candidate.layout, metrics, canvasHeight);
             this.pinnedInput.setEnabled(
@@ -1255,6 +1273,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     sourceRowCount: candidate.sourceRowCount,
                     totalRowCount: candidate.totalRowCount,
                     rowCount: candidate.rowCount,
+                    ...this.getRemoteOverlayFlags(candidate.state),
                 }),
             );
         };
@@ -1266,14 +1285,39 @@ export class Grid<T extends object> implements GridApi<T> {
             state.pagination,
             rowModel.getTotalRowCount(),
             this.columnModel.getLayoutSnapshot().pinBudgetExceeded,
+            this.hasEstimatedCount(),
         );
         this.overlayRenderer.render(
             resolveOverlayState({
                 sourceRowCount: rowModel.getSourceRowCount(),
                 totalRowCount: rowModel.getTotalRowCount(),
                 rowCount: rowModel.getDisplayedRowCount(),
+                ...this.getRemoteOverlayFlags(state),
             }),
         );
+    }
+
+    private hasEstimatedCount(): boolean {
+        const rows = this.commandPipeline.getRowModel();
+        return isAsyncRowModel(rows) && rows.getRowCountState().kind === 'estimated';
+    }
+
+    private getRemoteOverlayFlags(
+        state: Readonly<Pick<LegacyGridState, 'quickFilter' | 'filters'>>,
+    ): { filtered?: boolean; loading?: boolean; error?: boolean } {
+        const data = this.commandPipeline.getDatasourceState();
+        if (!data) return {};
+        const empty = data.loadedRows === 0;
+        const error =
+            data.rowModelType === 'viewport'
+                ? Boolean(data.error)
+                : data.blocks.some((block) => block.status === 'error');
+        return {
+            filtered: Boolean(state.quickFilter) || Object.keys(state.filters).length > 0,
+            loading:
+                empty && data.rowCount.count === 0 && data.rowCount.kind === 'estimated' && !error,
+            error: empty && data.rowCount.count === 0 && error,
+        };
     }
 
     setRowData(rowData: readonly T[]): void {
@@ -1677,6 +1721,23 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.setRowSource(rowSource);
     }
 
+    getDatasourceState(): Readonly<DatasourceState> | null {
+        this.assertActive();
+        return this.commandPipeline.getDatasourceState();
+    }
+    setRemoteDatasource(datasource: RemoteDatasource<T>): void {
+        this.commandPipeline.setRemoteDatasource(datasource);
+    }
+    setViewportDatasource(datasource: ViewportDatasource<T>): void {
+        this.commandPipeline.setViewportDatasource(datasource);
+    }
+    setDatasourceContext(context: unknown): void {
+        this.commandPipeline.setDatasourceContext(context);
+    }
+    retryFailedRows(): void {
+        this.commandPipeline.retryFailedRows();
+    }
+
     refreshRows(): void {
         this.commandPipeline.refreshRows();
     }
@@ -1863,7 +1924,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const params = Object.freeze({ colId: id, name: column.name, column: authored, api: this });
         const entries: ColumnMenuEntry[] = createBuiltinMenuItems({
             colId: id,
-            isClientSide: this.commandPipeline.getRowModel() instanceof ClientSideRowModel,
+            isClientSide: this.supportsProcessing(),
             isSortable: column.isSortable,
             isResizable: column.isResizable,
             isMovable: column.isMovable,
@@ -1961,7 +2022,7 @@ export class Grid<T extends object> implements GridApi<T> {
 
     private assertStateCompatible(
         state: Readonly<LegacyGridState>,
-        rowModel: ClientSideRowModel<T> | DirectRowModel<T>,
+        rowModel: OwnedRowModel<T>,
     ): void {
         assertFilterModelCompatible(this.columnModel, state.filters);
         for (const item of state.sort) {
@@ -1970,7 +2031,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 throw new Error(`Column "${item.colId}" is not sortable`);
             }
         }
-        if (rowModel instanceof ClientSideRowModel) return;
+        if (rowModel instanceof ClientSideRowModel || isAsyncRowModel(rowModel)) return;
         const hasClientState =
             state.sort.length > 0 ||
             Object.keys(state.filters).length > 0 ||
@@ -1982,6 +2043,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private registerOptionListeners(options: GridOptions<T>): void {
+        if (options.onDatasourceChanged)
+            this.eventService.addEventListener('datasourceChanged', options.onDatasourceChanged);
         if (options.onSelectionChanged)
             this.eventService.addEventListener('selectionChanged', options.onSelectionChanged);
         if (options.onFocusChanged)
@@ -2010,5 +2073,10 @@ export class Grid<T extends object> implements GridApi<T> {
         if (options.onError) {
             this.eventService.addEventListener('error', options.onError);
         }
+    }
+
+    private supportsProcessing(): boolean {
+        const rows = this.commandPipeline.getRowModel();
+        return rows instanceof ClientSideRowModel || isAsyncRowModel(rows);
     }
 }

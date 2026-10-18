@@ -1,10 +1,4 @@
-export type OverlayKind =
-    | 'error'
-    | 'loading'
-    | 'processing'
-    | 'empty'
-    | 'noMatch'
-    | 'hidden';
+export type OverlayKind = 'error' | 'loading' | 'processing' | 'empty' | 'noMatch' | 'hidden';
 
 type VisibleOverlayKind = Exclude<OverlayKind, 'hidden'>;
 
@@ -17,15 +11,16 @@ export interface OverlayInput {
     readonly error?: boolean;
     readonly loading?: boolean;
     readonly processing?: boolean;
+    readonly filtered?: boolean;
     readonly messages?: OverlayMessages;
 }
 
 export type OverlayState =
     | Readonly<{ readonly kind: 'hidden' }>
     | Readonly<{
-        readonly kind: VisibleOverlayKind;
-        readonly message: string;
-    }>;
+          readonly kind: VisibleOverlayKind;
+          readonly message: string;
+      }>;
 
 const DEFAULT_MESSAGES: Readonly<Record<VisibleOverlayKind, string>> = Object.freeze({
     error: 'Unable to display rows',
@@ -49,7 +44,8 @@ export function resolveOverlayState(input: Readonly<OverlayInput>): OverlayState
     if (input.error) return visibleState('error', input.messages);
     if (input.loading) return visibleState('loading', input.messages);
     if (input.processing) return visibleState('processing', input.messages);
-    if (input.sourceRowCount === 0) return visibleState('empty', input.messages);
+    if (input.sourceRowCount === 0)
+        return visibleState(input.filtered ? 'noMatch' : 'empty', input.messages);
     if (input.totalRowCount === 0) return visibleState('noMatch', input.messages);
     return Object.freeze({ kind: 'hidden' });
 }

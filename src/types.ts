@@ -1,3 +1,32 @@
+import type {
+    RemoteDatasource,
+    RemoteDataOptions,
+    ViewportDatasource,
+    ViewportDataOptions,
+    DatasourceState,
+} from './data/remote/RemoteTypes';
+export type {
+    RemoteRowCount,
+    RemoteValueColumn,
+    RemoteQuery,
+    RemoteRowsRequest,
+    RemoteRowsResult,
+    RemoteDatasource,
+    RemoteCacheOptions,
+    RemoteBlockStatus,
+    RemoteBlockState,
+    RemoteDataState,
+    RemoteDataOptions,
+    ViewportRowsRequest,
+    ViewportRowsUpdate,
+    ViewportConsumer,
+    ViewportSubscription,
+    ViewportDatasource,
+    ViewportDataOptions,
+    ViewportDataState,
+    DatasourceState,
+} from './data/remote/RemoteTypes';
+
 export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
 
 export interface ValueGetterParams<T extends object> {
@@ -395,7 +424,7 @@ export interface CurrentGridStatePatch extends Omit<GridStateV2Patch, 'version'>
 
 export type GridStatePatch = CurrentGridStatePatch | GridStateV2Patch | LegacyGridStatePatch;
 
-export type GridEventSource = 'api' | 'ui' | 'stateRestore';
+export type GridEventSource = 'api' | 'ui' | 'stateRestore' | 'datasource';
 
 export interface GridEventBase {
     readonly source: GridEventSource;
@@ -438,6 +467,11 @@ export interface ModelUpdatedEvent extends GridEventBase {
     readonly type: 'modelUpdated';
     readonly rowCount: number;
     readonly totalRowCount: number;
+}
+
+export interface DatasourceChangedEvent extends GridEventBase {
+    readonly type: 'datasourceChanged';
+    readonly data: Readonly<DatasourceState>;
 }
 
 /**
@@ -494,6 +528,7 @@ export interface HistoryChangedEvent extends GridEventBase {
 }
 
 export type GridErrorOperation =
+    | 'datasource'
     | 'rendererFactory'
     | 'rendererMount'
     | 'rendererUpdate'
@@ -537,6 +572,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    datasourceChanged: DatasourceChangedEvent;
     historyChanged: HistoryChangedEvent;
     editSessionChanged: EditSessionChangedEvent;
     cellValuesChanged: CellValuesChangedEvent;
@@ -757,6 +793,11 @@ export type RowIdentityStrategy<T extends object> =
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> {
+    getDatasourceState(): Readonly<DatasourceState> | null;
+    setRemoteDatasource(datasource: RemoteDatasource<T>): void;
+    setViewportDatasource(datasource: ViewportDatasource<T>): void;
+    setDatasourceContext(context: unknown): void;
+    retryFailedRows(): void;
     startEditing(cell: Readonly<CellAddress>): boolean;
     getEditSession(): Readonly<EditSession> | null;
     commitEditing(newValue: unknown): Readonly<CellMutationResult> | null;
@@ -865,17 +906,52 @@ interface GridOptionsBase<T extends object> {
     onFocusChanged?: GridEventListener<'focusChanged'>;
     onSelectionChanged?: GridEventListener<'selectionChanged'>;
     onError?: GridEventListener<'error'>;
+    onDatasourceChanged?: GridEventListener<'datasourceChanged'>;
 }
 
 type ArrayGridData<T extends object> = {
     rowData?: readonly T[];
     rowSource?: never;
+    rowModelType?: never;
+    datasource?: never;
+    viewportDatasource?: never;
+    remoteOptions?: never;
+    viewportOptions?: never;
 };
 
 type SourceGridData<T extends object> = {
     rowData?: never;
     rowSource: RowSource<T>;
+    rowModelType?: never;
+    datasource?: never;
+    viewportDatasource?: never;
+    remoteOptions?: never;
+    viewportOptions?: never;
 };
+
+type RemoteGridData<T extends object> = {
+    rowModelType: 'infinite' | 'serverSide';
+    datasource: RemoteDatasource<T>;
+    remoteOptions?: Readonly<RemoteDataOptions>;
+    rowData?: never;
+    rowSource?: never;
+    viewportDatasource?: never;
+    viewportOptions?: never;
+};
+type ViewportGridData<T extends object> = {
+    rowModelType: 'viewport';
+    viewportDatasource: ViewportDatasource<T>;
+    viewportOptions?: Readonly<ViewportDataOptions>;
+    rowData?: never;
+    rowSource?: never;
+    datasource?: never;
+    remoteOptions?: never;
+};
+type GridData<T extends object> =
+    | ArrayGridData<T>
+    | SourceGridData<T>
+    | RemoteGridData<T>
+    | ViewportGridData<T>;
 
 type SelectionOptions = {
     rowSelection?: false | Readonly<RowSelectionOptions>;
@@ -884,7 +960,7 @@ type SelectionOptions = {
 
 export type GridOptions<T extends object = Record<string, unknown>> = GridOptionsBase<T> &
     (
-        | ((ArrayGridData<T> | SourceGridData<T>) &
+        | (GridData<T> &
               (
                   | RowIdentityStrategy<T>
                   | {
@@ -896,10 +972,10 @@ export type GridOptions<T extends object = Record<string, unknown>> = GridOption
                   rowSelection?: false;
                   cellSelection?: false;
               })
-        | ((ArrayGridData<T> | SourceGridData<T>) & RowIdentityStrategy<T> & SelectionOptions)
+        | (GridData<T> & RowIdentityStrategy<T> & SelectionOptions)
         | ({
               rowSource: RowSource<T> & { getRowId(row: T, index: number): string };
-              rowData?: never;
-          } & NoRowIdentity &
+          } & SourceGridData<T> &
+              NoRowIdentity &
               SelectionOptions)
     );

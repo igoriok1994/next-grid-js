@@ -622,6 +622,15 @@
     white-space: nowrap;
     text-overflow: ellipsis;
 
+    &.grid-cell-loading {
+        color: var(--next-grid-loading-text, #6b7280);
+    }
+
+    &.grid-cell-data-error {
+        color: var(--next-grid-data-error-text, #b42318);
+        background: var(--next-grid-data-error-bg, #fff1f0);
+    }
+
     &.grid-cell-error {
         color: var(--next-grid-cell-error-text, #8a1f17);
         background: var(--next-grid-cell-error-bg, #fff1f0);

@@ -4,7 +4,7 @@ import baseConfig from './playwright.config.ts';
 
 export default defineConfig({
     ...baseConfig,
-    testMatch: ['**/stories.spec.ts', '**/showcase.spec.ts'],
+    testMatch: ['**/stories.spec.ts', '**/showcase.spec.ts', '**/remote-models.spec.ts'],
     testIgnore: [],
     reporter: [['line'], ['json', { outputFile: 'test-results/stories-report.json' }]],
     outputDir: './test-results/stories',

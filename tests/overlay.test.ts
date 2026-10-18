@@ -16,6 +16,10 @@ function input(overrides: Partial<OverlayInput> = {}): OverlayInput {
 }
 
 describe('overlay state policy', () => {
+    test('an empty remote filtered result is no-match, not an unfiltered empty source', () => {
+        assert.equal(resolveOverlayState(input({ sourceRowCount: 0, totalRowCount: 0, rowCount: 0, filtered: true })).kind, 'noMatch');
+    });
+
     test('resolves every precedence boundary deterministically', () => {
         const cases: readonly [OverlayKind, OverlayInput][] = [
             ['error', input({
