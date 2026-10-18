@@ -1,6 +1,7 @@
 import { createClientDataView, type ClientDataResult } from '../data/client/ClientDataPipeline.ts';
 import {
     prepareClientRowTransaction,
+    prepareClientRowTransactions,
     type ClientRowTransactionCandidate,
 } from '../data/client/ClientRowTransactions.ts';
 import {
@@ -16,6 +17,8 @@ import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnL
 import { distributeColumnWidths } from '../model/ColumnLayout.ts';
 import { ClientSideRowModel, DirectRowModel, type ClientDisplayView } from '../model/RowModel.ts';
 import { GridValueError, ValueService } from '../model/ValueService.ts';
+import { prepareCellChanges, snapshotCellMutationOptions } from '../model/CellMutationService.ts';
+import { EditModel, inspectEditableValue } from '../model/EditModel.ts';
 import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { assertAlignment } from '../rendering/ViewportNavigation.ts';
@@ -52,9 +55,32 @@ import type {
     RowIndexInterval,
     RowDataTransaction,
     RowTransactionResult,
+    CellValueChange,
+    CellMutationOptions,
+    CellMutationResult,
+    CellValueChangeRecord,
+    ValueChangeOrigin,
+    EditSession,
+    EditSessionChangedEvent,
+    EditSessionChangeReason,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
+import {
+    normalizeHistoryOptions,
+    UndoRedoModel,
+    type HistoryDirection,
+    type HistoryReplay,
+} from '../model/UndoRedoModel.ts';
+import { prepareRowHistory, type RowHistoryEntry } from '../data/client/RowHistory.ts';
+import type { HistoryOptions, HistoryState, HistoryResult, HistoryChangedEvent } from '../types.ts';
+import type { FillOptions, FillRange } from '../types.ts';
+import {
+    normalizeFillOptions,
+    prepareFillPlan,
+    type FillSelection,
+} from '../data/client/CellFill.ts';
+import { prepareClipboardTargets } from '../data/clipboard/ClipboardTargets.ts';
 
 type OwnedRowModel<T extends object> = ClientSideRowModel<T> | DirectRowModel<T>;
 
@@ -70,9 +96,15 @@ interface PreparedPresentation<T extends object> extends GridPresentationCandida
     readonly commit?: () => void;
 }
 
+export interface PreparedGridEditor {
+    readonly accept: (session: Readonly<EditSession>) => void;
+    readonly dispose: () => void;
+}
+
 export interface GridCommandPipelineHooks<T extends object> {
     readonly assertActive?: () => void;
     readonly onRowModelChanged?: (rowModel: OwnedRowModel<T>) => void;
+    readonly onDataEpochChanged?: () => void;
     readonly resetScrollTop: () => void;
     readonly updatePresentation: (state: Readonly<GridState>) => void;
     readonly scheduleRender: () => void;
@@ -88,6 +120,11 @@ export interface GridCommandPipelineHooks<T extends object> {
         previous: ClientSideRowModel<T>,
         next: ClientSideRowModel<T>,
     ) => () => void;
+    readonly prepareEditor?: (
+        candidate: Readonly<Omit<EditSession, 'token' | 'validationMessage'>>,
+        data: T,
+        column: Readonly<ReturnType<ColumnModel<T>['getColumns']>[number]>,
+    ) => PreparedGridEditor | false | undefined;
 }
 
 export interface VisibilityRequest {
@@ -98,6 +135,8 @@ export interface VisibilityRequest {
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
+    readonly fill?: false | Readonly<FillOptions>;
+    readonly history?: false | Readonly<HistoryOptions>;
     readonly rowModel: OwnedRowModel<T>;
     readonly rowIdGetter?: (row: T, sourceIndex: number) => string;
     readonly rowIdentity?: Readonly<NormalizedRowIdentity<T>> | null;
@@ -137,6 +176,13 @@ const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
 });
 
 export class GridCommandPipeline<T extends object> {
+    private readonly fillOptions: false | Readonly<Required<FillOptions>>;
+    private fillSelectionCache: {
+        readonly stamp: string;
+        value: Readonly<FillSelection> | null;
+    } | null = null;
+    private readonly historyOptions: false | Readonly<Required<HistoryOptions>>;
+    private historyModel: UndoRedoModel<RowHistoryEntry<T>> | null = null;
     private readonly focusModel = new FocusModel();
     private readonly rowSelection: false | Readonly<RowSelectionOptions>;
     private readonly cellSelection: false | Readonly<CellSelectionOptions>;
@@ -177,8 +223,13 @@ export class GridCommandPipeline<T extends object> {
     private readonly valueDeliveryFailures = new WeakSet<AggregateError>();
     private eventDispatchDepth = 0;
     private destroyed = false;
+    private editRequestSerial = 0;
+    private editModel: EditModel | null = null;
+    private committingEditToken: number | null = null;
 
     constructor(options: GridCommandPipelineOptions<T>) {
+        this.fillOptions = normalizeFillOptions(options.fill);
+        this.historyOptions = normalizeHistoryOptions(options.history);
         this.rowModel = options.rowModel;
         this.rowIdGetter = options.rowIdGetter;
         this.identityConfig =
@@ -1441,6 +1492,7 @@ export class GridCommandPipeline<T extends object> {
             this.transactionVersion++;
             this.hooks.scheduleRender();
         }
+        const previousEdit = change && !this.isEditedFocus(focus) ? this.editModel?.stop() : null;
         this.stampFocusProjection(focus);
         this.cellAnchor = null;
         if (options.focusDom && this.hooks.focusDom) {
@@ -1454,6 +1506,9 @@ export class GridCommandPipeline<T extends object> {
         }
         if (change)
             this.emitEvents([
+                ...(previousEdit
+                    ? [this.createEditEvent(previousEdit, 'focusChange', source)]
+                    : []),
                 Object.freeze({
                     type: 'focusChanged',
                     source,
@@ -1750,6 +1805,258 @@ export class GridCommandPipeline<T extends object> {
         return this.rowModel;
     }
 
+    getEditSession(): Readonly<EditSession> | null {
+        return this.editModel?.getSnapshot() ?? null;
+    }
+
+    private isEditedFocus(focus: Readonly<FocusPosition>): boolean {
+        const edit = this.getEditSession();
+        return Boolean(
+            edit &&
+            focus?.kind === 'cell' &&
+            focus.colId === edit.colId &&
+            focus.displayIndex === edit.displayIndex &&
+            (!this.getIdentityModel().hasExplicitIdentity() || focus.rowId === edit.rowId),
+        );
+    }
+
+    startEditing(
+        cell: Readonly<CellAddress>,
+        source: GridEventSource = 'api',
+        focus = false,
+    ): boolean {
+        this.assertCanMutate();
+        if (
+            !cell ||
+            typeof cell !== 'object' ||
+            Array.isArray(cell) ||
+            Reflect.ownKeys(cell).some((key) => key !== 'row' && key !== 'colId')
+        )
+            throw new TypeError('Edit address requires row and colId');
+        const colId = cell.colId;
+        assertRowAddress(cell.row);
+        const address: Readonly<RowAddress> =
+            cell.row.rowId !== undefined
+                ? { rowId: cell.row.rowId }
+                : { displayIndex: cell.row.displayIndex! };
+        const column = this.columnModel.getColumnById(colId);
+        if (!column) throw new Error(`Unknown column "${colId}"`);
+        if (!column.isVisible || column.kind === 'selection') return false;
+        const displayIndex = this.resolveRowAddress(address, true);
+        if (displayIndex === undefined) return false;
+        let candidate: Omit<EditSession, 'token' | 'validationMessage'> | null;
+        let editor: PreparedGridEditor | undefined;
+        let focusChange: Readonly<FocusChange> | null = null;
+        try {
+            candidate = this.runValueProcessing(() => {
+                const sourceIndex = this.rowModel.getSourceIndex(displayIndex);
+                const data =
+                    sourceIndex === undefined ? undefined : this.rowModel.getSourceRow(sourceIndex);
+                if (sourceIndex === undefined || data === undefined) return null;
+                const identity = this.getIdentityModel();
+                const rowId = identity.getRowId(sourceIndex, data);
+                if (rowId === undefined) return null;
+                const dataEpoch = identity.getDataEpoch();
+                const value = inspectEditableValue(
+                    column,
+                    Object.freeze({ data, colId, sourceIndex, rowId, dataEpoch, origin: 'edit' }),
+                    this.valueService,
+                    this.rowModel instanceof DirectRowModel,
+                );
+                const prepared =
+                    value === null
+                        ? null
+                        : {
+                              rowId,
+                              colId,
+                              sourceIndex,
+                              displayIndex,
+                              dataEpoch,
+                              modelVersion: this.modelVersion,
+                              initialValue: value.value,
+                          };
+                if (prepared) {
+                    const preparedEditor = this.hooks.prepareEditor?.(
+                        Object.freeze(prepared),
+                        data,
+                        column,
+                    );
+                    if (preparedEditor === false) return null;
+                    editor = preparedEditor;
+                }
+                return prepared;
+            });
+            if (candidate && focus) {
+                const position = {
+                    kind: 'cell' as const,
+                    rowId: this.getIdentityModel().hasExplicitIdentity()
+                        ? candidate.rowId
+                        : String(candidate.sourceIndex),
+                    displayIndex: candidate.displayIndex,
+                    colId: candidate.colId,
+                };
+                if (!this.hooks.canFocus) throw new Error('Grid focus bridge is not configured');
+                if (!this.hooks.canFocus(position)) candidate = null;
+                else {
+                    focusChange = this.focusModel.prepareFocus(position);
+                    if (
+                        !this.requestVisibility({
+                            colId: position.colId,
+                            displayIndex: position.displayIndex,
+                            alignment: 'nearest',
+                        })
+                    )
+                        candidate = null;
+                }
+            }
+        } catch (error) {
+            const errors: unknown[] = [error];
+            try {
+                editor?.dispose();
+            } catch (cleanup) {
+                errors.push(cleanup);
+            }
+            this.emitValueErrors(
+                errors.filter(
+                    (entry): entry is GridValueError | RowIdentityError =>
+                        entry instanceof GridValueError || entry instanceof RowIdentityError,
+                ),
+                source,
+            );
+            throw errors.length === 1
+                ? error
+                : new AggregateError(errors, 'Edit preparation and cleanup failed');
+        }
+        if (candidate === null) {
+            try {
+                editor?.dispose();
+            } catch (error) {
+                if (error instanceof GridValueError) this.emitValueError(error, source);
+                throw error;
+            }
+            return false;
+        }
+        const previous = this.getEditSession();
+        this.editModel ??= new EditModel();
+        const session = this.editModel.start(candidate);
+        editor?.accept(session);
+        if (focus) {
+            if (focusChange) this.focusModel.commitPrepared(focusChange);
+            this.stampFocusProjection(this.focusModel.getCommittedFocus());
+            this.cellAnchor = null;
+        }
+        this.publishEditChange(previous, 'start', source, focusChange);
+        return true;
+    }
+
+    commitEditing(newValue: unknown): Readonly<CellMutationResult> | null {
+        this.assertCanMutate();
+        const session = this.getEditSession();
+        if (!session) return null;
+        this.committingEditToken = session.token;
+        let result: Readonly<CellMutationResult>;
+        try {
+            result = this.applyCellChanges(
+                [
+                    {
+                        cell: { row: { displayIndex: session.displayIndex }, colId: session.colId },
+                        newValue,
+                    },
+                ],
+                {
+                    origin: 'edit',
+                    dataEpoch: session.dataEpoch,
+                    modelVersion: session.modelVersion,
+                },
+            );
+        } finally {
+            this.committingEditToken = null;
+        }
+        if (this.getEditSession()?.token !== session.token) return result;
+        if (
+            result.status === 'invalid' ||
+            result.status === 'readonly' ||
+            result.status === 'unavailable'
+        ) {
+            this.editModel!.invalidate(result.message);
+            this.publishEditChange(session, 'validation', 'ui');
+        } else {
+            this.editModel!.stop();
+            this.publishEditChange(session, result.status === 'stale' ? 'stale' : 'commit', 'ui');
+        }
+        return result;
+    }
+
+    invalidateEditing(message: string): void {
+        this.assertCanMutate();
+        if (typeof message !== 'string' || !message.trim())
+            throw new TypeError('Edit validation message must be nonblank');
+        const previous = this.getEditSession();
+        if (!previous) return;
+        this.editModel!.invalidate(message);
+        this.publishEditChange(previous, 'validation', 'ui');
+    }
+
+    cancelEditing(
+        reason: EditSessionChangeReason = 'cancel',
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const previous = this.editModel?.stop();
+        if (!previous) return false;
+        this.publishEditChange(previous, reason, source);
+        return true;
+    }
+
+    private createEditEvent(
+        previousSession: Readonly<EditSession>,
+        reason: EditSessionChangeReason,
+        source: GridEventSource,
+    ): Readonly<EditSessionChangedEvent> {
+        return Object.freeze({
+            type: 'editSessionChanged',
+            source,
+            state: this.getState(),
+            ...this.getVersions(),
+            session: this.getEditSession(),
+            previousSession,
+            reason,
+        });
+    }
+
+    private publishEditChange(
+        previousSession: Readonly<EditSession> | null,
+        reason: EditSessionChangeReason,
+        source: GridEventSource,
+        focusChange: Readonly<FocusChange> | null = null,
+    ): void {
+        this.transactionVersion++;
+        this.hooks.scheduleRender();
+        this.emitEvents([
+            Object.freeze({
+                type: 'editSessionChanged',
+                source,
+                state: this.getState(),
+                ...this.getVersions(),
+                session: this.getEditSession(),
+                previousSession,
+                reason,
+            }),
+            ...(focusChange
+                ? [
+                      Object.freeze({
+                          type: 'focusChanged' as const,
+                          source,
+                          state: this.getState(),
+                          ...this.getVersions(),
+                          focus: focusChange.focus,
+                          previousFocus: focusChange.previousFocus,
+                      }),
+                  ]
+                : []),
+        ]);
+    }
+
     getVersions(): Readonly<GridCommandVersions> {
         return Object.freeze({
             selectionVersion: this.selectionModel?.getVersion() ?? 0,
@@ -1764,6 +2071,316 @@ export class GridCommandPipeline<T extends object> {
     applyRowTransaction(
         transaction: Readonly<RowDataTransaction<T>>,
     ): Readonly<RowTransactionResult> {
+        return this.applyRowTransactions([transaction]);
+    }
+
+    getHistoryState(): Readonly<HistoryState> {
+        return (
+            this.historyModel?.getState() ??
+            Object.freeze({
+                enabled: this.historyOptions !== false,
+                undoCount: 0,
+                redoCount: 0,
+                retainedRows: 0,
+                retainedCells: 0,
+                version: 0,
+            })
+        );
+    }
+
+    getFillStamp(): string {
+        const v = this.getVersions();
+        return `${v.modelVersion}:${v.processingVersion}:${v.layoutVersion}:${v.selectionVersion}:${v.focusVersion}:${v.transactionVersion}`;
+    }
+
+    getFillSelection(): Readonly<FillSelection> | null {
+        if (!this.fillOptions || !this.cellSelection || this.cellSelection.mode !== 'range')
+            return null;
+        const stamp = this.getFillStamp();
+        if (this.fillSelectionCache?.stamp === stamp) return this.fillSelectionCache.value;
+        this.fillSelectionCache = { stamp, value: null };
+        if (this.getEditSession()) return null;
+        const selection = this.getSelectionState();
+        if (selection.ranges.length !== 1) return null;
+        const options = this.fillOptions;
+        let bounds: Readonly<FillSelection> | null;
+        try {
+            bounds = this.withIdentityErrors('ui', () => {
+                const model = this.rowModel;
+                const identity = this.getIdentityModel();
+                const layout = this.columnModel.getLayoutSnapshot();
+                const columns = [
+                    ...layout.start.columns,
+                    ...layout.center.columns,
+                    ...layout.end.columns,
+                ]
+                    .filter((column) => column.kind !== 'selection')
+                    .map((column) => column.colId);
+                const targets = prepareClipboardTargets(
+                    {
+                        columns,
+                        rowCount: model.getDisplayedRowCount(),
+                        ranges: selection.ranges,
+                        focus: null,
+                        dataEpoch: identity.getDataEpoch(),
+                        getDisplayIndexById: (id): number | undefined =>
+                            identity.getDisplayIndexById(id),
+                        getSourceIndex: (index): number | undefined =>
+                            model instanceof DirectRowModel ? index : model.getSourceIndex(index),
+                    },
+                    options.maxCells,
+                );
+                if (
+                    !targets ||
+                    targets.cells.length !== targets.rows.length * targets.columns.length ||
+                    targets.rows.at(-1)! - targets.rows[0] + 1 !== targets.rows.length ||
+                    columns.indexOf(targets.columns.at(-1)!) -
+                        columns.indexOf(targets.columns[0]) +
+                        1 !==
+                        targets.columns.length
+                )
+                    return null;
+                return Object.freeze({
+                    start: Object.freeze({
+                        displayIndex: targets.rows[0],
+                        colId: targets.columns[0],
+                    }),
+                    end: Object.freeze({
+                        displayIndex: targets.rows.at(-1)!,
+                        colId: targets.columns.at(-1)!,
+                    }),
+                });
+            });
+        } catch (error) {
+            if (error instanceof RangeError) return null;
+            throw error;
+        }
+        this.fillSelectionCache.value = bounds;
+        return bounds;
+    }
+
+    fillSelectionFromKeyboard(axis: 'down' | 'right'): void {
+        this.assertCanMutate();
+        const target = this.getFillSelection();
+        if (!target) {
+            if (this.fillOptions && this.getSelectionState().ranges.length)
+                this.emitDataCommandError(
+                    'fill',
+                    new Error('Fill requires one bounded rectangular selection'),
+                    'ui',
+                    'Fill',
+                );
+            return;
+        }
+        this.fillSelectionFromUi(
+            {
+                start: target.start,
+                end:
+                    axis === 'down'
+                        ? { displayIndex: target.start.displayIndex, colId: target.end.colId }
+                        : { displayIndex: target.end.displayIndex, colId: target.start.colId },
+            },
+            target,
+        );
+    }
+
+    fillSelectionFromUi(source: Readonly<FillSelection>, target: Readonly<FillSelection>): void {
+        const range = (value: Readonly<FillSelection>): Readonly<FillRange> => ({
+            start: { row: { displayIndex: value.start.displayIndex }, colId: value.start.colId },
+            end: { row: { displayIndex: value.end.displayIndex }, colId: value.end.colId },
+        });
+        try {
+            const result = this.fillCells(range(source), range(target));
+            if (
+                result &&
+                (result.status === 'readonly' ||
+                    result.status === 'invalid' ||
+                    result.status === 'unavailable')
+            )
+                this.emitDataCommandError('fill', new Error(result.message), 'ui', 'Fill');
+        } catch (error) {
+            if (error instanceof AggregateError) throw error;
+            if (!(error instanceof GridValueError || error instanceof RowIdentityError))
+                this.emitDataCommandError('fill', error, 'ui', 'Fill');
+        }
+    }
+
+    fillCells(
+        source: Readonly<FillRange>,
+        target: Readonly<FillRange>,
+    ): Readonly<CellMutationResult> | null {
+        this.assertCanMutate();
+        const options = this.fillOptions;
+        if (!options) return null;
+        let prepared:
+            | { readonly changes: readonly Readonly<CellValueChange>[] }
+            | { readonly result: Readonly<CellMutationResult> };
+        try {
+            prepared = this.runValueProcessing(() => {
+                const model = this.rowModel;
+                const identity = this.getIdentityModel();
+                const layout = this.columnModel.getLayoutSnapshot();
+                const plan = prepareFillPlan(
+                    source,
+                    target,
+                    {
+                        columns: [
+                            ...layout.start.columns,
+                            ...layout.center.columns,
+                            ...layout.end.columns,
+                        ]
+                            .filter((column) => column.kind !== 'selection')
+                            .map((column) => column.colId),
+                        rowCount: model.getDisplayedRowCount(),
+                        getDisplayIndexById: (id): number | undefined => {
+                            if (!identity.hasExplicitIdentity())
+                                throw new Error(
+                                    'Fill row ID addressing requires explicit identity',
+                                );
+                            return identity.getDisplayIndexById(id);
+                        },
+                        getSourceIndex: (index): number | undefined =>
+                            model instanceof DirectRowModel ? index : model.getSourceIndex(index),
+                    },
+                    options.maxCells,
+                );
+                if (!plan.targets.length)
+                    return {
+                        result: Object.freeze({ status: 'unchanged', changes: Object.freeze([]) }),
+                    };
+                const rows = new Map<number, T>();
+                const values: unknown[] = [];
+                for (const sample of plan.source) {
+                    let data = rows.get(sample.sourceIndex);
+                    if (data === undefined) {
+                        data = model.getSourceRow(sample.sourceIndex);
+                        if (data === undefined)
+                            return {
+                                result: Object.freeze({
+                                    status: 'unavailable',
+                                    index: values.length,
+                                    message: 'Fill source row data unavailable',
+                                }),
+                            };
+                        rows.set(sample.sourceIndex, data);
+                    }
+                    values.push(
+                        this.valueService.getValue(
+                            this.columnModel.getColumnById(sample.colId)!,
+                            data,
+                            sample.sourceIndex,
+                        ),
+                    );
+                }
+                return {
+                    changes: Object.freeze(
+                        plan.targets.map((item) =>
+                            Object.freeze({ cell: item.cell, newValue: values[item.sample] }),
+                        ),
+                    ),
+                };
+            });
+        } catch (error) {
+            if (error instanceof GridValueError || error instanceof RowIdentityError)
+                this.emitValueError(error, 'ui');
+            throw error;
+        }
+        return 'result' in prepared
+            ? prepared.result
+            : this.applyCellChanges(prepared.changes, { origin: 'fill' });
+    }
+
+    clearHistory(): boolean {
+        this.assertCanMutate();
+        if (!this.historyModel?.clear()) return false;
+        this.transactionVersion++;
+        this.emitEvents([
+            Object.freeze({
+                type: 'historyChanged',
+                source: 'api',
+                state: this.getState(),
+                ...this.getVersions(),
+                reason: 'clear',
+                history: this.getHistoryState(),
+            }),
+        ]);
+        return true;
+    }
+
+    undo(source: GridEventSource = 'api'): Readonly<HistoryResult> {
+        return this.replayHistory('undo', source);
+    }
+
+    redo(source: GridEventSource = 'api'): Readonly<HistoryResult> {
+        return this.replayHistory('redo', source);
+    }
+
+    private replayHistory(
+        direction: HistoryDirection,
+        source: GridEventSource,
+    ): Readonly<HistoryResult> {
+        this.assertCanMutate();
+        if (this.historyOptions === false) return Object.freeze({ status: 'disabled' });
+        const replay = this.historyModel?.prepare(direction);
+        if (!replay) return Object.freeze({ status: 'empty' });
+        const previous = this.rowModel;
+        if (!(previous instanceof ClientSideRowModel))
+            throw new Error('History requires owned rows');
+        const identity = this.getIdentityModel();
+        const epoch = identity.getDataEpoch();
+        if (epoch !== replay.record.value.dataEpoch) throw new Error('History data epoch is stale');
+        const entry = replay.record.value;
+        const delta = direction === 'undo' ? entry.inverse : entry.forward;
+        const candidate = this.withIdentityErrors(source, () =>
+            prepareClientRowTransactions(
+                previous,
+                identity,
+                [{ remove: delta.remove, update: delta.update }],
+                delta.insert,
+            ),
+        );
+        let cellChanges: readonly Readonly<CellValueChangeRecord>[] | undefined;
+        try {
+            cellChanges =
+                entry.cellChanges &&
+                this.withIdentityErrors(source, () =>
+                    Object.freeze(
+                        entry.cellChanges!.map((change) => {
+                            const rowId =
+                                direction === 'undo' ? change.previousRowId : change.rowId;
+                            const sourceIndex = candidate.identity.getSourceIndexById(rowId);
+                            if (sourceIndex === undefined)
+                                throw new Error('History cell identity unavailable');
+                            return Object.freeze({
+                                previousRowId:
+                                    direction === 'undo' ? change.rowId : change.previousRowId,
+                                rowId,
+                                sourceIndex,
+                                colId: change.colId,
+                                oldValue: direction === 'undo' ? change.newValue : change.oldValue,
+                                newValue: direction === 'undo' ? change.oldValue : change.newValue,
+                            });
+                        }),
+                    ),
+                );
+        } catch (error) {
+            if (candidate.kind === 'changed') candidate.identity.destroy();
+            throw error;
+        }
+        const transaction = this.commitRowTransaction(
+            previous,
+            candidate,
+            epoch,
+            source,
+            cellChanges ? { origin: direction, changes: cellChanges } : undefined,
+            replay,
+        );
+        return Object.freeze({ status: 'applied', direction, transaction });
+    }
+
+    applyRowTransactions(
+        transactions: readonly Readonly<RowDataTransaction<T>>[],
+    ): Readonly<RowTransactionResult> {
         this.assertCanMutate();
         const previous = this.rowModel;
         if (!(previous instanceof ClientSideRowModel))
@@ -1771,17 +2388,122 @@ export class GridCommandPipeline<T extends object> {
         const previousIdentity = this.getIdentityModel();
         const previousEpoch = previousIdentity.getDataEpoch();
         const candidate = this.withIdentityErrors('api', () =>
-            prepareClientRowTransaction(previous, previousIdentity, transaction),
+            prepareClientRowTransactions(previous, previousIdentity, transactions),
         );
+        return this.commitRowTransaction(previous, candidate, previousEpoch, 'api');
+    }
+
+    applyCellChanges(
+        changes: readonly Readonly<CellValueChange>[],
+        options: Readonly<CellMutationOptions> = {},
+    ): Readonly<CellMutationResult> {
+        this.assertCanMutate();
+        const config = this.runValueProcessing(() => snapshotCellMutationOptions(options));
+        const identity = this.getIdentityModel();
+        const dataEpoch = identity.getDataEpoch();
+        if (
+            (config.dataEpoch !== undefined && config.dataEpoch !== dataEpoch) ||
+            (config.modelVersion !== undefined && config.modelVersion !== this.modelVersion)
+        )
+            return Object.freeze({ status: 'stale' });
+        const origin = config.origin!;
+        const source = origin === 'api' ? 'api' : 'ui';
+        let prepared: ReturnType<typeof prepareCellChanges<T>>;
+        try {
+            prepared = this.runValueProcessing(() =>
+                prepareCellChanges(
+                    changes,
+                    config,
+                    this.rowModel,
+                    identity,
+                    this.columnModel,
+                    this.valueService,
+                ),
+            );
+        } catch (error) {
+            if (error instanceof GridValueError || error instanceof RowIdentityError)
+                this.emitValueError(error, source);
+            throw error;
+        }
+        const result = prepared.result;
+        if (result.status === 'requested') {
+            const session = this.getEditSession();
+            const previousEdit =
+                session?.token === this.committingEditToken ? this.editModel!.stop() : null;
+            if (previousEdit) {
+                // Request delivery is accepted before observers run, just like an owned commit.
+                this.transactionVersion++;
+                this.hooks.scheduleRender();
+            }
+            this.emitEvents([
+                Object.freeze({
+                    type: 'cellEditRequest',
+                    source,
+                    state: this.getState(),
+                    ...this.getVersions(),
+                    requestId: ++this.editRequestSerial,
+                    dataEpoch,
+                    origin,
+                    changes: result.changes,
+                }),
+                ...(previousEdit ? [this.createEditEvent(previousEdit, 'commit', source)] : []),
+            ]);
+            return result;
+        }
+        if (result.status !== 'applied') return result;
+        const previous = this.rowModel;
+        if (!(previous instanceof ClientSideRowModel))
+            throw new Error('Cell writes require owned rows');
+        const candidate = this.withIdentityErrors(source, () =>
+            prepareClientRowTransaction(previous, identity, { update: prepared.updates }),
+        );
+        let accepted: Readonly<CellMutationResult>;
+        try {
+            accepted = this.withIdentityErrors(source, () =>
+                Object.freeze({
+                    status: 'applied',
+                    changes: Object.freeze(
+                        result.changes.map((change) =>
+                            Object.freeze({
+                                ...change,
+                                rowId: candidate.identity.getRowId(change.sourceIndex)!,
+                            }),
+                        ),
+                    ),
+                }),
+            );
+        } catch (error) {
+            if (candidate.kind === 'changed') candidate.identity.destroy();
+            throw error;
+        }
+        if (accepted.status !== 'applied') throw new Error('Invalid prepared cell result');
+        this.commitRowTransaction(previous, candidate, dataEpoch, source, {
+            origin,
+            changes: accepted.changes,
+        });
+        return accepted;
+    }
+
+    private commitRowTransaction(
+        previous: ClientSideRowModel<T>,
+        candidate: Readonly<ClientRowTransactionCandidate<T>>,
+        previousEpoch: string,
+        source: GridEventSource,
+        cellChanges?: Readonly<{
+            origin: ValueChangeOrigin;
+            changes: readonly Readonly<CellValueChangeRecord>[];
+        }>,
+        replay?: Readonly<HistoryReplay<RowHistoryEntry<T>>>,
+    ): Readonly<RowTransactionResult> {
         let committed = false;
         try {
-            const report = this.withIdentityErrors('api', () =>
+            const report = this.withIdentityErrors(source, () =>
                 describeRowTransaction(candidate, previousEpoch),
             );
             if (candidate.kind === 'unchanged') return report;
             const previousState = this.getState();
             const state = this.stateModel.getCommittedState();
-            const result = this.createClientView(candidate.rowModel, state, 'api');
+            const result = this.createClientView(candidate.rowModel, state, source);
             const processingVersion = this.processingVersion + 1;
             // This model is still unpublished; a later preparation failure discards it.
             candidate.rowModel.commitDisplayView(result.view, processingVersion, 'owned');
@@ -1799,7 +2521,7 @@ export class GridCommandPipeline<T extends object> {
             const selection = this.prepareSelectionReconcile(
                 candidate.rowModel,
                 candidate.identity,
-                'api',
+                source,
                 result.view,
             );
             const focus = this.prepareFocusReconcile(
@@ -1807,7 +2529,7 @@ export class GridCommandPipeline<T extends object> {
                 candidate.identity,
                 presentation.layout,
                 result.view.windowLength,
-                'api',
+                source,
                 result.view,
             );
             const commitRenderer = this.hooks.prepareRowTransaction
@@ -1815,6 +2537,17 @@ export class GridCommandPipeline<T extends object> {
                       this.hooks.prepareRowTransaction!(previous, candidate.rowModel),
                   )
                 : undefined;
+            const history =
+                this.historyOptions !== false && !replay
+                    ? this.withIdentityErrors(source, () =>
+                          prepareRowHistory(
+                              candidate,
+                              previousEpoch,
+                              this.historyOptions as Readonly<Required<HistoryOptions>>,
+                              cellChanges?.changes,
+                          ),
+                      )
+                    : null;
             committed = true;
             this.processingVersion = processingVersion;
             if (stateChange) this.stateModel.commitPrepared(stateChange);
@@ -1827,8 +2560,22 @@ export class GridCommandPipeline<T extends object> {
             this.cellAnchor = null;
             commitRenderer?.();
             if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
+            let historyReason: HistoryChangedEvent['reason'] | undefined;
+            if (replay) {
+                this.historyModel!.accept(replay);
+                historyReason = replay.direction;
+            } else if (history) {
+                this.historyModel ??= new UndoRedoModel(
+                    this.historyOptions as Readonly<Required<HistoryOptions>>,
+                );
+                this.historyModel.push(history, history);
+                historyReason = 'record';
+            } else if (this.historyModel?.clear()) {
+                historyReason =
+                    candidate.identity.getDataEpoch() === previousEpoch ? 'limit' : 'dataChange';
+            }
             this.finishMutation(
-                'api',
+                source,
                 stateChange?.state ?? state,
                 stateChange,
                 null,
@@ -1838,6 +2585,8 @@ export class GridCommandPipeline<T extends object> {
                 selection,
                 focus,
                 report,
+                cellChanges,
+                historyReason,
             );
             return report;
         } catch (error) {
@@ -1890,6 +2639,7 @@ export class GridCommandPipeline<T extends object> {
         if (columns) this.columnModel.commitPrepared(columns);
         this.commitReconciledFocus(focus);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
+        const historyReason = this.historyModel?.clear() ? 'dataChange' : undefined;
         this.finishMutation(
             'api',
             stateChange?.state ?? state,
@@ -1900,6 +2650,9 @@ export class GridCommandPipeline<T extends object> {
             presentation,
             selection,
             focus,
+            undefined,
+            undefined,
+            historyReason,
         );
     }
 
@@ -1940,6 +2693,7 @@ export class GridCommandPipeline<T extends object> {
         if (columns) this.columnModel.commitPrepared(columns);
         this.commitReconciledFocus(focus);
         if (stateChange) this.hooks.resetScrollTop();
+        const historyReason = this.historyModel?.clear() ? 'dataChange' : undefined;
         this.finishMutation(
             'api',
             stateChange?.state ?? this.stateModel.getSnapshot(),
@@ -1950,6 +2704,9 @@ export class GridCommandPipeline<T extends object> {
             presentation,
             selection,
             focus,
+            undefined,
+            undefined,
+            historyReason,
         );
     }
 
@@ -2005,6 +2762,7 @@ export class GridCommandPipeline<T extends object> {
         this.retainSelectedIdentities();
         this.commitReconciledFocus(focus);
         if (stateChange?.paginationChanged) this.hooks.resetScrollTop();
+        const historyReason = this.historyModel?.clear() ? 'dataChange' : undefined;
         this.finishMutation(
             'api',
             stateChange?.state ?? this.stateModel.getSnapshot(),
@@ -2015,6 +2773,9 @@ export class GridCommandPipeline<T extends object> {
             presentation,
             selection,
             focus,
+            undefined,
+            undefined,
+            historyReason,
         );
     }
 
@@ -2218,6 +2979,41 @@ export class GridCommandPipeline<T extends object> {
         this.emitValueErrors([error], source);
     }
 
+    emitClipboardError(
+        operation: 'clipboardRead' | 'clipboardWrite' | 'clipboardData',
+        cause: unknown,
+        source: GridEventSource,
+    ): void {
+        this.emitDataCommandError(operation, cause, source, 'Clipboard');
+    }
+
+    private emitDataCommandError(
+        operation: NonNullable<GridErrorEvent['operation']>,
+        cause: unknown,
+        source: GridEventSource,
+        label: string,
+    ): void {
+        if (this.destroyed) return;
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        try {
+            this.emitEvents([
+                Object.freeze({
+                    type: 'error',
+                    source,
+                    state: this.getState(),
+                    ...this.getVersions(),
+                    operation,
+                    message: error.message,
+                }),
+            ]);
+        } catch (listenerError) {
+            throw new AggregateError(
+                [error, listenerError],
+                `${label} error listener delivery failed`,
+            );
+        }
+    }
+
     emitValueErrors(
         errors: readonly (GridValueError | RowIdentityError)[],
         source: GridEventSource = 'api',
@@ -2266,7 +3062,12 @@ export class GridCommandPipeline<T extends object> {
     destroy(): void {
         this.assertCanDestroy();
         if (this.destroyed) return;
+        this.historyModel?.destroy();
+        this.historyModel = null;
+        this.fillSelectionCache = null;
         this.destroyed = true;
+        this.editModel?.stop();
+        this.editModel = null;
         this.focusModel.destroy();
         this.selectionModel?.destroy();
         this.rowSummary = null;
@@ -2296,6 +3097,11 @@ export class GridCommandPipeline<T extends object> {
         selection?: Readonly<SelectionChange> | null,
         focus?: Readonly<FocusChange> | null,
         rowTransaction?: Readonly<RowTransactionResult>,
+        cellChanges?: Readonly<{
+            origin: ValueChangeOrigin;
+            changes: readonly Readonly<CellValueChangeRecord>[];
+        }>,
+        historyReason?: HistoryChangedEvent['reason'],
     ): void {
         const committedVersion = ++this.transactionVersion;
         if (rowMutation) this.modelVersion++;
@@ -2313,6 +3119,8 @@ export class GridCommandPipeline<T extends object> {
             focus,
             committedVersion,
             rowTransaction,
+            cellChanges,
+            historyReason,
         );
     }
 
@@ -2388,9 +3196,12 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private commitIdentity(identity: RowIdentityModel<T>): void {
+        const previousEpoch = this.identityModel?.getDataEpoch();
         if (identity !== this.identityModel) this.rowAnchor = null;
         if (identity !== this.identityModel) this.identityModel?.destroy();
         this.identityModel = identity;
+        if (previousEpoch !== undefined && previousEpoch !== identity.getDataEpoch())
+            this.hooks.onDataEpochChanged?.();
         this.emptySelection = null;
         this.savedEmptySelection = null;
         if ((this.rowSelection !== false || this.cellSelection !== false) && !this.selectionModel)
@@ -2420,7 +3231,7 @@ export class GridCommandPipeline<T extends object> {
         );
     }
 
-    private assertCanMutate(): void {
+    assertCanMutate(): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();
         if (this.menuProviderActive) throw new Error('Cannot mutate grid during menu provider');
@@ -2471,6 +3282,11 @@ export class GridCommandPipeline<T extends object> {
         focus?: Readonly<FocusChange> | null,
         committedVersion?: number,
         rowTransaction?: Readonly<RowTransactionResult>,
+        cellChanges?: Readonly<{
+            origin: ValueChangeOrigin;
+            changes: readonly Readonly<CellValueChangeRecord>[];
+        }>,
+        historyReason?: HistoryChangedEvent['reason'],
     ): void {
         const transactionVersion = committedVersion ?? ++this.transactionVersion;
         const modelVersion =
@@ -2487,6 +3303,26 @@ export class GridCommandPipeline<T extends object> {
             selectionVersion: this.selectionModel?.getVersion() ?? 0,
         } as const;
         const events: GridEventMap[GridEventType][] = [];
+
+        if (
+            this.getEditSession() &&
+            (rowMutation || columns || (focus && !this.isEditedFocus(focus.focus)))
+        ) {
+            const previous = this.editModel!.stop()!;
+            events.push(
+                this.createEditEvent(
+                    previous,
+                    this.committingEditToken === previous.token
+                        ? 'commit'
+                        : columns
+                          ? 'columnChange'
+                          : rowMutation
+                            ? 'dataChange'
+                            : 'focusChange',
+                    source,
+                ),
+            );
+        }
 
         if (columns)
             events.push(
@@ -2559,6 +3395,17 @@ export class GridCommandPipeline<T extends object> {
         if (rowTransaction)
             events.push(
                 Object.freeze({ ...base, type: 'rowDataChanged', transaction: rowTransaction }),
+            );
+        if (cellChanges)
+            events.push(Object.freeze({ ...base, type: 'cellValuesChanged', ...cellChanges }));
+        if (historyReason)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'historyChanged',
+                    reason: historyReason,
+                    history: this.getHistoryState(),
+                }),
             );
         if (rowMutation)
             events.push(

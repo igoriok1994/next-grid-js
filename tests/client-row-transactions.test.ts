@@ -3,10 +3,16 @@ import { describe, test } from 'node:test';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { RowIdentityModel, RowIdentityError } from '../src/model/RowIdentityModel.ts';
 import type { NormalizedRowIdentity } from '../src/model/RowIdentityModel.ts';
-import { prepareClientRowTransaction } from '../src/data/client/ClientRowTransactions.ts';
+import {
+    prepareClientRowTransaction,
+    prepareClientRowTransactions,
+} from '../src/data/client/ClientRowTransactions.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ValueMutationService } from '../src/model/ValueMutationService.ts';
 import type { RowDataTransaction, RowDataUpdate } from '../src/index.ts';
+import { GridTransactionQueue } from '../src/grid/GridTransactionQueue.ts';
+import { snapshotRowTransaction } from '../src/data/client/ClientRowTransactions.ts';
+import type { RowTransactionResult } from '../src/types.ts';
 
 interface Row {
     id: string;
@@ -40,7 +46,228 @@ function data(model: ClientSideRowModel<Row>): readonly Row[] {
     );
 }
 
+function queueHarness(): {
+    queue: GridTransactionQueue<Row>;
+    jobs: (() => void)[];
+    batches: (readonly Readonly<RowDataTransaction<Row>>[])[];
+    epoch: { value: string };
+    fail: { error: Error | null };
+} {
+    const jobs: (() => void)[] = [];
+    const batches: (readonly Readonly<RowDataTransaction<Row>>[])[] = [];
+    const epoch = { value: 'epoch' };
+    const fail = { error: null as Error | null };
+    const queue = new GridTransactionQueue<Row>({
+        getDataEpoch: (): string => epoch.value,
+        runValueProcessing: <R>(work: () => R): R => work(),
+        scheduleMicrotask: (work): void => {
+            jobs.push(work);
+        },
+        apply: (commands): Readonly<RowTransactionResult> => {
+            batches.push(commands);
+            if (fail.error) throw fail.error;
+            return Object.freeze({
+                status: 'applied',
+                previousDataEpoch: epoch.value,
+                dataEpoch: epoch.value,
+                added: Object.freeze([]),
+                updated: Object.freeze([]),
+                removed: Object.freeze([]),
+            });
+        },
+    });
+    return { queue, jobs, batches, epoch, fail };
+}
+
+describe('Async owned row transaction queue', () => {
+    test('same-turn enqueue snapshots input and settles all members with one aggregate flush', async () => {
+        const h = queueHarness();
+        const add = [{ id: 'x', value: 1 }];
+        const first = h.queue.enqueue({ add });
+        add.length = 0;
+        const second = h.queue.enqueue({ remove: ['a'] });
+        assert.equal(h.jobs.length, 1);
+        assert.equal(h.batches.length, 0);
+        h.jobs.shift()!();
+        const [left, right] = await Promise.all([first, second]);
+        assert.equal(left, right);
+        assert.equal(left.status, 'applied');
+        assert.equal(h.batches.length, 1);
+        assert.equal(h.batches[0][0].add?.length, 1);
+        assert.ok(Object.isFrozen(h.batches[0]));
+        assert.ok(Object.isFrozen(h.batches[0][0].add));
+        assert.equal(await h.queue.flush(), null);
+    });
+
+    test('manual flush cannot let its stale microtask consume a new batch', async () => {
+        const h = queueHarness();
+        const first = h.queue.enqueue({});
+        await h.queue.flush();
+        const oldJob = h.jobs.shift()!;
+        const second = h.queue.enqueue({});
+        oldJob();
+        assert.equal(h.batches.length, 1);
+        h.jobs.shift()!();
+        assert.equal((await first).batchId, 1);
+        assert.equal((await second).batchId, 2);
+        assert.equal(h.batches.length, 2);
+    });
+
+    test('failure rejects all members, clears inputs, and permits a subsequent batch', async () => {
+        const h = queueHarness();
+        const error = new Error('Candidate failed');
+        h.fail.error = error;
+        const first = h.queue.enqueue({});
+        const second = h.queue.enqueue({});
+        const checks = [assert.rejects(first, error), assert.rejects(second, error)];
+        await assert.rejects(h.queue.flush(), error);
+        await Promise.all(checks);
+        assert.equal(await h.queue.flush(), null);
+        h.fail.error = null;
+        const next = h.queue.enqueue({});
+        await h.queue.flush();
+        assert.equal((await next).status, 'applied');
+    });
+
+    test('epoch cancellation and destroy settle members without invoking source processing', async () => {
+        const h = queueHarness();
+        const first = h.queue.enqueue({ add: [{ id: 'x', value: 1 }] });
+        h.epoch.value = 'new-epoch';
+        h.jobs.shift()!();
+        assert.deepEqual(await first, {
+            status: 'cancelled',
+            batchId: 1,
+            reason: 'dataEpochChanged',
+        });
+        const second = h.queue.enqueue({});
+        h.queue.destroy();
+        h.jobs.shift()!();
+        assert.deepEqual(await second, { status: 'cancelled', batchId: 2, reason: 'destroy' });
+        assert.equal(h.batches.length, 0);
+        assert.equal(await h.queue.flush(), null);
+        await assert.rejects(h.queue.enqueue({}), /destroyed/);
+    });
+
+    test('capacity failure does not alter a pending batch or read oversized row elements', async () => {
+        const h = queueHarness();
+        const first = h.queue.enqueue({});
+        const add = new Array<Row>(100_001);
+        let reads = 0;
+        Object.defineProperty(add, 0, {
+            get: (): never => {
+                reads++;
+                throw new Error('must not read');
+            },
+        });
+        await assert.rejects(h.queue.enqueue({ add }), /limit/);
+        assert.equal(reads, 0);
+        for (let index = 1; index < 1000; index++) h.queue.enqueue({});
+        await assert.rejects(h.queue.enqueue({}), /limit/);
+        assert.equal(h.jobs.length, 1);
+        await h.queue.flush();
+        assert.equal((await first).status, 'applied');
+        assert.equal(h.batches[0].length, 1000);
+    });
+
+    test('bounded snapshots cannot expand through a custom array iterator', () => {
+        const add = [{ id: 'x', value: 1 }];
+        Object.defineProperty(add, Symbol.iterator, {
+            value: (): never => {
+                throw new Error('iterator must not run');
+            },
+        });
+        const snapshot = snapshotRowTransaction({ add }, 1);
+        assert.deepEqual(snapshot.add, [{ id: 'x', value: 1 }]);
+        assert.ok(Object.isFrozen(snapshot));
+        assert.throws(() => snapshotRowTransaction({ add, remove: ['a'] }, 1), /limit/);
+    });
+});
+
 describe('Pure client row transactions', () => {
+    test('batch coalesces accepted-ID updates, applies ordered insertions and validates only the final source', () => {
+        let calls = 0;
+        const { rows, identity } = harness({
+            kind: 'getter',
+            sourceProvided: false,
+            getRowId: (row): string => {
+                calls++;
+                return row.id;
+            },
+        });
+        calls = 0;
+        const candidate = prepareClientRowTransactions(rows, identity, [
+            {
+                update: [{ rowId: 'b', data: { id: 'b', value: 20 } }],
+                add: [{ id: 'x', value: 4 }],
+                addIndex: 1,
+            },
+            {
+                update: [{ rowId: 'b', data: { id: 'b', value: 30 } }],
+                remove: ['a'],
+                add: [{ id: 'y', value: 5 }],
+                addIndex: 1,
+            },
+        ]);
+        assert.deepEqual(
+            data(candidate.rowModel).map((row) => row.id),
+            ['x', 'y', 'b', 'c'],
+        );
+        assert.equal(candidate.rowModel.getSourceRow(2)!.value, 30);
+        assert.equal(candidate.updated.length, 1);
+        assert.equal(candidate.updated[0].previousData, initial[1]);
+        assert.equal(candidate.updated[0].sourceIndex, 2);
+        assert.deepEqual(
+            candidate.added.map((row) => row.data.id),
+            ['x', 'y'],
+        );
+        assert.deepEqual(
+            candidate.removed.map((row) => row.rowId),
+            ['a'],
+        );
+        assert.equal(candidate.rowModel.getDataVersion(), rows.getDataVersion() + 1);
+        assert.equal(calls, 4);
+        assert.deepEqual(data(rows), initial);
+    });
+
+    test('batch addresses accepted rows only and rejects conflicting intent before final identity preparation', () => {
+        const { rows, identity } = harness();
+        for (const commands of [
+            [{ update: [{ rowId: 'a', data: { id: 'a', value: 10 } }] }, { remove: ['a'] }],
+            [{ remove: ['a'] }, { update: [{ rowId: 'a', data: { id: 'a', value: 10 } }] }],
+            [
+                { add: [{ id: 'x', value: 1 }] },
+                { update: [{ rowId: 'x', data: { id: 'x', value: 2 } }] },
+            ],
+        ])
+            assert.throws(
+                () => prepareClientRowTransactions(rows, identity, commands),
+                /conflict|Unknown/i,
+            );
+        assert.deepEqual(data(rows), initial);
+    });
+
+    test('batch no-op coalescing, repeated removal and generated structural identity stay atomic', () => {
+        const { rows, identity } = harness();
+        const noop = prepareClientRowTransactions(rows, identity, [
+            { update: [{ rowId: 'a', data: { id: 'a', value: 10 } }] },
+            { update: [{ rowId: 'a', data: initial[0] }] },
+        ]);
+        assert.equal(noop.kind, 'unchanged');
+        assert.equal(noop.rowModel, rows);
+        assert.equal(
+            prepareClientRowTransactions(rows, identity, [{ remove: ['a'] }, { remove: ['a'] }])
+                .removed.length,
+            1,
+        );
+        const generated = harness({ kind: 'generated', strategy: 'uuid' });
+        const result = prepareClientRowTransactions(generated.rows, generated.identity, [
+            { add: [{ id: 'x', value: 4 }] },
+            { add: [{ id: 'y', value: 5 }] },
+        ]);
+        assert.notEqual(result.identity.getDataEpoch(), generated.identity.getDataEpoch());
+        assert.equal(result.rowModel.getDataVersion(), generated.rows.getDataVersion() + 1);
+        assert.equal(result.added.length, 2);
+    });
     test('client revision seeds reject invalid and overflowed transaction versions', () => {
         for (const version of [-1, 0.5, NaN, Infinity])
             assert.throws(

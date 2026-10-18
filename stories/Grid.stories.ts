@@ -50,21 +50,24 @@ const stressColumns = [
     },
 ];
 
-function createGrid(rowCount: number, height = 500): HTMLElement {
+function createGrid(rowCount: number, height = 500, editable = false): HTMLElement {
     const wrapper = document.createElement('div');
     wrapper.style.cssText = `width: 900px; height: ${height}px;`;
 
     createStoryGrid<StressRow>({
         container: wrapper,
-        columnDefs: stressColumns,
+        columnDefs: editable
+            ? stressColumns.map((column) => ({ ...column, isEditable: column.key !== 'id' }))
+            : stressColumns,
         rowData: generateRows(rowCount),
+        ...(editable ? { getRowId: (row: StressRow): string => String(row.id), history: {} } : {}),
     });
     return wrapper;
 }
 
 export const Basic: Story = {
     name: 'Basic (100 rows)',
-    render: () => createGrid(100),
+    render: () => createGrid(100, 500, true),
 };
 
 export const StressTest: Story = {

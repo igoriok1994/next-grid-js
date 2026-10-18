@@ -1,11 +1,294 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+test('editing validated inventory commits raw values and contains invalid drafts', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--validated-inventory');
+    const quantity = page.locator('.grid-row[data-row-index="0"] [data-column-id="quantity"]');
+    await quantity.dblclick();
+    const input = page.locator('.grid-editor input');
+    await input.fill('-1');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.grid-editor-error')).toContainText('Quantity must be');
+    await input.fill('8');
+    await page.keyboard.press('Enter');
+    await expect(quantity).toHaveText('8');
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="total"]')).toHaveText(
+        '$20.00',
+    );
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(quantity).toHaveText('1');
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="id"]').dblclick();
+    await expect(page.locator('.grid-editor')).toHaveCount(0);
+});
+
+test('editing custom and legacy editors retain native controls and dispose on column hide', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--custom-editors');
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="status"]').dblclick();
+    await page.locator('.grid-editor select').selectOption('Hold');
+    await page.keyboard.press('Enter');
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="status"]'),
+    ).toHaveText('Hold');
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="product"]').dblclick();
+    await page.locator('.grid-editor textarea').fill('Custom product');
+    await page.keyboard.press('Control+Enter');
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="product"]'),
+    ).toHaveText('Custom product');
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="status"]').dblclick();
+    await page.getByRole('checkbox', { name: 'Status column', exact: true }).uncheck();
+    await expect(page.locator('.grid-editor')).toHaveCount(0);
+    await expect(page.locator('.next-grid-editing-resources')).toContainText('0 editors active');
+});
+
+test('editing bulk work uses TSV, one history group and repeat-pattern fill', async ({ page }) => {
+    await openStory(page, 'grid-editing--clipboard-fill-history');
+    await page.getByRole('textbox', { name: 'TSV', exact: true }).fill('7\n8\n9');
+    await page.getByRole('button', { name: 'Apply TSV', exact: true }).click();
+    const quantity = (index: number): ReturnType<Page['locator']> =>
+        page.locator(`.grid-row[data-row-index="${index}"] [data-column-id="quantity"]`);
+    await expect(quantity(0)).toHaveText('7');
+    await expect(quantity(2)).toHaveText('9');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(quantity(0)).toHaveText('1');
+    await expect(quantity(2)).toHaveText('3');
+    await page.getByRole('button', { name: 'Fill first 3', exact: true }).click();
+    await expect(quantity(2)).toHaveText('1');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(quantity(2)).toHaveText('3');
+});
+
+test('editing transactions expose immutable add/remove and grouped async flush', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--transactions');
+    await page.getByRole('button', { name: 'Add row', exact: true }).click();
+    await expect(page.locator('.next-grid-editing-summary')).toContainText('101 rows');
+    await page.getByRole('button', { name: 'Queue updates', exact: true }).click();
+    await page.getByRole('button', { name: 'Flush updates', exact: true }).click();
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="quantity"]'),
+    ).toHaveText('25');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="quantity"]'),
+    ).toHaveText('1');
+    await page.locator('.grid-row[data-row-index="0"] .grid-row-checkbox').check();
+    await page.getByRole('button', { name: 'Remove selected', exact: true }).click();
+    await expect(page.locator('.next-grid-editing-summary')).toContainText('100 rows');
+});
+
+test('editing direct requests acknowledge external updates without claiming local writes', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--direct-requests');
+    const quantity = page.locator('.grid-row[data-row-index="0"] [data-column-id="quantity"]');
+    await quantity.dblclick();
+    await page.locator('.grid-editor input').fill('12');
+    await page.keyboard.press('Enter');
+    await expect(quantity).toHaveText('12');
+    await expect(page.locator('.next-grid-editing-message')).toContainText('Accepted request');
+    await page.getByRole('checkbox', { name: 'Accept requests', exact: true }).uncheck();
+    await quantity.dblclick();
+    await page.locator('.grid-editor input').fill('20');
+    await page.keyboard.press('Enter');
+    await expect(quantity).toHaveText('12');
+    await expect(page.locator('.next-grid-editing-message')).toContainText('Declined request');
+});
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`editing renderer controls, lifecycle and combined state work in ${theme} theme`, async ({
+        page,
+    }, info) => {
+        await openStory(page, 'grid-editing--renderer-lifecycle', theme);
+        const first = page.locator('.grid-row[data-row-index="0"] input.next-grid-stock-control');
+        await first.uncheck();
+        await expect(first).not.toBeChecked();
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await expect(first).toBeChecked();
+        await page.getByRole('checkbox', { name: 'Stock column', exact: true }).uncheck();
+        await expect(page.locator('input.next-grid-stock-control')).toHaveCount(0);
+        await expect(page.locator('.next-grid-editing-resources')).toContainText(
+            '0 renderers active',
+        );
+        await page.getByRole('checkbox', { name: 'Stock column', exact: true }).check();
+        await expect(page.locator('input.next-grid-stock-control').first()).toBeVisible();
+        await page
+            .locator('.next-grid-story')
+            .screenshot({ path: info.outputPath(`editing-${theme}.png`) });
+    });
+}
+
 async function openStory(page: Page, id: string, theme = 'light'): Promise<void> {
     await page.goto(`/iframe.html?id=${id}&viewMode=story&globals=theme:${theme}`);
     await expect(page.locator('.grid-container')).toHaveCount(1);
     await expect(page.locator('.grid-row[role="row"][data-row-index="0"]')).toBeVisible();
 }
+
+test('editing typed values and computed setters preserve raw contracts and conditional read-only rules', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--validated-inventory');
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="total"]').dblclick();
+    await page.locator('.grid-editor input').fill('10');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="price"]')).toHaveText(
+        '$10.00',
+    );
+    await page.locator('.grid-row[data-row-index="4"] [data-column-id="price"]').dblclick();
+    await expect(page.locator('.grid-editor')).toHaveCount(0);
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="available"]').dblclick();
+    await page.locator('.grid-editor select').selectOption('false');
+    await page.keyboard.press('Enter');
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="available"]'),
+    ).toHaveText('false');
+    await page.locator('.grid-body-viewport').evaluate((element) => {
+        element.scrollLeft = element.scrollWidth;
+    });
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="received"]').dblclick();
+    await page.locator('.grid-editor input').fill('2027-01-12');
+    await page.keyboard.press('Enter');
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="received"]'),
+    ).toHaveText('2027-01-12');
+    await page.locator('.grid-row[data-row-index="0"] [data-column-id="updated"]').dblclick();
+    await page.locator('.grid-editor input').fill('2027-01-12T09:30:00Z');
+    await page.keyboard.press('Enter');
+    await expect(
+        page.locator('.grid-row[data-row-index="0"] [data-column-id="updated"]'),
+    ).toHaveText('2027-01-12T09:30:00.000Z');
+});
+
+test('editing TSV quotes, multiple ranges and nullable clear stay atomic', async ({ page }) => {
+    await openStory(page, 'grid-editing--clipboard-fill-history');
+    await page.getByRole('combobox', { name: 'Target column' }).selectOption('note');
+    await page
+        .getByRole('textbox', { name: 'TSV', exact: true })
+        .fill('"First\tline"\n"Second\nline"\nThird');
+    await page.getByRole('button', { name: 'Apply TSV', exact: true }).click();
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="note"]')).toHaveText(
+        'First\tline',
+    );
+    await expect(page.locator('.grid-row[data-row-index="1"] [data-column-id="note"]')).toHaveText(
+        'Second\nline',
+    );
+    await page.getByRole('button', { name: 'Delete values', exact: true }).click();
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="note"]')).toHaveText(
+        '',
+    );
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="note"]')).toHaveText(
+        'First\tline',
+    );
+    await page.getByRole('checkbox', { name: 'Multiple ranges' }).check();
+    await expect(page.locator('.next-grid-editing-summary')).toContainText('2 ranges');
+    await page.getByRole('button', { name: 'Preview TSV', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'TSV', exact: true })).not.toHaveValue('');
+});
+
+test('editing multiple-range control reflects the committed selection after a new target preset', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--clipboard-fill-history');
+    const multiple = page.getByRole('checkbox', { name: 'Multiple ranges', exact: true });
+    await multiple.check();
+    await expect(page.locator('.next-grid-editing-summary')).toContainText('2 ranges');
+    await page.getByRole('combobox', { name: 'Target column' }).selectOption('note');
+    await expect(page.locator('.next-grid-editing-summary')).toContainText('1 ranges');
+    expect(await multiple.isChecked()).toBe(false);
+});
+
+test('editing custom currency parser keeps raw precision independent of display formatting', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-editing--validated-inventory');
+    const price = page.locator('.grid-row[data-row-index="0"] [data-column-id="price"]');
+    await price.dblclick();
+    await page.locator('.grid-editor input').fill('$4.257');
+    await page.keyboard.press('Enter');
+    await page.evaluate(
+        () =>
+            new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+    );
+    expect(await price.textContent()).toBe('$4.26');
+    await price.dblclick();
+    await expect(page.locator('.grid-editor input')).toHaveValue('4.257');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(price).toHaveText('$2.50');
+});
+
+for (const theme of ['light', 'dark'] as const)
+    for (const story of [
+        'validated-inventory',
+        'custom-editors',
+        'clipboard-fill-history',
+        'transactions',
+        'direct-requests',
+        'renderer-lifecycle',
+        'rtl-workflow',
+    ])
+        test(`editing story ${story} has usable controls and no runtime errors (${theme})`, async ({
+            page,
+        }) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(page, `grid-editing--${story}`, theme);
+            await expect(page.locator('.next-grid-editing-summary')).toContainText(
+                story === 'direct-requests' ? '1000000 rows' : '100 rows',
+            );
+            await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+            await expect(
+                page.getByRole('grid', { name: 'Editable inventory', exact: true }),
+            ).toHaveCount(1);
+            await expect(page.locator('html')).toHaveAttribute('data-next-grid-theme', theme);
+            if (story === 'rtl-workflow') {
+                await page.getByRole('button', { name: 'Fill first 3', exact: true }).click();
+                await expect(
+                    page.locator('.grid-row[data-row-index="2"] [data-column-id="quantity"]'),
+                ).toHaveText('1');
+            }
+            expect(errors).toEqual([]);
+        });
+
+test('editing bulk toolbar and grid fit a narrow viewport without overlap', async ({
+    page,
+}, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openStory(page, 'grid-editing--clipboard-fill-history', 'dark');
+    const geometry = await page.locator('.next-grid-editing-story').evaluate((element) => {
+        const grid = element.querySelector<HTMLElement>('.grid-container')!.getBoundingClientRect();
+        const toolbar = element
+            .querySelector<HTMLElement>('.next-grid-story-toolbar')!
+            .getBoundingClientRect();
+        const detail = element
+            .querySelector<HTMLElement>('.next-grid-editing-detail')!
+            .getBoundingClientRect();
+        return {
+            left: grid.left,
+            right: grid.right,
+            height: grid.height,
+            afterToolbar: grid.top >= toolbar.bottom - 1,
+            beforeDetail: grid.bottom <= detail.top + 1,
+            width: document.documentElement.scrollWidth,
+        };
+    });
+    expect(geometry.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.right).toBeLessThanOrEqual(390);
+    expect(geometry.width).toBeLessThanOrEqual(390);
+    expect(geometry.height).toBeGreaterThan(130);
+    expect(geometry.afterToolbar && geometry.beforeDetail).toBe(true);
+    await page
+        .locator('.next-grid-editing-story')
+        .screenshot({ path: info.outputPath('editing-bulk-mobile.png') });
+});
 
 test('interaction keyboard story navigates and exits the composite without selection overhead', async ({
     page,

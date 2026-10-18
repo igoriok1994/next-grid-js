@@ -8,8 +8,13 @@ import type {
     RowSource,
     RowSelectionOptions,
     CellSelectionOptions,
+    ClipboardOptions,
+    HistoryOptions,
+    FillOptions,
 } from '../types';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
+import { normalizeHistoryOptions } from '../model/UndoRedoModel.ts';
+import { normalizeFillOptions } from '../data/client/CellFill.ts';
 
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
@@ -32,6 +37,9 @@ interface NormalizedGridOptionsBase<T extends object> {
     rowIdentity: Readonly<NormalizedRowIdentity<T>> | null;
     rowSelection: false | Readonly<RowSelectionOptions>;
     cellSelection: false | Readonly<CellSelectionOptions>;
+    clipboard: false | Readonly<Required<ClipboardOptions>>;
+    history: false | Readonly<Required<HistoryOptions>>;
+    fill: false | Readonly<Required<FillOptions>>;
     ariaLabel?: string;
     ariaLabelledBy?: string;
     diagnostics?: GridDiagnosticsOptions;
@@ -129,6 +137,9 @@ export function normalizeGridOptions<T extends object>(
         rowIdentity,
         rowSelection,
         cellSelection,
+        clipboard: normalizeClipboard(options.clipboard),
+        history: normalizeHistoryOptions(options.history),
+        fill: normalizeFillOptions(options.fill),
         ariaLabel: options.ariaLabel,
         ariaLabelledBy: options.ariaLabelledBy,
         diagnostics: options.diagnostics,
@@ -137,6 +148,35 @@ export function normalizeGridOptions<T extends object>(
     return hasRowSource
         ? { ...common, rowMode: 'direct', rowSource: options.rowSource }
         : { ...common, rowMode: 'client', rowData: options.rowData ?? [] };
+}
+
+function normalizeClipboard(
+    input: GridOptions<object>['clipboard'],
+): false | Readonly<Required<ClipboardOptions>> {
+    if (input === undefined || input === false) return false;
+    if (
+        input === null ||
+        typeof input !== 'object' ||
+        Array.isArray(input) ||
+        Reflect.ownKeys(input).some(
+            (key) => key !== 'copyMode' && key !== 'maxCells' && key !== 'maxTextLength',
+        )
+    )
+        throw new TypeError('Grid clipboard must be false or a clipboard options record');
+    const copyMode = input.copyMode === undefined ? 'formatted' : input.copyMode;
+    const maxCells = input.maxCells === undefined ? 10_000 : input.maxCells;
+    const maxTextLength = input.maxTextLength === undefined ? 1_048_576 : input.maxTextLength;
+    if (
+        (copyMode !== 'formatted' && copyMode !== 'raw') ||
+        !Number.isSafeInteger(maxCells) ||
+        maxCells < 1 ||
+        maxCells > 10_000 ||
+        !Number.isSafeInteger(maxTextLength) ||
+        maxTextLength < 1 ||
+        maxTextLength > 4_194_304
+    )
+        throw new RangeError('Invalid grid clipboard mode or limit');
+    return Object.freeze({ copyMode, maxCells, maxTextLength });
 }
 
 function normalizeIdentity<T extends object>(

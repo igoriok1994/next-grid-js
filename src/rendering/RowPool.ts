@@ -63,6 +63,7 @@ export class RowPool {
     constructor(
         private readonly rowSelectionEnabled = false,
         private readonly showCheckbox = false,
+        private readonly rendererContent = false,
     ) {}
 
     ensureCapacity(
@@ -267,7 +268,8 @@ export class RowPool {
             const element = doc.createElement('div');
             element.className = 'grid-cell';
             element.style.display = 'none';
-            const content = this.showCheckbox ? doc.createElement('span') : null;
+            const content =
+                this.showCheckbox || this.rendererContent ? doc.createElement('span') : null;
             if (content) {
                 content.className = 'grid-cell-content';
                 element.appendChild(content);

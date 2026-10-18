@@ -19,6 +19,48 @@ const input: readonly Row[] = Object.freeze([
     Object.freeze({ id: 'b', value: 1 }),
     Object.freeze({ id: 'c', value: 2 }),
 ]);
+
+test('one prepared row batch reprocesses and publishes once without cell mutation callbacks', () => {
+    const h = harness();
+    h.pipeline.applyStatePatch({ version: 1, sort: [{ colId: 'value', direction: 'asc' }] }, 'api');
+    h.events.length = 0;
+    for (const key of Object.keys(h.counts) as (keyof typeof h.counts)[]) h.counts[key] = 0;
+    const versions = h.pipeline.getVersions();
+    const result = h.pipeline.applyRowTransactions([
+        { update: [{ rowId: 'a', data: { id: 'a', value: 10 } }] },
+        { update: [{ rowId: 'b', data: { id: 'b', value: 20 } }] },
+    ]);
+    assert.equal(result.status, 'applied');
+    assert.equal(h.counts.getters, 3);
+    assert.equal(h.counts.schedules, 1);
+    assert.equal(h.counts.present, 1);
+    assert.equal(h.counts.renderCommits, 1);
+    assert.equal(h.counts.mutationCallbacks, 0);
+    assert.equal(h.events.filter((event) => event.type === 'rowDataChanged').length, 1);
+    assert.equal(h.events.filter((event) => event.type === 'modelUpdated').length, 1);
+    assert.equal(h.pipeline.getVersions().modelVersion, versions.modelVersion + 1);
+    assert.equal(result.updated.length, 2);
+});
+
+test('failed batch processing leaves all accepted owners and versions unchanged', () => {
+    const h = harness();
+    h.pipeline.applyStatePatch({ version: 1, sort: [{ colId: 'value', direction: 'asc' }] }, 'api');
+    const rows = h.pipeline.getRowModel();
+    const versions = h.pipeline.getVersions();
+    h.events.length = 0;
+    h.fail.getter = true;
+    assert.throws(
+        () =>
+            h.pipeline.applyRowTransactions([
+                { update: [{ rowId: 'a', data: { id: 'a', value: 10 } }] },
+                { add: [{ id: 'd', value: 4 }] },
+            ]),
+        /Getter rejected/,
+    );
+    assert.equal(h.pipeline.getRowModel(), rows);
+    assert.deepEqual(h.pipeline.getVersions(), versions);
+    assert.equal(h.events.filter((event) => event.type !== 'error').length, 0);
+});
 function harness(
     options: {
         identity?: NormalizedRowIdentity<Row> | null;

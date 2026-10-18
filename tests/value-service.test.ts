@@ -26,6 +26,27 @@ function createColumn(
 }
 
 describe('ValueService', () => {
+    test('keyed accessor failures receive the same getter context as explicit callbacks', () => {
+        const cause = new Error('key access refused');
+        const data: ValueRow = {
+            get value(): unknown {
+                throw cause;
+            },
+            label: 'bad',
+        };
+        const column = createColumn();
+        assert.throws(
+            () => new ValueService<ValueRow>().formatValue(column, data, 7),
+            (error: unknown): boolean => {
+                assert.ok(error instanceof GridValueError);
+                assert.equal(error.operation, 'valueGetter');
+                assert.equal(error.colId, 'test');
+                assert.deepEqual(error.sourceIndices, [7]);
+                assert.equal(error.originalError, cause);
+                return true;
+            },
+        );
+    });
     test('normalizes immutable column value capabilities', () => {
         const comparator = (): number => 0;
         const model = new ColumnModel<ValueRow>([

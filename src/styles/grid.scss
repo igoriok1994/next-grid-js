@@ -1,5 +1,56 @@
 @use './tokens';
 
+.grid-editor {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    background: var(--next-grid-editor-background, var(--next-grid-bg-color, #ffffff));
+    box-shadow: inset 0 0 0 2px
+        var(--next-grid-editor-border, var(--next-grid-focus-color, #1a73e8));
+
+    > input,
+    > textarea,
+    > select {
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        padding: 2px 5px;
+        margin: 0;
+        border: 2px solid transparent;
+        border-radius: 0;
+        outline: none;
+        background: transparent;
+        color: var(--next-grid-editor-text, var(--next-grid-text-primary, #1a1a1a));
+        font: inherit;
+        resize: none;
+    }
+
+    &.grid-editor-invalid {
+        box-shadow: inset 0 0 0 2px var(--next-grid-editor-invalid-border, #b3261e);
+    }
+}
+
+.grid-editor-error {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+    .grid-editor {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+    .grid-editor.grid-editor-invalid {
+        outline-color: Mark;
+    }
+}
+
 .grid-container .grid-cell.grid-focus-active,
 .grid-container .grid-header-cell.grid-focus-active {
     outline: 2px solid var(--next-grid-focus-color, #1a73e8);
@@ -502,6 +553,28 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.grid-fill-handle {
+    position: absolute;
+    inset-inline-end: 0;
+    bottom: 0;
+    width: var(--next-grid-fill-handle-size, 8px);
+    height: var(--next-grid-fill-handle-size, 8px);
+    background: var(--next-grid-fill-handle-color, var(--next-grid-focus-color, #1a73e8));
+    border: 1px solid
+        var(--next-grid-fill-handle-border, var(--next-grid-cell-border-color, #f0f0f0));
+    box-sizing: border-box;
+    cursor: crosshair;
+    z-index: 1;
+}
+
+@media (forced-colors: active) {
+    .grid-fill-handle {
+        background: HighlightText;
+        border-color: CanvasText;
+        forced-color-adjust: none;
+    }
 }
 
 .grid-cell.grid-selection-column,

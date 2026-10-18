@@ -32,60 +32,109 @@ export function prepareClientRowTransaction<T extends object>(
     identity: RowIdentityModel<T>,
     transaction: Readonly<RowDataTransaction<T>>,
 ): Readonly<ClientRowTransactionCandidate<T>> {
+    return prepareClientRowTransactions(rows, identity, [transaction]);
+}
+
+export function prepareClientRowTransactions<T extends object>(
+    rows: ClientSideRowModel<T>,
+    identity: RowIdentityModel<T>,
+    transactions: readonly Readonly<RowDataTransaction<T>>[],
+    positionedInsertions: readonly Readonly<AddedRow<T>>[] = [],
+): Readonly<ClientRowTransactionCandidate<T>> {
     if (!(rows instanceof ClientSideRowModel))
         throw new TypeError('Row transactions require an owned client row model');
     if (!identity.ownsRowModel(rows))
         throw new Error('Row transaction identity does not own the accepted row model');
-    assertRecord(transaction, 'Row transaction');
-    assertFields(transaction, FIELDS, 'Row transaction');
-    // Finish reading input collections before any user identity callback can run.
-    const add = snapshotList<T>(transaction.add, 'add');
-    const update = snapshotList<RowDataUpdate<T>>(transaction.update, 'update').map((item) => {
-        assertRecord(item, 'Row update');
-        assertFields(item, UPDATE_FIELDS, 'Row update');
-        const rowId = item.rowId;
-        const data = item.data;
-        assertId(rowId);
+    if (!Array.isArray(transactions)) throw new TypeError('Row transaction batch must be an array');
+    // Snapshot the whole batch before identity callbacks can inspect consumer input.
+    const commands = Array.from(transactions, (transaction: Readonly<RowDataTransaction<T>>) =>
+        snapshotRowTransaction<T>(transaction),
+    );
+    let previousInsertion = -1;
+    const insertions = Array.from(positionedInsertions, (item) => {
+        const { data, sourceIndex } = item;
         assertRow(data);
-        return Object.freeze({ rowId, data });
+        if (!Number.isSafeInteger(sourceIndex) || sourceIndex <= previousInsertion)
+            throw new RangeError('History insertions must have unique ascending final positions');
+        previousInsertion = sourceIndex;
+        return Object.freeze({ data, sourceIndex });
     });
-    const remove = snapshotList<string>(transaction.remove, 'remove');
-    const requestedIndex = transaction.addIndex;
-    for (const row of add) assertRow(row);
-    for (const id of remove) assertId(id);
-
     const sourceCount = rows.getSourceRowCount();
     const updates = new Map<number, Readonly<RowDataUpdate<T>>>();
-    const removals = new Set<number>();
-    const addresses = new Set<string>();
-    const removed: Readonly<RemovedRow<T>>[] = [];
-    const resolve = (rowId: string): number => {
-        if (addresses.has(rowId)) throw new Error(`Repeated or conflicting row ID "${rowId}"`);
-        addresses.add(rowId);
-        const index = identity.getSourceIndexById(rowId);
-        if (index === undefined || index >= sourceCount)
-            throw new Error(`Unknown row ID "${rowId}"`);
-        return index;
-    };
-    for (const item of update) {
-        const index = resolve(item.rowId);
-        if (rows.getSourceRow(index) !== item.data) updates.set(index, item);
+    const targetedUpdates = new Set<number>();
+    const removals = new Map<number, Readonly<RemovedRow<T>>>();
+    const additions: T[] = [];
+    // Only positioned insertion needs an order vector. Ordinary update/remove/append keeps
+    // the single-command source-copy fast path and never builds intermediate row models.
+    let order: number[] | undefined;
+    for (const command of commands) {
+        const addresses = new Set<number>();
+        const resolve = (rowId: string): number => {
+            const index = identity.getSourceIndexById(rowId);
+            if (index === undefined || index >= sourceCount)
+                throw new Error(`Unknown row ID "${rowId}"`);
+            if (addresses.has(index)) throw new Error(`Repeated or conflicting row ID "${rowId}"`);
+            addresses.add(index);
+            return index;
+        };
+        for (const item of command.update ?? []) {
+            const index = resolve(item.rowId);
+            if (removals.has(index)) throw new Error(`Conflicting row ID "${item.rowId}"`);
+            targetedUpdates.add(index);
+            if (rows.getSourceRow(index) === item.data) updates.delete(index);
+            else updates.set(index, item);
+        }
+        for (const rowId of command.remove ?? []) {
+            const sourceIndex = resolve(rowId);
+            if (targetedUpdates.has(sourceIndex)) throw new Error(`Conflicting row ID "${rowId}"`);
+            if (!removals.has(sourceIndex)) {
+                const data = rows.getSourceRow(sourceIndex);
+                assertRow(data);
+                removals.set(sourceIndex, Object.freeze({ rowId, data, sourceIndex }));
+            }
+        }
+        const survivorCount = sourceCount - removals.size + additions.length;
+        const addIndex = command.addIndex === undefined ? survivorCount : command.addIndex;
+        if (!Number.isSafeInteger(addIndex) || addIndex < 0 || addIndex > survivorCount)
+            throw new RangeError(
+                'Row transaction addIndex must be within the surviving source rows',
+            );
+        const add = command.add ?? [];
+        if (survivorCount + add.length > 0xffff_ffff)
+            throw new RangeError('Row transaction exceeds Uint32Array mapping capacity');
+        let position: number | undefined;
+        if (add.length && addIndex < survivorCount) {
+            order ??= Array.from({ length: sourceCount + additions.length }, (_, index) => index);
+            position = 0;
+            let rank = 0;
+            while (position < order.length && rank < addIndex) {
+                if (!removals.has(order[position])) rank++;
+                position++;
+            }
+        }
+        const tokens: number[] = [];
+        for (const data of add) {
+            tokens.push(sourceCount + additions.length);
+            additions.push(data);
+        }
+        if (order && tokens.length) {
+            if (position === undefined) for (const token of tokens) order.push(token);
+            else order = order.slice(0, position).concat(tokens, order.slice(position));
+        }
     }
-    for (const rowId of remove) {
-        const sourceIndex = resolve(rowId);
-        const data = rows.getSourceRow(sourceIndex);
-        assertRow(data);
-        removals.add(sourceIndex);
-        removed.push(Object.freeze({ rowId, data, sourceIndex }));
-    }
-    const survivorCount = sourceCount - removals.size;
-    const addIndex = requestedIndex === undefined ? survivorCount : requestedIndex;
-    if (!Number.isSafeInteger(addIndex) || addIndex < 0 || addIndex > survivorCount)
-        throw new RangeError('Row transaction addIndex must be within the surviving source rows');
-    const nextCount = survivorCount + add.length;
+    const nextCount = sourceCount - removals.size + additions.length + insertions.length;
     if (nextCount > 0xffff_ffff)
         throw new RangeError('Row transaction exceeds Uint32Array mapping capacity');
-    const structural = add.length > 0 || removals.size > 0;
+    if (insertions.length) {
+        if (additions.length || order)
+            throw new Error('History positioned insertions cannot mix with ordinary additions');
+        for (const item of insertions) {
+            if (item.sourceIndex >= nextCount)
+                throw new RangeError('History insertion position is outside the final source');
+            additions.push(item.data);
+        }
+    }
+    const structural = additions.length > 0 || removals.size > 0;
     if (!structural && updates.size === 0)
         return Object.freeze({
             kind: 'unchanged',
@@ -98,28 +147,25 @@ export function prepareClientRowTransaction<T extends object>(
         });
 
     const nextRows = new Array<T>(nextCount);
-    const added: Readonly<AddedRow<T>>[] = [];
-    const changed = new Map<string, Readonly<UpdatedRow<T>>>();
+    const added = new Array<Readonly<AddedRow<T>>>(additions.length);
+    const changed = new Map<number, Readonly<UpdatedRow<T>>>();
     let destination = 0;
-    let inserted = false;
-    const insert = (): void => {
-        if (inserted || destination !== addIndex) return;
-        inserted = true;
-        for (const data of add) {
-            added.push(Object.freeze({ data, sourceIndex: destination }));
+    const append = (sourceIndex: number): void => {
+        if (sourceIndex >= sourceCount) {
+            const index = sourceIndex - sourceCount;
+            const data = additions[index];
+            added[index] = Object.freeze({ data, sourceIndex: destination });
             nextRows[destination++] = data;
+            return;
         }
-    };
-    for (let sourceIndex = 0; sourceIndex < sourceCount; sourceIndex++) {
-        if (removals.has(sourceIndex)) continue;
-        insert();
+        if (removals.has(sourceIndex)) return;
         const previousData = rows.getSourceRow(sourceIndex);
         assertRow(previousData);
         const update = updates.get(sourceIndex);
         nextRows[destination] = update?.data ?? previousData;
         if (update)
             changed.set(
-                update.rowId,
+                sourceIndex,
                 Object.freeze({
                     ...update,
                     previousData,
@@ -128,8 +174,21 @@ export function prepareClientRowTransaction<T extends object>(
                 }),
             );
         destination++;
-    }
-    insert();
+    };
+    if (insertions.length) {
+        // Merge sorted final positions once; repeated single-row splices are quadratic on undo.
+        let source = 0;
+        let insertion = 0;
+        while (destination < nextCount) {
+            if (insertions[insertion]?.sourceIndex === destination)
+                append(sourceCount + insertion++);
+            else {
+                while (removals.has(source)) source++;
+                append(source++);
+            }
+        }
+    } else if (order) for (const token of order) append(token);
+    else for (let index = 0; index < sourceCount + additions.length; index++) append(index);
     // Error identity must distinguish successive immutable data revisions.
     const rowModel = new ClientSideRowModel(
         Object.freeze(nextRows),
@@ -144,19 +203,64 @@ export function prepareClientRowTransaction<T extends object>(
         structural,
         added: Object.freeze(added),
         updated: Object.freeze(
-            update.flatMap((item) => {
-                const record = changed.get(item.rowId);
+            Array.from(targetedUpdates).flatMap((index) => {
+                const record = changed.get(index);
                 return record ? [record] : [];
             }),
         ),
-        removed: Object.freeze(removed),
+        removed: Object.freeze(Array.from(removals.values())),
     });
 }
 
-function snapshotList<T>(value: readonly T[] | undefined, name: string): T[] {
+export function snapshotRowTransaction<T extends object>(
+    transaction: Readonly<RowDataTransaction<T>>,
+    maxRecords = Infinity,
+): Readonly<RowDataTransaction<T>> {
+    if (maxRecords < 0 || (!Number.isSafeInteger(maxRecords) && maxRecords !== Infinity))
+        throw new RangeError('Invalid row transaction record limit');
+    assertRecord(transaction, 'Row transaction');
+    assertFields(transaction, FIELDS, 'Row transaction');
+    const add = snapshotList<T>(transaction.add, 'add', maxRecords);
+    const update = snapshotList<RowDataUpdate<T>>(
+        transaction.update,
+        'update',
+        maxRecords - add.length,
+    ).map((item) => {
+        assertRecord(item, 'Row update');
+        assertFields(item, UPDATE_FIELDS, 'Row update');
+        const rowId = item.rowId;
+        const data = item.data;
+        assertId(rowId);
+        assertRow(data);
+        return Object.freeze({ rowId, data });
+    });
+    const remove = snapshotList<string>(
+        transaction.remove,
+        'remove',
+        maxRecords - add.length - update.length,
+    );
+    const addIndex = transaction.addIndex;
+    if (addIndex !== undefined && (!Number.isSafeInteger(addIndex) || addIndex < 0))
+        throw new RangeError('Row transaction addIndex must be within the surviving source rows');
+    for (const row of add) assertRow(row);
+    for (const id of remove) assertId(id);
+    return Object.freeze({
+        add: Object.freeze(add),
+        update: Object.freeze(update),
+        remove: Object.freeze(remove),
+        addIndex,
+    });
+}
+
+function snapshotList<T>(value: readonly T[] | undefined, name: string, limit: number): T[] {
     if (value === undefined) return [];
     if (!Array.isArray(value)) throw new TypeError(`Row transaction ${name} must be an array`);
-    return Array.from(value);
+    const length = value.length;
+    if (!Number.isSafeInteger(length) || length < 0 || length > limit)
+        throw new RangeError('Row transaction record limit exceeded');
+    const copy = new Array<T>(length);
+    for (let index = 0; index < length; index++) copy[index] = value[index];
+    return copy;
 }
 function assertRecord(value: unknown, name: string): asserts value is object {
     if (value === null || typeof value !== 'object' || Array.isArray(value))

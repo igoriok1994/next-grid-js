@@ -26,6 +26,15 @@ import type {
     RowSelectionOptions,
     RowDataTransaction,
     RowTransactionResult,
+    AsyncRowTransactionResult,
+    ClipboardCopyOptions,
+    HistoryState,
+    HistoryResult,
+    FillRange,
+    CellValueChange,
+    CellMutationOptions,
+    CellMutationResult,
+    EditSession,
 } from '../types';
 import { ColumnModel, SELECTION_COLUMN_WIDTH, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -37,6 +46,7 @@ import { GridEventService } from './GridEventService';
 import {
     GridCommandPipeline,
     type GridPresentationCandidate,
+    type PreparedGridEditor,
     type VisibilityRequest,
 } from './GridCommandPipeline.ts';
 import { HeaderInteractionController } from './HeaderInteractionController.ts';
@@ -84,6 +94,9 @@ import {
     type NavigationTarget,
 } from '../model/GridNavigation';
 import { GridFocusController } from './GridFocusController';
+import { GridEditController } from './GridEditController.ts';
+import { GridTransactionQueue } from './GridTransactionQueue.ts';
+import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
@@ -123,6 +136,9 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly focusController: GridFocusController;
     private readonly keyboardController: GridKeyboardController;
     private readonly selectionController: GridSelectionController | null;
+    private editController: GridEditController<T> | null = null;
+    private transactionQueue: GridTransactionQueue<T> | null = null;
+    private clipboardController: GridClipboardController<T> | null = null;
     private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
     private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
@@ -249,9 +265,13 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.columnOverscan,
         );
 
+        const hasCellRenderers = this.columnModel
+            .getColumns()
+            .some((column) => Boolean(column.cellRenderer));
         this.rowPool = new RowPool(
             normalized.rowSelection !== false || this.cellSelectionEnabled,
             showCheckbox,
+            hasCellRenderers,
         );
         this.rowRenderer = new RowRenderer(
             this.rowPool,
@@ -261,6 +281,13 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.rowHeight,
             this.headerRowCount,
             this.dom.bodyViewport,
+            hasCellRenderers
+                ? {
+                      api: this,
+                      getIdentity: (): RowIdentityModel<T> =>
+                          this.commandPipeline.getIdentityModel(),
+                  }
+                : undefined,
         );
         this.footerRenderer = new FooterRenderer(this.dom.footerWrapper, this.dom.footer);
         this.overlayRenderer = new OverlayRenderer(
@@ -276,6 +303,8 @@ export class Grid<T extends object> implements GridApi<T> {
             identityModel,
             rowSelection: normalized.rowSelection,
             cellSelection: normalized.cellSelection,
+            history: normalized.history,
+            fill: normalized.fill,
             createUUID,
             stateModel: this.stateModel,
             columnModel: this.columnModel,
@@ -294,10 +323,22 @@ export class Grid<T extends object> implements GridApi<T> {
                     this.preparePresentation(candidate),
                 prepareRowTransaction: (previous, next): (() => void) =>
                     this.rowRenderer.prepareRowTransaction(previous, next),
+                prepareEditor: (candidate, data, column): PreparedGridEditor | false | undefined =>
+                    !this.editController
+                        ? undefined
+                        : this.canFocus({
+                                kind: 'cell',
+                                rowId: candidate.rowId,
+                                displayIndex: candidate.displayIndex,
+                                colId: candidate.colId,
+                            })
+                          ? this.editController.prepare(candidate, data, column)
+                          : false,
                 assertActive: (): void => this.assertActive(),
                 onRowModelChanged: (rowModel): void => {
                     currentRowModel = rowModel;
                 },
+                onDataEpochChanged: (): void => this.transactionQueue?.cancel('dataEpochChanged'),
                 resetScrollTop: (): void => {
                     this.dom.bodyViewport.scrollTop = 0;
                     this.surfaceCoordinator.captureOffsets();
@@ -573,6 +614,58 @@ export class Grid<T extends object> implements GridApi<T> {
             focusElement: (element): void =>
                 this.commandPipeline.runDomFocus(() => element.focus({ preventScroll: true })),
         });
+        if (
+            this.columnModel
+                .getColumns()
+                .some((column) => column.kind !== 'selection' && column.isEditable !== false)
+        )
+            this.editController = new GridEditController({
+                root: this.dom.gridRoot,
+                api: this,
+                commands: this.commandPipeline,
+                events: this.eventService,
+                getColumn: (id): Readonly<NormalizedColumn<T>> | undefined =>
+                    this.columnModel.getColumnById(id),
+                getBoundCell: (session): HTMLElement | null =>
+                    this.getBoundFocusTarget({
+                        kind: 'cell',
+                        rowId: session.rowId,
+                        displayIndex: session.displayIndex,
+                        colId: session.colId,
+                    }),
+                focusRoot: (): void => this.focusController.requestDomFocus(),
+                startEditing: (cell): boolean => this.startCellEditing(cell, 'ui'),
+                nextCell: (session, direction): Readonly<CellAddress> | null => {
+                    const columns = getReachableLeafIds(
+                        this.columnModel.getLayoutSnapshot(),
+                    ).filter((id) => this.columnModel.hasColumn(id));
+                    const focus = this.commandPipeline.getFocusPosition();
+                    let row = focus?.kind === 'cell' ? focus.displayIndex : session.displayIndex;
+                    let index =
+                        columns.indexOf(focus?.kind === 'cell' ? focus.colId : session.colId) +
+                        direction;
+                    if (index < 0) {
+                        row--;
+                        index = columns.length - 1;
+                    } else if (index >= columns.length) {
+                        row++;
+                        index = 0;
+                    }
+                    return row < 0 || row >= this.displayedRowCount || columns.length === 0
+                        ? null
+                        : { row: { displayIndex: row }, colId: columns[index] };
+                },
+            });
+        if (normalized.clipboard !== false)
+            this.clipboardController = new GridClipboardController({
+                root: this.dom.gridRoot,
+                config: normalized.clipboard,
+                commands: this.commandPipeline,
+                columns: this.columnModel,
+                values: this.valueService,
+            });
+        const historyEnabled = normalized.history !== false;
+        const fillEnabled = normalized.fill !== false;
         this.keyboardController = new GridKeyboardController({
             root: this.dom.gridRoot,
             getPosition: (): Readonly<NavigationTarget> => this.commandPipeline.getFocusPosition(),
@@ -622,7 +715,13 @@ export class Grid<T extends object> implements GridApi<T> {
                             { focusDom: false },
                             'ui',
                         ),
-            onControlKey: (event): boolean => this.focusController.handleControlKey(event),
+            onControlKey: (event): boolean =>
+                (this.editController?.handleActiveKey(event) ?? false) ||
+                this.focusController.handleControlKey(event) ||
+                (this.editController?.handleStartKey(event) ?? false) ||
+                (this.clipboardController?.handleKey(event) ?? false) ||
+                (historyEnabled && this.handleHistoryKey(event)) ||
+                (fillEnabled && this.handleFillKey(event)),
             onHeaderSort: (id, additive): boolean =>
                 this.headerInteractionController.activateColumn(id, additive),
             onHeaderMenu: (id): boolean => this.focusController.requestHeaderMenu(id),
@@ -696,6 +795,26 @@ export class Grid<T extends object> implements GridApi<T> {
                       rangeEnabled:
                           normalized.cellSelection !== false &&
                           normalized.cellSelection.mode === 'range',
+                      fill:
+                          normalized.fill !== false &&
+                          normalized.fill.showHandle &&
+                          cellSelection !== false &&
+                          cellSelection.mode === 'range'
+                              ? {
+                                    getSource: (): ReturnType<
+                                        GridCommandPipeline<T>['getFillSelection']
+                                    > => this.commandPipeline.getFillSelection(),
+                                    getStamp: (): string => this.commandPipeline.getFillStamp(),
+                                    getCell: (hit): HTMLElement | null =>
+                                        this.getBoundFocusTarget({
+                                            kind: 'cell',
+                                            ...hit,
+                                            rowId: null,
+                                        }),
+                                    onFill: (source, target): void =>
+                                        this.commandPipeline.fillSelectionFromUi(source, target),
+                                }
+                              : undefined,
                       getStamp: (): string => {
                           const versions = this.commandPipeline.getVersions();
                           return `${versions.modelVersion}:${versions.processingVersion}:${versions.layoutVersion}:${versions.selectionVersion}:${versions.focusVersion}`;
@@ -852,8 +971,8 @@ export class Grid<T extends object> implements GridApi<T> {
             ? viewport.getBoundingClientRect()
             : null;
         const bottomLane = selectionRect ? Math.max(0, viewport.offsetHeight - height) : 0;
-        const rowModel = this.commandPipeline.getRowModel();
-        const rowCount = this.commandPipeline.runValueProcessing(() =>
+        let rowModel = this.commandPipeline.getRowModel();
+        let rowCount = this.commandPipeline.runValueProcessing(() =>
             rowModel.getDisplayedRowCount(),
         );
         this.displayedRowCount = rowCount;
@@ -922,7 +1041,16 @@ export class Grid<T extends object> implements GridApi<T> {
                 },
                 time,
             );
+            // A released fill gesture can accept a new row/view candidate in this frame.
+            if (rowModel !== this.commandPipeline.getRowModel()) {
+                rowModel = this.commandPipeline.getRowModel();
+                rowCount = this.commandPipeline.runValueProcessing(() =>
+                    rowModel.getDisplayedRowCount(),
+                );
+                this.displayedRowCount = rowCount;
+            }
             snapshot = this.captureViewport();
+            this.viewportModel.update(snapshot);
         }
         const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
         const canvasHeightWrite = this.rowRenderer.setCanvasHeight(
@@ -963,6 +1091,16 @@ export class Grid<T extends object> implements GridApi<T> {
         const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
         this.reportedHeaderOffsetWrites = headerOffsetWrites;
         const rowRange = this.viewportModel.getRowRange(rowCount);
+        this.editController?.beforeBind((session) => {
+            if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
+                return false;
+            const column = this.columnModel.getColumnById(session.colId);
+            if (!column?.isVisible || !getReachableLeafIds(layout).includes(session.colId))
+                return false;
+            if (column.pinned) return true;
+            const index = layout.center.columns.findIndex((item) => item.colId === session.colId);
+            return index >= columnRange.first && index <= columnRange.last;
+        });
         const versions = this.commandPipeline.getVersions();
         this.focusController.beforeBind(
             `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
@@ -1023,6 +1161,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.rowRenderer.paintFocus(visiblePosition, versions.focusVersion);
         this.headerRenderer.paintFocus(visiblePosition, versions.focusVersion);
         this.focusController.afterBind();
+        this.editController?.afterBind();
+        this.selectionController?.paintFillHandle();
 
         if (this.diagnostics) {
             const diagnostics: GridRenderDiagnostics = {
@@ -1144,6 +1284,158 @@ export class Grid<T extends object> implements GridApi<T> {
         transaction: Readonly<RowDataTransaction<T>>,
     ): Readonly<RowTransactionResult> {
         return this.commandPipeline.applyRowTransaction(transaction);
+    }
+
+    applyRowTransactionAsync(
+        transaction: Readonly<RowDataTransaction<T>>,
+    ): Promise<Readonly<AsyncRowTransactionResult>> {
+        this.commandPipeline.assertCanMutate();
+        if (!(this.commandPipeline.getRowModel() instanceof ClientSideRowModel))
+            return Promise.reject(
+                new Error('Async row transactions require an owned client row model'),
+            );
+        this.transactionQueue ??= new GridTransactionQueue<T>({
+            getDataEpoch: (): string => this.commandPipeline.getIdentityModel().getDataEpoch(),
+            runValueProcessing: <R>(work: () => R): R =>
+                this.commandPipeline.runValueProcessing(work),
+            apply: (commands): Readonly<RowTransactionResult> =>
+                this.commandPipeline.applyRowTransactions(commands),
+            scheduleMicrotask: (work): void => queueMicrotask(work),
+        });
+        return this.transactionQueue.enqueue(transaction);
+    }
+
+    flushAsyncTransactions(): Promise<Readonly<AsyncRowTransactionResult> | null> {
+        this.commandPipeline.assertCanMutate();
+        return this.transactionQueue?.flush() ?? Promise.resolve(null);
+    }
+
+    getClipboardText(options?: Readonly<ClipboardCopyOptions>): string | null {
+        this.commandPipeline.assertCanMutate();
+        return this.clipboardController?.getText(options) ?? null;
+    }
+
+    copyToClipboard(options?: Readonly<ClipboardCopyOptions>): Promise<string | null> {
+        this.commandPipeline.assertCanMutate();
+        return this.clipboardController?.copy(options) ?? Promise.resolve(null);
+    }
+
+    cutToClipboard(
+        options?: Readonly<ClipboardCopyOptions>,
+    ): Promise<Readonly<CellMutationResult> | null> {
+        this.commandPipeline.assertCanMutate();
+        return this.clipboardController?.cut(options) ?? Promise.resolve(null);
+    }
+
+    pasteFromText(text: string): Readonly<CellMutationResult> | null {
+        this.commandPipeline.assertCanMutate();
+        return this.clipboardController?.pasteText(text) ?? null;
+    }
+
+    pasteFromClipboard(): Promise<Readonly<CellMutationResult> | null> {
+        this.commandPipeline.assertCanMutate();
+        return this.clipboardController?.paste() ?? Promise.resolve(null);
+    }
+
+    deleteSelectedCells(): Readonly<CellMutationResult> | null {
+        this.commandPipeline.assertCanMutate();
+        return this.clipboardController?.delete() ?? null;
+    }
+
+    getHistoryState(): Readonly<HistoryState> {
+        this.assertActive();
+        return this.commandPipeline.getHistoryState();
+    }
+
+    canUndo(): boolean {
+        return this.getHistoryState().undoCount > 0;
+    }
+
+    canRedo(): boolean {
+        return this.getHistoryState().redoCount > 0;
+    }
+
+    undo(): Readonly<HistoryResult> {
+        return this.commandPipeline.undo();
+    }
+
+    redo(): Readonly<HistoryResult> {
+        return this.commandPipeline.redo();
+    }
+
+    clearHistory(): boolean {
+        return this.commandPipeline.clearHistory();
+    }
+
+    fillCells(
+        source: Readonly<FillRange>,
+        target: Readonly<FillRange>,
+    ): Readonly<CellMutationResult> | null {
+        return this.commandPipeline.fillCells(source, target);
+    }
+
+    private handleFillKey(event: KeyboardEvent): boolean {
+        if (
+            event.defaultPrevented ||
+            event.altKey ||
+            event.shiftKey ||
+            event.isComposing ||
+            (!event.ctrlKey && !event.metaKey) ||
+            event.target !== this.dom.gridRoot ||
+            this.dom.gridRoot.ownerDocument.activeElement !== this.dom.gridRoot ||
+            this.dom.gridRoot.ownerDocument.defaultView?.getSelection()?.isCollapsed === false
+        )
+            return false;
+        const key = event.key.toLowerCase();
+        if (key !== 'd' && key !== 'r') return false;
+        this.commandPipeline.fillSelectionFromKeyboard(key === 'd' ? 'down' : 'right');
+        return true;
+    }
+
+    private handleHistoryKey(event: KeyboardEvent): boolean {
+        if (
+            event.defaultPrevented ||
+            event.altKey ||
+            event.isComposing ||
+            (!event.ctrlKey && !event.metaKey) ||
+            event.target !== this.dom.gridRoot ||
+            this.dom.gridRoot.ownerDocument.activeElement !== this.dom.gridRoot ||
+            this.dom.gridRoot.ownerDocument.defaultView?.getSelection()?.isCollapsed === false
+        )
+            return false;
+        const key = event.key.toLowerCase();
+        if (key === 'z' && !event.shiftKey) this.commandPipeline.undo('ui');
+        else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey))
+            this.commandPipeline.redo('ui');
+        else return false;
+        return true;
+    }
+
+    applyCellChanges(
+        changes: readonly Readonly<CellValueChange>[],
+        options?: Readonly<CellMutationOptions>,
+    ): Readonly<CellMutationResult> {
+        return this.commandPipeline.applyCellChanges(changes, options);
+    }
+
+    startEditing(cell: Readonly<CellAddress>): boolean {
+        return this.startCellEditing(cell, 'api');
+    }
+
+    private startCellEditing(cell: Readonly<CellAddress>, source: 'api' | 'ui'): boolean {
+        return this.commandPipeline.startEditing(cell, source, true);
+    }
+
+    getEditSession(): Readonly<EditSession> | null {
+        return this.commandPipeline.getEditSession();
+    }
+
+    commitEditing(newValue: unknown): Readonly<CellMutationResult> | null {
+        return this.commandPipeline.commitEditing(newValue);
+    }
+
+    cancelEditing(): boolean {
+        return this.commandPipeline.cancelEditing();
     }
 
     getFocusPosition(): Readonly<FocusPosition> {
@@ -1479,6 +1771,17 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.assertCanDestroy();
         if (this.destroyed) return;
         this.destroyed = true;
+        this.transactionQueue?.destroy();
+        this.transactionQueue = null;
+        this.clipboardController?.destroy();
+        this.clipboardController = null;
+        let editCleanupError: unknown;
+        try {
+            this.editController?.destroy();
+        } catch (error) {
+            editCleanupError = error;
+        }
+        this.editController = null;
         this.keyboardController.destroy();
         this.selectionController?.destroy();
         this.focusController.destroy();
@@ -1492,8 +1795,16 @@ export class Grid<T extends object> implements GridApi<T> {
         if (this.rafId !== null)
             this.container.ownerDocument.defaultView?.cancelAnimationFrame(this.rafId);
         this.rafId = null;
+        const rendererErrors = this.commandPipeline.runValueProcessing(() =>
+            this.rowRenderer.destroy(),
+        );
+        let rendererCleanupError: unknown;
+        try {
+            this.commandPipeline.emitValueErrors(rendererErrors);
+        } catch (error) {
+            rendererCleanupError = error;
+        }
         this.eventService.destroy();
-        this.rowRenderer.destroy();
         this.commandPipeline.destroy();
         this.headerRenderer.destroy();
         this.groupHeaderRenderer?.destroy();
@@ -1506,6 +1817,13 @@ export class Grid<T extends object> implements GridApi<T> {
         this.diagnostics = undefined;
         this.columnMenuOptions = false;
         this.dom.gridContainer.remove();
+        if (editCleanupError && rendererCleanupError)
+            throw new AggregateError(
+                [editCleanupError, rendererCleanupError],
+                'Grid resource cleanup failed',
+            );
+        if (editCleanupError || rendererCleanupError)
+            throw editCleanupError ?? rendererCleanupError;
     }
 
     private isMenuAnchorVisible(id: string): boolean {

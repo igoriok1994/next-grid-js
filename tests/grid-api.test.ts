@@ -59,6 +59,37 @@ function createForeignRealmContainer(): HTMLElement {
 }
 
 describe('Grid options normalization', () => {
+    test('clipboard is opt-in with frozen bounded defaults and strict untyped validation', () => {
+        const base = { container: createForeignRealmContainer(), columnDefs: [] };
+        assert.equal(normalizeGridOptions(base).clipboard, false);
+        assert.equal(normalizeGridOptions({ ...base, clipboard: false }).clipboard, false);
+        assert.deepEqual(normalizeGridOptions({ ...base, clipboard: {} }).clipboard, {
+            copyMode: 'formatted',
+            maxCells: 10_000,
+            maxTextLength: 1_048_576,
+        });
+        const options = { copyMode: 'raw' as const, maxCells: 20, maxTextLength: 50 };
+        const normalized = normalizeGridOptions({ ...base, clipboard: options }).clipboard;
+        assert.deepEqual(normalized, options);
+        assert.notEqual(normalized, options);
+        assert.ok(Object.isFrozen(normalized));
+        for (const clipboard of [
+            true,
+            null,
+            [],
+            { maxCells: 0 },
+            { maxCells: 10001 },
+            { maxTextLength: Infinity },
+            { maxTextLength: 4194305 },
+            { copyMode: null },
+            { html: true },
+        ])
+            assert.throws(
+                () =>
+                    normalizeGridOptions({ ...base, clipboard } as unknown as GridOptions<TestRow>),
+                /clipboard/i,
+            );
+    });
     test('menu options are copied/frozen or disabled and reject malformed JS-shaped inputs', () => {
         const base = { container: createForeignRealmContainer(), columnDefs: [] };
         assert.deepEqual(normalizeGridOptions(base).columnMenu, {});

@@ -159,7 +159,7 @@ test('surface coordinator synchronizes captured offsets without size reads or it
                     header: dom.headerContent.style.transform,
                     start: dom.bodyPinnedStartContent.style.transform,
                     end: dom.bodyPinnedEndContent.style.transform,
-                    clip: dom.bodyCenterContent.style.clipPath,
+                    clip: dom.bodyCenterContent.style.clip,
                     expectedRightClip: 1200 - 100 - (metrics.nativeWidth - guard - 200),
                 };
             } finally {
@@ -179,7 +179,7 @@ test('surface coordinator synchronizes captured offsets without size reads or it
     expect(result.header).toBe('translateX(-100px)');
     expect(result.start).toBe('translate(0px, -200px)');
     expect(result.end).toBe('translate(0px, -200px)');
-    expect(result.clip).toBe(`inset(0px ${result.expectedRightClip}px 0px 100px)`);
+    expect(result.clip).toBe(`rect(0px, ${1200 - result.expectedRightClip}px, 4000px, 100px)`);
 });
 
 test('surface coordinator preserves logical offsets in RTL and clamps through the same captured path', async ({

@@ -248,6 +248,8 @@ test('repeated teardown releases menus, capture, pooled semantics and pending vi
             const cell = page.locator(
                 '.grid-row[data-row-index="2"] .grid-cell[data-column-id="c1"]',
             );
+            // ArrowDown on the external button can still animate page scrolling from the last cycle.
+            await cell.hover();
             const box = (await cell.boundingBox())!;
             await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
             await page.mouse.down();

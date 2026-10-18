@@ -1,0 +1,157 @@
+import type { CellRangeState, CellValueChange, FocusPosition } from '../../types.ts';
+
+export interface ClipboardTargetContext {
+    readonly columns: readonly string[];
+    readonly rowCount: number;
+    readonly dataEpoch: string;
+    readonly ranges: readonly Readonly<CellRangeState>[];
+    readonly focus: Readonly<FocusPosition>;
+    readonly getSourceIndex: (displayIndex: number) => number | undefined;
+    readonly getDisplayIndexById: (id: string) => number | undefined;
+}
+export interface ClipboardCell {
+    readonly displayIndex: number;
+    readonly sourceIndex: number;
+    readonly colId: string;
+    readonly row: number;
+    readonly column: number;
+}
+export interface ClipboardTargets {
+    readonly rows: readonly number[];
+    readonly columns: readonly string[];
+    readonly cells: readonly Readonly<ClipboardCell>[];
+}
+
+function assertLimit(maxCells: number): void {
+    if (!Number.isSafeInteger(maxCells) || maxCells < 1 || maxCells > 10_000)
+        throw new RangeError('Invalid clipboard cell limit');
+}
+
+/** Logical addresses only: no raw rows, DOM, value callbacks or retained owner closures. */
+export function prepareClipboardTargets(
+    context: ClipboardTargetContext,
+    maxCells: number,
+): Readonly<ClipboardTargets> | null {
+    assertLimit(maxCells);
+    if (!context.columns.length || !context.rowCount) return null;
+    if (context.ranges.length > 64) throw new RangeError('Clipboard range limit exceeded');
+    const available = new Set(context.columns);
+    const members = new Map<number, Set<string>>();
+    const selectedColumns = new Set<string>();
+    let count = 0;
+    const add = (displayIndex: number | undefined, columns: readonly string[]): void => {
+        if (
+            displayIndex === undefined ||
+            !Number.isSafeInteger(displayIndex) ||
+            displayIndex < 0 ||
+            displayIndex >= context.rowCount
+        )
+            return;
+        let row = members.get(displayIndex);
+        if (!row) {
+            row = new Set();
+            members.set(displayIndex, row);
+        }
+        for (const colId of columns)
+            if (!row.has(colId)) {
+                if (++count > maxCells) throw new RangeError('Clipboard cell limit exceeded');
+                row.add(colId);
+                selectedColumns.add(colId);
+            }
+    };
+    if (!context.ranges.length) {
+        const focus = context.focus;
+        if (focus?.kind !== 'cell' || !available.has(focus.colId)) return null;
+        add(focus.displayIndex, [focus.colId]);
+    } else
+        for (const range of context.ranges) {
+            const columns = range.colIds.filter((id) => available.has(id));
+            if (!columns.length) continue;
+            if (range.rows.kind === 'ids') {
+                for (const id of range.rows.rowIds) add(context.getDisplayIndexById(id), columns);
+            } else {
+                if (range.rows.dataEpoch !== context.dataEpoch) continue;
+                for (const interval of range.rows.intervals) {
+                    const first = Math.max(0, interval.first);
+                    const last = Math.min(context.rowCount - 1, interval.last);
+                    if (last - first + 1 > maxCells / columns.length)
+                        throw new RangeError('Clipboard cell limit exceeded');
+                    for (let index = first; index <= last; index++) add(index, columns);
+                }
+            }
+        }
+    if (!count) return null;
+    const rows = Array.from(members.keys()).sort((left, right) => left - right);
+    const columns = context.columns.filter((id) => selectedColumns.has(id));
+    if (rows.length > maxCells / columns.length)
+        throw new RangeError('Clipboard matrix area limit exceeded');
+    const cells: Readonly<ClipboardCell>[] = [];
+    rows.forEach((displayIndex, row) => {
+        const sourceIndex = context.getSourceIndex(displayIndex);
+        if (sourceIndex === undefined) throw new Error('Clipboard row unavailable');
+        columns.forEach((colId, column) => {
+            if (members.get(displayIndex)!.has(colId))
+                cells.push(Object.freeze({ displayIndex, sourceIndex, colId, row, column }));
+        });
+    });
+    return Object.freeze({
+        rows: Object.freeze(rows),
+        columns: Object.freeze(columns),
+        cells: Object.freeze(cells),
+    });
+}
+
+export function preparePasteChanges(
+    targets: Readonly<ClipboardTargets>,
+    matrix: readonly (readonly string[])[],
+    context: ClipboardTargetContext,
+    maxCells: number,
+): readonly Readonly<CellValueChange>[] {
+    assertLimit(maxCells);
+    const height = matrix.length;
+    const width = matrix[0]?.length ?? 0;
+    if (!height || !width || matrix.some((row) => row.length !== width))
+        throw new Error('Invalid clipboard matrix shape');
+    if (height > maxCells / width) throw new RangeError('Clipboard cell limit exceeded');
+    const change = (
+        displayIndex: number,
+        colId: string,
+        newValue: string,
+    ): Readonly<CellValueChange> =>
+        Object.freeze({
+            cell: Object.freeze({ row: Object.freeze({ displayIndex }), colId }),
+            newValue,
+        });
+    if (height === 1 && width === 1)
+        return Object.freeze(
+            targets.cells.map((cell) => change(cell.displayIndex, cell.colId, matrix[0][0])),
+        );
+    if (targets.cells.length === 1) {
+        const start = targets.cells[0];
+        const column = context.columns.indexOf(start.colId);
+        if (
+            column < 0 ||
+            column + width > context.columns.length ||
+            start.displayIndex + height > context.rowCount
+        )
+            throw new RangeError('Clipboard paste exceeds current-page bounds');
+        const changes: Readonly<CellValueChange>[] = [];
+        for (let row = 0; row < height; row++)
+            for (let col = 0; col < width; col++)
+                changes.push(
+                    change(
+                        start.displayIndex + row,
+                        context.columns[column + col],
+                        matrix[row][col],
+                    ),
+                );
+        return Object.freeze(changes);
+    }
+    if (height !== targets.rows.length || width !== targets.columns.length)
+        throw new Error('Clipboard matrix shape does not match selection');
+    return Object.freeze(
+        targets.cells.map((cell) =>
+            change(cell.displayIndex, cell.colId, matrix[cell.row][cell.column]),
+        ),
+    );
+}

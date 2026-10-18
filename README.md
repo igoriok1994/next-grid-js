@@ -2,7 +2,7 @@
 
 NextGrid is a framework-agnostic TypeScript data-grid project focused on bounded DOM usage, deterministic behavior, and a zero-runtime-dependency core. It is also a personal experiment in planning, implementing, and reviewing a non-trivial codebase with AI coding agents.
 
-The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 includes pure value foundations and immutable client-row transactions; editing and remote row models are not active yet. Android and unobserved compositor/overlay environments remain limitations.
+The project is under active development. The client-side foundation includes synchronous sorting, filtering, quick filtering, pagination, state restore, and error containment. Column transactions, resizing, reordering, visibility, flex, fit, sampled autosize, separate pinned surfaces, logical RTL, static grouped headers and shared header menus passed the Phase 3 desktop-first gate on 2026-10-10. Phase 4 implements logical focus, keyboard navigation, row/cell selection and state v3, with automated stress/performance evidence and an executed independent review whose findings were fixed and verified by the author. The user admitted desktop-first Phase 4 closure on2026-10-15 and moved actual Windows/NVDA/Edge verification to [Deferred Work](./planning/deferred-work.md); screen-reader support remains unverified. Phase 5 completed its desktop-first gate on2026-10-18: immutable client-row transactions, editor lifecycle, async batching, opt-in text clipboard commands, fill/history and custom renderer lifecycles, including refreshed stories and an independent review with author-verified fixes. Exact verification provenance and benchmark limitations are in the [Phase 5 record](./planning/phase-5-implementation.md#phase-gate). Remote row models, Android and unobserved compositor/overlay environments remain limitations.
 
 ## Current Capabilities
 
@@ -22,6 +22,10 @@ The project is under active development. The client-side foundation includes syn
 - Opt-in single/multiple row selection, embedded or separate pinned checkboxes and identity-based cell/range cohorts.
 - Atomic interaction reconciliation and v3 selection state with legacy v1/v2 patch migration.
 - Immutable client-row add/update/remove commands with atomic processing, identity reconciliation and bounded visible-row invalidation.
+- Typed and custom cell editors, atomic value parsing/validation and explicit direct-source edit requests.
+- Aggregate asynchronous row transactions with deterministic completion and cancellation.
+- Opt-in quoted TSV clipboard, bounded fill and grouped undo/redo over the same immutable mutation pipeline.
+- Optional custom cell renderers with exactly-once lifecycle cleanup before pooled ownership changes.
 - Themeable global SCSS styles based on `--next-grid-*` CSS custom properties.
 - Storybook stress scenarios plus Node and Playwright regression suites.
 
@@ -108,9 +112,9 @@ The synchronous client pipeline is `source -> column filters -> quick filter -> 
 
 Column identity is `colId ?? String(key)`. Duplicate resolved IDs are rejected; use explicit `colId` values for multiple columns backed by the same key. State refers to column IDs, never visible positions. `name` controls the label. Selection-disabled display/focus/navigation retains source-index fallback; enabled row or cell selection requires an explicit identity strategy described below. Source index, current-page display index, row ID, and recycled DOM slot are separate concepts.
 
-Keyless computed definitions require an explicit `colId` and `valueGetter`. `defaultColDef` accepts only shared properties, never identity or a value getter; explicit values override defaults and `undefined` does not erase a default. Default width is 150, minimum width is 40, maximum is unlimited, visible/movable are true, resize/sort/filter are opt-in. **Compatibility change:** narrower widths now need an explicit positive `minWidth` below 40. `editor` is reserved.
+Keyless computed definitions require an explicit `colId` and `valueGetter`. `defaultColDef` accepts only shared properties, never identity or a value getter; explicit values override defaults and `undefined` does not erase a default. Default width is 150, minimum width is 40, maximum is unlimited, visible/movable are true, resize/sort/filter are opt-in. **Compatibility change:** narrower widths now need an explicit positive `minWidth` below 40. Editing is opt-in as described below.
 
-Phase5 foundation contracts normalize `isEditable` (default false), `valueParser`, `valueValidator`, `valueSetter` and `valueEquals`, and export their parameter/origin types. Cell mutation callbacks remain dormant during ordinary rendering, sorting, column changes and authoritative full-row transactions. Editing, direct edit requests, clipboard and history are not active yet. See the [implementation plan](./planning/phase-5-implementation.md) for frozen semantics and remaining integration work.
+Phase5 contracts normalize `isEditable` (default false), `valueParser`, `valueValidator`, `valueSetter` and `valueEquals`, and export their parameter/origin types. Cell mutation callbacks run only through explicit cell-change commands, not ordinary rendering, sorting, column changes or authoritative full-row transactions. Editor UI, async row batching, clipboard, fill, history and custom renderers are implemented. See the [Phase 5 record](./planning/phase-5-implementation.md) for frozen semantics, final verification and evidence limitations.
 
 ### Row Transactions
 
@@ -128,7 +132,131 @@ This data API bypasses cell editability/parsing/validation, like `setRowData()`.
 
 The frozen `RowTransactionResult` contains applied/unchanged status, old/new data epochs and source-index/ID metadata, not row graphs. Added/removed entries use final/previous indices respectively; updates expose both old and new IDs/indices, including row-key changes. Stable IDs preserve surviving selection/focus. Value-only generated-ID replacements preserve the epoch and assigned IDs; structural generated transactions start a new epoch and clear transient selection/focus. Transient gesture anchors reset on accepted data commands. Direct/lazy structural transactions reject without scanning the source.
 
-Unchanged visible rows retain their content bindings; changed rows and source-index shifts reformat through the normal frame. Cross-row/external formatter dependencies still require explicit `refreshRows()`. After existing column/pagination/selection/focus/state events, one `rowDataChanged` event carries `transaction: RowTransactionResult`, followed by `modelUpdated`, with the same committed versions. Event observers may read state but cannot mutate/destroy the grid; an observer failure does not undo a committed transaction. History and async batching are separate later packages.
+Unchanged visible rows retain their content bindings; changed rows and source-index shifts reformat through the normal frame. Cross-row/external formatter dependencies still require explicit `refreshRows()`. After existing column/pagination/selection/focus/state events, one `rowDataChanged` event carries `transaction: RowTransactionResult`, followed by `modelUpdated`, with the same committed versions. Event observers may read state but cannot mutate/destroy the grid; an observer failure does not undo a committed transaction. Enabled history joins this batch as documented below.
+
+### Async Row Transactions
+
+`applyRowTransactionAsync(transaction)` batches same-turn owned-row commands in one data microtask. `flushAsyncTransactions()` flushes immediately and returns the pending batch promise, or resolves null when empty. The queue is lazy; unused grids have no queue or scheduling work. Direct/lazy sources reject without allocation or reads. These authoritative full-row commands do not run cell parsers/setters/validators.
+
+```ts
+const pending = grid.applyRowTransactionAsync({
+    update: [{ rowId: '1', data: { id: 1, name: 'Ada', score: 99 } }],
+});
+const batch = await grid.flushAsyncTransactions(); // Optional; otherwise the microtask flushes.
+await pending; // Same aggregate result as batch, not individual-command metadata.
+```
+
+The frozen `AsyncRowTransactionResult` has applied/unchanged status, a per-grid batchId and aggregate RowTransactionResult. All members share one result. One candidate source/identity, processing pass, model revision, event batch and render invalidation cover the flush. An unchanged batch emits nothing. Input arrays/update descriptors are copied/frozen at enqueue; rows remain consumer-owned references. Limits are1,000 pending commands and100,000 total add/update/remove records, checked before copying oversized collections.
+
+Update/remove IDs bind to accepted rows at flush, not intermediate added or renamed IDs. Repeated cross-command updates coalesce last-write-wins, repeated removals coalesce, and any update/remove conflict rejects the whole batch. Within one command the synchronous duplicate/conflict rules remain. Additions keep enqueue order; each addIndex addresses survivors after that command's removals, including earlier queued additions. Added rows cannot be update/remove targets until the batch commits. Final IDs are validated once, and a generated-ID structural batch changes epoch once.
+
+Accepted replacement/refresh/epoch change or destroy resolves pending members with `{ status: 'cancelled', batchId, reason }`, where reason is dataEpochChanged or destroy; no queued operation is replayed into the new source. Rejected changes retain the queue. Same-epoch synchronous writes do not implicitly flush: queued IDs resolve against the latest accepted source, and missing/conflicting targets reject atomically. Inputs/completions are released on settlement; stale scheduled callbacks cannot consume a later batch.
+
+Preparation failure rejects member promises without publishing a partial mutation. **Observer failure after commit also rejects delivery, but accepted data is not rolled back**, matching the synchronous API; do not retry blindly. Enqueue/flush/destroy from value callbacks or synchronous event observers violates the existing mutation guard. Promise continuations run after that guard releases. One aggregate accepted flush creates one history entry when history is enabled; clipboard and fill use the cell-mutation commands documented below.
+
+### Cell Changes And Direct Requests
+
+```ts
+const result = grid.applyCellChanges([
+    { cell: { row: { rowId: '1' }, colId: 'score' }, newValue: '98' },
+]);
+```
+
+Columns must enable `isEditable`. A packet of at most10,000 distinct cells is atomic: resolve targets, parse, validate and prepare immutable setters before the normal row command prepares final identity/processing/presentation. Multiple columns of one row compose in input order; later setters may not overwrite earlier requested values. `oldValue` in change records refers to accepted data, not an intermediate candidate. Changing an identity field revalidates final uniqueness. Duplicate targets (including row-ID/display-index aliases), malformed input and callback failures throw. Ordinary validation, read-only and unavailable failures return `invalid`/`readonly`/`unavailable` with the failing input index, without committing other changes. Equality/empty input returns `unchanged`, without versions/events/frames. Callback errors retain contextual error events and reentrancy guards.
+
+Options accept `origin` (default `api`) and optimistic `dataEpoch`/`modelVersion` guards. A mismatch returns `stale` before source/value callbacks. Display-index addressing works without a configured identity; row-ID addressing requires one. Explicit ID commands can address filtered/paged-out rows and hidden data columns. Generated IDs are temporary and scoped to their epoch. An applied result contains frozen change records (previous/final rowId, sourceIndex, colId, oldValue/newValue); raw values remain consumer-owned, not deep-cloned. One `cellValuesChanged` batch event follows `rowDataChanged` and precedes `modelUpdated`, with shared committed versions and explicit origin. Other origins use event source `ui`.
+
+For a direct/lazy source, the same command returns `requested` and emits one `cellEditRequest` containing requestId, dataEpoch, origin and parsed/validated changes. It never invokes setters or mutates/scans the source, creates no pending request store and changes no model versions or frames. The consumer may accept/reject externally; acknowledge accepted source updates with `refreshRows()` or `setRowSource()` **outside event dispatch**, for example in a queued microtask. Epoch guards prevent replay after refresh/replacement. A request is not a successful local mutation or automatic acknowledgement.
+
+### Cell Editors
+
+Editing commands are `startEditing(cell): boolean`, `getEditSession()`, `commitEditing(newValue)` and `cancelEditing()`. Sessions are transient logical addresses/tokens, not serialized GridState or DOM owners. `startEditing` prepares the factory, visibility and logical focus before replacing an existing editor; a rejection preserves that editor. The existing frame mounts it in its bound cell. A delivered direct request closes the committing session before observers run, even when a listener throws; the session transition changes only its transaction revision/frame, not the source model.
+
+Enable `isEditable` on data columns. Without a factory, text/numeric/date values use a text input and booleans use a nullable select. Untouched built-ins preserve the initial raw value, including `undefined` and Date identity. `cellEditor` takes precedence over the legacy `editor(value, row)` callback; the legacy adapter supports native input/textarea/select only. Keyless computed columns require an immutable valueSetter for owned writes.
+
+```ts
+cellEditor: ({ value, document }) => {
+    const input = document.createElement('input');
+    input.value = String(value ?? '');
+    return {
+        element: input,
+        getValue: () => input.value,
+        destroy: () => { /* Release consumer listeners/resources here. */ },
+    };
+},
+```
+
+`CellEditorParams<T>` includes the raw value, document, api and shared cell-edit context. A `CellEditorInstance` owns a detached, same-document HTMLElement, required getValue/destroy, and optional mount/start/focus/validate(value)/commit/cancel hooks. Validate returns null or a nonblank error message. All hooks are synchronous and guarded against reentrant mutations; errors include operation/column/source context. The grid destroys an instance exactly once and detaches its DOM; consumer cleanup must release its own listeners/resources. Factory failure cannot replace the accepted session. A disabled grid creates no editor controller or controls.
+
+Enter/F2/double-click starts editing. F2 keeps its existing native checkbox/header-control priority. Enter commits; plain Enter in a textarea inserts a newline and Ctrl/Meta+Enter commits. Escape cancels. Tab/Shift+Tab commits and moves logical data cells with row wrapping, releasing native traversal at the endpoints. Invalid Enter retains a linked error state; invalid Tab or external departure cancels without trapping focus. Native IME/text selection/clipboard stays with the input. Forward native Tab retires its editor on focusout, or before the next existing frame rebinds cells, so removing the key target cannot abort traversal.
+
+Valid external blur attempts commit without stealing the new focus. Accepted data/view/layout changes, unavailable bindings and scrolling the edited cell out of its pooled range cancel it; rejected/no-op commands retain it. Programmatic commitEditing(value) uses the shared value pipeline directly. Editor drafts and resources never belong to recycled nodes or saved grid state. Automated DOM/keyboard/ARIA evidence is not an actual screen-reader or physical-device pass.
+
+### Clipboard
+
+Set `clipboard: {}` to enable; the default `false` creates no clipboard controller or listeners. Options are `copyMode: 'formatted' | 'raw'` (formatted), `maxCells` (10,000, also the hard cap) and `maxTextLength` (1,048,576 UTF-16 units; hard cap 4,194,304). Limits must be positive safe integers.
+
+```ts
+const text = grid.getClipboardText(); // Synchronous formatted text, no browser IO.
+await grid.copyToClipboard({ raw: true });
+const pasted = grid.pasteFromText('Product\t12\r\nOther\t8');
+await grid.pasteFromClipboard();
+await grid.cutToClipboard(); // Clears only after a successful write and stale-state check.
+grid.deleteSelectedCells();
+```
+
+Targets are current cell ranges, otherwise the focused data cell, not row-selection membership. Only visible data leaves and current displayed-page rows participate; utility columns never do. Overlaps are deduplicated. Multiple ranges use selected-row/column union axes with empty fields for unselected intersections. The entire matrix, including holes, counts toward the limit. Hidden-only or absent targets return null without IO. A single-cell paste expands down/right within current-page bounds; a larger selection accepts a scalar broadcast or an exactly matching union matrix, never truncation or implicit new rows.
+
+Native copy/cut/paste uses `text/plain`; Delete/Backspace uses the existing keyboard arbiter. Inputs/editors, IME, native text selection and already-handled events keep their behavior. TSV quotes tabs/newlines/quotes, accepts CR/LF/CRLF separators and emits CRLF. Invalid quoting, ragged input, shape mismatch and exceeded limits throw before mutation. HTML/formula-looking text remains literal; there is no HTML import or formula evaluation. The bounded codec adapts [d3-dsv 3.0.1](https://github.com/d3/d3-dsv/blob/344677983ac44e7bbf0e2527ad7f0223d66a2f38/src/dsv.js); its ISC notice and adaptation details are retained in `src/data/clipboard/TsvCodec.ts`. No runtime dependency is added.
+
+Paste, cut and delete use one atomic cell command with normal parsers, validators and immutable setters. Read-only/computed/unavailable/invalid members reject the whole change. Clear supplies null; a validator can refuse it. Direct sources emit requests, never owned writes; an unavailable row cannot be copied as a fabricated blank. Results reuse `CellMutationResult`; copy returns text, or null without a target. Raw copy uses ISO for Date and String for other nonblank values, not typed object serialization.
+
+Programmatic methods require the document's Clipboard API and its browser permissions/secure context; there is no hidden-input fallback. Denied/unavailable IO rejects and reports `clipboardRead`/`clipboardWrite`; native data failures report `clipboardData`. Copy never mutates rows. Pending cut/paste becomes stale after accepted data/view/layout/focus/selection/edit changes or destroy, before parsing or applying values. Cut can copy text successfully and still refuse to clear after validation/processing failure; accepted changes are not rolled back if an event observer throws. Real OS permission round-trip evidence currently covers Chromium only; native-event and deterministic IO tests cover all three engines, not every OS/device.
+
+### Undo/Redo
+
+Opt in with `history: {}`. `getHistoryState()`, `canUndo()`, `canRedo()`, `undo()`, `redo()` and `clearHistory()` expose transient history; it is not saved in GridState. Defaults:100 entries,10000 retained row references and10000 changed-cell records. Configurable `maxEntries`, `maxRows` and `maxCells` have hard caps1000/100000/100000. Counts include undo and redo, and both before/after references for an updated row; they do not estimate the heap of nested consumer data.
+
+One accepted cell/bulk/edit command, row transaction or aggregate async flush is one entry. Failure, equality and direct requests add nothing and preserve redo. A new accepted change discards redo. Oldest complete entries are evicted to fit the limits; an individual oversized change clears the chain so undo cannot cross an unrecorded operation. Keep consumer row/value graphs immutable: history retains only changed before/after references, not deep clones or whole-grid/source snapshots.
+
+Replay restores exact accepted rows through the existing identity/processing/presentation/selection/focus transaction. Parsers and setters are not reinvoked on already accepted raw values; derived setter fields and structural source positions are restored too. Failed preparation leaves data and cursor intact. An observer error after commit does not roll back replay. `HistoryResult` is applied with direction and RowTransactionResult, empty, or disabled; `historyChanged` shares committed versions and describes record/undo/redo/clear/dataChange/limit. Root navigation Ctrl/Meta+Z, Shift+Z and Y use the same owner; editors/native text controls retain their own undo.
+
+Stable-ID structural edits can be reversed. Generated/implicit IDs support same-epoch value changes; generated structural changes clear history rather than replaying across epochs. Accepted source replacement/refresh clears it; rejected replacement and ordinary view/column/focus/selection changes retain it. Pending async transactions are not implicitly flushed by undo. Destroy releases both history directions.
+
+### Fill
+
+Opt in with `fill: {}`; `maxCells` defaults to10000 (also the hard cap), and `showHandle` defaults to true. `fillCells(source, target)` accepts ranges shaped as `{ start: CellAddress, end: CellAddress }`. Reversed endpoints normalize in logical visible-column order, including pinned columns and RTL. The current-page target must contain the full source; its area is bounded before raw value sampling. Required identity-address lookups still use the normal row model. Hidden/utility/out-of-page endpoints are not implicit writable targets.
+
+Fill snapshots the entire raw source first, repeats its pattern above/below/left/right with positive modulo, excludes source cells from writes, and applies one atomic parser/validator/setter command with fill origin and one optional history entry. It does not infer numeric series, format/convert TSV, add rows, partially write or mutate previews. Direct sources only emit validated requests; unavailable source data returns unavailable. Disabled fill returns null without inspecting ranges.
+
+With range selection enabled, one contiguous rectangular selection exposes a fill handle at its bound logical end cell. Dragging previews the expanded rectangle through the existing autoscroll/frame owner; only release submits a mutation, and the original source selection remains selected. Escape, lost capture, another pointer, external focus, resize, newer committed revisions or destroy cancel without writes. Recycling hides the handle but an active drag keeps its logical source. Multiple/sparse ranges, active editors and unbound endpoints hide it. `showHandle: false` disables the handle without disabling the API or keyboard.
+
+Root navigation Ctrl/Meta+D fills a selected rectangle from its first logical row; Ctrl/Meta+R uses its first logical column. Native inputs, IME and browser text selection retain native behavior. These shortcuts are consumed when fill is enabled even if no supported range exists, preventing accidental browser reload/bookmark actions. Automated desktop pointer/keyboard coverage does not establish physical touch or screen-reader support.
+
+### Custom Cell Renderers
+
+Data and computed columns can opt in with `cellRenderer`; `defaultColDef` may supply it too. The factory receives `CellRendererParams<T>`: raw `value`, `formattedValue`, `data`, `colId`, current `rowId`/`dataEpoch`, source/display indices, the owning `document` and `api`. Rendering does not require selection or eagerly materialize direct rows. Generated row IDs remain epoch-local. The getter and formatter each run once per changed custom binding; copy/edit/processing still use their own normal value contracts, not consumer DOM.
+
+```ts
+cellRenderer: (params) => {
+    const element = params.document.createElement('span');
+    element.textContent = params.formattedValue;
+    return {
+        element,
+        update(next) {
+            element.textContent = next.formattedValue;
+            return true;
+        },
+        destroy() {
+            // Release consumer-owned listeners, subscriptions and references here.
+        },
+    };
+};
+```
+
+`CellRendererInstance<T>` owns one detached same-document HTMLElement and requires `destroy()`. Optional `mount()` runs after insertion. Optional `update(params)` must return a boolean: true keeps the captured root for the same logical owner, false recreates after disposal; an absent update also recreates on a changed binding. Root and hooks are captured once under the callback guard. Instances and roots cannot be shared or reused after disposal. Layout/focus/selection-only frames do not invoke lifecycle callbacks. Owner/epoch changes, unavailable data, column release, row recycling and Grid destruction dispose before pool reuse, exactly once even when cleanup throws.
+
+Callbacks are synchronous; Promise/thenable results are unsupported. Factory/mount/update failures clear only the affected cell and report deduplicated contextual errors; later data/refresh bindings can recover. Cleanup errors use `rendererDestroy`, and remaining resources are still released if an error listener throws. Use constructor `onError` to observe initial-render failures. Consumers must not mutate accepted rows or issue reentrant grid commands, replace the owned root, steal focus during callbacks or retain transient params unnecessarily. The core does not retain copies of params/row/value context; consumer closures and external resources remain the consumer's cleanup responsibility. Native controls keep their event behavior, and checkbox/editor siblings remain separately owned. Without a renderer, the ordinary text-only fast path is retained.
 
 ### Value And Processing Semantics
 
@@ -165,7 +293,7 @@ Autosize requires known unique IDs and samples the header (including controls/so
 
 Local sort, column filters, quick filter, and enabled pagination require `rowData`. In direct mode, unsupported state is rejected before mutation, including constructor `initialState`. Switching with `setRowSource()` clears that state; `setRowData()` enables client operations again. Remote fetching/query delegation and asynchronous processing are not implemented in this phase.
 
-Column layout/sizing/pinning commands and static groups work in direct mode; unavailable rows are not prefetched. Production pinning follows the separate-surface [ADR](./planning/adr-001-pinned-surfaces-dom-contract.md) and the admitted desktop-first gate. Physical Android, actual AT and unobserved overlay/compositor environments remain unverified. Editing remains reserved. Worker processing remains an optional Phase 10 candidate.
+Column layout/sizing/pinning commands and static groups work in direct mode; unavailable rows are not prefetched. Direct editing emits validated requests rather than local writes; owners acknowledge externally through refresh/replacement. Production pinning follows the separate-surface [ADR](./planning/adr-001-pinned-surfaces-dom-contract.md) and the admitted desktop-first gate. Physical Android, actual AT and unobserved overlay/compositor environments remain unverified. Worker processing remains an optional Phase 10 candidate.
 
 ### Pinning And Narrow Hosts
 
@@ -378,8 +506,9 @@ limitations are recorded in the [active Phase 4 plan](./planning/phase-4-impleme
 Mouse/pen ranges preview and edge-scroll through the existing scheduler, committing
 once on release without changing independent row membership. Escape, capture loss,
 external focus and newer revisions cancel stale previews. Synthetic/browser pen
-checks are not a physical pen or Android support claim. Editors, clipboard/paste,
-delete and undo remain Phase 5 work.
+checks are not a physical pen or Android support claim. Editors, clipboard/paste/delete,
+fill/history and custom renderer lifecycles are implemented in Phase 5;
+whole-phase verification remains open.
 
 ## Development
 
@@ -402,6 +531,29 @@ Its controls call the public Grid API. `npm run test:interaction` runs the
 three-engine interaction and 100k-client / million-direct x1000-column stress
 matrix; scanner and DOM results do not establish actual screen-reader support.
 
+`Grid/Editing` demonstrates Phase 5 through the public API:
+
+- `ValidatedInventory`: typed editors, validation, conditional read-only cells and
+  an immutable computed-value setter. Currency parsing preserves raw precision;
+  formatting rounds only the displayed text.
+- `CustomEditors`: lifecycle-aware select and legacy native textarea adapters,
+  including cancellation and disposal when their column disappears.
+- `ClipboardFillHistory`: quoted TSV, multiple ranges, cut/paste/delete, bounded
+  fill, keyboard/handle interaction and grouped undo/redo. Clipboard API access
+  still depends on browser permission; the TSV field also works without it.
+- `Transactions`: immutable add/update/remove and aggregate asynchronous updates
+  with explicit flush and one history entry per accepted batch.
+- `DirectRequests`: lazy source owners explicitly accept or decline requests;
+  the grid never writes directly into that source.
+- `RendererLifecycle`: native renderer controls, same-owner updates and exactly-once
+  cleanup on hide/rebind/destroy, with visible resource counts.
+- `RtlWorkflow`: the same editing/bulk workflow with logical RTL and pinned columns.
+
+All seven support the shared light/dark theme. `Grid/Basic` also enables editing
+and history; large-data baseline stories keep those features disabled. These
+stories are interactive examples, not proof of physical IME/Android/screen-reader
+behavior; those environments remain in the deferred-work register.
+
 See [the roadmap](./planning/roadmap.md) for completed work, active work packages, and planned capabilities.
 
 `npm run test:columns` runs the production center/pinned/group/menu suites and
@@ -411,3 +563,24 @@ selected-surface prototype, not a substitute for production or real-device
 verification. `Grid/Columns/Interactive` covers resize/reorder/visibility,
 fit/autosize, flex and full restore; `StateTransactions` adds legacy constructor
 and partial/legacy/full restoration with computed columns and shared defaults.
+
+## Third-Party Notices
+
+The TSV codec adapts text-row parsing/quoting from d3-dsv 3.0.1, commit
+344677983ac44e7bbf0e2527ad7f0223d66a2f38, under the ISC license:
+
+```text
+Copyright 2013-2021 Mike Bostock
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```

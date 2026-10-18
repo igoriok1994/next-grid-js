@@ -317,7 +317,7 @@ export class GridFocusController {
             return;
         if (
             event.target.closest(
-                'input, button, select, textarea, a, [contenteditable]:not([contenteditable="false"])',
+                '.grid-editor, input, button, select, textarea, a, [contenteditable]:not([contenteditable="false"])',
             )
         )
             return;

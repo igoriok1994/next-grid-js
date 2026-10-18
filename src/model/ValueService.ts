@@ -52,7 +52,14 @@ export class ValueService<T extends object> {
                     'normalized column has neither key nor valueGetter',
                 );
             }
-            return data[column.key];
+            try {
+                return data[column.key];
+            } catch (error) {
+                throw new GridValueError(
+                    'valueGetter', column.colId, [sourceIndex],
+                    error instanceof Error ? error.message : String(error), error,
+                );
+            }
         }
         return this.invokeCallback('valueGetter', column.colId, [sourceIndex], () =>
             valueGetter({ data, colId: column.colId }),
@@ -249,7 +256,7 @@ export class ValueService<T extends object> {
         throw error;
     }
 
-    private formatResolvedValue(
+    formatResolvedValue(
         column: Readonly<NormalizedColumn<T>>,
         data: T,
         sourceIndex: number,

@@ -1,4 +1,12 @@
-import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
+import type {
+    IndexRange,
+    VerticalScrollState,
+    FocusPosition,
+    GridApi,
+    CellRendererParams,
+    CellRendererInstance,
+    GridErrorOperation,
+} from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot, RowSurface } from './RowPool';
 import type { ClientSideRowModel, RenderableRowModel } from '../model/RowModel';
@@ -39,6 +47,23 @@ interface RowBinding<T extends object> {
     readonly left: number;
 }
 
+interface RendererContext<T extends object> {
+    readonly api: GridApi<T>;
+    readonly getIdentity: () => RowIdentityModel<T>;
+}
+interface RendererEntry<T extends object> {
+    readonly instance: CellRendererInstance<T>;
+    readonly destroy: CellRendererInstance<T>['destroy'];
+    readonly mount?: CellRendererInstance<T>['mount'];
+    readonly update?: CellRendererInstance<T>['update'];
+    readonly element: HTMLElement;
+    readonly rowId: string;
+    readonly dataEpoch: string;
+    readonly colId: string;
+    sourceIndex: number;
+}
+type RendererOperation = Extract<GridErrorOperation, `renderer${string}`>;
+
 let rendererSequence = 0;
 
 export class RowRenderer<T extends object> {
@@ -54,6 +79,9 @@ export class RowRenderer<T extends object> {
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
     private ownershipRange: Readonly<IndexRange> | null = null;
     private hasBodyFocus = false;
+    private readonly renderers: Map<CellSlot, RendererEntry<T>> | null;
+    private readonly rendererInstances: WeakSet<object> | null;
+    private readonly rendererRoots: WeakSet<HTMLElement> | null;
 
     constructor(
         private readonly pool: RowPool,
@@ -63,7 +91,12 @@ export class RowRenderer<T extends object> {
         private rowHeight: number,
         private readonly headerRowCount = 1,
         private readonly rowOwner?: HTMLElement,
-    ) {}
+        private rendererContext?: RendererContext<T>,
+    ) {
+        this.renderers = rendererContext ? new Map() : null;
+        this.rendererInstances = rendererContext ? new WeakSet() : null;
+        this.rendererRoots = rendererContext ? new WeakSet() : null;
+    }
 
     setRowHeight(height: number): void {
         if (!Number.isSafeInteger(height) || height <= 0)
@@ -85,6 +118,7 @@ export class RowRenderer<T extends object> {
         const oldMappingVersion = previous.getMappingVersion();
         const dataVersion = next.getDataVersion();
         const mappingVersion = next.getMappingVersion();
+        const previousRendererEpoch = this.rendererContext?.getIdentity().getDataEpoch();
         const patches = [...this.activeRows].map(([displayIndex, slot]) => {
             const before = previous.getSourceIndex(displayIndex);
             const after = next.getSourceIndex(displayIndex);
@@ -97,6 +131,9 @@ export class RowRenderer<T extends object> {
                 slot,
                 cells: [...slot.activeCells.values()].map((cell) => ({
                     cell,
+                    custom:
+                        this.renderers !== null &&
+                        Boolean(this.columnModel.getRenderColumn(cell.columnIndex)?.cellRenderer),
                     current:
                         sameRow &&
                         cell.displayIndex === displayIndex &&
@@ -109,9 +146,13 @@ export class RowRenderer<T extends object> {
         return (): void => {
             if (this.activeRowModel !== previous) return;
             this.activeRowModel = next;
+            const rendererEpochChanged =
+                previousRendererEpoch !== undefined &&
+                this.rendererContext!.getIdentity().getDataEpoch() !== previousRendererEpoch;
             for (const patch of patches) {
                 if (patch.slot.selection) patch.slot.selection.rowModelVersion = -1;
-                for (const { cell, current } of patch.cells) {
+                for (const { cell, current: unchanged, custom } of patch.cells) {
+                    const current = unchanged && !(custom && rendererEpochChanged);
                     cell.dataVersion = current ? dataVersion : -1;
                     if (current) cell.mappingVersion = mappingVersion;
                 }
@@ -214,7 +255,7 @@ export class RowRenderer<T extends object> {
             this.activeRowModel = rowModel;
             this.rowModelVersion++;
         }
-        this.releaseRowsOutside(rowRange);
+        this.releaseRowsOutside(rowRange, errors);
         if (rowRange.last < rowRange.first) {
             this.bindRowOwnership(rowRange);
             return this.createResult(errors);
@@ -366,7 +407,10 @@ export class RowRenderer<T extends object> {
         }
     }
 
-    destroy(): void {
+    destroy(): readonly GridValueError[] {
+        const errors: GridValueError[] = [];
+        if (this.renderers)
+            for (const cell of this.renderers.keys()) this.disposeRenderer(cell, errors);
         for (const slot of this.activeRows.values()) {
             this.pool.releaseRow(slot);
         }
@@ -375,12 +419,20 @@ export class RowRenderer<T extends object> {
         this.rowOwner?.removeAttribute('aria-owns');
         this.ownershipRange = null;
         this.hasBodyFocus = false;
+        this.rendererContext = undefined;
+        return errors;
     }
 
-    private releaseRowsOutside(range: IndexRange): void {
+    private releaseRowsOutside(
+        range: IndexRange,
+        errors: (GridValueError | RowIdentityError)[],
+    ): void {
         for (const [displayIndex, slot] of this.activeRows) {
             if (displayIndex < range.first || displayIndex > range.last) {
                 this.activeRows.delete(displayIndex);
+                if (this.renderers)
+                    for (const cell of slot.activeCells.values())
+                        this.disposeRenderer(cell, errors);
                 this.pool.releaseRow(slot);
             }
         }
@@ -437,6 +489,8 @@ export class RowRenderer<T extends object> {
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
             if (!desired.has(columnIndex)) {
+                if (this.renderers)
+                    this.disposeRenderer(slot.activeCells.get(columnIndex)!, errors);
                 this.pool.releaseCell(slot, columnIndex);
             }
         }
@@ -458,12 +512,14 @@ export class RowRenderer<T extends object> {
                         rowData,
                         dataVersion,
                         mappingVersion,
+                        errors,
                     )
                 ) {
                     this.stats.cellContentWrites++;
                 }
             } catch (error) {
                 if (!(error instanceof GridValueError)) throw error;
+                if (this.renderers) this.disposeRenderer(cell, errors);
                 if (
                     this.bindCellError(
                         cell,
@@ -613,6 +669,7 @@ export class RowRenderer<T extends object> {
         rowData: T | undefined,
         dataVersion: number,
         mappingVersion: number,
+        errors: (GridValueError | RowIdentityError)[],
     ): boolean {
         const hasData = rowData !== undefined;
         const column = this.columnModel.getRenderColumn(cell.columnIndex)!;
@@ -627,11 +684,16 @@ export class RowRenderer<T extends object> {
             return false;
         }
 
-        const content =
-            rowData === undefined || column.kind === 'selection'
-                ? ''
-                : this.valueService.formatValue(column, rowData, sourceIndex);
-        (cell.content ?? cell.element).textContent = content;
+        if (rowData !== undefined && column.kind !== 'selection' && column.cellRenderer) {
+            this.bindRenderer(cell, column, rowData, sourceIndex, displayIndex, errors);
+        } else {
+            if (this.renderers) this.disposeRenderer(cell, errors);
+            const content =
+                rowData === undefined || column.kind === 'selection'
+                    ? ''
+                    : this.valueService.formatValue(column, rowData, sourceIndex);
+            (cell.content ?? cell.element).textContent = content;
+        }
         this.clearCellError(cell);
         cell.displayIndex = displayIndex;
         cell.rowModelVersion = this.rowModelVersion;
@@ -640,6 +702,162 @@ export class RowRenderer<T extends object> {
         cell.valueVersion = column.valueVersion;
         cell.hasData = hasData;
         return true;
+    }
+
+    private bindRenderer(
+        cell: CellSlot,
+        column: Readonly<NormalizedColumn<T>>,
+        data: T,
+        sourceIndex: number,
+        displayIndex: number,
+        errors: (GridValueError | RowIdentityError)[],
+    ): void {
+        const context = this.rendererContext!;
+        const identity = context.getIdentity();
+        const rowId = invokeRenderer('rendererFactory', column.colId, sourceIndex, () => {
+            const id = identity.getRowId(sourceIndex, data);
+            if (id === undefined) throw new Error('Renderer row identity is unavailable');
+            return id;
+        });
+        const dataEpoch = identity.getDataEpoch();
+        const previous = this.renderers!.get(cell);
+        if (
+            previous &&
+            (previous.rowId !== rowId ||
+                previous.dataEpoch !== dataEpoch ||
+                previous.colId !== column.colId)
+        )
+            this.disposeRenderer(cell, errors);
+        const value = this.valueService.getValue(column, data, sourceIndex);
+        const params: Readonly<CellRendererParams<T>> = Object.freeze({
+            data,
+            colId: column.colId,
+            value,
+            formattedValue: this.valueService.formatResolvedValue(column, data, sourceIndex, value),
+            sourceIndex,
+            displayIndex,
+            rowId,
+            dataEpoch,
+            document: cell.element.ownerDocument,
+            api: context.api,
+        });
+        const current = this.renderers!.get(cell);
+        if (current) {
+            current.sourceIndex = sourceIndex;
+            if (current.update) {
+                const retained = invokeRenderer('rendererUpdate', column.colId, sourceIndex, () =>
+                    current.update!.call(current.instance, params),
+                );
+                if (current.element.parentElement !== cell.content)
+                    throw new GridValueError(
+                        'rendererUpdate',
+                        column.colId,
+                        [sourceIndex],
+                        'Renderer update must retain its owned root',
+                    );
+                if (retained) return;
+            }
+            this.disposeRenderer(cell, errors);
+        }
+        let candidate: CellRendererInstance<T> | undefined;
+        let ownsCandidate = false;
+        let root: HTMLElement | undefined;
+        let destroy: CellRendererInstance<T>['destroy'] | undefined;
+        let mount: CellRendererInstance<T>['mount'];
+        let update: CellRendererInstance<T>['update'];
+        try {
+            candidate = invokeRenderer('rendererFactory', column.colId, sourceIndex, () =>
+                column.cellRenderer!(params),
+            );
+            const instance = candidate;
+            root = invokeRenderer('rendererFactory', column.colId, sourceIndex, () => {
+                if (!instance || typeof instance !== 'object')
+                    throw new TypeError('Renderer factory must return an instance');
+                if (this.rendererInstances!.has(instance))
+                    throw new Error('Renderer instance cannot be shared or reused');
+                this.rendererInstances!.add(instance);
+                ownsCandidate = true;
+                destroy = instance.destroy;
+                mount = instance.mount;
+                update = instance.update;
+                for (const name of ['destroy', 'mount', 'update'] as const) {
+                    const method = { destroy, mount, update }[name];
+                    if (
+                        (name === 'destroy' || method !== undefined) &&
+                        typeof method !== 'function'
+                    )
+                        throw new TypeError(`Renderer ${name} must be a function`);
+                }
+                const element = instance.element;
+                const ElementClass = params.document.defaultView?.HTMLElement;
+                if (
+                    !ElementClass ||
+                    !(element instanceof ElementClass) ||
+                    element.ownerDocument !== params.document ||
+                    element.parentNode ||
+                    element.isConnected
+                )
+                    throw new TypeError(
+                        'Renderer element must be a detached same-document HTMLElement',
+                    );
+                if (this.rendererRoots!.has(element))
+                    throw new Error('Renderer root cannot be shared or reused');
+                this.rendererRoots!.add(element);
+                return element;
+            });
+            const entry: RendererEntry<T> = {
+                instance,
+                destroy: destroy!,
+                mount,
+                update,
+                element: root,
+                rowId,
+                dataEpoch,
+                colId: column.colId,
+                sourceIndex,
+            };
+            this.renderers!.set(cell, entry);
+            ownsCandidate = false;
+            cell.content!.replaceChildren(root);
+            invokeRenderer('rendererMount', column.colId, sourceIndex, () => mount?.call(instance));
+            if (root.parentElement !== cell.content)
+                throw new GridValueError(
+                    'rendererMount',
+                    column.colId,
+                    [sourceIndex],
+                    'Renderer mount must retain its owned root',
+                );
+        } catch (error) {
+            if (ownsCandidate && candidate && typeof destroy === 'function') {
+                try {
+                    invokeRenderer('rendererDestroy', column.colId, sourceIndex, () =>
+                        destroy!.call(candidate!),
+                    );
+                } catch (cleanup) {
+                    if (cleanup instanceof GridValueError) errors.push(cleanup);
+                    else throw cleanup;
+                } finally {
+                    root?.remove();
+                }
+            }
+            throw error;
+        }
+    }
+
+    private disposeRenderer(cell: CellSlot, errors: (GridValueError | RowIdentityError)[]): void {
+        const entry = this.renderers!.get(cell);
+        if (!entry) return;
+        this.renderers!.delete(cell);
+        try {
+            invokeRenderer('rendererDestroy', entry.colId, entry.sourceIndex, () =>
+                entry.destroy.call(entry.instance),
+            );
+        } catch (error) {
+            if (error instanceof GridValueError) errors.push(error);
+            else throw error;
+        } finally {
+            entry.element.remove();
+        }
     }
 
     private bindCellError(
@@ -692,5 +910,44 @@ export class RowRenderer<T extends object> {
             cellContentWrites: this.stats.cellContentWrites,
             errors: Object.freeze([...errors]),
         });
+    }
+}
+
+function invokeRenderer<R>(
+    operation: RendererOperation,
+    colId: string,
+    sourceIndex: number,
+    callback: () => R,
+): R {
+    try {
+        const result = callback();
+        if (
+            result !== null &&
+            (typeof result === 'object' || typeof result === 'function') &&
+            typeof Reflect.get(result, 'then') === 'function'
+        ) {
+            try {
+                Promise.prototype.then.call(result, undefined, (): undefined => undefined);
+            } catch {
+                /* not a native Promise */
+            }
+            throw new TypeError('Renderer callbacks must be synchronous');
+        }
+        if (operation === 'rendererUpdate' && typeof result !== 'boolean')
+            throw new TypeError('Renderer update must return a boolean');
+        if (
+            (operation === 'rendererMount' || operation === 'rendererDestroy') &&
+            result !== undefined
+        )
+            throw new TypeError('Renderer mount/destroy must return void');
+        return result;
+    } catch (cause) {
+        throw new GridValueError(
+            operation,
+            colId,
+            [sourceIndex],
+            cause instanceof Error ? cause.message : String(cause),
+            cause,
+        );
     }
 }

@@ -27,6 +27,42 @@ export interface ValueChangeParams<T extends object> extends CellEditParams<T> {
     readonly newValue: unknown;
 }
 
+export interface CellEditorParams<T extends object> extends CellEditParams<T> {
+    readonly value: unknown;
+    readonly document: Document;
+    readonly api: GridApi<T>;
+}
+
+export interface CellEditorInstance {
+    readonly element: HTMLElement;
+    getValue(): unknown;
+    destroy(): void;
+    mount?(): void;
+    start?(): void;
+    focus?(): void;
+    validate?(value: unknown): string | null;
+    commit?(): void;
+    cancel?(): void;
+}
+
+export interface CellRendererParams<T extends object> extends ValueGetterParams<T> {
+    readonly value: unknown;
+    readonly formattedValue: string;
+    readonly sourceIndex: number;
+    readonly displayIndex: number;
+    readonly rowId: string;
+    readonly dataEpoch: string;
+    readonly document: Document;
+    readonly api: GridApi<T>;
+}
+
+export interface CellRendererInstance<T extends object> {
+    readonly element: HTMLElement;
+    destroy(): void;
+    mount?(): void;
+    update?(params: Readonly<CellRendererParams<T>>): boolean;
+}
+
 export interface RowDataUpdate<T extends object> {
     readonly rowId: string;
     readonly data: T;
@@ -58,6 +94,76 @@ export interface RowTransactionResult {
     readonly updated: readonly Readonly<RowDataUpdateResult>[];
     readonly removed: readonly Readonly<RowDataChange>[];
 }
+
+export type AsyncRowTransactionCancelReason = 'dataEpochChanged' | 'destroy';
+
+export type AsyncRowTransactionResult =
+    | {
+          readonly status: 'applied' | 'unchanged';
+          readonly batchId: number;
+          readonly transaction: Readonly<RowTransactionResult>;
+      }
+    | {
+          readonly status: 'cancelled';
+          readonly batchId: number;
+          readonly reason: AsyncRowTransactionCancelReason;
+      };
+
+export interface CellValueChange {
+    readonly cell: Readonly<CellAddress>;
+    readonly newValue: unknown;
+}
+
+export interface CellMutationOptions {
+    readonly origin?: ValueChangeOrigin;
+    readonly dataEpoch?: string;
+    readonly modelVersion?: number;
+}
+
+export interface CellValueChangeRecord {
+    readonly previousRowId: string;
+    readonly rowId: string;
+    readonly sourceIndex: number;
+    readonly colId: string;
+    readonly oldValue: unknown;
+    readonly newValue: unknown;
+}
+
+export type CellMutationResult =
+    | {
+          readonly status: 'applied' | 'requested' | 'unchanged';
+          readonly changes: readonly Readonly<CellValueChangeRecord>[];
+      }
+    | {
+          readonly status: 'invalid' | 'readonly' | 'unavailable';
+          readonly index: number;
+          readonly message: string;
+      }
+    | { readonly status: 'stale' };
+
+export interface EditSession {
+    readonly token: number;
+    readonly rowId: string;
+    readonly colId: string;
+    readonly sourceIndex: number;
+    readonly displayIndex: number;
+    readonly dataEpoch: string;
+    readonly modelVersion: number;
+    readonly initialValue: unknown;
+    readonly validationMessage: string | null;
+}
+
+export type EditSessionChangeReason =
+    | 'start'
+    | 'cancel'
+    | 'commit'
+    | 'validation'
+    | 'stale'
+    | 'dataChange'
+    | 'columnChange'
+    | 'focusChange'
+    | 'recycle'
+    | 'error';
 
 export interface ValueFormatterParams<T extends object> extends ValueGetterParams<T> {
     readonly value: unknown;
@@ -154,6 +260,8 @@ export interface BaseColumnDef<T extends object = Record<string, unknown>> {
     quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
     filterPredicate?: (params: FilterPredicateParams<T>) => boolean;
     editor?: (value: unknown, row: T) => HTMLElement;
+    cellEditor?: (params: Readonly<CellEditorParams<T>>) => CellEditorInstance;
+    cellRenderer?: (params: Readonly<CellRendererParams<T>>) => CellRendererInstance<T>;
 }
 
 export interface DataColumnDef<T extends object> extends BaseColumnDef<T> {
@@ -358,7 +466,51 @@ export interface RowDataChangedEvent extends GridEventBase {
     readonly transaction: Readonly<RowTransactionResult>;
 }
 
+export interface CellValuesChangedEvent extends GridEventBase {
+    readonly type: 'cellValuesChanged';
+    readonly origin: ValueChangeOrigin;
+    readonly changes: readonly Readonly<CellValueChangeRecord>[];
+}
+
+export interface CellEditRequestEvent extends GridEventBase {
+    readonly type: 'cellEditRequest';
+    readonly requestId: number;
+    readonly dataEpoch: string;
+    readonly origin: ValueChangeOrigin;
+    readonly changes: readonly Readonly<CellValueChangeRecord>[];
+}
+
+export interface EditSessionChangedEvent extends GridEventBase {
+    readonly type: 'editSessionChanged';
+    readonly session: Readonly<EditSession> | null;
+    readonly previousSession: Readonly<EditSession> | null;
+    readonly reason: EditSessionChangeReason;
+}
+
+export interface HistoryChangedEvent extends GridEventBase {
+    readonly type: 'historyChanged';
+    readonly history: Readonly<HistoryState>;
+    readonly reason: 'record' | 'undo' | 'redo' | 'clear' | 'dataChange' | 'limit';
+}
+
 export type GridErrorOperation =
+    | 'rendererFactory'
+    | 'rendererMount'
+    | 'rendererUpdate'
+    | 'rendererDestroy'
+    | 'fill'
+    | 'clipboardRead'
+    | 'clipboardWrite'
+    | 'clipboardData'
+    | 'editorFactory'
+    | 'editorMount'
+    | 'editorStart'
+    | 'editorFocus'
+    | 'editorGetValue'
+    | 'editorValidate'
+    | 'editorCommit'
+    | 'editorCancel'
+    | 'editorDestroy'
     | 'valueMutation'
     | 'isEditable'
     | 'valueParser'
@@ -385,6 +537,10 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    historyChanged: HistoryChangedEvent;
+    editSessionChanged: EditSessionChangedEvent;
+    cellValuesChanged: CellValuesChangedEvent;
+    cellEditRequest: CellEditRequestEvent;
     rowDataChanged: RowDataChangedEvent;
     selectionChanged: SelectionChangedEvent;
     focusChanged: FocusChangedEvent;
@@ -507,6 +663,49 @@ export interface CellSelectionOptions {
     readonly maxRanges?: number;
 }
 
+export interface ClipboardOptions {
+    readonly copyMode?: 'formatted' | 'raw';
+    readonly maxCells?: number;
+    readonly maxTextLength?: number;
+}
+
+export interface ClipboardCopyOptions {
+    readonly raw?: boolean;
+}
+
+export interface HistoryOptions {
+    readonly maxEntries?: number;
+    readonly maxRows?: number;
+    readonly maxCells?: number;
+}
+
+export interface FillOptions {
+    readonly maxCells?: number;
+    readonly showHandle?: boolean;
+}
+
+export interface FillRange {
+    readonly start: Readonly<CellAddress>;
+    readonly end: Readonly<CellAddress>;
+}
+
+export interface HistoryState {
+    readonly enabled: boolean;
+    readonly undoCount: number;
+    readonly redoCount: number;
+    readonly retainedRows: number;
+    readonly retainedCells: number;
+    readonly version: number;
+}
+
+export type HistoryResult =
+    | {
+          readonly status: 'applied';
+          readonly direction: 'undo' | 'redo';
+          readonly transaction: Readonly<RowTransactionResult>;
+      }
+    | { readonly status: 'empty' | 'disabled' };
+
 export type CellKey =
     | { readonly kind: 'id'; readonly rowId: string; readonly colId: string }
     | {
@@ -558,6 +757,10 @@ export type RowIdentityStrategy<T extends object> =
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> {
+    startEditing(cell: Readonly<CellAddress>): boolean;
+    getEditSession(): Readonly<EditSession> | null;
+    commitEditing(newValue: unknown): Readonly<CellMutationResult> | null;
+    cancelEditing(): boolean;
     getSelectionState(): Readonly<SelectionState>;
     applySelectionState(state: Readonly<SelectionState>): void;
     setRowSelected(row: Readonly<RowAddress>, selected: boolean): boolean;
@@ -581,6 +784,32 @@ export interface GridApi<T extends object = Record<string, unknown>> {
     applyRowTransaction(
         transaction: Readonly<RowDataTransaction<T>>,
     ): Readonly<RowTransactionResult>;
+    applyRowTransactionAsync(
+        transaction: Readonly<RowDataTransaction<T>>,
+    ): Promise<Readonly<AsyncRowTransactionResult>>;
+    flushAsyncTransactions(): Promise<Readonly<AsyncRowTransactionResult> | null>;
+    getClipboardText(options?: Readonly<ClipboardCopyOptions>): string | null;
+    copyToClipboard(options?: Readonly<ClipboardCopyOptions>): Promise<string | null>;
+    cutToClipboard(
+        options?: Readonly<ClipboardCopyOptions>,
+    ): Promise<Readonly<CellMutationResult> | null>;
+    pasteFromText(text: string): Readonly<CellMutationResult> | null;
+    pasteFromClipboard(): Promise<Readonly<CellMutationResult> | null>;
+    deleteSelectedCells(): Readonly<CellMutationResult> | null;
+    getHistoryState(): Readonly<HistoryState>;
+    canUndo(): boolean;
+    canRedo(): boolean;
+    undo(): Readonly<HistoryResult>;
+    redo(): Readonly<HistoryResult>;
+    clearHistory(): boolean;
+    fillCells(
+        source: Readonly<FillRange>,
+        target: Readonly<FillRange>,
+    ): Readonly<CellMutationResult> | null;
+    applyCellChanges(
+        changes: readonly Readonly<CellValueChange>[],
+        options?: Readonly<CellMutationOptions>,
+    ): Readonly<CellMutationResult>;
     setRowSource(rowSource: RowSource<T>): void;
     refreshRows(): void;
     getState(): Readonly<GridState>;
@@ -614,6 +843,9 @@ interface GridOptionsBase<T extends object> {
     defaultColDef?: Readonly<BaseColumnDef<T>>;
     columnGroups?: readonly ColumnGroupDef[];
     columnMenu?: false | Readonly<ColumnMenuOptions<T>>;
+    clipboard?: false | Readonly<ClipboardOptions>;
+    history?: false | Readonly<HistoryOptions>;
+    fill?: false | Readonly<FillOptions>;
     direction?: 'ltr' | 'rtl';
     minCenterWidth?: number;
     rowHeight?: number;

@@ -38,6 +38,8 @@ describe('Phase 5 column value contracts', () => {
             valueValidator: fail,
             valueSetter: fail,
             valueEquals: fail,
+            cellEditor: fail,
+            cellRenderer: fail,
         };
         const model = new ColumnModel<Row>(
             [{ key: 'value' }, { key: 'label', isEditable: false }],
@@ -50,6 +52,8 @@ describe('Phase 5 column value contracts', () => {
             'valueValidator',
             'valueSetter',
             'valueEquals',
+            'cellEditor',
+            'cellRenderer',
         ] as const)
             assert.equal(column[name], fail);
         assert.equal(model.getColumns()[1].isEditable, false);
@@ -80,6 +84,8 @@ describe('Phase 5 column value contracts', () => {
             'valueValidator',
             'valueSetter',
             'valueEquals',
+            'cellEditor',
+            'cellRenderer',
         ] as const) {
             assert.throws(
                 () =>

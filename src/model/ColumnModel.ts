@@ -12,6 +12,10 @@ import type {
     ValueFormatterParams,
     ValueGetterParams,
     CellEditParams,
+    CellEditorParams,
+    CellEditorInstance,
+    CellRendererParams,
+    CellRendererInstance,
     ValueChangeParams,
     IndexRange,
 } from '../types';
@@ -58,6 +62,8 @@ export interface NormalizedColumn<T extends object> {
     readonly quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
     readonly filterPredicate?: (params: FilterPredicateParams<T>) => boolean;
     readonly editor?: (value: unknown, row: T) => HTMLElement;
+    readonly cellEditor?: (params: Readonly<CellEditorParams<T>>) => CellEditorInstance;
+    readonly cellRenderer?: (params: Readonly<CellRendererParams<T>>) => CellRendererInstance<T>;
 }
 
 export interface PreparedColumnTransaction<T extends object> {
@@ -159,12 +165,16 @@ export class ColumnModel<T extends object> {
                 const quickFilterTextGetter = shared.quickFilterTextGetter;
                 const filterPredicate = shared.filterPredicate;
                 const editor = shared.editor;
+                const cellEditor = shared.cellEditor;
+                const cellRenderer = shared.cellRenderer;
                 assertOptionalFunction(valueGetter, colId, 'valueGetter');
                 assertOptionalFunction(formatter, colId, 'formatter');
                 assertOptionalFunction(comparator, colId, 'comparator');
                 assertOptionalFunction(quickFilterTextGetter, colId, 'quickFilterTextGetter');
                 assertOptionalFunction(filterPredicate, colId, 'filterPredicate');
                 assertOptionalFunction(editor, colId, 'editor');
+                assertOptionalFunction(cellEditor, colId, 'cellEditor');
+                assertOptionalFunction(cellRenderer, colId, 'cellRenderer');
 
                 const column = Object.freeze({
                     colId,
@@ -193,6 +203,8 @@ export class ColumnModel<T extends object> {
                     quickFilterTextGetter,
                     filterPredicate,
                     editor,
+                    cellEditor,
+                    cellRenderer,
                 });
                 columnsById.set(colId, column);
                 return column;
@@ -589,6 +601,8 @@ const SHARED_PROPERTIES = new Set([
     'quickFilterTextGetter',
     'filterPredicate',
     'editor',
+    'cellEditor',
+    'cellRenderer',
     'isEditable',
     'valueParser',
     'valueValidator',
@@ -666,6 +680,8 @@ function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId
         'quickFilterTextGetter',
         'filterPredicate',
         'editor',
+        'cellEditor',
+        'cellRenderer',
         'valueParser',
         'valueValidator',
         'valueSetter',

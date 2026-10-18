@@ -5,6 +5,7 @@ import {
     type SelectionHitContext,
     type SelectionPoint,
 } from '../rendering/ViewportNavigation.ts';
+import type { FillSelection } from '../data/client/CellFill.ts';
 
 export interface CellSelectionPreview {
     readonly first: number;
@@ -26,6 +27,12 @@ export interface SelectionFrame<T extends object> extends SelectionHitContext<T>
 }
 
 interface RowSelectionControllerOptions {
+    readonly fill?: {
+        readonly getSource: () => Readonly<FillSelection> | null;
+        readonly getStamp: () => string;
+        readonly getCell: (hit: Readonly<SelectionHit>) => HTMLElement | null;
+        readonly onFill: (source: Readonly<FillSelection>, target: Readonly<FillSelection>) => void;
+    };
     readonly root: HTMLElement;
     readonly selectOnRowClick: boolean;
     readonly cellSelectionEnabled: boolean;
@@ -62,6 +69,7 @@ export class GridSelectionController {
         readonly anchor: Readonly<SelectionHit & { rangeId?: string | null }>;
         readonly stamp: string;
         readonly action: 'replace' | 'add' | 'extend';
+        readonly fill: Readonly<FillSelection> | null;
         readonly down: Readonly<SelectionPoint>;
         point: Readonly<SelectionPoint>;
         end: Readonly<SelectionHit>;
@@ -78,9 +86,16 @@ export class GridSelectionController {
     private continuation = false;
     private captured = false;
     private suppressed: { id: number } | null = null;
+    private fillHandle: HTMLElement | null = null;
 
     constructor(options: RowSelectionControllerOptions) {
         this.options = options;
+        if (options.fill) {
+            this.fillHandle = options.root.ownerDocument.createElement('span');
+            this.fillHandle.className = 'grid-fill-handle';
+            this.fillHandle.setAttribute('aria-hidden', 'true');
+            this.fillHandle.title = 'Fill selection';
+        }
         if (options.selectOnRowClick || options.cellSelectionEnabled || options.showCheckbox) {
             options.root.addEventListener('pointerdown', this.onPointerDown);
             options.root.addEventListener('click', this.onClick);
@@ -89,6 +104,8 @@ export class GridSelectionController {
 
     destroy(): void {
         this.cancel(false);
+        this.fillHandle?.remove();
+        this.fillHandle = null;
         this.options?.root.removeEventListener('click', this.onClick);
         this.options?.root.removeEventListener('pointerdown', this.onPointerDown);
         this.options = null;
@@ -103,6 +120,17 @@ export class GridSelectionController {
     }
     getPreview(): Readonly<CellSelectionPreview> | null {
         return this.preview;
+    }
+
+    paintFillHandle(): void {
+        const handle = this.fillHandle;
+        const fill = this.options?.fill;
+        if (!handle || !fill) return;
+        const source = fill.getSource();
+        const cell = source ? fill.getCell(source.end) : null;
+        if (cell) {
+            if (handle.parentElement !== cell) cell.appendChild(handle);
+        } else handle.remove();
     }
 
     cancel(suppress = true): void {
@@ -142,7 +170,8 @@ export class GridSelectionController {
         const gesture = this.gesture;
         if (!options || !gesture) return;
         if (
-            (options.getStamp?.() ?? '') !== gesture.stamp ||
+            (gesture.fill ? options.fill?.getStamp() : (options.getStamp?.() ?? '')) !==
+                gesture.stamp ||
             !frame.layout.context.isMeasurable ||
             frame.bodyHeight <= 0
         ) {
@@ -201,16 +230,27 @@ export class GridSelectionController {
             ].filter((column) => column.kind !== 'selection');
             const first = leaves.findIndex((column) => column.colId === gesture.anchor.colId);
             const last = leaves.findIndex((column) => column.colId === gesture.end.colId);
-            if (first < 0 || last < 0) {
+            const fillEnd = gesture.fill
+                ? leaves.findIndex((column) => column.colId === gesture.fill!.end.colId)
+                : first;
+            if (first < 0 || last < 0 || fillEnd < 0) {
                 this.cancel();
                 return;
             }
             this.preview = {
-                first: Math.min(gesture.anchor.displayIndex, gesture.end.displayIndex),
-                last: Math.max(gesture.anchor.displayIndex, gesture.end.displayIndex),
+                first: Math.min(
+                    gesture.anchor.displayIndex,
+                    gesture.end.displayIndex,
+                    gesture.fill?.end.displayIndex ?? gesture.anchor.displayIndex,
+                ),
+                last: Math.max(
+                    gesture.anchor.displayIndex,
+                    gesture.end.displayIndex,
+                    gesture.fill?.end.displayIndex ?? gesture.anchor.displayIndex,
+                ),
                 colIds: new Set(
                     leaves
-                        .slice(Math.min(first, last), Math.max(first, last) + 1)
+                        .slice(Math.min(first, last, fillEnd), Math.max(first, last, fillEnd) + 1)
                         .map((column) => column.colId),
                 ),
                 add:
@@ -223,8 +263,15 @@ export class GridSelectionController {
         }
         if (gesture.released) {
             const { start, end, action } = gesture;
+            const preview = this.preview;
             this.cancel();
-            options.onDrag?.(start, end, action);
+            if (gesture.fill && preview) {
+                const ids = [...preview.colIds];
+                options.fill?.onFill(gesture.fill, {
+                    start: { displayIndex: preview.first, colId: ids[0] },
+                    end: { displayIndex: preview.last, colId: ids.at(-1)! },
+                });
+            } else options.onDrag?.(start, end, action);
         }
     }
 
@@ -268,7 +315,10 @@ export class GridSelectionController {
         const gesture = this.gesture;
         const options = this.options;
         if (!gesture || !options || gesture.id !== event.pointerId) return;
-        if ((options.getStamp?.() ?? '') !== gesture.stamp) {
+        if (
+            (gesture.fill ? options.fill?.getStamp() : (options.getStamp?.() ?? '')) !==
+            gesture.stamp
+        ) {
             this.cancel();
             return;
         }
@@ -308,7 +358,9 @@ export class GridSelectionController {
             ElementClass &&
             event.target instanceof ElementClass &&
             (!root.contains(event.target) ||
-                event.target.closest('input, button, select, textarea, [contenteditable]'))
+                event.target.closest(
+                    '.grid-editor, input, button, select, textarea, [contenteditable]',
+                ))
         )
             this.cancel();
     };
@@ -320,7 +372,7 @@ export class GridSelectionController {
         if (!ElementClass || !(event.target instanceof ElementClass)) return null;
         if (
             event.target.closest(
-                'input, button, select, textarea, a, [contenteditable]:not([contenteditable="false"])',
+                '.grid-editor, input, button, select, textarea, a, [contenteditable]:not([contenteditable="false"])',
             )
         )
             return null;
@@ -344,25 +396,40 @@ export class GridSelectionController {
         const options = this.options;
         if (this.gesture) this.cancel(false);
         const target = this.getTarget(event);
+        const fromFill = event.target === this.fillHandle && this.fillHandle !== null;
+        const source = fromFill ? (options?.fill?.getSource() ?? null) : null;
+        if (
+            fromFill &&
+            (!source || options?.fill?.getCell(source.end) !== this.fillHandle?.parentElement)
+        ) {
+            event.preventDefault();
+            return;
+        }
         if (
             options?.rangeEnabled &&
             target &&
             event.isPrimary &&
             (event.pointerType === 'mouse' || event.pointerType === 'pen')
         ) {
-            const action = event.shiftKey
-                ? 'extend'
-                : event.ctrlKey || event.metaKey
-                  ? 'add'
-                  : 'replace';
-            if (options.canStartRange?.(target, action === 'add')) {
+            const action = source
+                ? 'replace'
+                : event.shiftKey
+                  ? 'extend'
+                  : event.ctrlKey || event.metaKey
+                    ? 'add'
+                    : 'replace';
+            if (source || options.canStartRange?.(target, action === 'add')) {
                 this.gesture = {
                     id: event.pointerId,
                     start: target,
                     anchor:
-                        action === 'extend' ? (options.getRangeAnchor?.(target) ?? target) : target,
-                    stamp: options.getStamp?.() ?? '',
+                        source?.start ??
+                        (action === 'extend'
+                            ? (options.getRangeAnchor?.(target) ?? target)
+                            : target),
+                    stamp: source ? options.fill!.getStamp() : (options.getStamp?.() ?? ''),
                     action,
+                    fill: source,
                     down: { x: event.clientX, y: event.clientY },
                     point: { x: event.clientX, y: event.clientY },
                     end: target,
@@ -401,6 +468,12 @@ export class GridSelectionController {
 
     private readonly onClick = (event: MouseEvent): void => {
         const options = this.options;
+        if (event.target === this.fillHandle && this.fillHandle !== null) {
+            this.suppressed = null;
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
         const Pointer = options?.root.ownerDocument.defaultView?.PointerEvent;
         if (
             this.suppressed &&

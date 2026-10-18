@@ -53,6 +53,7 @@ export class SurfaceCoordinator {
         direction: 'ltr',
     });
     private height = 0;
+    private canvasHeight = 0;
     private direction: 'ltr' | 'rtl' = 'ltr';
     private pinOrigins: readonly [number, number] = [0, 0];
     private headerTransform: string | null = null;
@@ -132,6 +133,7 @@ export class SurfaceCoordinator {
         this.geometry = geometry;
         this.direction = layout.context.direction;
         this.height = metrics.nativeHeight;
+        this.canvasHeight = canvasHeight;
         const origin = (clipWidth: number, totalWidth: number, clipOffset: number): number =>
             this.direction === 'rtl' ? clipWidth - totalWidth + clipOffset : -clipOffset;
         this.pinOrigins = [
@@ -205,7 +207,9 @@ export class SurfaceCoordinator {
             0,
             this.geometry.centerCanvasWidth - scrollLeft - this.geometry.centerWidth,
         );
-        dom.bodyCenterContent.style.clipPath = `inset(0 ${rightClip}px 0 ${leftClip}px)`;
+        // Chromium drops clip-path descendants near the end of a 16M-pixel canvas.
+        // The positioned rectangular clip preserves native paint/hit testing without a second viewport.
+        dom.bodyCenterContent.style.clip = `rect(0px, ${this.geometry.centerCanvasWidth - rightClip}px, ${this.canvasHeight}px, ${leftClip}px)`;
         for (const [body, header, origin] of [
             [dom.bodyPinnedStartContent, dom.headerStartContent, this.pinOrigins[0]],
             [dom.bodyPinnedEndContent, dom.headerEndContent, this.pinOrigins[1]],
