@@ -26,6 +26,8 @@ export interface SourceRowModel<T extends object> extends RenderableRowModel<T> 
     hasRowIdLookup(): boolean;
     getSourceIndexById(id: string): number | undefined;
     getAcceptedRowId?(sourceIndex: number): string | undefined;
+    /** Changes when previously issued source coordinates may name another row. */
+    getSourceIdentityRevision?(): number;
     getAcceptedProcessingVersion(): number;
     invalidate(): void;
 }

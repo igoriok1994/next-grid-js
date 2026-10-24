@@ -66,7 +66,10 @@ class GestureSurface {
     }
 }
 
-function gestureHarness(initialX = 100): {
+function gestureHarness(
+    initialX = 100,
+    role: 'grid' | 'treegrid' = 'grid',
+): {
     root: GestureSurface & { capture: number | null };
     document: GestureSurface;
     view: GestureSurface;
@@ -110,7 +113,7 @@ function gestureHarness(initialX = 100): {
                     ? 'cell'
                     : selector === '.grid-row'
                       ? 'row'
-                      : selector === '[role="grid"]'
+                      : selector.split(',').some((part) => part.trim() === `[role="${role}"]`)
                         ? 'root'
                         : null;
             return own === this.kind ? this : (this.parent?.closest(selector) ?? null);
@@ -206,6 +209,18 @@ function gestureHarness(initialX = 100): {
 }
 
 describe('Delegated selection gesture lifetime', () => {
+    test('grid and treegrid use the same delegated gesture lifetime and root boundary', () => {
+        for (const role of ['grid', 'treegrid'] as const) {
+            const h = gestureHarness(100, role);
+            h.start();
+            assert.equal(h.controller.isActive(), true);
+            h.invalidate();
+            h.controller.advance(h.frame(), 100);
+            assert.equal(h.controller.isActive(), false);
+            h.controller.destroy();
+            assert.equal(h.root.count(), 0);
+        }
+    });
     test('cancelled gesture suppresses its release click even after a long hold, not the next click', () => {
         const h = gestureHarness();
         h.start();

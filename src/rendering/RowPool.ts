@@ -15,6 +15,7 @@ export interface CellSlot {
     mappingVersion: number;
     valueVersion: number;
     hasData: boolean;
+    asyncStatus?: 'idle' | 'loading' | 'loaded' | 'error';
     errorIdentity: string | null;
     colId: string | null;
     layoutVersion: number;
@@ -53,12 +54,14 @@ export interface RowSlot {
     ariaOwns: string | null;
     ariaDisplayIndex: number;
     selection: RowSelectionSlot | null;
+    hierarchy: { readonly toggle: HTMLButtonElement; readonly label: HTMLSpanElement } | null;
 }
 
 export class RowPool {
     private slots: RowSlot[] = [];
     private freeRows: RowSlot[] = [];
     private cellCapacity = 0;
+    private hierarchyEnabled = false;
 
     constructor(
         private readonly rowSelectionEnabled = false,
@@ -71,9 +74,14 @@ export class RowPool {
         requiredRows: number,
         requiredCellsPerRow: number,
         fragments?: RowFragmentContainers,
+        hierarchy = false,
     ): void {
         this.assertCapacity(requiredRows, 'Row');
         this.assertCapacity(requiredCellsPerRow, 'Cell');
+        if (hierarchy && !this.hierarchyEnabled) {
+            this.hierarchyEnabled = true;
+            for (const slot of this.slots) this.ensureHierarchy(slot);
+        }
         if (fragments) {
             for (const slot of this.slots) this.ensureFragments(slot, fragments);
         }
@@ -122,6 +130,7 @@ export class RowPool {
         slot.height = -1;
         slot.ariaOwns = null;
         slot.ariaDisplayIndex = -1;
+        this.resetHierarchy(slot);
         if (slot.selection) {
             const checkbox = slot.selection.checkbox;
             if (checkbox) {
@@ -216,6 +225,7 @@ export class RowPool {
         this.slots = [];
         this.freeRows = [];
         this.cellCapacity = 0;
+        this.hierarchyEnabled = false;
     }
 
     private createRowSlot(doc: Document): RowSlot {
@@ -254,7 +264,9 @@ export class RowPool {
                       selected: null,
                   }
                 : null,
+            hierarchy: null,
         };
+        if (this.hierarchyEnabled) this.ensureHierarchy(slot);
         this.addCellSlots(slot, this.cellCapacity);
         return slot;
     }
@@ -312,6 +324,7 @@ export class RowPool {
         cell.mappingVersion = -1;
         cell.valueVersion = -1;
         cell.hasData = false;
+        if (cell.asyncStatus !== undefined) cell.asyncStatus = undefined;
         cell.errorIdentity = null;
         cell.colId = null;
         cell.layoutVersion = -1;
@@ -369,8 +382,35 @@ export class RowPool {
             'aria-owns',
             'aria-rowindex',
             'aria-selected',
+            'aria-level',
+            'aria-expanded',
+            'data-node-kind',
         ])
             element.removeAttribute(attribute);
+    }
+
+    private ensureHierarchy(slot: RowSlot): void {
+        if (slot.hierarchy) return;
+        const doc = slot.element.ownerDocument;
+        const toggle = doc.createElement('button');
+        toggle.type = 'button';
+        toggle.tabIndex = -1;
+        toggle.className = 'grid-group-toggle';
+        toggle.hidden = true;
+        const label = doc.createElement('span');
+        label.className = 'grid-group-label';
+        slot.hierarchy = { toggle, label };
+    }
+
+    private resetHierarchy(slot: RowSlot): void {
+        if (!slot.hierarchy) return;
+        const { toggle, label } = slot.hierarchy;
+        toggle.remove();
+        toggle.hidden = true;
+        toggle.removeAttribute('aria-expanded');
+        toggle.removeAttribute('aria-label');
+        label.remove();
+        label.textContent = '';
     }
 
     private assertCapacity(value: number, name: string): void {

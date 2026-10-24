@@ -33,6 +33,8 @@ export interface RowIdentityOptions {
     readonly createEpoch?: () => string;
     readonly directCacheLimit?: number;
     readonly dataRevision?: number;
+    /** Internal prepared identity: seal after its source participant commits. */
+    readonly deferSourceRevision?: boolean;
 }
 
 /** Identity belongs to a data epoch, not to pooled rows or the displayed page. */
@@ -40,6 +42,8 @@ export class RowIdentityModel<T extends object> {
     private rows: OwnedRows<T> | null;
     private config: Readonly<NormalizedRowIdentity<T>> | null;
     private readonly epoch: string;
+    private sourceRevision: number | undefined;
+    private sourceRevisionSealed: boolean;
     private createUUID: (() => string) | null;
     private readonly limit: number;
     private readonly revision: number;
@@ -56,6 +60,9 @@ export class RowIdentityModel<T extends object> {
         options: RowIdentityOptions = {},
     ) {
         this.rows = rows;
+        this.sourceRevision =
+            rows instanceof ClientSideRowModel ? undefined : rows.getSourceIdentityRevision?.();
+        this.sourceRevisionSealed = options.deferSourceRevision !== true;
         this.config = config;
         this.limit = options.directCacheLimit ?? 512;
         if (!Number.isSafeInteger(this.limit) || this.limit < 1)
@@ -102,6 +109,30 @@ export class RowIdentityModel<T extends object> {
 
     getDataEpoch(): string {
         return this.epoch;
+    }
+    isSourceCurrent(): boolean {
+        const rows = this.rows;
+        return (
+            rows !== null &&
+            (rows instanceof ClientSideRowModel ||
+                !this.sourceRevisionSealed ||
+                rows.getSourceIdentityRevision?.() === this.sourceRevision)
+        );
+    }
+    acceptSourceRevision(): void {
+        const rows = this.rows;
+        if (!rows) throw new Error('Cannot use a destroyed row identity model');
+        if (this.sourceRevisionSealed) {
+            if (!this.isSourceCurrent())
+                throw new RowIdentityError('Row identity source epoch is stale', []);
+            return;
+        }
+        if (!(rows instanceof ClientSideRowModel)) {
+            const revision = rows.getSourceIdentityRevision?.();
+            if (revision !== this.sourceRevision) this.invalidateSourceCache();
+            this.sourceRevision = revision;
+        }
+        this.sourceRevisionSealed = true;
     }
     getSelectionIdentity(): SelectionState['rowIdentity'] {
         return this.isStable()
@@ -289,6 +320,8 @@ export class RowIdentityModel<T extends object> {
 
     private assertActive(): OwnedRows<T> {
         if (!this.rows) throw new Error('Cannot use a destroyed row identity model');
+        if (!this.isSourceCurrent())
+            throw new RowIdentityError('Row identity source epoch is stale', []);
         return this.rows;
     }
 

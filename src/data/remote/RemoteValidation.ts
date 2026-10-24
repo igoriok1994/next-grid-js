@@ -30,7 +30,11 @@ export function normalizeRemoteOptions(
         'groupKeys',
         'rowGroupCols',
         'valueCols',
+        'aggregationScope',
+        'groupTotals',
+        'grandTotal',
     ]);
+    const hierarchy = snapshotHierarchyQueryOptions(input);
     const groupKeys = names(input.groupKeys, false);
     const rowGroupCols = names(input.rowGroupCols, true);
     const valueCols = input.valueCols ?? [];
@@ -54,6 +58,7 @@ export function normalizeRemoteOptions(
             input.initialRowCount ?? { kind: 'estimated', count: 1000 },
         ),
         context: input.context,
+        ...hierarchy,
         groupKeys,
         rowGroupCols,
         valueCols: Object.freeze(
@@ -166,16 +171,62 @@ export function snapshotRemoteQuery(
     input: Readonly<RemoteQuery>,
 ): Pick<
     RemoteRowsRequest,
-    'sort' | 'filters' | 'quickFilter' | 'context' | 'groupKeys' | 'rowGroupCols' | 'valueCols'
+    | 'sort'
+    | 'filters'
+    | 'quickFilter'
+    | 'context'
+    | 'groupKeys'
+    | 'rowGroupCols'
+    | 'valueCols'
+    | 'aggregationScope'
+    | 'groupTotals'
+    | 'grandTotal'
 > {
     return Object.freeze({
         sort: Object.freeze(input.sort.map((item) => Object.freeze({ ...item }))),
         filters: freezeClone(structuredClone(input.filters)),
         quickFilter: input.quickFilter,
         context: input.context,
+        ...snapshotHierarchyQueryOptions(input),
         groupKeys: Object.freeze([...(input.groupKeys ?? [])]),
         rowGroupCols: Object.freeze([...(input.rowGroupCols ?? [])]),
         valueCols: Object.freeze((input.valueCols ?? []).map((item) => Object.freeze({ ...item }))),
+    });
+}
+
+function snapshotHierarchyQueryOptions(
+    input: Readonly<RemoteQuery> | Readonly<RemoteDataOptions>,
+): Pick<RemoteQuery, 'aggregationScope' | 'groupTotals' | 'grandTotal'> {
+    if (
+        input.aggregationScope !== undefined &&
+        input.aggregationScope !== 'filtered' &&
+        input.aggregationScope !== 'all'
+    )
+        throw new TypeError('Remote aggregationScope must be filtered or all');
+    for (const key of ['groupTotals', 'grandTotal'] as const)
+        if (input[key] !== undefined && typeof input[key] !== 'boolean')
+            throw new TypeError(`Remote ${key} must be boolean`);
+    return {
+        ...(input.aggregationScope === undefined
+            ? {}
+            : { aggregationScope: input.aggregationScope }),
+        ...(input.groupTotals === undefined ? {} : { groupTotals: input.groupTotals }),
+        ...(input.grandTotal === undefined ? {} : { grandTotal: input.grandTotal }),
+    };
+}
+
+/** Context replacement uses the explicit refresh path, not JSON identity. */
+export function remoteProcessingQueryKey(query: Readonly<RemoteQuery>): string {
+    return JSON.stringify({
+        sort: query.sort,
+        filters: query.filters,
+        quickFilter: query.quickFilter,
+        groupKeys: query.groupKeys ?? [],
+        rowGroupCols: query.rowGroupCols ?? [],
+        valueCols: query.valueCols ?? [],
+        aggregationScope: query.aggregationScope ?? 'filtered',
+        groupTotals: query.groupTotals ?? false,
+        grandTotal: query.grandTotal ?? false,
     });
 }
 

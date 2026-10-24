@@ -3,13 +3,202 @@ import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ColumnGroupModel } from '../src/model/ColumnGroupModel.ts';
 import { GridValueError, ValueService } from '../src/model/ValueService.ts';
-import type { ColumnDef, BaseColumnDef } from '../src/types.ts';
+import type { ColumnDef, BaseColumnDef, ColumnState } from '../src/types.ts';
 import { isKernelEligible } from '../src/data/client/ClientProcessingPreparation.ts';
 
 interface Row {
     amount: number;
     label: string;
 }
+
+describe('Phase 7 generated hierarchy column participant', () => {
+    const group = {
+        colId: '__next_grid_group__',
+        name: 'Group',
+        width: 220,
+        minWidth: 40,
+        flex: null,
+        pinned: null,
+        isMovable: true,
+        isResizable: true,
+    } as const;
+    const context = {
+        availableWidth: 800,
+        minCenterWidth: 80,
+        isMeasurable: true,
+        direction: 'ltr',
+    } as const;
+    const create = (): ColumnModel<Row> =>
+        new ColumnModel<Row>([{ key: 'amount' }, { key: 'label' }]);
+    const groupState = {
+        colId: group.colId,
+        width: group.width,
+        isVisible: true,
+        pinned: null,
+        flex: null,
+    } as const;
+
+    test('layout-only reflow preserves the generated definition shared by all ID/render lookups', () => {
+        const model = create();
+        model.commitPrepared(model.prepareHierarchyColumn(group, context)!);
+        const definition = model.getColumnById(group.colId)!;
+        model.commitPrepared(model.prepareReflow({ ...context, availableWidth: 900 })!);
+        assert.equal(model.getColumnById(group.colId), definition);
+        assert.equal(model.getRenderColumn(2), definition);
+    });
+
+    test('generated definitions snapshot scalar interface properties, including inherited ones', () => {
+        const model = create();
+        const prototype = { ...group, width: 230 };
+        const input = Object.create(prototype) as typeof prototype;
+        const candidate = model.prepareHierarchyColumn(input, context)!;
+        prototype.width = 500;
+        model.commitPrepared(candidate);
+        assert.equal(model.getColumnById(group.colId)?.width, 230);
+        assert.equal(model.getColumnById(group.colId)?.name, 'Group');
+    });
+
+    test('installation prepares geometry atomically and excludes generated leaves from processing', () => {
+        const model = create();
+        const old = model.getColumnState();
+        const candidate = model.prepareHierarchyColumn(group, context)!;
+        assert.equal(model.getColumnState(), old);
+        assert.equal(model.getColumnById(group.colId), undefined);
+        assert.equal(candidate.state.columns[0].colId, group.colId);
+        assert.equal(candidate.layout.center.columns[0].colId, group.colId);
+        model.commitPrepared(candidate);
+        const generated = model.getColumnById(group.colId)!;
+        assert.equal(generated.kind, 'hierarchy');
+        assert.equal(generated.key, undefined);
+        assert.equal(generated.valueGetter, undefined);
+        assert.equal(generated.isEditable || generated.isFilterable || generated.isSortable, false);
+        assert.deepEqual(
+            model.getColumns().map((col) => col.colId),
+            ['amount', 'label'],
+        );
+        assert.equal(model.getProcessingIndex(group.colId), undefined);
+        assert.equal(model.getRenderIndex(group.colId), 2);
+        assert.equal(model.getRenderColumn(2)?.colId, group.colId);
+        assert.equal(model.hasColumn(group.colId), true);
+        assert.equal(model.getLayoutSnapshot().layoutVersion, 1);
+    });
+
+    test('mandatory visibility and complete restore are enforced by the existing state commands', () => {
+        const model = create();
+        const saved = model.getColumnState();
+        model.commitPrepared(model.prepareHierarchyColumn(group, context)!);
+        assert.throws(
+            () =>
+                model.prepareColumnState({
+                    version: 1,
+                    columns: [{ colId: group.colId, isVisible: false }],
+                }),
+            /mandatory|hierarchy.*visible/i,
+        );
+        assert.throws(() => model.prepareColumnRestore(saved), /complete|hierarchy/i);
+        const hidden: ColumnState = {
+            version: 1,
+            columns: model
+                .getColumnState()
+                .columns.map((item) =>
+                    item.colId === group.colId ? { ...item, isVisible: false } : item,
+                ),
+        };
+        assert.throws(() => model.prepareColumnRestore(hidden), /mandatory|hierarchy.*visible/i);
+    });
+
+    test('mixed activation/restore and removal/restore commit one final column snapshot', () => {
+        const model = create();
+        const saved = model.getColumnState();
+        const complete: ColumnState = {
+            version: 1,
+            columns: [...saved.columns].reverse().concat([{ ...groupState, width: 240 }]),
+        };
+        const candidate = model.prepareHierarchyColumn(group, context, complete)!;
+        assert.equal(model.getColumnState(), saved);
+        model.commitPrepared(candidate);
+        assert.deepEqual(
+            model.getColumnState().columns.map((item) => item.colId),
+            ['label', 'amount', group.colId],
+        );
+        assert.equal(model.getColumnById(group.colId)?.width, 240);
+        assert.equal(model.getLayoutSnapshot().layoutVersion, 1);
+        const remove = model.prepareHierarchyColumn(null, context, saved)!;
+        model.commitPrepared(remove);
+        assert.deepEqual(model.getColumnState(), saved);
+        assert.equal(model.getColumnById(group.colId), undefined);
+        assert.equal(model.getLayoutSnapshot().layoutVersion, 2);
+    });
+
+    test('resize/reorder/pin/reset use the same participant without resetting user changes on disable', () => {
+        const model = create();
+        model.commitPrepared(model.prepareHierarchyColumn(group, context)!);
+        model.commitPrepared(
+            model.prepareColumnState({
+                version: 1,
+                applyOrder: true,
+                columns: [
+                    { colId: 'label', width: 190 },
+                    { colId: group.colId, width: 260, pinned: 'end' },
+                ],
+            })!,
+        );
+        model.commitPrepared(model.prepareHierarchyColumn(null)!);
+        assert.deepEqual(
+            model.getColumnState().columns.map((item) => item.colId),
+            ['label', 'amount'],
+        );
+        assert.equal(model.getColumnById('label')?.width, 190);
+        model.commitPrepared(model.prepareHierarchyColumn(group)!);
+        model.commitPrepared(model.prepareReset()!);
+        assert.equal(model.getColumnById('label')?.width, 150);
+        assert.equal(model.getColumnById(group.colId)?.width, 220);
+        assert.equal(model.getColumnState().columns[0].colId, group.colId);
+    });
+
+    test('equivalent definitions are no-op and source/selection render addresses remain distinct', () => {
+        const model = new ColumnModel<Row>([{ key: 'amount' }, { key: 'label' }], undefined, {
+            pinned: 'start',
+        });
+        const selection = model.getSelectionColumn()!;
+        assert.equal(model.getRenderIndex(selection.colId), 2);
+        model.commitPrepared(model.prepareHierarchyColumn(group, context)!);
+        const snapshot = model.getColumnState();
+        assert.equal(model.prepareHierarchyColumn({ ...group }, context), null);
+        assert.equal(model.getColumnState(), snapshot);
+        assert.equal(model.getRenderIndex('amount'), 0);
+        assert.equal(model.getRenderIndex(group.colId), 2);
+        assert.equal(model.getRenderIndex(selection.colId), 3);
+        assert.equal(model.getRenderColumn(3), selection);
+        model.commitPrepared(model.prepareHierarchyColumn(null)!);
+        assert.equal(model.getRenderIndex(selection.colId), 2);
+        assert.equal(model.prepareHierarchyColumn(null), null);
+    });
+
+    test('collision, rejected pin budget and late invalid restore do not publish a generated definition', () => {
+        const collision = new ColumnModel<Row>([{ key: 'amount', colId: group.colId }]);
+        assert.throws(() => collision.prepareHierarchyColumn(group), /collision|already/i);
+        const model = create();
+        const before = model.getColumnState();
+        const version = model.getLayoutSnapshot().layoutVersion;
+        assert.throws(
+            () =>
+                model.prepareHierarchyColumn(
+                    { ...group, pinned: 'start' },
+                    { ...context, availableWidth: 120 },
+                ),
+            /pin budget/i,
+        );
+        const invalid: ColumnState = {
+            version: 1,
+            columns: [groupState, ...before.columns.map((item) => ({ ...item, width: 0 }))],
+        };
+        assert.throws(() => model.prepareHierarchyColumn(group, context, invalid), /width/i);
+        assert.equal(model.getColumnState(), before);
+        assert.equal(model.getColumnById(group.colId), undefined);
+        assert.equal(model.getLayoutSnapshot().layoutVersion, version);
+    });
+});
 
 describe('Phase 3 column definitions', () => {
     test('destroy clears definitions, prepared candidates and utility geometry idempotently', () => {

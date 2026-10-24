@@ -8,6 +8,38 @@ const a = { rowId: 'z', sourceIndex: 0 };
 const b = { rowId: 'a', sourceIndex: 2 };
 
 describe('Logical row selection', () => {
+    test('row and range commands compose an unpublished reconciliation candidate without an intermediate commit', () => {
+        const oldIdentity = {
+            kind: 'generated' as const,
+            strategy: 'index' as const,
+            dataEpoch: 'old',
+        };
+        const nextIdentity = { ...oldIdentity, dataEpoch: 'next' };
+        const model = new SelectionModel('multiple', oldIdentity, { mode: 'range' });
+        model.commitPrepared(model.prepareRows([a])!);
+        const accepted = model.getSnapshot();
+        const base = model.prepareRows([], nextIdentity)!;
+        assert.deepEqual(model.getRowEntries(base), []);
+        const command = model.prepareRow(b, true, false, base)!;
+        assert.equal(model.getSnapshot(), accepted);
+        assert.deepEqual(command.selection.rowIds, ['a']);
+        assert.equal(command.selection.rowIdentity.kind, 'generated');
+        assert.deepEqual(command.selection.rowIdentity, nextIdentity);
+        model.commitPrepared(command);
+        assert.deepEqual(model.getSnapshot(), command.selection);
+        assert.throws(() => model.getRowEntries(base), /stale/i);
+        assert.throws(() => model.prepareRow(a, true, false, base), /stale/i);
+        const foreign = new SelectionModel('multiple', stable).prepareRows([a])!;
+        assert.throws(() => model.prepareRanges([], foreign), /foreign|Invalid/i);
+        const cleared = model.prepareRows([], { ...nextIdentity, dataEpoch: 'third' })!;
+        const ranges = model.prepareRanges([], cleared)!;
+        assert.equal(ranges.selection.rowIdentity.kind, 'generated');
+        assert.deepEqual(ranges.selection.rowIds, []);
+        assert.equal(model.getSnapshot(), command.selection);
+        model.commitPrepared(ranges);
+        model.destroy();
+    });
+
     test('prepares without mutation and publishes cached frozen source-ordered snapshots', () => {
         const model = new SelectionModel('multiple', stable);
         const empty = model.getSnapshot();

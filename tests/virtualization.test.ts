@@ -19,10 +19,7 @@ const columns = [
 describe('ColumnModel', () => {
     test('returns constructor-computed total widths', () => {
         assert.equal(new ColumnModel<TestRow>([]).getTotalWidth(), 0);
-        assert.equal(
-            new ColumnModel<TestRow>([{ key: 'id', width: 42 }]).getTotalWidth(),
-            42,
-        );
+        assert.equal(new ColumnModel<TestRow>([{ key: 'id', width: 42 }]).getTotalWidth(), 42);
         assert.equal(new ColumnModel<TestRow>(columns).getTotalWidth(), 225);
     });
 
@@ -40,10 +37,7 @@ describe('ColumnModel', () => {
     });
 
     test('rejects invalid widths and overscan', () => {
-        assert.throws(
-            () => new ColumnModel<TestRow>([{ key: 'id', width: 0 }]),
-            /positive number/,
-        );
+        assert.throws(() => new ColumnModel<TestRow>([{ key: 'id', width: 0 }]), /positive number/);
         const model = new ColumnModel<TestRow>(columns);
         assert.throws(() => model.getVisibleRange(0, 100, -1), /non-negative integer/);
     });
@@ -90,15 +84,13 @@ describe('ColumnModel', () => {
         );
 
         assert.deepEqual(
-            model.getColumns().map(
-                ({ key, name, isSortable, isResizable, isFilterable }) => ({
-                    key,
-                    name,
-                    isSortable,
-                    isResizable,
-                    isFilterable,
-                }),
-            ),
+            model.getColumns().map(({ key, name, isSortable, isResizable, isFilterable }) => ({
+                key,
+                name,
+                isSortable,
+                isResizable,
+                isFilterable,
+            })),
             [
                 {
                     key: 'id',
@@ -128,6 +120,15 @@ describe('ColumnModel', () => {
 });
 
 describe('ViewportModel', () => {
+    test('unscaled native and logical offsets are pixel-exact without divide/multiply drift', () => {
+        const viewport = new ViewportModel(37);
+        for (let height = 200; height <= 410; height++)
+            for (const scrollTop of [932, 932.25, 1870.75]) {
+                viewport.update({ height, width: 600, scrollTop, scrollLeft: 0 });
+                assert.equal(viewport.getVerticalScrollState(100).logicalScrollTop, scrollTop);
+                assert.equal(viewport.getPhysicalScrollTop(scrollTop, 100), scrollTop);
+            }
+    });
     test('calculates symmetric row overscan and clamps source bounds', () => {
         const viewport = new ViewportModel(20, 2, 0);
         viewport.update({ scrollTop: 25, scrollLeft: 0, width: 100, height: 40 });
@@ -151,10 +152,10 @@ describe('ViewportModel', () => {
         const viewport = new ViewportModel(20, 0, 1);
         viewport.update({ scrollTop: 0, scrollLeft: 50, width: 100, height: 100 });
 
-        assert.deepEqual(
-            viewport.getColumnRange(new ColumnModel<TestRow>(columns)),
-            { first: 0, last: 2 },
-        );
+        assert.deepEqual(viewport.getColumnRange(new ColumnModel<TestRow>(columns)), {
+            first: 0,
+            last: 2,
+        });
     });
 
     test('maps a large logical dataset onto a bounded physical canvas', () => {
@@ -210,12 +211,18 @@ describe('Renderable row models', () => {
         ];
         const model = new ClientSideRowModel(rows, (row) => String(row.id));
 
-        assert.equal(model.commitDisplayView({
-            mapping: Uint32Array.of(2, 0),
-            totalRowCount: 2,
-            windowStart: 0,
-            windowLength: 2,
-        }, 1), true);
+        assert.equal(
+            model.commitDisplayView(
+                {
+                    mapping: Uint32Array.of(2, 0),
+                    totalRowCount: 2,
+                    windowStart: 0,
+                    windowLength: 2,
+                },
+                1,
+            ),
+            true,
+        );
         assert.equal(model.getDisplayedRowCount(), 2);
         assert.equal(model.getRow(0), rows[2]);
         assert.deepEqual(model.getRowNode(1), {
@@ -228,21 +235,33 @@ describe('Renderable row models', () => {
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 1);
 
-        assert.equal(model.commitDisplayView({
-            mapping: Uint32Array.of(2, 0),
-            totalRowCount: 2,
-            windowStart: 0,
-            windowLength: 2,
-        }, 2), false);
+        assert.equal(
+            model.commitDisplayView(
+                {
+                    mapping: Uint32Array.of(2, 0),
+                    totalRowCount: 2,
+                    windowStart: 0,
+                    windowLength: 2,
+                },
+                2,
+            ),
+            false,
+        );
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 2);
 
-        assert.equal(model.commitDisplayView({
-            mapping: null,
-            totalRowCount: 3,
-            windowStart: 0,
-            windowLength: 3,
-        }, 3), true);
+        assert.equal(
+            model.commitDisplayView(
+                {
+                    mapping: null,
+                    totalRowCount: 3,
+                    windowStart: 0,
+                    windowLength: 3,
+                },
+                3,
+            ),
+            true,
+        );
         assert.equal(model.isIdentityMapping(), true);
         assert.equal(model.getDisplayedRowCount(), 3);
         assert.equal(model.getMappingVersion(), 2);
@@ -257,23 +276,30 @@ describe('Renderable row models', () => {
         ];
         const borrowedModel = new ClientSideRowModel(rows);
         const borrowedMapping = Uint32Array.of(2, 0);
-        borrowedModel.commitDisplayView({
-            mapping: borrowedMapping,
-            totalRowCount: 2,
-            windowStart: 0,
-            windowLength: 2,
-        }, 1);
+        borrowedModel.commitDisplayView(
+            {
+                mapping: borrowedMapping,
+                totalRowCount: 2,
+                windowStart: 0,
+                windowLength: 2,
+            },
+            1,
+        );
         borrowedMapping[0] = 1;
         assert.equal(borrowedModel.getSourceIndex(0), 2);
 
         const ownedModel = new ClientSideRowModel(rows);
         const ownedMapping = Uint32Array.of(2, 0);
-        ownedModel.commitDisplayView({
-            mapping: ownedMapping,
-            totalRowCount: 2,
-            windowStart: 0,
-            windowLength: 2,
-        }, 1, 'owned');
+        ownedModel.commitDisplayView(
+            {
+                mapping: ownedMapping,
+                totalRowCount: 2,
+                windowStart: 0,
+                windowLength: 2,
+            },
+            1,
+            'owned',
+        );
         ownedMapping[0] = 1;
         assert.equal(ownedModel.getSourceIndex(0), 1);
     });
@@ -285,38 +311,55 @@ describe('Renderable row models', () => {
             { id: 30, name: 'Grace', notes: '' },
         ];
         const model = new ClientSideRowModel(rows);
-        model.commitDisplayView({
-            mapping: Uint32Array.of(2, 0),
-            totalRowCount: 2,
-            windowStart: 0,
-            windowLength: 2,
-        }, 5);
-        const before = model.getRowNode(0);
-
-        assert.throws(
-            () => model.commitDisplayView({
-                mapping: Uint32Array.of(0, 0),
+        model.commitDisplayView(
+            {
+                mapping: Uint32Array.of(2, 0),
                 totalRowCount: 2,
                 windowStart: 0,
                 windowLength: 2,
-            }, 6),
+            },
+            5,
+        );
+        const before = model.getRowNode(0);
+
+        assert.throws(
+            () =>
+                model.commitDisplayView(
+                    {
+                        mapping: Uint32Array.of(0, 0),
+                        totalRowCount: 2,
+                        windowStart: 0,
+                        windowLength: 2,
+                    },
+                    6,
+                ),
             /duplicate source index 0/,
         );
         assert.throws(
-            () => model.commitDisplayView({
-                mapping: Uint32Array.of(3),
-                totalRowCount: 1,
-                windowStart: 0,
-                windowLength: 1,
-            }, 6),
+            () =>
+                model.commitDisplayView(
+                    {
+                        mapping: Uint32Array.of(3),
+                        totalRowCount: 1,
+                        windowStart: 0,
+                        windowLength: 1,
+                    },
+                    6,
+                ),
             /source index 3.*out of range/,
         );
-        assert.equal(model.commitDisplayView({
-            mapping: Uint32Array.of(1),
-            totalRowCount: 1,
-            windowStart: 0,
-            windowLength: 1,
-        }, 4), false);
+        assert.equal(
+            model.commitDisplayView(
+                {
+                    mapping: Uint32Array.of(1),
+                    totalRowCount: 1,
+                    windowStart: 0,
+                    windowLength: 1,
+                },
+                4,
+            ),
+            false,
+        );
         assert.deepEqual(model.getRowNode(0), before);
         assert.equal(model.getMappingVersion(), 1);
         assert.equal(model.getAcceptedProcessingVersion(), 5);

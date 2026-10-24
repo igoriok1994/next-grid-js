@@ -5,9 +5,9 @@ type VisibleOverlayKind = Exclude<OverlayKind, 'hidden'>;
 export type OverlayMessages = Readonly<Partial<Record<VisibleOverlayKind, string>>>;
 
 export interface OverlayInput {
-    readonly sourceRowCount: number;
-    readonly totalRowCount: number;
-    readonly rowCount: number;
+    readonly sourceRowCount: number | null;
+    readonly totalRowCount: number | null;
+    readonly rowCount: number | null;
     readonly error?: boolean;
     readonly loading?: boolean;
     readonly processing?: boolean;
@@ -34,10 +34,18 @@ export function resolveOverlayState(input: Readonly<OverlayInput>): OverlayState
     assertCount(input.sourceRowCount, 'source row count');
     assertCount(input.totalRowCount, 'total row count');
     assertCount(input.rowCount, 'row count');
-    if (input.totalRowCount > input.sourceRowCount) {
+    if (
+        input.totalRowCount !== null &&
+        input.sourceRowCount !== null &&
+        input.totalRowCount > input.sourceRowCount
+    ) {
         throw new Error('Overlay total row count must not exceed source row count');
     }
-    if (input.rowCount > input.totalRowCount) {
+    if (
+        input.rowCount !== null &&
+        input.totalRowCount !== null &&
+        input.rowCount > input.totalRowCount
+    ) {
         throw new Error('Overlay row count must not exceed total row count');
     }
 
@@ -60,7 +68,8 @@ function visibleState(
     });
 }
 
-function assertCount(value: number, name: string): void {
+function assertCount(value: number | null, name: string): void {
+    if (value === null) return;
     if (!Number.isSafeInteger(value) || value < 0) {
         throw new Error(`Overlay ${name} must be a non-negative safe integer`);
     }

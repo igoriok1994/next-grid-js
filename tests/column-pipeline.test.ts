@@ -143,6 +143,7 @@ describe('Column commands share the atomic pipeline', () => {
         let reject = false;
         const candidates: number[][] = [];
         const h = harness(false, (candidate) => {
+            assert.ok(candidate.sourceRowCount !== null, 'owned client source has an exact count');
             candidates.push([
                 candidate.rowCount,
                 candidate.totalRowCount,
@@ -333,7 +334,8 @@ describe('Column commands share the atomic pipeline', () => {
             'stateChanged',
         ]);
         const state = h.pipeline.getState();
-        assert.equal(state.version, 3);
+        assert.equal(state.version, 4);
+        assert.deepEqual(state.hierarchy, { mode: 'flat' });
         assert.equal(state.columns.columns[0].width, 200);
         h.trace.length = 0;
         h.pipeline.applyColumnStatePatch(

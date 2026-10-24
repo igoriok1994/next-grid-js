@@ -14,6 +14,8 @@ import { GridValueError, type ValueService } from '../model/ValueService';
 import { RowIdentityError, type RowIdentityModel } from '../model/RowIdentityModel.ts';
 import type { SelectionModel } from '../model/SelectionModel.ts';
 import type { CellSelectionPreview } from '../grid/GridSelectionController.ts';
+import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyView';
+import { bindHierarchyCellContent } from './HierarchyCellContent';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -75,6 +77,7 @@ export class RowRenderer<T extends object> {
     };
     private canvasHeight = -1;
     private activeRowModel: RenderableRowModel<T> | null = null;
+    private activeHierarchy: HierarchyView<T> | null = null;
     private hasAsyncStatus = false;
     private rowModelVersion = 0;
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
@@ -174,6 +177,11 @@ export class RowRenderer<T extends object> {
             : null;
     }
 
+    getBoundGroupToggle(displayIndex: number): HTMLButtonElement | null {
+        const button = this.activeRows.get(displayIndex)?.hierarchy?.toggle;
+        return button && !button.hidden && button.isConnected ? button : null;
+    }
+
     getBoundCellInfo(displayIndex: number, colId: string): Readonly<CellSlot> | null {
         const row = this.activeRows.get(displayIndex);
         if (!row) return null;
@@ -187,16 +195,22 @@ export class RowRenderer<T extends object> {
         displayIndex: number,
         colId: string,
         verticalScroll: Readonly<VerticalScrollState>,
+        hierarchy: HierarchyView<T> | null = null,
     ): boolean {
         const cell = this.getBoundCellInfo(displayIndex, colId);
         const row = this.activeRows.get(displayIndex);
         return (
             this.activeRowModel === rowModel &&
+            this.activeHierarchy === hierarchy &&
             Boolean(
                 cell &&
                 row &&
                 cell.dataVersion === rowModel.getDataVersion() &&
                 cell.mappingVersion === rowModel.getMappingVersion() &&
+                (!this.hasAsyncStatus ||
+                    cell.asyncStatus ===
+                        (hierarchy?.getDisplayRow(displayIndex)?.availability ??
+                            rowModel.getRowStatus?.(displayIndex))) &&
                 cell.layoutVersion === this.columnModel.getLayoutSnapshot().layoutVersion &&
                 row.top ===
                     displayIndex * this.rowHeight -
@@ -242,6 +256,7 @@ export class RowRenderer<T extends object> {
         verticalScroll: VerticalScrollState,
         surfaces?: Readonly<RowSurfaceContext>,
         selection?: Readonly<RowSelectionRenderContext<T>>,
+        hierarchy: HierarchyView<T> | null = null,
     ): Readonly<RowRenderResult> {
         if (
             surfaces &&
@@ -252,7 +267,8 @@ export class RowRenderer<T extends object> {
         this.stats.rowLayoutWrites = 0;
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
-        if (this.activeRowModel !== rowModel) {
+        const clearHierarchy = this.activeHierarchy !== null && hierarchy === null;
+        if (this.activeRowModel !== rowModel || this.activeHierarchy !== hierarchy) {
             if (this.hasAsyncStatus && !rowModel.getRowStatus) {
                 for (const row of this.activeRows.values())
                     for (const cell of row.activeCells.values()) {
@@ -262,6 +278,7 @@ export class RowRenderer<T extends object> {
             }
             this.hasAsyncStatus = rowModel.getRowStatus !== undefined;
             this.activeRowModel = rowModel;
+            this.activeHierarchy = hierarchy;
             this.rowModelVersion++;
         }
         this.releaseRowsOutside(rowRange, errors);
@@ -281,11 +298,20 @@ export class RowRenderer<T extends object> {
                 this.activeRows.set(displayIndex, slot);
             }
 
-            const sourceIndex = rowModel.getSourceIndex(displayIndex) ?? displayIndex;
+            const hierarchyRow = hierarchy?.getDisplayRow(displayIndex);
+            const sourceIndex = hierarchy
+                ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
+                : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
             if (this.bindRow(slot, displayIndex, sourceIndex, verticalScroll)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
             }
-            const data = bindings.length ? rowModel.getRow(displayIndex) : undefined;
+            const data = bindings.length
+                ? hierarchy
+                    ? sourceIndex >= 0
+                        ? hierarchy.getSourceRow(sourceIndex)
+                        : undefined
+                    : rowModel.getRow(displayIndex)
+                : undefined;
             this.syncCells(
                 slot,
                 displayIndex,
@@ -296,9 +322,14 @@ export class RowRenderer<T extends object> {
                 mappingVersion,
                 errors,
                 desired,
-                data !== undefined ? 'loaded' : (rowModel.getRowStatus?.(displayIndex) ?? 'idle'),
+                hierarchyRow?.availability ??
+                    (data !== undefined
+                        ? 'loaded'
+                        : (rowModel.getRowStatus?.(displayIndex) ?? 'idle')),
+                hierarchyRow,
             );
             if (surfaces) this.bindAriaOwnership(slot, bindings);
+            if (hierarchy || clearHierarchy) this.bindHierarchyRow(slot, hierarchyRow);
             if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
         }
         this.bindRowOwnership(bindings.length ? rowRange : { first: 0, last: -1 });
@@ -368,13 +399,19 @@ export class RowRenderer<T extends object> {
             for (const cell of slot.activeCells.values()) {
                 if (this.columnModel.getColumnById(cell.colId!)?.kind === 'selection') continue;
                 const preview = context.preview;
-                const committed = context.model.isCellSelected(
-                    state.rowId,
-                    slot.sourceIndex,
-                    epoch,
-                    cell.colId!,
-                    preview?.excludedRangeId,
-                );
+                const committed = this.activeHierarchy
+                    ? context.model.isDisplayCellSelected(
+                          slot.displayIndex,
+                          cell.colId!,
+                          preview?.excludedRangeId,
+                      )
+                    : context.model.isCellSelected(
+                          state.rowId,
+                          slot.sourceIndex,
+                          epoch,
+                          cell.colId!,
+                          preview?.excludedRangeId,
+                      );
                 const active = preview
                     ? (slot.displayIndex >= preview.first &&
                           slot.displayIndex <= preview.last &&
@@ -394,7 +431,8 @@ export class RowRenderer<T extends object> {
             const index = context.checkboxColId
                 ? this.columnModel.getRenderIndex(context.checkboxColId)
                 : undefined;
-            const target = index === undefined ? undefined : slot.activeCells.get(index);
+            const target =
+                index === undefined || !hasData ? undefined : slot.activeCells.get(index);
             for (const cell of slot.activeCells.values()) {
                 const placed = cell === target;
                 if (cell.element.classList.contains('grid-cell-has-checkbox') !== placed)
@@ -426,6 +464,7 @@ export class RowRenderer<T extends object> {
         }
         this.activeRows.clear();
         this.activeRowModel = null;
+        this.activeHierarchy = null;
         this.rowOwner?.removeAttribute('aria-owns');
         this.ownershipRange = null;
         this.hasBodyFocus = false;
@@ -497,6 +536,7 @@ export class RowRenderer<T extends object> {
         errors: (GridValueError | RowIdentityError)[],
         desired: ReadonlySet<number>,
         status: 'idle' | 'loading' | 'loaded' | 'error',
+        hierarchyRow?: Readonly<HierarchyRow<T>>,
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
             if (!desired.has(columnIndex)) {
@@ -530,12 +570,15 @@ export class RowRenderer<T extends object> {
                         errors,
                         status,
                         binding === placeholderColumn,
+                        slot,
+                        hierarchyRow,
                     )
                 ) {
                     this.stats.cellContentWrites++;
                 }
             } catch (error) {
                 if (!(error instanceof GridValueError)) throw error;
+                if (this.hasAsyncStatus) cell.asyncStatus = status;
                 if (this.renderers) this.disposeRenderer(cell, errors);
                 if (
                     this.bindCellError(
@@ -689,6 +732,8 @@ export class RowRenderer<T extends object> {
         errors: (GridValueError | RowIdentityError)[],
         status: 'idle' | 'loading' | 'loaded' | 'error',
         showPlaceholder: boolean,
+        slot: RowSlot,
+        hierarchyRow?: Readonly<HierarchyRow<T>>,
     ): boolean {
         const hasData = rowData !== undefined;
         const column = this.columnModel.getRenderColumn(cell.columnIndex)!;
@@ -698,15 +743,28 @@ export class RowRenderer<T extends object> {
             cell.dataVersion === dataVersion &&
             cell.mappingVersion === mappingVersion &&
             cell.valueVersion === column.valueVersion &&
-            cell.hasData === hasData
+            cell.hasData === hasData &&
+            (!this.hasAsyncStatus || cell.asyncStatus === status)
         ) {
             return false;
         }
 
-        if (rowData !== undefined && column.kind !== 'selection' && column.cellRenderer) {
+        if (
+            hierarchyRow &&
+            hierarchyRow.availability === 'loaded' &&
+            column.kind !== 'selection' &&
+            (column.kind === 'hierarchy' || rowData === undefined)
+        ) {
+            if (this.renderers) this.disposeRenderer(cell, errors);
+            bindHierarchyCellContent(this.activeHierarchy!, hierarchyRow, slot, cell, column.colId);
+        } else if (rowData !== undefined && column.kind === undefined && column.cellRenderer) {
             this.bindRenderer(cell, column, rowData, sourceIndex, displayIndex, errors);
         } else {
             if (this.renderers) this.disposeRenderer(cell, errors);
+            if (column.kind === 'hierarchy') {
+                cell.element.classList.remove('grid-hierarchy-cell');
+                cell.element.style.removeProperty('--next-grid-hierarchy-level');
+            }
             const content =
                 rowData === undefined || column.kind === 'selection'
                     ? rowData === undefined &&
@@ -734,7 +792,37 @@ export class RowRenderer<T extends object> {
         cell.mappingVersion = mappingVersion;
         cell.valueVersion = column.valueVersion;
         cell.hasData = hasData;
+        if (this.hasAsyncStatus) cell.asyncStatus = status;
         return true;
+    }
+
+    private bindHierarchyRow(slot: RowSlot, row?: Readonly<HierarchyRow<T>>): void {
+        for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end]) {
+            if (!element) continue;
+            if (row) {
+                element.dataset.nodeKind = row.node.kind;
+                if (row.node.kind === 'group' || row.node.kind === 'aggregate')
+                    element.classList.add('grid-row-synthetic');
+                else element.classList.remove('grid-row-synthetic');
+                if (
+                    row.availability !== 'loaded' ||
+                    (row.node.kind !== 'leaf' && row.node.kind !== 'tree') ||
+                    (row.node.kind === 'tree' && !row.node.hasData)
+                )
+                    delete element.dataset.sourceIndex;
+            } else {
+                delete element.dataset.nodeKind;
+                element.classList.remove('grid-row-synthetic');
+            }
+        }
+        if (row && slot.ariaDisplayIndex !== -1) {
+            slot.element.setAttribute('aria-level', String(row.level));
+            if (row.expandable) slot.element.setAttribute('aria-expanded', String(row.expanded));
+            else slot.element.removeAttribute('aria-expanded');
+        } else {
+            slot.element.removeAttribute('aria-level');
+            slot.element.removeAttribute('aria-expanded');
+        }
     }
 
     private bindRenderer(

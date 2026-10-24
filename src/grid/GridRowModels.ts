@@ -3,11 +3,13 @@ import { ClientSideRowModel, DirectRowModel, type OwnedRowModel } from '../model
 import { InfiniteRowModel, ServerSideRowModel } from '../model/RemoteRowModel.ts';
 import { ViewportRowModel } from '../model/ViewportRowModel.ts';
 import { getRowKeyId } from '../model/RowIdentityModel.ts';
+import type { NormalizedHierarchyOptions } from '../data/hierarchy/HierarchyNormalization';
 
 export function createGridRowModel<T extends object>(
     options: NormalizedGridOptions<T>,
     onChange: () => void,
     runCallback: <R>(work: () => R) => R = (work): ReturnType<typeof work> => work(),
+    hierarchy?: Readonly<NormalizedHierarchyOptions<T>>,
 ): OwnedRowModel<T> {
     if (options.rowMode === 'client')
         return new ClientSideRowModel(options.rowData, options.getRowId);
@@ -31,6 +33,24 @@ export function createGridRowModel<T extends object>(
             onChange,
         });
     const Model = options.rowMode === 'infinite' ? InfiniteRowModel<T> : ServerSideRowModel<T>;
+    if (options.rowMode === 'serverSide' && hierarchy?.mode === 'group')
+        return new ServerSideRowModel(
+            {
+                ...options.remoteOptions,
+                datasource: options.datasource,
+                getRowId,
+                onChange,
+                valueCols: hierarchy.state.valueColumns,
+                aggregationScope: hierarchy.state.aggregationScope,
+                groupTotals: hierarchy.state.groupTotals,
+                grandTotal: hierarchy.state.grandTotal,
+            },
+            {
+                rowGroupCols: hierarchy.state.columns,
+                aggregateNames: new Set(Object.keys(hierarchy.aggregateFunctions)),
+                expansion: hierarchy.state.expansion,
+            },
+        );
     return new Model({
         ...options.remoteOptions,
         datasource: options.datasource,

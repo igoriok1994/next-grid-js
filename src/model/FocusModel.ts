@@ -1,5 +1,17 @@
 import type { FocusPosition } from '../types.ts';
 import { resolveNearestLeaf } from './GridNavigation.ts';
+import {
+    snapshotHierarchyNodeKey,
+    hierarchyNodeKeysEqual,
+} from '../data/hierarchy/HierarchyKey.ts';
+
+export type FocusRowProjection =
+    | { readonly displayIndex: number; readonly rowId: string | null; readonly node?: never }
+    | {
+          readonly displayIndex: number;
+          readonly node: NonNullable<Extract<NonNullable<FocusPosition>, { kind: 'cell' }>['node']>;
+          readonly rowId?: never;
+      };
 
 export interface FocusChange {
     readonly previousFocus: Readonly<FocusPosition>;
@@ -12,7 +24,7 @@ export interface FocusReconciliation {
     readonly colIds: readonly string[];
     readonly previousColIds?: readonly string[];
     // The command owner resolves identity/fallback rank before any participant commits.
-    readonly row: { readonly displayIndex: number; readonly rowId: string | null } | null;
+    readonly row: Readonly<FocusRowProjection> | null;
 }
 
 export class FocusModel {
@@ -32,7 +44,7 @@ export class FocusModel {
     prepareFocus(position: Readonly<FocusPosition>): Readonly<FocusChange> | null {
         this.assertActive();
         const focus = normalizeFocus(position);
-        if (sameFocus(this.focus, focus)) return null;
+        if (focusPositionsEqual(this.focus, focus)) return null;
         const change = Object.freeze({
             previousFocus: this.focus,
             focus,
@@ -56,6 +68,8 @@ export class FocusModel {
         if (this.focus === null) return null;
         const colId = resolveNearestLeaf(this.focus.colId, context.colIds, context.previousColIds);
         if (colId === undefined) return this.prepareFocus(null);
+        if (this.focus.kind === 'cell' && this.focus.node && context.row === null)
+            return this.prepareFocus(null);
         if (this.focus.kind === 'header' || context.rowCount === 0)
             return this.prepareFocus({ kind: 'header', colId });
         const row = context.row ?? {
@@ -65,11 +79,15 @@ export class FocusModel {
         return this.prepareFocus({ kind: 'cell', colId, ...row });
     }
 
-    commitPrepared(change: Readonly<FocusChange>): void {
+    assertCanCommit(change: Readonly<FocusChange>): void {
         this.assertActive();
         if (!this.candidates.has(change)) throw new Error('Invalid or foreign focus candidate');
         if (change.previousVersion !== this.version || change.previousFocus !== this.focus)
             throw new Error('Prepared focus candidate is stale');
+    }
+
+    commitPrepared(change: Readonly<FocusChange>): void {
+        this.assertCanCommit(change);
         this.focus = change.focus;
         this.version++;
     }
@@ -93,12 +111,36 @@ function normalizeFocus(value: Readonly<FocusPosition>): Readonly<FocusPosition>
     if (typeof value.colId !== 'string' || value.colId.length === 0)
         throw new Error('Focus requires a nonempty column ID');
     const keys =
-        value.kind === 'cell' ? ['kind', 'rowId', 'displayIndex', 'colId'] : ['kind', 'colId'];
+        value.kind === 'cell'
+            ? [
+                  'kind',
+                  Object.prototype.hasOwnProperty.call(value, 'node') ? 'node' : 'rowId',
+                  'displayIndex',
+                  'colId',
+              ]
+            : ['kind', 'colId'];
     if (Object.keys(value).some((key) => !keys.includes(key)))
         throw new Error('Unknown focus property');
     if (value.kind === 'header') return Object.freeze({ kind: 'header', colId: value.colId });
     if (!Number.isSafeInteger(value.displayIndex) || value.displayIndex < 0)
         throw new Error('Focus requires a non-negative safe display index');
+    if (Object.prototype.hasOwnProperty.call(value, 'node')) {
+        const node = value.node;
+        if (
+            !node ||
+            typeof node !== 'object' ||
+            Array.isArray(node) ||
+            node.kind !== 'node' ||
+            Object.keys(node).some((key) => key !== 'kind' && key !== 'key')
+        )
+            throw new Error('Structural focus requires a node address');
+        return Object.freeze({
+            kind: 'cell',
+            colId: value.colId,
+            displayIndex: value.displayIndex,
+            node: Object.freeze({ kind: 'node', key: snapshotHierarchyNodeKey(node.key) }),
+        });
+    }
     if (value.rowId !== null && (typeof value.rowId !== 'string' || value.rowId.length === 0))
         throw new Error('Focus row identity must be a nonempty ID or null');
     return Object.freeze({
@@ -118,11 +160,18 @@ function assertColumns(ids: readonly string[]): void {
         throw new Error('Focus reconciliation requires unique nonempty leaf IDs');
 }
 
-function sameFocus(a: Readonly<FocusPosition>, b: Readonly<FocusPosition>): boolean {
+export function focusPositionsEqual(
+    a: Readonly<FocusPosition>,
+    b: Readonly<FocusPosition>,
+): boolean {
     if (a === null || b === null) return a === b;
     if (a.kind !== b.kind || a.colId !== b.colId) return false;
     return (
         a.kind === 'header' ||
-        (b.kind === 'cell' && a.displayIndex === b.displayIndex && a.rowId === b.rowId)
+        (b.kind === 'cell' &&
+            a.displayIndex === b.displayIndex &&
+            (a.node
+                ? b.node !== undefined && hierarchyNodeKeysEqual(a.node.key, b.node.key)
+                : b.node === undefined && a.rowId === b.rowId))
     );
 }

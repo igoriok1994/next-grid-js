@@ -9,6 +9,7 @@
         "../../playwright.config.ts",
         "../../playwright.interaction.config.ts",
         "../../playwright.remote.config.ts",
+        "../../playwright.hierarchy.config.ts",
         "../fixtures",
         "."
     ],

@@ -5,12 +5,20 @@ import type {
     ViewportDataOptions,
     DatasourceState,
 } from './data/remote/RemoteTypes';
+import type {
+    DisplayCellAddress,
+    DisplayNodeAddress,
+    HierarchyApi,
+    HierarchyOptions,
+    HierarchyState,
+} from './data/hierarchy/HierarchyTypes';
 export type {
     RemoteRowCount,
     RemoteValueColumn,
     RemoteQuery,
     RemoteRowsRequest,
     RemoteRowsResult,
+    RemoteFlatRowsResult,
     RemoteDatasource,
     RemoteCacheOptions,
     RemoteBlockStatus,
@@ -26,8 +34,44 @@ export type {
     ViewportDataState,
     DatasourceState,
 } from './data/remote/RemoteTypes';
+export type {
+    RemoteAggregateSnapshot,
+    RemoteHierarchyNode,
+    RemoteHierarchyResult,
+    RemoteHierarchyQuery,
+} from './data/remote/RemoteHierarchyTypes';
 
 export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
+
+export type {
+    AggregateAccumulator,
+    AggregateAccumulatorState,
+    AggregateContext,
+    AggregateDefinition,
+    AggregateFormatterParams,
+    AggregateParams,
+    AggregateValue,
+    AggregationScope,
+    AutoGroupColumnOptions,
+    DisplayCellAddress,
+    DisplayNode,
+    DisplayNodeAddress,
+    ExpansionDepth,
+    ExpansionOverride,
+    HierarchyApi,
+    HierarchyBranchKey,
+    HierarchyCounts,
+    HierarchyDataIdentity,
+    HierarchyExpansionState,
+    HierarchyKeyParams,
+    HierarchyKeyValue,
+    HierarchyNodeKey,
+    HierarchyOptions,
+    HierarchyState,
+    RowGroupingOptions,
+    TreeDataOptions,
+    ValueAggregation,
+} from './data/hierarchy/HierarchyTypes';
 
 export interface ValueGetterParams<T extends object> {
     readonly data: T;
@@ -412,17 +456,33 @@ export interface GridStateV2Patch extends Omit<LegacyGridStatePatch, 'version'> 
     readonly columns?: Readonly<ColumnState>;
 }
 
-export interface GridState extends Omit<GridStateV2, 'version'> {
+export interface GridStateV3 extends Omit<GridStateV2, 'version'> {
     readonly version: 3;
+    readonly selection: Readonly<SelectionStateV1>;
+}
+
+export interface GridStateV3Patch extends Omit<GridStateV2Patch, 'version'> {
+    readonly version: 3;
+    readonly selection?: Readonly<SelectionStateV1>;
+}
+
+export interface GridState extends Omit<GridStateV2, 'version'> {
+    readonly version: 4;
+    readonly hierarchy: Readonly<HierarchyState>;
     readonly selection: Readonly<SelectionState>;
 }
 
 export interface CurrentGridStatePatch extends Omit<GridStateV2Patch, 'version'> {
-    readonly version: 3;
+    readonly version: 4;
+    readonly hierarchy?: Readonly<HierarchyState>;
     readonly selection?: Readonly<SelectionState>;
 }
 
-export type GridStatePatch = CurrentGridStatePatch | GridStateV2Patch | LegacyGridStatePatch;
+export type GridStatePatch =
+    | CurrentGridStatePatch
+    | GridStateV3Patch
+    | GridStateV2Patch
+    | LegacyGridStatePatch;
 
 export type GridEventSource = 'api' | 'ui' | 'stateRestore' | 'datasource';
 
@@ -440,6 +500,12 @@ export interface ColumnStateChangedEvent extends GridEventBase {
     readonly type: 'columnStateChanged';
     readonly columns: Readonly<ColumnState>;
     readonly previousColumns: Readonly<ColumnState>;
+}
+
+export interface HierarchyChangedEvent extends GridEventBase {
+    readonly type: 'hierarchyChanged';
+    readonly hierarchy: Readonly<HierarchyState>;
+    readonly previousHierarchy: Readonly<HierarchyState>;
 }
 
 export interface SortChangedEvent extends GridEventBase {
@@ -528,6 +594,7 @@ export interface HistoryChangedEvent extends GridEventBase {
 }
 
 export type GridErrorOperation =
+    | 'aggregateFormatter'
     | 'datasource'
     | 'rendererFactory'
     | 'rendererMount'
@@ -581,6 +648,7 @@ export interface GridEventMap {
     selectionChanged: SelectionChangedEvent;
     focusChanged: FocusChangedEvent;
     columnStateChanged: ColumnStateChangedEvent;
+    hierarchyChanged: HierarchyChangedEvent;
     sortChanged: SortChangedEvent;
     filterChanged: FilterChangedEvent;
     paginationChanged: PaginationChangedEvent;
@@ -668,12 +736,14 @@ export interface CellAddress {
 }
 
 export type FocusPosition =
-    | {
+    | ({
           readonly kind: 'cell';
-          readonly rowId: string | null;
           readonly displayIndex: number;
           readonly colId: string;
-      }
+      } & (
+          | { readonly rowId: string | null; readonly node?: never }
+          | { readonly node: Readonly<DisplayNodeAddress>; readonly rowId?: never }
+      ))
     | { readonly kind: 'header'; readonly colId: string }
     | null;
 
@@ -742,7 +812,7 @@ export type HistoryResult =
       }
     | { readonly status: 'empty' | 'disabled' };
 
-export type CellKey =
+export type CellKeyV1 =
     | { readonly kind: 'id'; readonly rowId: string; readonly colId: string }
     | {
           readonly kind: 'sourceIndex';
@@ -756,7 +826,15 @@ export interface RowIndexInterval {
     readonly last: number;
 }
 
-export type SelectionRowCohort =
+export type CellKey =
+    | CellKeyV1
+    | {
+          readonly kind: 'node';
+          readonly node: Readonly<DisplayNodeAddress>;
+          readonly colId: string;
+      };
+
+export type SelectionRowCohortV1 =
     | { readonly kind: 'ids'; readonly rowIds: readonly string[] }
     | {
           readonly kind: 'sourceIntervals';
@@ -764,15 +842,25 @@ export type SelectionRowCohort =
           readonly intervals: readonly Readonly<RowIndexInterval>[];
       };
 
-export interface CellRangeState {
+export type SelectionRowCohort =
+    | SelectionRowCohortV1
+    | { readonly kind: 'hierarchy'; readonly schemaKey: string };
+
+export interface CellRangeStateV1 {
     readonly rangeId: string;
-    readonly rows: Readonly<SelectionRowCohort>;
+    readonly rows: Readonly<SelectionRowCohortV1>;
     readonly colIds: readonly string[];
+    readonly anchor: Readonly<CellKeyV1>;
+    readonly focus: Readonly<CellKeyV1>;
+}
+
+export interface CellRangeState extends Omit<CellRangeStateV1, 'rows' | 'anchor' | 'focus'> {
+    readonly rows: Readonly<SelectionRowCohort>;
     readonly anchor: Readonly<CellKey>;
     readonly focus: Readonly<CellKey>;
 }
 
-export interface SelectionState {
+export interface SelectionStateV1 {
     readonly version: 1;
     readonly rowIdentity:
         | { readonly kind: 'stable' }
@@ -782,8 +870,15 @@ export interface SelectionState {
               readonly dataEpoch: string;
           };
     readonly rowIds: readonly string[];
+    readonly ranges: readonly Readonly<CellRangeStateV1>[];
+}
+
+export interface SelectionStateV2 extends Omit<SelectionStateV1, 'version' | 'ranges'> {
+    readonly version: 2;
     readonly ranges: readonly Readonly<CellRangeState>[];
 }
+
+export type SelectionState = SelectionStateV1 | SelectionStateV2;
 
 export type RowIdentityStrategy<T extends object> =
     | { getRowId: (row: T, sourceIndex: number) => string; rowKey?: never; generateRowId?: never }
@@ -792,7 +887,7 @@ export type RowIdentityStrategy<T extends object> =
 
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
-export interface GridApi<T extends object = Record<string, unknown>> {
+export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
     getDatasourceState(): Readonly<DatasourceState> | null;
     setRemoteDatasource(datasource: RemoteDatasource<T>): void;
     setViewportDatasource(datasource: ViewportDatasource<T>): void;
@@ -809,8 +904,8 @@ export interface GridApi<T extends object = Record<string, unknown>> {
     selectAllRows(scope?: 'filtered' | 'page' | 'all'): void;
     clearRowSelection(): void;
     setCellRange(
-        anchor: Readonly<CellAddress>,
-        focus: Readonly<CellAddress>,
+        anchor: Readonly<DisplayCellAddress>,
+        focus: Readonly<DisplayCellAddress>,
         add?: boolean,
     ): boolean;
     clearCellSelection(): void;
@@ -907,6 +1002,7 @@ interface GridOptionsBase<T extends object> {
     onSelectionChanged?: GridEventListener<'selectionChanged'>;
     onError?: GridEventListener<'error'>;
     onDatasourceChanged?: GridEventListener<'datasourceChanged'>;
+    onHierarchyChanged?: GridEventListener<'hierarchyChanged'>;
 }
 
 type ArrayGridData<T extends object> = {
@@ -959,6 +1055,7 @@ type SelectionOptions = {
 };
 
 export type GridOptions<T extends object = Record<string, unknown>> = GridOptionsBase<T> &
+    (HierarchyOptions<T> | { readonly [K in keyof HierarchyOptions<T>]?: never }) &
     (
         | (GridData<T> &
               (

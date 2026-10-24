@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { getEntryTarget, navigateGrid, getReachableLeafIds } from '../src/model/GridNavigation.ts';
-import type { NavigationContext, NavigationKey } from '../src/model/GridNavigation.ts';
+import type {
+    NavigationContext,
+    NavigationKey,
+    NavigationTarget,
+} from '../src/model/GridNavigation.ts';
+import { GridKeyboardController } from '../src/grid/GridKeyboardController.ts';
 
 const context: NavigationContext = {
     colIds: ['start', 'a', 'b', 'end'],
@@ -13,6 +18,64 @@ const context: NavigationContext = {
 };
 const body = { kind: 'cell', displayIndex: 5, colId: 'a' } as const;
 const header = { kind: 'header', colId: 'a' } as const;
+
+test('root hierarchy keys arbitrate before edit/selection while native, modified and IME keys keep their owners', () => {
+    const root = new EventTarget();
+    const doc = { activeElement: root };
+    Object.assign(root, { ownerDocument: doc });
+    const calls: string[] = [];
+    const controller = new GridKeyboardController({
+        root: root as unknown as HTMLElement,
+        getPosition: (): Readonly<NavigationTarget> => body,
+        getContext: (): Readonly<NavigationContext> => context,
+        onHierarchyKey: (event): boolean => {
+            calls.push('hierarchy');
+            return event.key === 'Enter';
+        },
+        onControlKey: (): boolean => {
+            calls.push('control');
+            return false;
+        },
+        onSelectionKey: (): boolean => {
+            calls.push('selection');
+            return false;
+        },
+        onNavigate: (): boolean => {
+            calls.push('navigation');
+            return true;
+        },
+        onHeaderSort: (): boolean => false,
+        onHeaderMenu: (): boolean => false,
+    });
+    const send = (fields: object): Event => {
+        const event = Object.assign(
+            new Event('keydown', { cancelable: true }),
+            {
+                key: 'Enter',
+                shiftKey: false,
+                ctrlKey: false,
+                altKey: false,
+                metaKey: false,
+                isComposing: false,
+            },
+            fields,
+        );
+        root.dispatchEvent(event);
+        return event;
+    };
+    assert.equal(send({}).defaultPrevented, true);
+    assert.deepEqual(calls.splice(0), ['hierarchy']);
+    send({ shiftKey: true });
+    assert.deepEqual(calls.splice(0), ['control', 'selection']);
+    send({ isComposing: true });
+    assert.deepEqual(calls.splice(0), []);
+    doc.activeElement = new EventTarget();
+    send({});
+    assert.deepEqual(calls.splice(0), ['control']);
+    controller.destroy();
+    send({});
+    assert.deepEqual(calls, []);
+});
 
 describe('Pure keyboard targets', () => {
     test('first entry is first body cell, then header for empty data, then root', () => {

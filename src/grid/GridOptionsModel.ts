@@ -11,6 +11,7 @@ import type {
     ClipboardOptions,
     HistoryOptions,
     FillOptions,
+    HierarchyOptions,
 } from '../types';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { normalizeHistoryOptions } from '../model/UndoRedoModel.ts';
@@ -56,6 +57,7 @@ interface NormalizedGridOptionsBase<T extends object> {
     ariaLabel?: string;
     ariaLabelledBy?: string;
     diagnostics?: GridDiagnosticsOptions;
+    hierarchy?: Readonly<HierarchyOptions<T>>;
 }
 
 type NormalizedClientGridOptions<T extends object> = NormalizedGridOptionsBase<T> & {
@@ -198,6 +200,7 @@ export function normalizeGridOptions<T extends object>(
         ariaLabel: options.ariaLabel,
         ariaLabelledBy: options.ariaLabelledBy,
         diagnostics: options.diagnostics,
+        hierarchy: gridHierarchyOptions(options),
     };
 
     if (rowModelType === 'infinite' || rowModelType === 'serverSide')
@@ -217,6 +220,54 @@ export function normalizeGridOptions<T extends object>(
     return hasRowSource
         ? { ...common, rowMode: 'direct', rowSource: options.rowSource }
         : { ...common, rowMode: 'client', rowData: options.rowData ?? [] };
+}
+
+function gridHierarchyOptions<T extends object>(
+    options: GridOptions<T>,
+): Readonly<HierarchyOptions<T>> | undefined {
+    const {
+        rowGrouping,
+        treeData,
+        valueColumns,
+        aggregateFunctions,
+        aggregationScope,
+        groupTotals,
+        grandTotal,
+        defaultExpandedDepth,
+        aggregateFormatter,
+    } = options;
+    if (rowGrouping === undefined && treeData === undefined) {
+        if (
+            [
+                valueColumns,
+                aggregateFunctions,
+                aggregationScope,
+                groupTotals,
+                grandTotal,
+                defaultExpandedDepth,
+                aggregateFormatter,
+            ].some((value) => value !== undefined)
+        )
+            throw new Error('Hierarchy aggregation requires grouping or treeData');
+        return undefined;
+    }
+    if (rowGrouping !== undefined && treeData !== undefined)
+        throw new Error('Hierarchy grouping and treeData are mutually exclusive');
+    if (
+        (options.rowModelType !== undefined && options.rowModelType !== 'serverSide') ||
+        options.rowSource !== undefined
+    )
+        throw new Error('Hierarchy requires owned client or serverSide rows');
+    const base = {
+        valueColumns,
+        aggregateFunctions,
+        aggregationScope,
+        groupTotals,
+        grandTotal,
+        defaultExpandedDepth,
+        aggregateFormatter,
+    };
+    return rowGrouping !== undefined ? { ...base, rowGrouping } : { ...base, treeData: treeData! };
 }
 
 function normalizeClipboard(

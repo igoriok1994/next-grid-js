@@ -32,7 +32,8 @@ function createEventBase(): Omit<
         source: 'api' as const,
         state: Object.freeze({
             ...state,
-            version: 3,
+            version: 4,
+            hierarchy: Object.freeze({ mode: 'flat' }),
             columns: Object.freeze({ version: 1, columns: [] }),
             selection: Object.freeze({
                 version: 1,

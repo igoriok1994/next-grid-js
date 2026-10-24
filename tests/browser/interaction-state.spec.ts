@@ -81,7 +81,7 @@ test('v3 restore reconciles logical focus while preserving external DOM focus an
         );
     });
     const state = await page.evaluate(() => window.nextGridInteractionFixture.grid.getState());
-    expect(state.version).toBe(3);
+    expect(state.version).toBe(4);
     await page.locator('#after').focus();
     const result = await page.evaluate((saved) => {
         const f = window.nextGridInteractionFixture;
@@ -125,7 +125,7 @@ test('mixed explicit restore beats page pruning; rejected pin geometry leaves st
         f.grid.setRowSelected({ rowId: '10' }, true);
         const selection = f.grid.getSelectionState();
         f.grid.applyState({
-            version: 3,
+            version: 4,
             pagination: { enabled: true, page: 0, pageSize: 3 },
             selection,
         });

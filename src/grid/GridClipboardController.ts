@@ -5,7 +5,6 @@ import type {
     GridEventSource,
 } from '../types.ts';
 import type { ColumnModel } from '../model/ColumnModel.ts';
-import { DirectRowModel } from '../model/RowModel.ts';
 import { RowIdentityError } from '../model/RowIdentityModel.ts';
 import { GridValueError, type ValueService } from '../model/ValueService.ts';
 import type { GridCommandPipeline, GridCommandVersions } from './GridCommandPipeline.ts';
@@ -123,23 +122,7 @@ export class GridClipboardController<T extends object> {
     }
 
     private context(): ClipboardTargetContext {
-        const options = this.options!;
-        const model = options.commands.getRowModel();
-        const identity = options.commands.getIdentityModel();
-        const layout = options.columns.getLayoutSnapshot();
-        const rowCount = model.getDisplayedRowCount();
-        return {
-            columns: [...layout.start.columns, ...layout.center.columns, ...layout.end.columns]
-                .filter((column) => column.kind !== 'selection')
-                .map((column) => column.colId),
-            ranges: options.commands.getSelectionState().ranges,
-            focus: options.commands.getFocusPosition(),
-            rowCount,
-            dataEpoch: identity.getDataEpoch(),
-            getSourceIndex: (index): number | undefined =>
-                model instanceof DirectRowModel ? index : model.getSourceIndex(index),
-            getDisplayIndexById: (id): number | undefined => identity.getDisplayIndexById(id),
-        };
+        return this.options!.commands.getClipboardContext();
     }
 
     private snapshot(source: Source): Packet | null {
@@ -188,28 +171,41 @@ export class GridClipboardController<T extends object> {
             for (const cell of targets.cells) {
                 let text: string;
                 try {
-                    let data = rows.get(cell.sourceIndex);
-                    if (data === undefined) {
-                        data = options.commands.getRowModel().getSourceRow(cell.sourceIndex);
-                        if (data === undefined) throw new Error('Clipboard row data unavailable');
-                        rows.set(cell.sourceIndex, data);
+                    if (
+                        cell.sourceIndex === undefined ||
+                        options.columns.getColumnById(cell.colId)?.kind === 'hierarchy'
+                    ) {
+                        const value = options.commands.getHierarchyCellValue(
+                            cell.displayIndex,
+                            cell.colId,
+                            raw,
+                        );
+                        text = value == null ? '' : String(value);
+                    } else {
+                        let data = rows.get(cell.sourceIndex);
+                        if (data === undefined) {
+                            data = options.commands.getRowModel().getSourceRow(cell.sourceIndex);
+                            if (data === undefined)
+                                throw new Error('Clipboard row data unavailable');
+                            rows.set(cell.sourceIndex, data);
+                        }
+                        const column = options.columns.getColumnById(cell.colId)!;
+                        const value = raw
+                            ? options.values.getValue(column, data, cell.sourceIndex)
+                            : options.values.formatValue(column, data, cell.sourceIndex);
+                        text =
+                            value == null
+                                ? ''
+                                : value instanceof Date
+                                  ? value.toISOString()
+                                  : String(value);
                     }
-                    const column = options.columns.getColumnById(cell.colId)!;
-                    const value = raw
-                        ? options.values.getValue(column, data, cell.sourceIndex)
-                        : options.values.formatValue(column, data, cell.sourceIndex);
-                    text =
-                        value == null
-                            ? ''
-                            : value instanceof Date
-                              ? value.toISOString()
-                              : String(value);
                 } catch (error) {
                     if (error instanceof GridValueError) throw error;
                     throw new GridValueError(
                         'clipboardRead',
                         cell.colId,
-                        [cell.sourceIndex],
+                        cell.sourceIndex === undefined ? [] : [cell.sourceIndex],
                         error instanceof Error ? error.message : String(error),
                         error,
                     );

@@ -262,7 +262,7 @@ describe('Logical editing sessions', () => {
         assert.equal(validates, 0);
         assert.equal(h.pipeline.getVersions().modelVersion, before.modelVersion);
         assert.equal(h.events[0].type, 'editSessionChanged');
-        assert.equal(h.pipeline.getState().version, 3);
+        assert.equal(h.pipeline.getState().version, 4);
         assert.equal('edit' in h.pipeline.getState(), false);
     });
 

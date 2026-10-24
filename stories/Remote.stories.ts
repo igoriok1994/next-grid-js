@@ -303,6 +303,8 @@ function render(scene: Scene): HTMLElement {
             api?.setRemoteDatasource({
                 getRows: async (request): Promise<Readonly<RemoteRowsResult<Sensor>>> => {
                     const result = await datasource.getRows(request);
+                    if (result.rows === undefined)
+                        throw new Error('This flat story requires a rows response');
                     return {
                         ...result,
                         rows: result.rows.map((row) => ({ ...row, id: `new-${row.id}` })),

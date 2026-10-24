@@ -1,5 +1,14 @@
 import type { FocusPosition } from '../types.ts';
+import { focusPositionsEqual } from '../model/FocusModel.ts';
 import { resolveNearestLeaf } from '../model/GridNavigation';
+
+function isBodyControl(element: HTMLElement | null): boolean {
+    return Boolean(
+        element &&
+        (element.classList.contains('grid-row-checkbox') ||
+            element.classList.contains('grid-group-toggle')),
+    );
+}
 
 export interface GridFocusControllerOptions {
     readonly root: HTMLElement;
@@ -93,7 +102,7 @@ export class GridFocusController {
         if (this.control && active.closest('[data-header-control]')) {
             this.pendingControl = true;
             this.focusRoot();
-        } else if (this.bodyControl && active.classList.contains('grid-row-checkbox')) {
+        } else if (this.bodyControl && isBodyControl(active)) {
             this.pendingBodyControl = true;
             this.focusRoot();
         }
@@ -125,7 +134,7 @@ export class GridFocusController {
             this.focusElement(first);
             return true;
         }
-        if (target?.classList.contains('grid-row-checkbox')) {
+        if (target && isBodyControl(target)) {
             const position = options.getPosition();
             if (position?.kind !== 'cell' || options.getBodyControl?.(position) !== target)
                 return false;
@@ -203,9 +212,7 @@ export class GridFocusController {
         if (
             this.bodyControl &&
             (revision !== this.revision || !options.getBodyControl?.(this.bodyControl)) &&
-            this.element(options.root.ownerDocument.activeElement)?.classList.contains(
-                'grid-row-checkbox',
-            )
+            isBodyControl(this.element(options.root.ownerDocument.activeElement))
         ) {
             this.pendingBodyControl = true;
             this.focusRoot();
@@ -238,11 +245,7 @@ export class GridFocusController {
             const current = options.getPosition();
             const previous = this.bodyControl;
             const control =
-                previous &&
-                current?.kind === 'cell' &&
-                current.rowId === previous.rowId &&
-                current.displayIndex === previous.displayIndex &&
-                current.colId === previous.colId
+                previous && current?.kind === 'cell' && focusPositionsEqual(current, previous)
                     ? options.getBodyControl?.(current)
                     : null;
             if (this.ownsNavigationFocus() && control) this.focusElement(control);
@@ -332,7 +335,7 @@ export class GridFocusController {
             !Number.isSafeInteger(displayIndex) ||
             displayIndex < 0 ||
             !options.root.contains(cell) ||
-            cell.closest('[role="grid"]') !== options.root
+            cell.closest('[role="grid"], [role="treegrid"]') !== options.root
         )
             return;
         options.onBodyCellClick(displayIndex, colId);
@@ -399,24 +402,20 @@ export class GridFocusController {
     private readonly onFocusIn = (event: FocusEvent): void => {
         const options = this.options;
         const body = this.element(event.target);
-        if (
-            options &&
-            body?.classList.contains('grid-row-checkbox') &&
-            options.root.contains(body)
-        ) {
+        if (options && body && isBodyControl(body) && options.root.contains(body)) {
             const colId = body.closest<HTMLElement>('.grid-cell')?.dataset.columnId;
             const index = Number(body.closest<HTMLElement>('.grid-row')?.dataset.rowIndex);
             if (colId && Number.isSafeInteger(index) && index >= 0) {
                 const position = options.getPosition();
-                this.bodyControl = {
-                    kind: 'cell',
-                    displayIndex: index,
-                    colId,
-                    rowId:
-                        position?.kind === 'cell' && position.displayIndex === index
-                            ? position.rowId
-                            : null,
-                };
+                this.bodyControl =
+                    position?.kind === 'cell' && position.displayIndex === index
+                        ? { ...position, colId }
+                        : {
+                              kind: 'cell',
+                              displayIndex: index,
+                              colId,
+                              rowId: null,
+                          };
             }
         }
         const target = this.element(event.target)?.closest<HTMLElement>('[data-header-control]');

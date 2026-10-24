@@ -134,7 +134,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         assert.equal(h.callbacks.values, 0);
         assert.ok(reads < 20, `Expected bounded direct reads, received ${reads}`);
         assert.throws(
-            () => h.pipeline.applyStatePatch({ version: 3, selection: live }, 'stateRestore'),
+            () => h.pipeline.applyStatePatch({ version: 4, selection: live }, 'stateRestore'),
             /generated/i,
         );
         h.pipeline.refreshRows();
@@ -226,6 +226,8 @@ describe('Atomic interaction restore and reconciliation', () => {
         });
         h.pipeline.selectAllCells();
         const selection = h.pipeline.getSelectionState();
+        assert.equal(selection.version, 1);
+        if (selection.version !== 1) throw new Error('Expected flat selection fixture');
         const range = selection.ranges[0];
         assert.equal(range.rows.kind, 'sourceIntervals');
         if (range.rows.kind !== 'sourceIntervals') throw new Error('Expected interval fixture');
@@ -373,7 +375,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         assert.deepEqual(h.pipeline.getSelectionState().rowIds, ['b']);
     });
 
-    test('v3 round trip replaces selection; legacy omission preserves; explicit empty clears', () => {
+    test('v4 round trip replaces selection; legacy omission preserves; explicit empty clears', () => {
         const h = harness();
         h.pipeline.setRowSelected({ rowId: 'b' }, true);
         h.pipeline.setCellRange(
@@ -381,7 +383,7 @@ describe('Atomic interaction restore and reconciliation', () => {
             { row: { rowId: 'b' }, colId: 'score' },
         );
         const saved = h.pipeline.getState();
-        assert.equal(saved.version, 3);
+        assert.equal(saved.version, 4);
         h.pipeline.clearSelection();
         h.pipeline.applyStatePatch(saved, 'stateRestore');
         assert.deepEqual(h.pipeline.getSelectionState(), saved.selection);
@@ -390,7 +392,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         h.pipeline.applyStatePatch({ version: 2, columns: saved.columns }, 'stateRestore');
         assert.equal(h.pipeline.getSelectionState(), selected);
         h.pipeline.applyStatePatch(
-            { version: 3, selection: { ...selected, rowIds: [], ranges: [] } },
+            { version: 4, selection: { ...selected, rowIds: [], ranges: [] } },
             'stateRestore',
         );
         assert.deepEqual(h.pipeline.getSelectionState().rowIds, []);
@@ -406,7 +408,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         const before = h.pipeline.getVersions();
         h.pipeline.applyStatePatch(
             {
-                version: 3,
+                version: 4,
                 sort: [{ colId: 'score', direction: 'asc' }],
                 pagination: { enabled: true, page: 0, pageSize: 1 },
                 selection,
@@ -444,18 +446,18 @@ describe('Atomic interaction restore and reconciliation', () => {
         const focus = h.pipeline.getFocusPosition();
         const versions = h.pipeline.getVersions();
         h.events.length = 0;
+        const flatSelection = h.pipeline.getSelectionState();
+        if (flatSelection.version !== 1) throw new Error('Expected flat selection fixture');
         for (const invalid of [
-            { ...h.pipeline.getSelectionState(), rowIds: ['unknown'] },
+            { ...flatSelection, rowIds: ['unknown'] },
             {
-                ...h.pipeline.getSelectionState(),
-                ranges: h.pipeline
-                    .getSelectionState()
-                    .ranges.map((range) => ({ ...range, colIds: ['missing'] })),
+                ...flatSelection,
+                ranges: flatSelection.ranges.map((range) => ({ ...range, colIds: ['missing'] })),
             },
         ]) {
             assert.throws(() =>
                 h.pipeline.applyStatePatch(
-                    { version: 3, quickFilter: '1', selection: invalid },
+                    { version: 4, quickFilter: '1', selection: invalid },
                     'stateRestore',
                 ),
             );
@@ -469,7 +471,7 @@ describe('Atomic interaction restore and reconciliation', () => {
             () =>
                 h.pipeline.applyStatePatch(
                     {
-                        version: 3,
+                        version: 4,
                         sort: [{ colId: 'score', direction: 'asc' }],
                         selection: state.selection,
                     },
@@ -520,7 +522,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         h.pipeline.applySelectionState(live);
         assert.deepEqual(h.pipeline.getSelectionState(), live);
         assert.throws(
-            () => h.pipeline.applyStatePatch({ version: 3, selection: live }, 'stateRestore'),
+            () => h.pipeline.applyStatePatch({ version: 4, selection: live }, 'stateRestore'),
             /generated/i,
         );
         assert.throws(

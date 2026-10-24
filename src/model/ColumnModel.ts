@@ -35,7 +35,7 @@ const CELL_DATA_TYPES = new Set<CellDataType>([
 ]);
 
 export interface NormalizedColumn<T extends object> {
-    readonly kind?: 'selection';
+    readonly kind?: 'selection' | 'hierarchy';
     readonly colId: string;
     readonly key?: keyof T & string;
     readonly name: string;
@@ -72,8 +72,23 @@ export interface PreparedColumnTransaction<T extends object> {
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
 }
 
+export interface HierarchyColumnDefinition {
+    readonly colId: string;
+    readonly name: string;
+    readonly width: number;
+    readonly minWidth: number;
+    readonly maxWidth?: number;
+    readonly flex: number | null;
+    readonly pinned: ColumnPin;
+    readonly isMovable: boolean;
+    readonly isResizable: boolean;
+}
+
 export class ColumnModel<T extends object> {
     private selectionColumn: Readonly<NormalizedColumn<T>> | null;
+    private hierarchyColumn: Readonly<NormalizedColumn<T>> | null = null;
+    private hierarchyDefinition: Readonly<NormalizedColumn<T>> | null = null;
+    private hierarchyInitialState: Readonly<ColumnStateItem> | null = null;
     private columns: readonly Readonly<NormalizedColumn<T>>[];
     private columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
     private initialState: Readonly<ColumnState>;
@@ -86,6 +101,9 @@ export class ColumnModel<T extends object> {
         {
             readonly columns: readonly Readonly<NormalizedColumn<T>>[];
             readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+            readonly hierarchyColumn: Readonly<NormalizedColumn<T>> | null;
+            readonly hierarchyDefinition: Readonly<NormalizedColumn<T>> | null;
+            readonly hierarchyInitialState: Readonly<ColumnStateItem> | null;
         }
     >();
 
@@ -265,6 +283,45 @@ export class ColumnModel<T extends object> {
         return this.state;
     }
 
+    prepareHierarchyColumn(
+        definition: Readonly<HierarchyColumnDefinition> | null,
+        context: Readonly<ColumnLayoutContext> = this.layout.context,
+        restore?: Readonly<ColumnState>,
+    ): PreparedColumnTransaction<T> | null {
+        this.assertActive();
+        let next = definition === null ? null : this.normalizeHierarchyColumn(definition);
+        if (sameHierarchyDefinition(next, this.hierarchyDefinition))
+            next = this.hierarchyDefinition;
+        let definitions = this.columnsById;
+        let state = this.state;
+        let initial = this.hierarchyInitialState;
+        if (next !== this.hierarchyDefinition) {
+            const updated = new Map(this.columnsById);
+            const previousId = this.hierarchyColumn?.colId;
+            if (previousId) updated.delete(previousId);
+            if (next) updated.set(next.colId, next);
+            definitions = updated;
+            initial = next ? columnStateItem(next) : null;
+            const items: Readonly<ColumnStateItem>[] = [];
+            for (const item of this.state.columns) {
+                if (item.colId !== previousId) items.push(item);
+                else if (next && next.colId === previousId) items.push(initial!);
+            }
+            if (next && next.colId !== previousId) items.unshift(initial!);
+            state = sameState(items, this.state.columns) ? this.state : freezeState(items);
+        }
+        if (restore !== undefined) {
+            this.assertCompleteRestore(restore, state.columns.length);
+            state = this.normalizeColumnPatch(
+                { version: restore.version, columns: restore.columns, applyOrder: true },
+                state,
+                definitions,
+                next?.colId,
+            );
+        }
+        return this.prepare(state, context, false, definitions, next, initial);
+    }
+
     getLayoutSnapshot(): Readonly<ColumnLayoutSnapshot<T>> {
         return this.layout;
     }
@@ -274,6 +331,21 @@ export class ColumnModel<T extends object> {
         context: Readonly<ColumnLayoutContext> = this.layout.context,
     ): PreparedColumnTransaction<T> | null {
         this.assertActive();
+        const state = this.normalizeColumnPatch(
+            patch,
+            this.state,
+            this.columnsById,
+            this.hierarchyColumn?.colId,
+        );
+        return this.prepare(state, context, false);
+    }
+
+    private normalizeColumnPatch(
+        patch: Readonly<ColumnStatePatch>,
+        base: Readonly<ColumnState>,
+        definitions: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>,
+        hierarchyId?: string,
+    ): Readonly<ColumnState> {
         assertRecord(patch, 'Column state patch');
         assertProperties(patch, ['version', 'columns', 'applyOrder'], 'Column state patch');
         if (patch.version !== 1) throw new Error('Unsupported column state version');
@@ -282,7 +354,7 @@ export class ColumnModel<T extends object> {
         }
         if (patch.columns !== undefined) assertDefinitions(patch.columns);
         const updates = patch.columns ?? [];
-        const itemsById = new Map(this.state.columns.map((item) => [item.colId, item]));
+        const itemsById = new Map(base.columns.map((item) => [item.colId, item]));
         const seen = new Set<string>();
         const ordered: string[] = [];
         for (const entry of updates) {
@@ -300,7 +372,9 @@ export class ColumnModel<T extends object> {
                 pinned: entry.pinned === undefined ? current.pinned : entry.pinned,
                 flex: entry.flex === undefined ? current.flex : entry.flex,
             };
-            const definition = this.columnsById.get(current.colId);
+            if (current.colId === hierarchyId && !next.isVisible)
+                throw new Error('The mandatory hierarchy column must remain visible');
+            const definition = definitions.get(current.colId);
             if (!definition) throw new Error(`Unknown column "${current.colId}"`);
             validateShared({ ...definition, ...next }, current.colId);
             itemsById.set(entry.colId, Object.freeze(next));
@@ -308,18 +382,15 @@ export class ColumnModel<T extends object> {
         const order = patch.applyOrder
             ? [
                   ...ordered,
-                  ...this.state.columns
-                      .filter((item) => !seen.has(item.colId))
-                      .map((item) => item.colId),
+                  ...base.columns.filter((item) => !seen.has(item.colId)).map((item) => item.colId),
               ]
-            : this.state.columns.map((item) => item.colId);
+            : base.columns.map((item) => item.colId);
         const items = order.map((id) => {
             const item = itemsById.get(id);
             if (!item) throw new Error(`Unknown column "${id}"`);
             return item;
         });
-        const state = sameState(items, this.state.columns) ? this.state : freezeState(items);
-        return this.prepare(state, context, false);
+        return sameState(items, base.columns) ? base : freezeState(items);
     }
 
     prepareColumnRestore(
@@ -327,11 +398,18 @@ export class ColumnModel<T extends object> {
         context: Readonly<ColumnLayoutContext> = this.layout.context,
     ): PreparedColumnTransaction<T> | null {
         this.assertActive();
+        this.assertCompleteRestore(state, this.state.columns.length);
+        return this.prepareColumnState(
+            { version: state.version, columns: state.columns, applyOrder: true },
+            context,
+        );
+    }
+
+    private assertCompleteRestore(state: Readonly<ColumnState>, count: number): void {
         assertRecord(state, 'Column state');
         assertProperties(state, ['version', 'columns'], 'Column state');
         assertDefinitions(state.columns);
-        if (state.columns.length !== this.columns.length)
-            throw new Error('Full column state must be complete');
+        if (state.columns.length !== count) throw new Error('Full column state must be complete');
         for (const item of state.columns) {
             assertRecord(item, 'Column state item');
             for (const field of STATE_FIELDS) {
@@ -343,45 +421,61 @@ export class ColumnModel<T extends object> {
                 }
             }
         }
-        return this.prepareColumnState(
-            { version: state.version, columns: state.columns, applyOrder: true },
-            context,
-        );
     }
 
     prepareReset(
         context: Readonly<ColumnLayoutContext> = this.layout.context,
     ): PreparedColumnTransaction<T> | null {
-        return this.prepareColumnRestore(this.initialState, context);
+        const initial = this.hierarchyInitialState
+            ? freezeState([this.hierarchyInitialState, ...this.initialState.columns])
+            : this.initialState;
+        return this.prepareColumnRestore(initial, context);
     }
 
     prepareReflow(context: Readonly<ColumnLayoutContext>): PreparedColumnTransaction<T> | null {
         return this.prepare(this.state, context, true);
     }
 
-    commitPrepared(change: PreparedColumnTransaction<T>): void {
+    assertCanCommit(change: Readonly<PreparedColumnTransaction<T>>): void {
         this.assertActive();
         const prepared = this.prepared.get(change);
         if (!prepared) throw new Error('Foreign or unprepared column transaction');
         if (change.baseVersion !== this.layout.layoutVersion)
             throw new Error('Stale column transaction');
+    }
+
+    commitPrepared(change: PreparedColumnTransaction<T>): void {
+        this.assertCanCommit(change);
+        const prepared = this.prepared.get(change)!;
         this.prepared.delete(change);
         this.state = change.state;
         this.layout = change.layout;
         this.columns = prepared.columns;
         this.columnsById = prepared.columnsById;
+        this.hierarchyColumn = prepared.hierarchyColumn;
+        this.hierarchyDefinition = prepared.hierarchyDefinition;
+        this.hierarchyInitialState = prepared.hierarchyInitialState;
     }
 
     private prepare(
         state: Readonly<ColumnState>,
         context: Readonly<ColumnLayoutContext>,
         external: boolean,
+        definitions: ReadonlyMap<string, Readonly<NormalizedColumn<T>>> = this.columnsById,
+        hierarchyDefinition: Readonly<NormalizedColumn<T>> | null = this.hierarchyDefinition,
+        hierarchyInitialState: Readonly<ColumnStateItem> | null = this.hierarchyInitialState,
     ): PreparedColumnTransaction<T> | null {
         this.assertActive();
-        if (state === this.state && sameLayoutContext(context, this.layout.context)) return null;
+        if (
+            state === this.state &&
+            definitions === this.columnsById &&
+            hierarchyDefinition === this.hierarchyDefinition &&
+            sameLayoutContext(context, this.layout.context)
+        )
+            return null;
         const layout = resolveColumnLayout(
             state,
-            this.columnsById,
+            definitions,
             context,
             this.layout.layoutVersion + 1,
             external,
@@ -403,12 +497,30 @@ export class ColumnModel<T extends object> {
             state,
             layout,
         });
+        const hierarchyColumn =
+            state === this.state && hierarchyDefinition === this.hierarchyDefinition
+                ? this.hierarchyColumn
+                : hierarchyDefinition
+                  ? Object.freeze({
+                        ...hierarchyDefinition,
+                        ...stateById.get(hierarchyDefinition.colId),
+                    })
+                  : null;
+        const columnsById =
+            state === this.state && definitions === this.columnsById
+                ? this.columnsById
+                : new Map(columns.map((column) => [column.colId, column]));
+        if (columnsById !== this.columnsById && hierarchyColumn)
+            (columnsById as Map<string, Readonly<NormalizedColumn<T>>>).set(
+                hierarchyColumn.colId,
+                hierarchyColumn,
+            );
         this.prepared.set(change, {
             columns,
-            columnsById:
-                state === this.state
-                    ? this.columnsById
-                    : new Map(columns.map((column) => [column.colId, column])),
+            columnsById,
+            hierarchyColumn,
+            hierarchyDefinition,
+            hierarchyInitialState,
         });
         return change;
     }
@@ -417,6 +529,9 @@ export class ColumnModel<T extends object> {
         if (this.destroyed) return;
         this.destroyed = true;
         this.selectionColumn = null;
+        this.hierarchyColumn = null;
+        this.hierarchyDefinition = null;
+        this.hierarchyInitialState = null;
         this.columns = Object.freeze([]);
         this.columnsById = new Map();
         this.processingIndices = new Map();
@@ -452,14 +567,80 @@ export class ColumnModel<T extends object> {
 
     getRenderIndex(colId: string): number | undefined {
         return this.selectionColumn?.colId === colId
-            ? this.columns.length
-            : this.getProcessingIndex(colId);
+            ? this.columns.length + (this.hierarchyColumn ? 1 : 0)
+            : this.hierarchyColumn?.colId === colId
+              ? this.columns.length
+              : this.getProcessingIndex(colId);
     }
 
     getRenderColumn(index: number): Readonly<NormalizedColumn<T>> | undefined {
-        return index === this.columns.length
+        if (this.hierarchyColumn && index === this.columns.length) return this.hierarchyColumn;
+        return index === this.columns.length + (this.hierarchyColumn ? 1 : 0)
             ? (this.selectionColumn ?? undefined)
             : this.columns[index];
+    }
+
+    private normalizeHierarchyColumn(
+        definition: Readonly<HierarchyColumnDefinition>,
+    ): Readonly<NormalizedColumn<T>> {
+        assertRecord(definition, 'Hierarchy column definition');
+        assertProperties(
+            definition,
+            [
+                'colId',
+                'name',
+                'width',
+                'minWidth',
+                'maxWidth',
+                'flex',
+                'pinned',
+                'isMovable',
+                'isResizable',
+            ],
+            'Hierarchy column definition',
+        );
+        definition = {
+            colId: definition.colId,
+            name: definition.name,
+            width: definition.width,
+            minWidth: definition.minWidth,
+            maxWidth: definition.maxWidth,
+            flex: definition.flex,
+            pinned: definition.pinned,
+            isMovable: definition.isMovable,
+            isResizable: definition.isResizable,
+        };
+        for (const field of [
+            'colId',
+            'name',
+            'width',
+            'minWidth',
+            'flex',
+            'pinned',
+            'isMovable',
+            'isResizable',
+        ] as const)
+            if (definition[field] === undefined)
+                throw new Error(`Hierarchy column definition is missing "${field}"`);
+        if (typeof definition.colId !== 'string' || !definition.colId.trim())
+            throw new Error('Hierarchy column requires a nonblank ID');
+        const existing = this.columnsById.get(definition.colId);
+        if (
+            (existing && existing.kind !== 'hierarchy') ||
+            this.selectionColumn?.colId === definition.colId
+        )
+            throw new Error(`Hierarchy column ID collision "${definition.colId}"`);
+        validateShared(definition, definition.colId);
+        return Object.freeze({
+            kind: 'hierarchy',
+            ...definition,
+            isVisible: true,
+            isEditable: false,
+            isFilterable: false,
+            isSortable: false,
+            cellDataType: 'text',
+            valueVersion: 0,
+        });
     }
 
     hasColumn(colId: string): boolean {
@@ -564,6 +745,36 @@ function freezeState(items: readonly Readonly<ColumnStateItem>[]): Readonly<Colu
         version: 1,
         columns: Object.freeze(items.map((item) => Object.freeze({ ...item }))),
     });
+}
+
+function columnStateItem<T extends object>(
+    column: Readonly<NormalizedColumn<T>>,
+): Readonly<ColumnStateItem> {
+    return Object.freeze({
+        colId: column.colId,
+        width: column.width,
+        isVisible: column.isVisible,
+        pinned: column.pinned,
+        flex: column.flex,
+    });
+}
+
+function sameHierarchyDefinition<T extends object>(
+    a: Readonly<NormalizedColumn<T>> | null,
+    b: Readonly<NormalizedColumn<T>> | null,
+): boolean {
+    if (a === null || b === null) return a === b;
+    return (
+        a.colId === b.colId &&
+        a.name === b.name &&
+        a.width === b.width &&
+        a.minWidth === b.minWidth &&
+        a.maxWidth === b.maxWidth &&
+        a.flex === b.flex &&
+        a.pinned === b.pinned &&
+        a.isMovable === b.isMovable &&
+        a.isResizable === b.isResizable
+    );
 }
 
 function sameState(

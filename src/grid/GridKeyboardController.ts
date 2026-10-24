@@ -12,6 +12,10 @@ interface KeyboardOptions {
     readonly getRangeContext?: () => Readonly<NavigationContext>;
     readonly onNavigate: (target: Readonly<NavigationTarget>, extend: boolean) => boolean;
     readonly onControlKey: (event: KeyboardEvent) => boolean;
+    readonly onHierarchyKey?: (
+        event: KeyboardEvent,
+        position: Readonly<NavigationTarget>,
+    ) => boolean;
     readonly onHeaderSort: (colId: string, additive: boolean) => boolean;
     readonly onHeaderMenu: (colId: string) => boolean;
     readonly onSelectionKey?: (
@@ -64,6 +68,21 @@ export class GridKeyboardController {
         // Keep the same IME boundary guard before dispatching native-control commands.
         if (!options || event.defaultPrevented || event.isComposing || event.keyCode === 229)
             return;
+        if (
+            options.onHierarchyKey &&
+            event.target === options.root &&
+            options.root.ownerDocument.activeElement === options.root &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !shouldIgnoreGridKey(event) &&
+            options.onHierarchyKey(event, options.getPosition())
+        ) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
         if (options.onControlKey(event)) {
             event.preventDefault();
             event.stopPropagation();

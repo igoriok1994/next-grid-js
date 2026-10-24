@@ -6,6 +6,7 @@ import type {
     CellRendererParams,
     ColumnDef,
     GridApi,
+    GridOptions,
 } from '../src';
 import { createStoryGrid } from './lifecycle';
 
@@ -265,7 +266,7 @@ function budgetEditor(params: Readonly<CellEditorParams<Project>>): CellEditorIn
     return { element, getValue: (): string => input.value, destroy: (): void => element.remove() };
 }
 
-function renderPortfolio(): HTMLElement {
+function renderPortfolio(hierarchical = false): HTMLElement {
     const shell = document.createElement('div');
     shell.className = 'next-grid-story next-grid-portfolio-story next-grid-showcase-story';
     const toolbar = document.createElement('div');
@@ -285,7 +286,10 @@ function renderPortfolio(): HTMLElement {
         if (!api) return;
         undo.disabled = !api.canUndo();
         redo.disabled = !api.canRedo();
-        summary.textContent = `${rowCount} projects`;
+        const counts = api.getHierarchyCounts();
+        summary.textContent = counts
+            ? `${counts.sourceRows} projects | ${counts.visibleNodes} nodes`
+            : `${rowCount} projects`;
     };
     const run = (action: () => void): void => {
         try {
@@ -355,13 +359,35 @@ function renderPortfolio(): HTMLElement {
         }),
     );
     toolbar.append(title, search, filter, undo, redo, reset, summary);
+    if (hierarchical) {
+        for (const [name, action] of [
+            [
+                'Expand all',
+                (): void => {
+                    api?.expandAllGroups();
+                },
+            ],
+            [
+                'Collapse all',
+                (): void => {
+                    api?.collapseAllGroups();
+                },
+            ],
+        ] as const) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = name;
+            button.addEventListener('click', (): void => run(action));
+            toolbar.append(button);
+        }
+    }
     shell.append(toolbar, host);
     const columns: ColumnDef<Project>[] = [
         {
             key: 'project',
             name: 'Project',
             width: 220,
-            pinned: 'start',
+            pinned: hierarchical ? null : 'start',
             cellRenderer: projectLabel,
         },
         {
@@ -435,7 +461,7 @@ function renderPortfolio(): HTMLElement {
                     : 'Budget must be a nonnegative number',
         },
     ];
-    api = createStoryGrid({
+    const options: GridOptions<Project> = {
         container: host,
         columnDefs: columns,
         rowData: projectRows(),
@@ -458,10 +484,38 @@ function renderPortfolio(): HTMLElement {
         onError: (event): void => {
             summary.textContent = event.message;
         },
-    });
+    };
+    api = createStoryGrid<Project>(
+        hierarchical
+            ? {
+                  ...options,
+                  rowGrouping: {
+                      columns: ['department', 'status'],
+                      autoColumn: { name: 'Department / Status', width: 220, pinned: 'start' },
+                  },
+                  valueColumns: [
+                      { colId: 'budget', aggFunc: 'sum' },
+                      { colId: 'progress', aggFunc: 'avg' },
+                  ],
+                  groupTotals: true,
+                  grandTotal: true,
+                  defaultExpandedDepth: 'all',
+                  aggregateFormatter: ({ colId, value }): string =>
+                      value === null || value === undefined
+                          ? ''
+                          : colId === 'budget'
+                            ? money.format(Number(value))
+                            : `${Math.round(Number(value))}%`,
+              }
+            : options,
+    );
     api.addEventListener('historyChanged', sync);
     sync();
     return shell;
 }
 
-export const ProjectPortfolio: Story = { render: renderPortfolio };
+export const ProjectPortfolio: Story = { render: (): HTMLElement => renderPortfolio() };
+export const HierarchicalProjectPortfolio: Story = {
+    name: 'Hierarchical Project Portfolio',
+    render: (): HTMLElement => renderPortfolio(true),
+};

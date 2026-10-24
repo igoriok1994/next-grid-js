@@ -382,7 +382,7 @@ export class GridSelectionController {
             !cell ||
             !row ||
             !options.root.contains(cell) ||
-            cell.closest('[role="grid"]') !== options.root
+            cell.closest('[role="grid"], [role="treegrid"]') !== options.root
         )
             return null;
         const displayIndex = Number(row.dataset.rowIndex);
@@ -491,7 +491,7 @@ export class GridSelectionController {
             options?.showCheckbox &&
             input &&
             options.root.contains(input) &&
-            input.closest('[role="grid"]') === options.root
+            input.closest('[role="grid"], [role="treegrid"]') === options.root
         ) {
             if (input.disabled || event.defaultPrevented) return;
             if (event.altKey) {

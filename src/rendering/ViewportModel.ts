@@ -100,7 +100,10 @@ export class ViewportModel {
         }
 
         return {
-            logicalScrollTop: (physicalScrollTop / physicalMaxScroll) * logicalMaxScroll,
+            logicalScrollTop:
+                physicalHeight === logicalHeight
+                    ? physicalScrollTop
+                    : (physicalScrollTop / physicalMaxScroll) * logicalMaxScroll,
             physicalScrollTop,
         };
     }
@@ -115,6 +118,7 @@ export class ViewportModel {
             Math.min(logicalHeight, this.maxPhysicalHeight) - this.snapshot.height,
         );
         if (logicalMax === 0 || physicalMax === 0) return 0;
+        if (logicalMax === physicalMax) return Math.max(0, Math.min(logicalMax, logicalScrollTop));
         return (Math.max(0, Math.min(logicalMax, logicalScrollTop)) / logicalMax) * physicalMax;
     }
 

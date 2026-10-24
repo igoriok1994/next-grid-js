@@ -5,7 +5,22 @@ import type {
     RowIndexInterval,
     RowSelectionOptions,
     SelectionState,
+    SelectionStateV1,
+    SelectionStateV2,
+    HierarchyNodeKey,
 } from '../types.ts';
+import {
+    validateHierarchyNodeKey,
+    hierarchyNodeKeysEqual,
+    type HierarchyKeyContext,
+} from '../data/hierarchy/HierarchyKey.ts';
+
+export interface SelectionHierarchyContext {
+    readonly schemaKey: string;
+    readonly keyContext: Readonly<HierarchyKeyContext>;
+    readonly hasNode: (key: Readonly<HierarchyNodeKey>) => boolean;
+    readonly getDisplayIndex: (key: Readonly<HierarchyNodeKey>) => number | undefined;
+}
 
 export interface SelectedRowEntry {
     readonly rowId: string;
@@ -22,6 +37,7 @@ interface CompiledRange {
     readonly state: Readonly<CellRangeState>;
     readonly columns: ReadonlySet<string>;
     readonly rows: ReadonlySet<string> | null;
+    readonly displayRows: Readonly<RowIndexInterval> | null;
 }
 
 interface PreparedSelection {
@@ -29,6 +45,7 @@ interface PreparedSelection {
     readonly membership: ReadonlyMap<string, number>;
     readonly baseRevision: number;
     readonly ranges: readonly CompiledRange[];
+    readonly hierarchy: Readonly<SelectionHierarchyContext> | null;
 }
 
 const EMPTY_RANGES: SelectionState['ranges'] = Object.freeze([]);
@@ -46,11 +63,14 @@ export class SelectionModel {
     private ranges: readonly CompiledRange[] = Object.freeze([]);
     private candidates = new WeakMap<Readonly<SelectionChange>, PreparedSelection>();
     private destroyed = false;
+    private preparing = false;
+    private hierarchy: Readonly<SelectionHierarchyContext> | null;
 
     constructor(
         mode: false | RowSelectionOptions['mode'],
         identity: SelectionState['rowIdentity'],
         cells: false | Readonly<CellSelectionOptions> = false,
+        hierarchy: Readonly<SelectionHierarchyContext> | null = null,
     ) {
         if (mode !== false && mode !== 'single' && mode !== 'multiple')
             throw new Error('Invalid row selection mode');
@@ -68,7 +88,14 @@ export class SelectionModel {
         this.maxRanges = cells === false ? 64 : (cells.maxRanges ?? 64);
         if (!Number.isSafeInteger(this.maxRanges) || this.maxRanges < 1)
             throw new Error('Cell range limit must be a positive safe integer');
-        this.snapshot = createSnapshot(normalizeSelectionIdentity(identity), this.entries);
+        this.hierarchy = hierarchy;
+        this.snapshot = createSnapshot(
+            normalizeSelectionIdentity(identity),
+            this.entries,
+            EMPTY_RANGES,
+            undefined,
+            hierarchy !== null,
+        );
     }
 
     getSnapshot(): Readonly<SelectionState> {
@@ -79,8 +106,48 @@ export class SelectionModel {
         return this.version;
     }
 
-    getRowEntries(): readonly Readonly<SelectedRowEntry>[] {
-        return this.entries;
+    prepareSnapshot(
+        state: Readonly<SelectionState>,
+        rows: readonly Readonly<SelectedRowEntry>[],
+    ): Readonly<SelectionChange> | null {
+        assertSelectionStateVersion(state);
+        if (
+            state.rowIds.length !== rows.length ||
+            state.rowIds.some((id, index) => id !== rows[index].rowId)
+        )
+            throw new Error('Resolved selected rows must match the selection snapshot');
+        return this.prepareSelection(rows, state.ranges, state.rowIdentity);
+    }
+
+    prepareHierarchy(
+        hierarchy: Readonly<SelectionHierarchyContext> | null,
+        rows: readonly Readonly<SelectedRowEntry>[] = this.entries,
+        identity: SelectionState['rowIdentity'] = this.snapshot.rowIdentity,
+        ranges: SelectionState['ranges'] = this.snapshot.ranges,
+    ): Readonly<SelectionChange> | null {
+        return this.prepareChange(() => {
+            const currentEpoch = (key: Readonly<CellKey>): boolean =>
+                key.kind !== 'node' ||
+                key.node.key.kind !== 'data' ||
+                key.node.key.dataIdentity.kind !== 'source' ||
+                key.node.key.dataIdentity.dataEpoch === hierarchy?.keyContext.dataEpoch;
+            const retained = ranges.filter(
+                (range) =>
+                    range.rows.kind !== 'hierarchy' ||
+                    (hierarchy?.schemaKey === range.rows.schemaKey &&
+                        range.anchor.kind === 'node' &&
+                        range.focus.kind === 'node' &&
+                        currentEpoch(range.anchor) &&
+                        currentEpoch(range.focus) &&
+                        hierarchy.getDisplayIndex(range.anchor.node.key) !== undefined &&
+                        hierarchy.getDisplayIndex(range.focus.node.key) !== undefined),
+            );
+            return this.prepareSelectionUnsafe(rows, retained, identity, hierarchy);
+        });
+    }
+
+    getRowEntries(base?: Readonly<SelectionChange>): readonly Readonly<SelectedRowEntry>[] {
+        return base ? this.getPrepared(base).entries : this.entries;
     }
 
     isRowSelected(rowId: string): boolean {
@@ -112,27 +179,76 @@ export class SelectionModel {
         return false;
     }
 
-    prepareRows(
-        rows: readonly Readonly<SelectedRowEntry>[],
-        identity: SelectionState['rowIdentity'] = this.snapshot.rowIdentity,
-    ): Readonly<SelectionChange> | null {
-        return this.prepareSelection(
-            rows,
-            sameIdentity(identity, this.snapshot.rowIdentity) ? this.snapshot.ranges : EMPTY_RANGES,
-            identity,
+    isDisplayCellSelected(displayIndex: number, colId: string, excludedRangeId?: string): boolean {
+        if (!Number.isSafeInteger(displayIndex) || displayIndex < 0) return false;
+        return this.ranges.some(
+            (range) =>
+                range.state.rangeId !== excludedRangeId &&
+                range.columns.has(colId) &&
+                range.displayRows !== null &&
+                displayIndex >= range.displayRows.first &&
+                displayIndex <= range.displayRows.last,
         );
     }
 
-    prepareRanges(ranges: SelectionState['ranges']): Readonly<SelectionChange> | null {
-        return this.prepareSelection(this.entries, ranges);
+    prepareRows(
+        rows: readonly Readonly<SelectedRowEntry>[],
+        identity?: SelectionState['rowIdentity'],
+        base?: Readonly<SelectionChange>,
+    ): Readonly<SelectionChange> | null {
+        const prepared = base ? this.getPrepared(base) : undefined;
+        const snapshot = base?.selection ?? this.snapshot;
+        const descriptor = identity ?? snapshot.rowIdentity;
+        return this.prepareSelection(
+            rows,
+            sameIdentity(descriptor, snapshot.rowIdentity) ? snapshot.ranges : EMPTY_RANGES,
+            descriptor,
+            prepared ? prepared.hierarchy : this.hierarchy,
+        );
+    }
+
+    prepareRanges(
+        ranges: SelectionState['ranges'],
+        base?: Readonly<SelectionChange>,
+    ): Readonly<SelectionChange> | null {
+        const prepared = base ? this.getPrepared(base) : undefined;
+        return this.prepareSelection(
+            prepared?.entries ?? this.entries,
+            ranges,
+            base?.selection.rowIdentity ?? this.snapshot.rowIdentity,
+            prepared ? prepared.hierarchy : this.hierarchy,
+        );
     }
 
     prepareSelection(
         rows: readonly Readonly<SelectedRowEntry>[],
         ranges: SelectionState['ranges'],
         identity: SelectionState['rowIdentity'] = this.snapshot.rowIdentity,
+        hierarchy: Readonly<SelectionHierarchyContext> | null = this.hierarchy,
+    ): Readonly<SelectionChange> | null {
+        return this.prepareChange(() =>
+            this.prepareSelectionUnsafe(rows, ranges, identity, hierarchy),
+        );
+    }
+
+    private prepareChange(
+        work: () => Readonly<SelectionChange> | null,
     ): Readonly<SelectionChange> | null {
         this.assertActive();
+        this.preparing = true;
+        try {
+            return work();
+        } finally {
+            this.preparing = false;
+        }
+    }
+
+    private prepareSelectionUnsafe(
+        rows: readonly Readonly<SelectedRowEntry>[],
+        ranges: SelectionState['ranges'],
+        identity: SelectionState['rowIdentity'],
+        hierarchy: Readonly<SelectionHierarchyContext> | null,
+    ): Readonly<SelectionChange> | null {
         const descriptor = normalizeSelectionIdentity(identity);
         if (!Array.isArray(rows)) throw new Error('Selected rows must be an array');
         if (this.mode === false && rows.length !== 0) throw new Error('Row selection is disabled');
@@ -164,10 +280,10 @@ export class SelectionModel {
         if (ranges.length > this.maxRanges) throw new Error('Cell range limit exceeded');
         let compiled = this.ranges;
         let nextRanges = this.snapshot.ranges;
-        if (ranges !== this.snapshot.ranges) {
+        if (ranges !== this.snapshot.ranges || hierarchy !== this.hierarchy) {
             const ids = new Set<string>();
             const prepared = ranges.map((range) => {
-                const result = normalizeRange(range, this.cellMode);
+                const result = normalizeRange(range, this.cellMode, hierarchy);
                 if (ids.has(result.state.rangeId)) throw new Error('Duplicate range identity');
                 ids.add(result.state.rangeId);
                 return result;
@@ -175,7 +291,12 @@ export class SelectionModel {
             if (!sameRanges(prepared, this.ranges)) {
                 compiled = Object.freeze(prepared);
                 nextRanges = Object.freeze(prepared.map((range) => range.state));
-            }
+            } else if (hierarchy !== this.hierarchy)
+                compiled = Object.freeze(
+                    prepared.map((range, index) =>
+                        Object.freeze({ ...range, state: this.ranges[index].state }),
+                    ),
+                );
         }
         if (descriptor.kind === 'generated') {
             for (const range of compiled) {
@@ -188,11 +309,13 @@ export class SelectionModel {
             entries.length === this.snapshot.rowIds.length &&
             entries.every((entry, index) => entry.rowId === this.snapshot.rowIds[index]);
         const sameSnapshot =
+            this.snapshot.version === (hierarchy ? 2 : 1) &&
             sameIdentity(descriptor, this.snapshot.rowIdentity) &&
             sameRows &&
             nextRanges === this.snapshot.ranges;
         if (
             sameSnapshot &&
+            hierarchy === this.hierarchy &&
             entries.length === this.entries.length &&
             entries.every((entry, index) => {
                 const previous = this.entries[index];
@@ -210,6 +333,7 @@ export class SelectionModel {
                       frozen,
                       nextRanges,
                       sameRows ? this.snapshot.rowIds : undefined,
+                      hierarchy !== null,
                   ),
             previousVersion: this.version,
         });
@@ -218,6 +342,7 @@ export class SelectionModel {
             membership,
             ranges: compiled,
             baseRevision: this.revision,
+            hierarchy,
         });
         return change;
     }
@@ -226,29 +351,44 @@ export class SelectionModel {
         row: Readonly<SelectedRowEntry>,
         selected: boolean,
         replace = false,
+        base?: Readonly<SelectionChange>,
     ): Readonly<SelectionChange> | null {
         this.assertActive();
+        const prepared = base ? this.getPrepared(base) : undefined;
+        const membership = prepared?.membership ?? this.membership;
+        const entries = prepared?.entries ?? this.entries;
         const entry = normalizeEntry(row);
         if (typeof selected !== 'boolean' || typeof replace !== 'boolean')
             throw new Error('Row selection flags must be boolean');
-        const previousIndex = this.membership.get(entry.rowId);
+        const previousIndex = membership.get(entry.rowId);
         if (previousIndex !== undefined && previousIndex !== entry.sourceIndex)
             throw new Error(
                 'Selected row identity cannot change its source index in a row gesture',
             );
-        if (selected && (replace || this.mode === 'single')) return this.prepareRows([entry]);
+        if (selected && (replace || this.mode === 'single'))
+            return this.prepareRows([entry], undefined, base);
         if (selected) {
-            if (this.membership.get(entry.rowId) === entry.sourceIndex) return null;
-            return this.prepareRows([
-                ...this.entries.filter((previous) => previous.rowId !== entry.rowId),
-                entry,
-            ]);
+            if (membership.get(entry.rowId) === entry.sourceIndex) return base ?? null;
+            return this.prepareRows(
+                [...entries.filter((previous) => previous.rowId !== entry.rowId), entry],
+                undefined,
+                base,
+            );
         }
-        if (!this.membership.has(entry.rowId)) return null;
-        return this.prepareRows(this.entries.filter((previous) => previous.rowId !== entry.rowId));
+        if (!membership.has(entry.rowId)) return base ?? null;
+        return this.prepareRows(
+            entries.filter((previous) => previous.rowId !== entry.rowId),
+            undefined,
+            base,
+        );
     }
 
-    commitPrepared(change: Readonly<SelectionChange>): void {
+    private getPrepared(change: Readonly<SelectionChange>): PreparedSelection {
+        this.assertCanCommit(change);
+        return this.candidates.get(change)!;
+    }
+
+    assertCanCommit(change: Readonly<SelectionChange>): void {
         this.assertActive();
         const prepared = this.candidates.get(change);
         if (!prepared) throw new Error('Invalid or foreign selection candidate');
@@ -258,10 +398,16 @@ export class SelectionModel {
             change.previousSelection !== this.snapshot
         )
             throw new Error('Prepared selection candidate is stale');
+    }
+
+    commitPrepared(change: Readonly<SelectionChange>): void {
+        this.assertCanCommit(change);
+        const prepared = this.candidates.get(change)!;
         this.candidates.delete(change);
         this.entries = prepared.entries;
         this.membership = prepared.membership;
         this.ranges = prepared.ranges;
+        this.hierarchy = prepared.hierarchy;
         this.snapshot = change.selection;
         // Source-position metadata can change without changing exported membership. It must
         // invalidate prepared candidates, but not emit a public selection change.
@@ -270,17 +416,40 @@ export class SelectionModel {
     }
 
     destroy(): void {
+        if (this.preparing) throw new Error('Cannot destroy selection during preparation');
         this.destroyed = true;
         this.entries = Object.freeze([]);
         this.membership = new Map();
         this.ranges = Object.freeze([]);
+        this.hierarchy = null;
         this.snapshot = createSnapshot(this.snapshot.rowIdentity, this.entries);
         this.candidates = new WeakMap();
     }
 
     private assertActive(): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed selection model');
+        if (this.preparing) throw new Error('Cannot reenter selection preparation');
     }
+}
+
+export function assertSelectionStateVersion(state: Readonly<SelectionState>, legacy = false): void {
+    assertObject(state, ['version', 'rowIdentity', 'rowIds', 'ranges']);
+    if ((state.version !== 1 && state.version !== 2) || (legacy && state.version !== 1))
+        throw new Error(
+            'Legacy grid selection must use version 1; current selection supports versions 1 and 2',
+        );
+    if (!Array.isArray(state.rowIds) || !Array.isArray(state.ranges))
+        throw new Error('Invalid selection snapshot');
+    if (
+        state.version === 1 &&
+        state.ranges.some(
+            (range: Readonly<CellRangeState>) =>
+                range?.rows?.kind === 'hierarchy' ||
+                range?.anchor?.kind === 'node' ||
+                range?.focus?.kind === 'node',
+        )
+    )
+        throw new Error('Legacy selection v1 cannot contain hierarchy addresses');
 }
 
 function normalizeEntry(value: Readonly<SelectedRowEntry>): Readonly<SelectedRowEntry> {
@@ -301,12 +470,13 @@ function normalizeEntry(value: Readonly<SelectedRowEntry>): Readonly<SelectedRow
 function normalizeRange(
     value: Readonly<CellRangeState>,
     mode: false | CellSelectionOptions['mode'],
+    hierarchy: Readonly<SelectionHierarchyContext> | null,
 ): CompiledRange {
     assertObject(value, ['rangeId', 'rows', 'colIds', 'anchor', 'focus']);
     assertId(value.rangeId);
     const columns = normalizeIds(value.colIds);
     const rows = value.rows;
-    assertObject(rows, ['kind', 'rowIds', 'dataEpoch', 'intervals']);
+    assertObject(rows, ['kind', 'rowIds', 'dataEpoch', 'intervals', 'schemaKey']);
     let cohort: CellRangeState['rows'];
     let membership: ReadonlySet<string> | null;
     if (rows.kind === 'ids') {
@@ -337,15 +507,42 @@ function normalizeRange(
             dataEpoch: rows.dataEpoch,
             intervals: Object.freeze(intervals),
         });
+    } else if (rows.kind === 'hierarchy') {
+        assertObject(rows, ['kind', 'schemaKey']);
+        if (!hierarchy) throw new Error('Hierarchy ranges require an active hierarchy');
+        assertId(rows.schemaKey);
+        if (rows.schemaKey !== hierarchy.schemaKey)
+            throw new Error('Hierarchy range schema does not match');
+        cohort = Object.freeze({ kind: 'hierarchy', schemaKey: rows.schemaKey });
+        membership = null;
     } else throw new Error('Invalid cell row cohort');
-    const anchor = normalizeCellKey(value.anchor, columns, membership, cohort);
-    const focus = normalizeCellKey(value.focus, columns, membership, cohort);
+    const anchor = normalizeCellKey(value.anchor, columns, membership, cohort, hierarchy);
+    const focus = normalizeCellKey(value.focus, columns, membership, cohort, hierarchy);
+    let displayRows: Readonly<RowIndexInterval> | null = null;
+    if (cohort.kind === 'hierarchy') {
+        if (anchor.kind !== 'node' || focus.kind !== 'node' || !hierarchy)
+            throw new Error('Hierarchy range requires structural endpoints');
+        const first = hierarchy.getDisplayIndex(anchor.node.key);
+        const last = hierarchy.getDisplayIndex(focus.node.key);
+        if (
+            first === undefined ||
+            last === undefined ||
+            !Number.isSafeInteger(first) ||
+            !Number.isSafeInteger(last) ||
+            first < 0 ||
+            last < 0
+        )
+            throw new Error('Hierarchy range endpoints must be on the displayed page');
+        displayRows = Object.freeze({ first: Math.min(first, last), last: Math.max(first, last) });
+    }
     if (mode === 'single') {
         const oneRow =
             cohort.kind === 'ids'
                 ? cohort.rowIds.length === 1
-                : cohort.intervals.length === 1 &&
-                  cohort.intervals[0].first === cohort.intervals[0].last;
+                : cohort.kind === 'hierarchy'
+                  ? sameCellKey(anchor, focus)
+                  : cohort.intervals.length === 1 &&
+                    cohort.intervals[0].first === cohort.intervals[0].last;
         if (!oneRow || columns.size !== 1)
             throw new Error('Single cell selection requires one row and one column');
     }
@@ -359,6 +556,7 @@ function normalizeRange(
         }),
         rows: membership,
         columns,
+        displayRows,
     };
 }
 
@@ -367,10 +565,24 @@ function normalizeCellKey(
     columns: ReadonlySet<string>,
     rows: ReadonlySet<string> | null,
     cohort: CellRangeState['rows'],
+    hierarchy: Readonly<SelectionHierarchyContext> | null,
 ): Readonly<CellKey> {
-    assertObject(key, ['kind', 'rowId', 'sourceIndex', 'dataEpoch', 'colId']);
+    assertObject(key, ['kind', 'rowId', 'sourceIndex', 'dataEpoch', 'colId', 'node']);
     assertId(key.colId);
     if (!columns.has(key.colId)) throw new Error('Cell key is outside its column cohort');
+    if (key.kind === 'node') {
+        assertObject(key, ['kind', 'node', 'colId']);
+        assertObject(key.node, ['kind', 'key']);
+        if (cohort.kind !== 'hierarchy' || !hierarchy || key.node.kind !== 'node')
+            throw new Error('Structural cell requires a hierarchy cohort');
+        const nodeKey = validateHierarchyNodeKey(key.node.key, hierarchy.keyContext);
+        if (!hierarchy.hasNode(nodeKey)) throw new Error('Hierarchy cell node is not a member');
+        return Object.freeze({
+            kind: 'node',
+            node: Object.freeze({ kind: 'node', key: nodeKey }),
+            colId: key.colId,
+        });
+    }
     if (key.kind === 'id') {
         assertObject(key, ['kind', 'rowId', 'colId']);
         assertId(key.rowId);
@@ -451,6 +663,10 @@ function sameRanges(a: readonly CompiledRange[], b: readonly CompiledRange[]): b
                 return false;
             if (left.rows.kind === 'ids')
                 return right.rows.kind === 'ids' && sameList(left.rows.rowIds, right.rows.rowIds);
+            if (left.rows.kind === 'hierarchy')
+                return (
+                    right.rows.kind === 'hierarchy' && left.rows.schemaKey === right.rows.schemaKey
+                );
             const other = right.rows;
             return (
                 other.kind === 'sourceIntervals' &&
@@ -475,9 +691,11 @@ function sameCellKey(a: Readonly<CellKey>, b: Readonly<CellKey>): boolean {
         a.colId === b.colId &&
         (a.kind === 'id'
             ? b.kind === 'id' && a.rowId === b.rowId
-            : b.kind === 'sourceIndex' &&
-              a.sourceIndex === b.sourceIndex &&
-              a.dataEpoch === b.dataEpoch)
+            : a.kind === 'node'
+              ? b.kind === 'node' && hierarchyNodeKeysEqual(a.node.key, b.node.key)
+              : b.kind === 'sourceIndex' &&
+                a.sourceIndex === b.sourceIndex &&
+                a.dataEpoch === b.dataEpoch)
     );
 }
 
@@ -516,11 +734,23 @@ function createSnapshot(
     entries: readonly Readonly<SelectedRowEntry>[],
     ranges: SelectionState['ranges'] = EMPTY_RANGES,
     rowIds?: readonly string[],
+    hierarchy = false,
 ): Readonly<SelectionState> {
-    return Object.freeze({
-        version: 1,
+    const snapshot = {
         rowIdentity,
         rowIds: rowIds ?? Object.freeze(entries.map((row) => row.rowId)),
         ranges,
-    });
+    };
+    if (hierarchy)
+        return Object.freeze({ version: 2, ...snapshot }) satisfies Readonly<SelectionStateV2>;
+    if (
+        ranges.some(
+            (range) =>
+                range.rows.kind === 'hierarchy' ||
+                range.anchor.kind === 'node' ||
+                range.focus.kind === 'node',
+        )
+    )
+        throw new Error('Flat selection cannot contain hierarchy ranges');
+    return Object.freeze({ version: 1, ...snapshot, ranges: ranges as SelectionStateV1['ranges'] });
 }

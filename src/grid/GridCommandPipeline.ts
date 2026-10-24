@@ -23,7 +23,7 @@ import type {
     RemoteDatasource,
     ViewportDatasource,
 } from '../data/remote/RemoteTypes';
-import type { PreparedRemoteState } from '../model/RemoteRowModel';
+import type { PreparedRemoteState, PreparedRemoteConfiguration } from '../model/RemoteRowModel';
 import {
     assertRemoteDatasource,
     assertViewportDatasource,
@@ -34,13 +34,15 @@ import { EditModel, inspectEditableValue } from '../model/EditModel.ts';
 import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { assertAlignment } from '../rendering/ViewportNavigation.ts';
-import { FocusModel, type FocusChange } from '../model/FocusModel.ts';
+import { FocusModel, type FocusChange, type FocusRowProjection } from '../model/FocusModel.ts';
 import { getReachableLeafIds } from '../model/GridNavigation.ts';
 import {
     SelectionModel,
+    assertSelectionStateVersion,
     normalizeSelectionIdentity,
     type SelectionChange,
     type SelectedRowEntry,
+    type SelectionHierarchyContext,
 } from '../model/SelectionModel.ts';
 import type {
     GridErrorEvent,
@@ -77,7 +79,12 @@ import type {
     EditSessionChangeReason,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
-import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
+import {
+    GridStateModel,
+    splitGridStateInput,
+    assertFlatHierarchyState,
+    type GridStateChange,
+} from './GridStateModel.ts';
 import {
     normalizeHistoryOptions,
     UndoRedoModel,
@@ -92,18 +99,94 @@ import {
     prepareFillPlan,
     type FillSelection,
 } from '../data/client/CellFill.ts';
-import { prepareClipboardTargets } from '../data/clipboard/ClipboardTargets.ts';
+import {
+    prepareClipboardTargets,
+    type ClipboardTargetContext,
+} from '../data/clipboard/ClipboardTargets.ts';
+import {
+    HierarchyStateModel,
+    hierarchyStatesEqual,
+} from '../data/hierarchy/HierarchyStateModel.ts';
+import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
+import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
+import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
+import { RemoteRowModel } from '../model/RemoteRowModel.ts';
+import {
+    prepareTreeTransaction,
+    prepareTreeTransactions,
+    prepareTreeReplay,
+    prepareTreeInput,
+    prepareTreeRefresh,
+    type PreparedTreeInventory,
+    type PreparedTreeTransaction,
+} from '../data/hierarchy/TreeIngestion.ts';
+import {
+    FLAT_HIERARCHY_STATE,
+    prepareHierarchyRestore,
+    normalizeHierarchyOptions,
+    hierarchyRuntimesEqual,
+    type HierarchyRuntimeAdapters,
+    type NormalizedHierarchyOptions,
+} from '../data/hierarchy/HierarchyNormalization.ts';
+import {
+    prepareGridHierarchy,
+    prepareGridHierarchyExpansion,
+    prepareRemoteHierarchyExpansion,
+    prepareRemoteHierarchyInitialization,
+    prepareRemoteHierarchyConfiguration,
+    type PreparedGridHierarchy,
+} from './GridHierarchyCommands.ts';
+import type {
+    HierarchyCounts,
+    HierarchyState,
+    HierarchyOptions,
+    RowGroupingOptions,
+    DisplayNode,
+    DisplayNodeAddress,
+    DisplayCellAddress,
+    HierarchyNodeKey,
+} from '../types';
 
 export interface GridPresentationCandidate<T extends object> {
     readonly state: Readonly<LegacyGridState>;
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
     readonly rowCount: number;
     readonly totalRowCount: number;
-    readonly sourceRowCount: number;
+    readonly sourceRowCount: number | null;
+    readonly eligibleRowCount?: number | null;
 }
 
 interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {
     readonly commit?: () => void;
+}
+
+interface PreparedInteractionSource<T extends object> {
+    readonly hierarchy: RemoteHierarchyView<T>;
+    readonly identity: RowIdentityModel<T>;
+    readonly model: SelectionModel | null;
+    readonly selection: Readonly<SelectionChange> | null;
+    readonly focus: Readonly<FocusChange> | null;
+    assertCanCommit(): void;
+}
+
+interface PreparedSelectionSource<T extends object> extends PreparedInteractionSource<T> {
+    readonly model: SelectionModel;
+    readonly selection: Readonly<SelectionChange>;
+}
+
+interface HierarchySourceCommit<T extends object> {
+    readonly previous: OwnedRowModel<T>;
+    readonly candidate: Readonly<Pick<ClientRowTransactionCandidate<T>, 'rowModel' | 'identity'>>;
+    readonly transaction?: Readonly<ClientRowTransactionCandidate<T>>;
+    readonly previousEpoch: string;
+    readonly report?: Readonly<RowTransactionResult>;
+    readonly tree?: Readonly<PreparedTreeTransaction<T>>;
+    readonly nextTree?: Readonly<PreparedTreeInventory<T>>;
+    readonly replay?: Readonly<HistoryReplay<RowHistoryEntry<T>>>;
+    readonly cellChanges?: Readonly<{
+        origin: ValueChangeOrigin;
+        changes: readonly Readonly<CellValueChangeRecord>[];
+    }>;
 }
 
 export interface PreparedGridEditor {
@@ -130,6 +213,10 @@ export interface GridCommandPipelineHooks<T extends object> {
         previous: ClientSideRowModel<T>,
         next: ClientSideRowModel<T>,
     ) => () => void;
+    readonly prepareHierarchyInteraction?: (
+        hierarchy: HierarchyAddressView<T> | null,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+    ) => Readonly<{ assertCanCommit?: () => void; commit: () => void; dispose?: () => void }>;
     readonly prepareEditor?: (
         candidate: Readonly<Omit<EditSession, 'token' | 'validationMessage'>>,
         data: T,
@@ -145,6 +232,9 @@ export interface VisibilityRequest {
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
+    readonly hierarchy?: Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>;
+    readonly hierarchyAdapters?: Readonly<HierarchyRuntimeAdapters<T>>;
+    readonly tree?: Readonly<PreparedTreeInventory<T>>;
     readonly fill?: false | Readonly<FillOptions>;
     readonly history?: false | Readonly<HistoryOptions>;
     readonly rowModel: OwnedRowModel<T>;
@@ -182,6 +272,7 @@ export interface RowSelectionSummary {
 
 export interface PreparedDatasourceFrame<T extends object> {
     readonly state: Readonly<LegacyGridState>;
+    readonly hierarchy?: HierarchyAddressView<T>;
     readonly prepare: (layout: Readonly<ColumnLayoutSnapshot<T>>) => {
         readonly commit: () => void;
         readonly emit: () => void;
@@ -195,6 +286,16 @@ const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
 });
 
 export class GridCommandPipeline<T extends object> {
+    private hierarchyAdapters: Readonly<HierarchyRuntimeAdapters<T>> | undefined;
+    private hierarchyRuntime:
+        | Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>
+        | undefined;
+    private hierarchyState: HierarchyStateModel | null = null;
+    private hierarchy: HierarchyAddressView<T> | null = null;
+    private publishedRemoteHierarchyState: Readonly<HierarchyState> | null = null;
+    private remoteReadView: RemoteHierarchyView<T> | null = null;
+    private remoteReadIdentity: RowIdentityModel<T> | null = null;
+    private treeInventory: Readonly<PreparedTreeInventory<T>> | undefined;
     private readonly fillOptions: false | Readonly<Required<FillOptions>>;
     private fillSelectionCache: {
         readonly stamp: string;
@@ -208,7 +309,7 @@ export class GridCommandPipeline<T extends object> {
     private rangeSerial = 0;
     private cellAnchor: {
         readonly key: Readonly<CellKey>;
-        readonly sourceIndex: number;
+        readonly sourceIndex: number | undefined;
         readonly dataEpoch: string;
         readonly rangeId: string | null;
     } | null = null;
@@ -222,6 +323,11 @@ export class GridCommandPipeline<T extends object> {
     private focusRowModelRevision = -1;
     private focusDataVersion = -1;
     private focusMappingVersion = -1;
+    private focusHierarchy: HierarchyAddressView<T> | null = null;
+    private focusAddress: Readonly<{
+        focus: Readonly<FocusPosition>;
+        key: Readonly<HierarchyNodeKey>;
+    }> | null = null;
     private rowModel: OwnedRowModel<T>;
     private rowIdGetter?: (row: T, sourceIndex: number) => string;
     private identityConfig: Readonly<NormalizedRowIdentity<T>> | null;
@@ -276,11 +382,30 @@ export class GridCommandPipeline<T extends object> {
         this.hooks = options.hooks;
         this.initialColumns = options.initialColumns;
         this.initialSelection = options.initialSelection;
+        this.hierarchyAdapters = options.hierarchyAdapters ?? {};
+        this.hierarchyRuntime = options.hierarchy;
+        this.treeInventory = options.tree;
+        if (options.hierarchy) {
+            if (
+                this.rowModel instanceof RemoteRowModel &&
+                this.rowModel.kind === 'serverSide' &&
+                this.rowModel.getHierarchyStore()
+            ) {
+                this.hierarchyState = this.rowModel.getHierarchyStore()!.getStateOwner();
+                this.publishedRemoteHierarchyState = this.hierarchyState.getSnapshot();
+            } else if (this.rowModel instanceof ClientSideRowModel) {
+                this.hierarchyState = new HierarchyStateModel(options.hierarchy.state);
+            } else throw new Error('Client hierarchy requires owned client source rows');
+            this.rememberHierarchyRuntime(options.hierarchy);
+        }
     }
 
     initialize(): Readonly<GridState> {
+        if (this.initialSelection !== undefined)
+            this.initialSelection = this.captureSelectionRestore(this.initialSelection);
         const identity = this.prepareIdentity(this.rowModel, this.identityModel);
         let state = this.stateModel.getSnapshot();
+        if (this.hierarchyRuntime) return this.initializeHierarchy(identity, state);
         if (isAsyncRowModel(this.rowModel)) {
             const candidate = this.rowModel.prepareState(state);
             const change = paginationStatesEqual(state.pagination, candidate.pagination)
@@ -356,6 +481,117 @@ export class GridCommandPipeline<T extends object> {
         return this.getState();
     }
 
+    private initializeHierarchy(
+        identity: RowIdentityModel<T>,
+        state: Readonly<LegacyGridState>,
+    ): Readonly<GridState> {
+        const runtime = this.hierarchyRuntime!;
+        const authored = this.hierarchyState!.getSnapshot();
+        if (authored.mode === 'flat') throw new Error('Invalid initial client hierarchy');
+        // Shape/width validation precedes callbacks; final pin geometry uses the future display count.
+        this.columnModel.prepareHierarchyColumn(
+            runtime.autoColumn,
+            { ...this.columnModel.getLayoutSnapshot().context, isMeasurable: false },
+            this.initialColumns,
+        );
+        const command = this.runValueProcessing(() =>
+            this.rowModel instanceof RemoteRowModel
+                ? prepareRemoteHierarchyInitialization(
+                      this.rowModel,
+                      {
+                          model: this.rowModel,
+                          identity,
+                          autoColumnId: runtime.autoColumn.colId,
+                          aggregateFormatter: runtime.aggregateFormatter,
+                          runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
+                      },
+                      state,
+                  )
+                : prepareGridHierarchy(
+                      {
+                          rowModel: this.rowModel as ClientSideRowModel<T>,
+                          identity,
+                          columnModel: this.columnModel,
+                          valueService: this.valueService,
+                          runtime,
+                          state: authored,
+                          processing: state,
+                          tree: this.treeInventory,
+                      },
+                      this.hierarchyState!,
+                  ),
+        );
+        let interaction:
+            | ReturnType<NonNullable<GridCommandPipelineHooks<T>['prepareHierarchyInteraction']>>
+            | undefined;
+        let settled = false;
+        let initial: ReturnType<GridCommandPipeline<T>['prepareHierarchySelection']> | undefined;
+        try {
+            const view = command.view;
+            const change = paginationStatesEqual(state.pagination, view.pagination)
+                ? null
+                : this.stateModel.preparePatch({ version: 1, pagination: view.pagination });
+            const columns = this.columnModel.prepareHierarchyColumn(
+                runtime.autoColumn,
+                this.runValueProcessing(() => this.captureColumnContext(view.counts.pageNodes)),
+                this.initialColumns,
+            );
+            const presentation = this.preparePresentation(
+                change?.state ?? state,
+                columns,
+                view.counts.pageNodes,
+                view.counts.visibleNodes,
+                this.rowModel,
+                view.counts.eligibleRows,
+                view.counts.sourceRows,
+            );
+            initial = this.prepareHierarchySelection(
+                view.hierarchy,
+                presentation.layout,
+                'stateRestore',
+                this.initialSelection,
+            );
+            interaction = this.hooks.prepareHierarchyInteraction
+                ? this.runValueProcessing(() =>
+                      this.hooks.prepareHierarchyInteraction!(view.hierarchy, presentation.layout),
+                  )
+                : undefined;
+            if (interaction?.assertCanCommit) this.runValueProcessing(interaction.assertCanCommit);
+            command.assertCanCommit();
+            if (columns) this.columnModel.assertCanCommit(columns);
+            if (change) this.stateModel.assertCanCommit(change);
+            if (initial.change) initial.model!.assertCanCommit(initial.change);
+            this.hierarchy = this.runValueProcessing(() => command.commit());
+            this.acceptRemoteHierarchyOwner();
+            settled = true;
+            if (change) this.stateModel.commitPrepared(change);
+            if (columns) this.columnModel.commitPrepared(columns);
+            this.processingVersion++;
+            this.selectionModel = initial.model;
+            this.commitIdentity(identity);
+            if (initial.change) initial.model!.commitPrepared(initial.change);
+            this.retainSelectedIdentities();
+            interaction?.commit();
+            presentation.commit?.();
+            this.initialSelection = undefined;
+            return this.getState();
+        } catch (error) {
+            if (!settled) {
+                settled = true;
+                this.discardHierarchyCommand(
+                    command,
+                    interaction,
+                    [error],
+                    initial?.model ?? undefined,
+                );
+            }
+            throw error;
+        } finally {
+            if (!settled)
+                this.discardHierarchyCommand(command, interaction, [], initial?.model ?? undefined);
+        }
+    }
+
     getIdentityModel(): RowIdentityModel<T> {
         if (!this.identityModel) throw new Error('Grid row identity is not initialized');
         return this.identityModel;
@@ -364,7 +600,7 @@ export class GridCommandPipeline<T extends object> {
     getSelectionState(): Readonly<SelectionState> {
         if (this.selectionModel) return this.selectionModel.getSnapshot();
         return (this.emptySelection ??= Object.freeze({
-            version: 1,
+            version: this.hierarchy ? 2 : 1,
             rowIdentity: this.getIdentityModel().getSelectionIdentity(),
             rowIds: Object.freeze([]),
             ranges: Object.freeze([]),
@@ -420,15 +656,17 @@ export class GridCommandPipeline<T extends object> {
 
     applySelectionState(state: Readonly<SelectionState>, source: GridEventSource = 'api'): void {
         this.assertCanMutate();
+        const captured = this.captureSelectionRestore(state);
+        const pending = this.prepareSelectionSource(source);
         const change = this.prepareRestoredSelection(
-            state,
+            captured,
             this.rowModel,
-            this.getIdentityModel(),
+            pending?.identity ?? this.getIdentityModel(),
             this.columnModel.getLayoutSnapshot(),
             source,
             false,
         );
-        this.commitSelection(change, source);
+        this.commitSelection(change, source, pending);
     }
 
     private prepareRestoredSelection(
@@ -439,13 +677,14 @@ export class GridCommandPipeline<T extends object> {
         source: GridEventSource,
         saved: boolean,
         model: SelectionModel | null = this.selectionModel,
+        hierarchyView: HierarchyAddressView<T> | null = this.getHierarchyView(),
     ): Readonly<SelectionChange> | null {
         return this.withIdentityErrors(source, () => {
             if (
                 !state ||
                 typeof state !== 'object' ||
                 Array.isArray(state) ||
-                state.version !== 1 ||
+                (state.version !== 1 && state.version !== 2) ||
                 Object.keys(state).some(
                     (key) => !['version', 'rowIdentity', 'rowIds', 'ranges'].includes(key),
                 ) ||
@@ -453,6 +692,7 @@ export class GridCommandPipeline<T extends object> {
                 !Array.isArray(state.ranges)
             )
                 throw new Error('Invalid selection snapshot');
+            assertSelectionStateVersion(state);
             const nonempty = state.rowIds.length > 0 || state.ranges.length > 0;
             const inputIdentity = normalizeSelectionIdentity(state.rowIdentity);
             const descriptor = identity.getSelectionIdentity();
@@ -502,7 +742,16 @@ export class GridCommandPipeline<T extends object> {
                 if (sourceIndex === undefined) throw new Error(`Unknown selected row "${id}"`);
                 return { rowId: id, sourceIndex };
             };
-            const entries = state.rowIds.map(resolve);
+            let entries = state.rowIds.map(resolve);
+            const hierarchy = hierarchyView ? this.selectionHierarchyContext(hierarchyView) : null;
+            if (
+                hierarchyView &&
+                this.rowSelection !== false &&
+                !this.rowSelection.retainHiddenSelection
+            )
+                entries = entries.filter(
+                    (entry) => hierarchyView.getSourceDisplayIndex(entry.sourceIndex) !== undefined,
+                );
             const count = rows.getSourceRowCount();
             const ranges = state.ranges.map((range) => {
                 if (
@@ -513,7 +762,10 @@ export class GridCommandPipeline<T extends object> {
                 )
                     throw new Error('Invalid restored cell range');
                 for (const id of range.colIds)
-                    if (!this.columnModel.hasColumn(id))
+                    if (
+                        !this.columnModel.hasColumn(id) &&
+                        !(hierarchyView && id === hierarchyView.getAutoColumnId())
+                    )
                         throw new Error(`Unknown range data column "${id}"`);
                 if (range.rows.kind === 'ids') {
                     if (!Array.isArray(range.rows.rowIds))
@@ -524,6 +776,11 @@ export class GridCommandPipeline<T extends object> {
                         ...range,
                         rows: { kind: 'ids' as const, rowIds: cohort.map((row) => row.rowId) },
                     };
+                }
+                if (range.rows.kind === 'hierarchy') {
+                    if (!hierarchy || range.rows.schemaKey !== hierarchy.schemaKey)
+                        throw new Error('Restored hierarchy range schema does not match');
+                    return range;
                 }
                 if (range.rows.kind !== 'sourceIntervals' || !(rows instanceof DirectRowModel))
                     throw new Error('Source interval restore requires a direct source');
@@ -541,14 +798,134 @@ export class GridCommandPipeline<T extends object> {
             });
             // Hidden leaves remain valid cohort members; the final layout controls only paint.
             void layout;
-            const target = model ?? new SelectionModel(false, descriptor, false);
-            const change = target.prepareSelection(
+            const target = model ?? new SelectionModel(false, descriptor, false, hierarchy);
+            const change = target.prepareHierarchy(
+                hierarchy,
                 entries,
-                ranges,
                 nonempty ? inputIdentity : descriptor,
+                ranges,
             );
             return model ? change : null;
         });
+    }
+
+    private captureSelectionRestore(state: Readonly<SelectionState>): Readonly<SelectionState> {
+        return this.runValueProcessing(() => {
+            assertSelectionStateVersion(state);
+            if (this.rowSelection === false && state.rowIds.length)
+                throw new Error('Row selection is disabled');
+            if (this.cellSelection === false && state.ranges.length)
+                throw new Error('Cell selection is disabled');
+            return structuredClone(state);
+        });
+    }
+
+    private selectionHierarchyContext(
+        view: HierarchyAddressView<T>,
+    ): Readonly<SelectionHierarchyContext> {
+        const state = view.getState();
+        return Object.freeze({
+            schemaKey: JSON.stringify([state.mode, state.columns]),
+            keyContext: Object.freeze({
+                mode: state.mode,
+                columns: state.columns,
+                dataEpoch: view.getIdentity().getDataEpoch(),
+            }),
+            hasNode: (key: Readonly<HierarchyNodeKey>): boolean => view.hasNode(key),
+            getDisplayIndex: (key: Readonly<HierarchyNodeKey>): number | undefined =>
+                view.getNodeDisplayIndex(key),
+        });
+    }
+
+    private prepareHierarchySelection(
+        view: HierarchyAddressView<T>,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+        source: GridEventSource,
+        restore?: Readonly<SelectionState>,
+    ): {
+        readonly model: SelectionModel | null;
+        readonly change: Readonly<SelectionChange> | null;
+    } {
+        const input = { identity: view.getIdentity(), rowModel: view.getSourceModel() };
+        const context =
+            this.rowSelection !== false || this.cellSelection !== false
+                ? this.selectionHierarchyContext(view)
+                : null;
+        const model =
+            this.selectionModel ??
+            (context
+                ? new SelectionModel(
+                      this.rowSelection === false ? false : this.rowSelection.mode,
+                      input.identity.getSelectionIdentity(),
+                      this.cellSelection,
+                      context,
+                  )
+                : null);
+        try {
+            if (restore !== undefined)
+                return {
+                    model,
+                    change: this.prepareRestoredSelection(
+                        restore,
+                        input.rowModel,
+                        input.identity,
+                        layout,
+                        source,
+                        true,
+                        model,
+                        view,
+                    ),
+                };
+            if (!model) return { model, change: null };
+            const change = this.withIdentityErrors(source, () => {
+                let entries = model.getRowEntries();
+                const replacement =
+                    this.selectionModel !== null && input.identity !== this.identityModel;
+                if (replacement || isAsyncRowModel(input.rowModel))
+                    entries = this.canRetainIdentity(input.identity)
+                        ? entries.flatMap((entry) => {
+                              const sourceIndex = input.identity.getSourceIndexById(entry.rowId);
+                              return sourceIndex === undefined ||
+                                  !view.isSourceEligible(sourceIndex)
+                                  ? []
+                                  : [{ rowId: entry.rowId, sourceIndex }];
+                          })
+                        : [];
+                if (this.rowSelection !== false && !this.rowSelection.retainHiddenSelection)
+                    entries = entries.filter(
+                        (entry) => view.getSourceDisplayIndex(entry.sourceIndex) !== undefined,
+                    );
+                let ranges = model.getSnapshot().ranges;
+                if (
+                    replacement ||
+                    (this.selectionModel !== null && isAsyncRowModel(input.rowModel))
+                ) {
+                    const retained = new Map(
+                        this.reconcileRanges(input.rowModel, input.identity).map((range) => [
+                            range.rangeId,
+                            range,
+                        ]),
+                    );
+                    ranges = ranges.flatMap((range) =>
+                        range.rows.kind === 'hierarchy'
+                            ? [range]
+                            : retained.has(range.rangeId)
+                              ? [retained.get(range.rangeId)!]
+                              : [],
+                    );
+                }
+                return model.prepareHierarchy(
+                    context,
+                    entries,
+                    input.identity.getSelectionIdentity(),
+                    ranges,
+                );
+            });
+            return { model, change };
+        } catch (error) {
+            if (model !== this.selectionModel) model?.destroy();
+            throw error;
+        }
     }
 
     private prepareFocusReconcile(
@@ -562,6 +939,14 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<FocusChange> | null {
         const current = this.getFocusPosition();
         if (!current) return null;
+        if (this.hierarchy && rows === this.rowModel && !view && !page)
+            return this.prepareHierarchyFocusReconcile(this.getHierarchyView()!, layout);
+        if (current.kind === 'cell' && current.node)
+            return this.focusModel.prepareReconcile({
+                rowCount: count,
+                colIds: this.getReconciliationColumns(layout),
+                row: null,
+            });
         const replacement = identity !== this.identityModel;
         if (
             replacement &&
@@ -581,7 +966,7 @@ export class GridCommandPipeline<T extends object> {
                 : current.kind === 'cell' && count > 0
                   ? this.withIdentityErrors(source, () => {
                         const index =
-                            current.rowId !== null && identity.hasExplicitIdentity()
+                            typeof current.rowId === 'string' && identity.hasExplicitIdentity()
                                 ? identity.getSourceIndexById(current.rowId)
                                 : this.rowModel.getSourceIndex(current.displayIndex);
                         let displayIndex: number | undefined;
@@ -655,12 +1040,19 @@ export class GridCommandPipeline<T extends object> {
             (!(this.rowModel instanceof ClientSideRowModel) && !isAsyncRowModel(this.rowModel))
         )
             return DISABLED_ROW_SELECTION;
-        const stamp = `${this.modelVersion}:${this.processingVersion}:${this.selectionModel.getVersion()}`;
+        const sourceRevision =
+            this.rowModel instanceof RemoteRowModel
+                ? this.rowModel.getChangeVersion()
+                : isAsyncRowModel(this.rowModel)
+                  ? this.rowModel.getDataVersion()
+                  : 0;
+        const stamp = `${this.modelVersion}:${this.processingVersion}:${this.selectionModel.getVersion()}:${sourceRevision}`;
         if (this.rowSummary?.stamp === stamp) return this.rowSummary.value;
         if (isAsyncRowModel(this.rowModel)) {
+            const identity = this.getHierarchyView()?.getIdentity() ?? this.getIdentityModel();
             const loaded = Array.from(this.rowModel.getLoadedSourceIndices());
             const selected = loaded.filter((index) => {
-                const id = this.getIdentityModel().getRowId(index);
+                const id = identity.getRowId(index);
                 return id !== undefined && this.selectionModel!.isRowSelected(id);
             }).length;
             const value = Object.freeze({
@@ -672,10 +1064,15 @@ export class GridCommandPipeline<T extends object> {
             this.rowSummary = { stamp, value };
             return value;
         }
-        const count = this.rowModel.getTotalRowCount();
+        const count = this.hierarchy?.getCounts().eligibleRows ?? this.rowModel.getTotalRowCount();
         let selected = 0;
         for (const entry of this.selectionModel.getRowEntries())
-            if (this.rowModel.getDisplayIndexInWindow(entry.sourceIndex, 0, count) !== undefined)
+            if (
+                this.hierarchy
+                    ? this.hierarchy.isSourceEligible(entry.sourceIndex)
+                    : this.rowModel.getDisplayIndexInWindow(entry.sourceIndex, 0, count) !==
+                      undefined
+            )
                 selected++;
         const value = Object.freeze({
             disabled: count === 0,
@@ -708,6 +1105,24 @@ export class GridCommandPipeline<T extends object> {
         const rowModel = this.rowModel;
         const summary = this.getRowSelectionSummary();
         if (summary.disabled) return;
+        if (this.hierarchy) {
+            const hierarchy = this.hierarchy;
+            const retained = model
+                .getRowEntries()
+                .filter((entry) => !hierarchy.isSourceEligible(entry.sourceIndex));
+            const entries = summary.checked
+                ? retained
+                : this.withIdentityErrors('ui', () => {
+                      const result: SelectedRowEntry[] = [...retained];
+                      for (const sourceIndex of hierarchy.getEligibleSourceIndices()) {
+                          const rowId = this.getIdentityModel().getRowId(sourceIndex);
+                          if (rowId !== undefined) result.push({ rowId, sourceIndex });
+                      }
+                      return result;
+                  });
+            this.commitSelection(model.prepareRows(entries), 'ui');
+            return;
+        }
         const count = rowModel.getTotalRowCount();
         const retained = model
             .getRowEntries()
@@ -740,8 +1155,10 @@ export class GridCommandPipeline<T extends object> {
         this.assertVisibleColumn(colId);
         if (action !== 'replace' && action !== 'toggle' && action !== 'extend')
             throw new Error('Invalid row selection gesture');
+        const pending = this.prepareSelectionSource('ui');
         const row = this.resolveSelectionRow({ displayIndex }, 'ui');
         if (!row) return false;
+        const hierarchy = this.getHierarchyView();
         const focus = Object.freeze({
             kind: 'cell' as const,
             displayIndex,
@@ -749,11 +1166,15 @@ export class GridCommandPipeline<T extends object> {
             colId,
         });
         if (!this.hooks.canFocus?.(focus)) return false;
-        const identity = this.getIdentityModel();
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         const anchor =
             this.rowAnchor?.dataEpoch === identity.getDataEpoch() ? this.rowAnchor : null;
         const anchorIndex = anchor
-            ? this.withIdentityErrors('ui', () => this.rowModel.getDisplayIndex(anchor.sourceIndex))
+            ? this.withIdentityErrors('ui', () =>
+                  hierarchy
+                      ? hierarchy.getSourceDisplayIndex(anchor.sourceIndex)
+                      : this.rowModel.getDisplayIndex(anchor.sourceIndex),
+              )
             : undefined;
         let selection: Readonly<SelectionChange> | null;
         if (
@@ -767,7 +1188,10 @@ export class GridCommandPipeline<T extends object> {
                 const first = Math.min(anchorIndex, displayIndex);
                 const last = Math.max(anchorIndex, displayIndex);
                 const include = (index: number): void => {
-                    const sourceIndex = this.rowModel.getSourceIndex(index)!;
+                    const sourceIndex = hierarchy
+                        ? hierarchy.getSourceIndex(index)
+                        : this.rowModel.getSourceIndex(index);
+                    if (sourceIndex === undefined) return;
                     const data = this.rowModel.getSourceRow(sourceIndex);
                     const rowId =
                         data === undefined ? undefined : identity.getRowId(sourceIndex, data);
@@ -781,16 +1205,21 @@ export class GridCommandPipeline<T extends object> {
                 } else for (let index = first; index <= last; index++) include(index);
                 return result;
             });
-            selection = model.prepareRows(entries);
+            selection = model.prepareRows(entries, undefined, pending?.selection);
         } else {
             selection = model.prepareRow(
                 row,
                 action === 'toggle' ? !model.isRowSelected(row.rowId) : true,
                 action !== 'toggle',
+                pending?.selection,
             );
         }
         const focusChange = this.focusModel.prepareFocus(focus);
         const previousState = this.getState();
+        pending?.assertCanCommit();
+        if (selection) model.assertCanCommit(selection);
+        if (focusChange) this.focusModel.assertCanCommit(focusChange);
+        if (pending) this.acceptInteractionSource(pending);
         if (selection) model.commitPrepared(selection);
         if (focusChange) this.focusModel.commitPrepared(focusChange);
         if (selection) this.retainSelectedIdentities();
@@ -831,18 +1260,31 @@ export class GridCommandPipeline<T extends object> {
         this.assertCanMutate();
         if (typeof selected !== 'boolean') throw new Error('Row selected flag must be boolean');
         const model = this.assertRowSelection();
+        const pending = this.prepareSelectionSource(source);
         const row = this.resolveSelectionRow(address, source);
         if (!row) return false;
-        this.commitSelection(model.prepareRow(row, selected), source);
+        this.commitSelection(
+            model.prepareRow(row, selected, false, pending?.selection),
+            source,
+            pending,
+        );
         return true;
     }
 
     toggleRowSelected(address: Readonly<RowAddress>, source: GridEventSource = 'ui'): boolean {
         this.assertCanMutate();
         const model = this.assertRowSelection();
+        const pending = this.prepareSelectionSource(source);
         const row = this.resolveSelectionRow(address, source);
         if (!row) return false;
-        this.commitSelection(model.prepareRow(row, !model.isRowSelected(row.rowId)), source);
+        const selected = pending
+            ? pending.selection.selection.rowIds.includes(row.rowId)
+            : model.isRowSelected(row.rowId);
+        this.commitSelection(
+            model.prepareRow(row, !selected, false, pending?.selection),
+            source,
+            pending,
+        );
         return true;
     }
 
@@ -865,20 +1307,50 @@ export class GridCommandPipeline<T extends object> {
             throw new Error('Invalid row select-all scope');
         if (isAsyncRowModel(this.rowModel)) {
             const rows = this.rowModel;
+            const pending = this.prepareSelectionSource(source);
+            const identity = this.getHierarchyView()?.getIdentity() ?? this.getIdentityModel();
             const entries = this.withIdentityErrors(source, () =>
                 Array.from(rows.getLoadedSourceIndices()).flatMap((sourceIndex) => {
                     if (scope === 'page' && rows.getDisplayIndex(sourceIndex) === undefined)
                         return [];
-                    const rowId = this.getIdentityModel().getRowId(sourceIndex);
+                    const rowId = identity.getRowId(sourceIndex);
                     return rowId === undefined ? [] : [{ rowId, sourceIndex }];
                 }),
             );
-            this.commitSelection(selection.prepareRows(entries), source);
+            this.commitSelection(
+                selection.prepareRows(entries, undefined, pending?.selection),
+                source,
+                pending,
+            );
             return;
         }
         if (!(this.rowModel instanceof ClientSideRowModel))
             throw new Error('Direct source row select-all is unsupported');
         const rowModel = this.rowModel;
+        if (this.hierarchy) {
+            const hierarchy = this.hierarchy;
+            const entries = this.withIdentityErrors(source, () => {
+                const result: SelectedRowEntry[] = [];
+                const include = (sourceIndex: number | undefined): void => {
+                    if (sourceIndex === undefined) return;
+                    const rowId = this.getIdentityModel().getRowId(sourceIndex);
+                    if (rowId !== undefined) result.push({ rowId, sourceIndex });
+                };
+                if (scope === 'filtered') {
+                    for (const index of hierarchy.getEligibleSourceIndices()) include(index);
+                } else {
+                    const count =
+                        scope === 'all'
+                            ? rowModel.getSourceRowCount()
+                            : hierarchy.getCounts().pageNodes;
+                    for (let index = 0; index < count; index++)
+                        include(scope === 'all' ? index : hierarchy.getSourceIndex(index));
+                }
+                return result;
+            });
+            this.commitSelection(selection.prepareRows(entries), source);
+            return;
+        }
         const count =
             scope === 'all'
                 ? rowModel.getSourceRowCount()
@@ -906,7 +1378,12 @@ export class GridCommandPipeline<T extends object> {
         this.assertCanMutate();
         this.rowAnchor = null;
         if (!this.selectionModel) return;
-        this.commitSelection(this.selectionModel.prepareRows([]), source);
+        const pending = this.prepareSelectionSource(source);
+        this.commitSelection(
+            this.selectionModel.prepareRows([], undefined, pending?.selection),
+            source,
+            pending,
+        );
     }
 
     canStartCellRange(
@@ -927,13 +1404,7 @@ export class GridCommandPipeline<T extends object> {
         );
         return (
             end !== undefined &&
-            (this.hooks.canFocus?.({
-                kind: 'cell',
-                displayIndex: end.displayIndex,
-                colId: hit.colId,
-                rowId: end.key.kind === 'id' ? end.key.rowId : null,
-            }) ??
-                false)
+            (this.hooks.canFocus?.(this.rangeEndpointFocus(end, hit.colId)) ?? false)
         );
     }
 
@@ -953,9 +1424,7 @@ export class GridCommandPipeline<T extends object> {
         const current = this.getFocusPosition();
         const index =
             anchor && anchor.dataEpoch === this.getIdentityModel().getDataEpoch()
-                ? this.withIdentityErrors('ui', () =>
-                      this.rowModel.getDisplayIndex(anchor.sourceIndex),
-                  )
+                ? this.withIdentityErrors('ui', () => this.getRangeAnchorDisplayIndex(anchor))
                 : !anchor && current?.kind === 'cell' && this.isFocusProjectionCurrent()
                   ? current.displayIndex
                   : undefined;
@@ -976,24 +1445,32 @@ export class GridCommandPipeline<T extends object> {
         action: 'replace' | 'add' | 'extend',
         selectRow = false,
         ensureVisible = false,
-        gestureStart?: Readonly<CellAddress>,
+        gestureStart?: Readonly<DisplayCellAddress>,
     ): boolean {
         this.assertCanMutate();
         const model = this.assertCellSelection();
         if (action !== 'replace' && action !== 'add' && action !== 'extend')
             throw new Error('Invalid cell selection gesture');
+        const pending = this.prepareSelectionSource('ui');
         const end = this.resolveRangeEndpoint({ row: { displayIndex }, colId }, 'ui');
         if (!end) return false;
-        const identity = this.getIdentityModel();
+        const hierarchy = this.getHierarchyView();
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         const sourceIndex =
             end.key.kind === 'sourceIndex'
                 ? end.key.sourceIndex
-                : this.withIdentityErrors('ui', () => this.rowModel.getSourceIndex(displayIndex)!);
+                : this.withIdentityErrors('ui', () =>
+                      hierarchy
+                          ? hierarchy.getSourceIndex(displayIndex)
+                          : this.rowModel.getSourceIndex(displayIndex),
+                  );
         const rowId =
             end.key.kind === 'id'
                 ? end.key.rowId
-                : this.withIdentityErrors('ui', () => identity.getRowId(sourceIndex)!);
-        const focus = Object.freeze({ kind: 'cell' as const, displayIndex, rowId, colId });
+                : sourceIndex === undefined
+                  ? undefined
+                  : this.withIdentityErrors('ui', () => identity.getRowId(sourceIndex));
+        const focus = this.rangeEndpointFocus(end, colId);
         if (!this.hooks.canFocus?.(focus)) return false;
         const columns = this.getSelectableColumns();
         const extending =
@@ -1007,9 +1484,7 @@ export class GridCommandPipeline<T extends object> {
             anchor &&
             anchor.dataEpoch === identity.getDataEpoch() &&
             columns.includes(anchor.key.colId)
-                ? this.withIdentityErrors('ui', () =>
-                      this.rowModel.getDisplayIndex(anchor!.sourceIndex),
-                  )
+                ? this.withIdentityErrors('ui', () => this.getRangeAnchorDisplayIndex(anchor!))
                 : undefined;
         if (gestureStart && !extending) {
             const start = this.resolveRangeEndpoint(gestureStart, 'ui');
@@ -1020,9 +1495,10 @@ export class GridCommandPipeline<T extends object> {
                 sourceIndex:
                     start.key.kind === 'sourceIndex'
                         ? start.key.sourceIndex
-                        : this.withIdentityErrors(
-                              'ui',
-                              () => this.rowModel.getSourceIndex(start.displayIndex)!,
+                        : this.withIdentityErrors('ui', () =>
+                              hierarchy
+                                  ? hierarchy.getSourceIndex(start.displayIndex)
+                                  : this.rowModel.getSourceIndex(start.displayIndex),
                           ),
                 dataEpoch: identity.getDataEpoch(),
                 rangeId: null,
@@ -1046,9 +1522,10 @@ export class GridCommandPipeline<T extends object> {
                         sourceIndex:
                             start.key.kind === 'sourceIndex'
                                 ? start.key.sourceIndex
-                                : this.withIdentityErrors(
-                                      'ui',
-                                      () => this.rowModel.getSourceIndex(start.displayIndex)!,
+                                : this.withIdentityErrors('ui', () =>
+                                      hierarchy
+                                          ? hierarchy.getSourceIndex(start.displayIndex)
+                                          : this.rowModel.getSourceIndex(start.displayIndex),
                                   ),
                         dataEpoch: identity.getDataEpoch(),
                         rangeId: null,
@@ -1072,7 +1549,7 @@ export class GridCommandPipeline<T extends object> {
             'ui',
             adding,
         );
-        const previousRanges = model.getSnapshot().ranges;
+        const previousRanges = pending?.selection.selection.ranges ?? model.getSnapshot().ranges;
         const activeIndex =
             extending && anchor?.rangeId
                 ? previousRanges.findIndex((item) => item.rangeId === anchor.rangeId)
@@ -1084,8 +1561,13 @@ export class GridCommandPipeline<T extends object> {
             : activeIndex < 0
               ? [activeRange]
               : previousRanges.map((item, index) => (index === activeIndex ? activeRange : item));
-        let entries = model.getRowEntries();
-        const rowGesture = selectRow && this.rowSelection !== false && !extending;
+        let entries = model.getRowEntries(pending?.selection);
+        const rowGesture =
+            selectRow &&
+            this.rowSelection !== false &&
+            !extending &&
+            sourceIndex !== undefined &&
+            rowId !== undefined;
         if (rowGesture) {
             const row = { rowId, sourceIndex };
             const toggle = action === 'add';
@@ -1095,7 +1577,12 @@ export class GridCommandPipeline<T extends object> {
             else entries = [...entries, row];
         }
         // All participants validate before any focus, selection or scroll effect.
-        const selection = model.prepareSelection(entries, ranges);
+        const selection = model.prepareSelection(
+            entries,
+            ranges,
+            identity.getSelectionIdentity(),
+            hierarchy ? this.selectionHierarchyContext(hierarchy) : null,
+        );
         const focusChange = this.focusModel.prepareFocus(focus);
         const nextSerial = previousRanges.some((item) => item.rangeId === activeRange.rangeId)
             ? undefined
@@ -1109,6 +1596,10 @@ export class GridCommandPipeline<T extends object> {
         if (ensureVisible && !this.requestVisibility({ colId, displayIndex, alignment: 'nearest' }))
             return false;
         const previousState = this.getState();
+        pending?.assertCanCommit();
+        if (selection) model.assertCanCommit(selection);
+        if (focusChange) this.focusModel.assertCanCommit(focusChange);
+        if (pending) this.acceptInteractionSource(pending);
         if (selection) model.commitPrepared(selection);
         if (focusChange) this.focusModel.commitPrepared(focusChange);
         if (selection) this.retainSelectedIdentities();
@@ -1141,8 +1632,8 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setCellRange(
-        anchor: Readonly<CellAddress>,
-        focus: Readonly<CellAddress>,
+        anchor: Readonly<DisplayCellAddress>,
+        focus: Readonly<DisplayCellAddress>,
         add = false,
         source: GridEventSource = 'api',
     ): boolean {
@@ -1188,6 +1679,23 @@ export class GridCommandPipeline<T extends object> {
             throw new Error('Cell select-all requires range mode');
         const count = this.captureDisplayedRowCount();
         if (count === 0 || columns.length === 0) return;
+        if (this.hierarchy) {
+            const anchor = this.resolveRangeEndpoint(
+                { row: { displayIndex: 0 }, colId: columns[0] },
+                source,
+            )!;
+            const focus = this.resolveRangeEndpoint(
+                { row: { displayIndex: count - 1 }, colId: columns.at(-1)! },
+                source,
+            )!;
+            this.publishCellRange(
+                model,
+                this.createCellRange(0, count - 1, columns, anchor.key, focus.key, source, false),
+                false,
+                source,
+            );
+            return;
+        }
         if (isAsyncRowModel(this.rowModel)) {
             const rows = this.rowModel;
             const indices = Array.from(rows.getLoadedSourceIndices())
@@ -1245,16 +1753,32 @@ export class GridCommandPipeline<T extends object> {
     clearCellSelection(source: GridEventSource = 'api'): void {
         this.assertCanMutate();
         this.cellAnchor = null;
-        if (this.selectionModel)
-            this.commitSelection(this.selectionModel.prepareRanges([]), source);
+        if (this.selectionModel) {
+            const pending = this.prepareSelectionSource(source);
+            this.commitSelection(
+                this.selectionModel.prepareRanges([], pending?.selection),
+                source,
+                pending,
+            );
+        }
     }
 
     clearSelection(source: GridEventSource = 'api'): void {
         this.assertCanMutate();
         this.cellAnchor = null;
         this.rowAnchor = null;
-        if (this.selectionModel)
-            this.commitSelection(this.selectionModel.prepareSelection([], []), source);
+        if (this.selectionModel) {
+            const pending = this.prepareSelectionSource(source);
+            const change = pending
+                ? this.selectionModel.prepareSelection(
+                      [],
+                      [],
+                      pending.identity.getSelectionIdentity(),
+                      this.selectionHierarchyContext(pending.hierarchy),
+                  )
+                : this.selectionModel.prepareSelection([], []);
+            this.commitSelection(change, source, pending);
+        }
     }
 
     private assertCellSelection(): SelectionModel {
@@ -1270,8 +1794,38 @@ export class GridCommandPipeline<T extends object> {
             .map((column) => column.colId);
     }
 
+    private getRangeAnchorDisplayIndex(
+        anchor: NonNullable<GridCommandPipeline<T>['cellAnchor']>,
+    ): number | undefined {
+        const hierarchy = this.getHierarchyView();
+        if (anchor.key.kind === 'node') return hierarchy?.getNodeDisplayIndex(anchor.key.node.key);
+        return anchor.sourceIndex === undefined
+            ? undefined
+            : hierarchy
+              ? hierarchy.getSourceDisplayIndex(anchor.sourceIndex)
+              : this.rowModel.getDisplayIndex(anchor.sourceIndex);
+    }
+
+    private rangeEndpointFocus(
+        end: Readonly<{ displayIndex: number; key: Readonly<CellKey> }>,
+        colId: string,
+    ): Exclude<FocusPosition, null | { kind: 'header' }> {
+        const hierarchy = this.getHierarchyView();
+        if (hierarchy) {
+            const row = this.hierarchyFocusRow(hierarchy, end.displayIndex);
+            if (!row) throw new Error('Cell range endpoint is unavailable');
+            return Object.freeze({ kind: 'cell', ...row, colId });
+        }
+        return Object.freeze({
+            kind: 'cell',
+            displayIndex: end.displayIndex,
+            colId,
+            rowId: end.key.kind === 'id' ? end.key.rowId : null,
+        });
+    }
+
     private resolveRangeEndpoint(
-        cell: Readonly<CellAddress>,
+        cell: Readonly<DisplayCellAddress>,
         source: GridEventSource,
     ): { readonly displayIndex: number; readonly key: Readonly<CellKey> } | undefined {
         if (
@@ -1284,7 +1838,48 @@ export class GridCommandPipeline<T extends object> {
         this.assertVisibleColumn(cell.colId);
         if (!this.columnModel.hasColumn(cell.colId))
             throw new Error('Selection utility columns cannot belong to cell ranges');
-        const row = this.resolveSelectionRow(cell.row, source);
+        if (!cell.row || typeof cell.row !== 'object' || Array.isArray(cell.row))
+            throw new Error('Cell range requires a row address');
+        const address = cell.row;
+        const hierarchy = this.getHierarchyView();
+        if ('kind' in address) {
+            if (!hierarchy) throw new Error('Structural ranges require active hierarchy');
+            if (
+                address.kind !== 'node' ||
+                Object.keys(address).some((key) => key !== 'kind' && key !== 'key')
+            )
+                throw new Error('Structural ranges require a node address');
+            const displayIndex = this.runValueProcessing(() =>
+                hierarchy.getNodeDisplayIndex(address.key),
+            );
+            if (displayIndex === undefined) return undefined;
+            const key = hierarchy.getDisplayNodeKey(displayIndex)!;
+            return {
+                displayIndex,
+                key: { kind: 'node', node: { kind: 'node', key }, colId: cell.colId },
+            };
+        }
+        if (hierarchy) {
+            assertRowAddress(address);
+            const displayIndex =
+                address.rowId === undefined
+                    ? address.displayIndex
+                    : this.withIdentityErrors(source, () => {
+                          const index = hierarchy.getIdentity().getSourceIndexById(address.rowId);
+                          return index === undefined
+                              ? undefined
+                              : hierarchy.getSourceDisplayIndex(index);
+                      });
+            const key =
+                displayIndex === undefined ? undefined : hierarchy.getDisplayNodeKey(displayIndex);
+            return key === undefined
+                ? undefined
+                : {
+                      displayIndex: displayIndex!,
+                      key: { kind: 'node', node: { kind: 'node', key }, colId: cell.colId },
+                  };
+        }
+        const row = this.resolveSelectionRow(address, source);
         if (!row) return undefined;
         const displayIndex = this.withIdentityErrors(source, () =>
             this.rowModel.getDisplayIndex(row.sourceIndex),
@@ -1317,6 +1912,18 @@ export class GridCommandPipeline<T extends object> {
             !add && previous.length === 1
                 ? previous[0].rangeId
                 : `range-${this.nextRangeSerial(previous)}`;
+        const hierarchy = this.getHierarchyView();
+        if (hierarchy)
+            return {
+                rangeId,
+                colIds,
+                anchor,
+                focus,
+                rows: {
+                    kind: 'hierarchy',
+                    schemaKey: this.selectionHierarchyContext(hierarchy).schemaKey,
+                },
+            };
         if (this.rowModel instanceof DirectRowModel)
             return {
                 rangeId,
@@ -1366,12 +1973,25 @@ export class GridCommandPipeline<T extends object> {
         add: boolean,
         source: GridEventSource,
     ): void {
-        const change = model.prepareRanges(add ? [...model.getSnapshot().ranges, range] : [range]);
+        const pending = this.prepareSelectionSource(source);
+        const previous = pending?.selection.selection ?? model.getSnapshot();
+        const ranges = add ? [...previous.ranges, range] : [range];
+        const hierarchy = this.getHierarchyView();
+        const change = pending
+            ? model.prepareRanges(ranges, pending.selection)
+            : hierarchy
+              ? model.prepareSelection(
+                    model.getRowEntries(),
+                    ranges,
+                    hierarchy.getIdentity().getSelectionIdentity(),
+                    this.selectionHierarchyContext(hierarchy),
+                )
+              : model.prepareRanges(ranges);
         if (!change) return;
         // Reserve creation identity before event callbacks, including failing listeners.
         if (!change.previousSelection.ranges.some((item) => item.rangeId === range.rangeId))
             this.rangeSerial = this.nextRangeSerial(change.previousSelection.ranges);
-        this.commitSelection(change, source);
+        this.commitSelection(change, source, pending);
     }
 
     private nextRangeSerial(ranges: SelectionState['ranges']): number {
@@ -1394,12 +2014,15 @@ export class GridCommandPipeline<T extends object> {
         source: GridEventSource,
     ): SelectedRowEntry | undefined {
         assertRowAddress(address);
+        const hierarchy = this.getHierarchyView();
         return this.withIdentityErrors(source, () => {
-            const identity = this.getIdentityModel();
+            const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
             const sourceIndex =
                 address.rowId !== undefined
                     ? identity.getSourceIndexById(address.rowId)
-                    : this.rowModel.getSourceIndex(address.displayIndex);
+                    : hierarchy
+                      ? hierarchy.getSourceIndex(address.displayIndex)
+                      : this.rowModel.getSourceIndex(address.displayIndex);
             if (sourceIndex === undefined) return undefined;
             const data = this.rowModel.getSourceRow(sourceIndex);
             if (data === undefined) return undefined;
@@ -1420,15 +2043,82 @@ export class GridCommandPipeline<T extends object> {
     private commitSelection(
         change: Readonly<SelectionChange> | null,
         source: GridEventSource,
+        pending: Readonly<PreparedSelectionSource<T>> | null = null,
     ): void {
+        change ??= pending?.selection ?? null;
         if (!change) return;
         const previousState = this.getState();
+        pending?.assertCanCommit();
+        this.selectionModel!.assertCanCommit(change);
+        if (pending) this.acceptInteractionSource(pending);
         this.selectionModel!.commitPrepared(change);
+        if (pending?.focus) this.commitReconciledFocus(pending.focus);
         if (change.selection.ranges !== change.previousSelection.ranges) this.cellAnchor = null;
         this.retainSelectedIdentities();
-        if (change.selection === change.previousSelection) return;
+        if (change.selection === change.previousSelection && !pending?.focus) return;
         this.hooks.scheduleRender();
-        this.emitMutation(source, null, null, previousState, false, undefined, change);
+        this.emitMutation(
+            source,
+            null,
+            null,
+            previousState,
+            false,
+            undefined,
+            change,
+            pending?.focus,
+        );
+    }
+
+    private prepareSelectionSource(
+        source: GridEventSource,
+    ): Readonly<PreparedSelectionSource<T>> | null {
+        if (!this.selectionModel) return null;
+        const pending = this.prepareInteractionSource(source);
+        if (!pending) return null;
+        if (!pending.model || !pending.selection)
+            throw new Error('Pending source identity requires a prepared selection participant');
+        return Object.freeze({ ...pending, model: pending.model, selection: pending.selection });
+    }
+
+    private prepareInteractionSource(
+        source: GridEventSource,
+        layout = this.columnModel.getLayoutSnapshot(),
+    ): Readonly<PreparedInteractionSource<T>> | null {
+        const hierarchy = this.getHierarchyView();
+        if (!(hierarchy instanceof RemoteHierarchyView)) return null;
+        const identity = hierarchy.getIdentity();
+        const previousIdentity = this.getIdentityModel();
+        if (identity === previousIdentity) return null;
+        const rows = hierarchy.getSourceModel();
+        const revision = rows.getChangeVersion();
+        const prepared = this.prepareHierarchySelection(hierarchy, layout, source);
+        const focus = this.prepareHierarchyFocusReconcile(hierarchy, layout);
+        return Object.freeze({
+            hierarchy,
+            identity,
+            model: prepared.model,
+            selection: prepared.change,
+            focus,
+            assertCanCommit: (): void => {
+                if (
+                    this.rowModel !== rows ||
+                    rows.getChangeVersion() !== revision ||
+                    this.identityModel !== previousIdentity
+                )
+                    throw new Error('Selection source candidate is stale');
+                hierarchy.getCounts();
+                if (focus) this.focusModel.assertCanCommit(focus);
+            },
+        });
+    }
+
+    private acceptInteractionSource(pending: Readonly<PreparedInteractionSource<T>>): void {
+        this.commitIdentity(pending.identity);
+        this.hierarchy = pending.hierarchy;
+        this.selectionModel = pending.model;
+        this.acceptRemoteHierarchyOwner();
+        this.clearRemoteReadView();
+        this.cellAnchor = null;
     }
 
     private retainSelectedIdentities(): void {
@@ -1444,6 +2134,7 @@ export class GridCommandPipeline<T extends object> {
         source: GridEventSource,
         view?: Readonly<ClientDisplayView>,
         page?: Readonly<{ windowStart: number; windowLength: number }>,
+        disableHierarchy = false,
     ): Readonly<SelectionChange> | null {
         const selection = this.selectionModel;
         if (!selection) return null;
@@ -1504,6 +2195,15 @@ export class GridCommandPipeline<T extends object> {
                     );
                 }
             }
+            if (disableHierarchy)
+                return selection.prepareHierarchy(
+                    null,
+                    entries,
+                    identity.getSelectionIdentity(),
+                    replacement
+                        ? this.reconcileRanges(rows, identity)
+                        : selection.getSnapshot().ranges,
+                );
             if (replacement) {
                 const ranges = this.reconcileRanges(rows, identity);
                 return selection.prepareSelection(entries, ranges, identity.getSelectionIdentity());
@@ -1549,13 +2249,110 @@ export class GridCommandPipeline<T extends object> {
         return this.focusModel.getCommittedFocus();
     }
 
+    private hierarchyFocusRow(
+        view: HierarchyAddressView<T>,
+        index: number,
+    ): Readonly<FocusRowProjection> | null {
+        const node = view.getDisplayedRowNode(index);
+        if (!node) return null;
+        return node.kind === 'leaf' || (node.kind === 'tree' && node.hasData)
+            ? { displayIndex: index, rowId: node.rowId }
+            : { displayIndex: index, node: { kind: 'node', key: node.key } };
+    }
+
+    private prepareHierarchyFocusReconcile(
+        view: HierarchyAddressView<T>,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+    ): Readonly<FocusChange> | null {
+        const focus = this.getFocusPosition();
+        if (!focus) return null;
+        const columns = this.getReconciliationColumns(layout);
+        const context = {
+            rowCount: view.getCounts().pageNodes,
+            colIds: columns,
+            previousColIds: this.getReconciliationColumns(this.columnModel.getLayoutSnapshot()),
+        };
+        if (focus.kind === 'header')
+            return this.focusModel.prepareReconcile({ ...context, row: null });
+        if (!context.rowCount || !columns.length) return this.focusModel.prepareFocus(null);
+        return this.runValueProcessing(() => {
+            const input = { identity: view.getIdentity() };
+            let key: Readonly<HierarchyNodeKey> | undefined =
+                focus.node?.key ??
+                (this.focusAddress?.focus === focus ? this.focusAddress.key : undefined);
+            let index: number | undefined;
+            if (!focus.node) {
+                if (
+                    !input.identity.isStable() &&
+                    input.identity.getDataEpoch() !== this.getIdentityModel().getDataEpoch()
+                )
+                    return this.focusModel.prepareFocus(null);
+                const sourceIndex =
+                    typeof focus.rowId === 'string'
+                        ? input.identity.getSourceIndexById(focus.rowId)
+                        : (view.getSourceIndex(focus.displayIndex) ??
+                          this.rowModel.getSourceIndex(focus.displayIndex));
+                if (sourceIndex !== undefined) {
+                    index = view.getSourceDisplayIndex(sourceIndex);
+                    if (index === undefined) key = view.getSourceNodeKey(sourceIndex);
+                } else if (!key && this.hierarchy instanceof ClientHierarchy) {
+                    const previousSource = this.hierarchy?.getSourceIndex(focus.displayIndex);
+                    if (previousSource !== undefined)
+                        key = this.hierarchy?.getSourceNodeKey(previousSource);
+                }
+            }
+            const state = view.getState();
+            let ancestorFallback = false;
+            if (
+                key &&
+                key.mode === state.mode &&
+                key.columns.length === state.columns.length &&
+                key.columns.every((id, rank) => id === state.columns[rank]) &&
+                !(
+                    key.kind === 'data' &&
+                    key.dataIdentity.kind === 'source' &&
+                    key.dataIdentity.dataEpoch !== input.identity.getDataEpoch()
+                )
+            ) {
+                index ??= view.getNodeDisplayIndex(key);
+                if (index === undefined) {
+                    index = view.getNearestVisibleAncestorIndex(key);
+                    ancestorFallback = index !== undefined;
+                }
+            }
+            let row = this.hierarchyFocusRow(view, index ?? 0);
+            if (
+                !row &&
+                index !== undefined &&
+                key?.kind === 'data' &&
+                !focus.node &&
+                focus.rowId !== null &&
+                view instanceof RemoteHierarchyView &&
+                view.getDisplayRow(index)?.node.kind === 'leaf' &&
+                view.getNodeDisplayIndex(key) === index
+            )
+                // Retained metadata proves the same source node; no unavailable T is fabricated.
+                row = { displayIndex: index, rowId: focus.rowId };
+            if (row && ancestorFallback)
+                return this.focusModel.prepareFocus({
+                    kind: 'cell',
+                    ...row,
+                    colId: view.getAutoColumnId(),
+                });
+            return row
+                ? this.focusModel.prepareReconcile({ ...context, row })
+                : this.focusModel.prepareFocus(null);
+        });
+    }
+
     isFocusProjectionCurrent(): boolean {
         const focus = this.getFocusPosition();
         return (
             focus?.kind !== 'cell' ||
             (this.focusRowModelRevision === this.rowModelRevision &&
                 this.focusDataVersion === this.rowModel.getDataVersion() &&
-                this.focusMappingVersion === this.rowModel.getMappingVersion())
+                this.focusMappingVersion === this.rowModel.getMappingVersion() &&
+                this.focusHierarchy === this.hierarchy)
         );
     }
 
@@ -1564,6 +2361,7 @@ export class GridCommandPipeline<T extends object> {
         options: Readonly<FocusOptions> = {},
         source: GridEventSource = 'api',
     ): boolean {
+        if (this.hierarchy) return this.setFocusedDisplayCell(cell, options, source);
         this.assertCanMutate();
         const normalized = normalizeFocusOptions(options);
         if (cell === null) return this.commitFocus(null, normalized, source);
@@ -1597,6 +2395,55 @@ export class GridCommandPipeline<T extends object> {
         );
     }
 
+    setFocusedDisplayCell(
+        cell: Readonly<DisplayCellAddress> | null,
+        options: Readonly<FocusOptions> = {},
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const normalized = normalizeFocusOptions(options);
+        if (cell === null) return this.commitFocus(null, normalized, source);
+        if (
+            typeof cell !== 'object' ||
+            Array.isArray(cell) ||
+            Object.keys(cell).some((key) => key !== 'row' && key !== 'colId') ||
+            !cell.row ||
+            typeof cell.row !== 'object' ||
+            Array.isArray(cell.row)
+        )
+            throw new Error('Display cell requires only a row address and colId');
+        this.assertVisibleColumn(cell.colId);
+        const row = cell.row;
+        const hierarchy = this.getHierarchyView();
+        if (!hierarchy) {
+            if ('kind' in row) throw new Error('Structural focus requires active hierarchy');
+            return this.setFocusedCell({ row, colId: cell.colId }, options, source);
+        }
+        let index: number | undefined;
+        if ('kind' in row) {
+            if (
+                row.kind !== 'node' ||
+                Object.keys(row).some((key) => key !== 'kind' && key !== 'key')
+            )
+                throw new Error('Structural focus requires a node address');
+            index = this.runValueProcessing(() => hierarchy.getNodeDisplayIndex(row.key));
+        } else {
+            assertRowAddress(row);
+            index =
+                row.rowId === undefined
+                    ? hierarchy.getDisplayRow(row.displayIndex)
+                        ? row.displayIndex
+                        : undefined
+                    : this.resolveRowAddress(row);
+        }
+        if (index === undefined) return false;
+        const projection = this.hierarchyFocusRow(hierarchy, index);
+        return (
+            projection !== null &&
+            this.commitFocus({ kind: 'cell', colId: cell.colId, ...projection }, normalized, source)
+        );
+    }
+
     setFocusedHeader(
         colId: string,
         options: Readonly<FocusOptions> = {},
@@ -1613,6 +2460,7 @@ export class GridCommandPipeline<T extends object> {
         options: Required<FocusOptions>,
         source: GridEventSource,
     ): boolean {
+        const pending = this.prepareInteractionSource(source);
         const change = this.focusModel.prepareFocus(focus);
         if (focus) {
             if (!this.hooks.canFocus) throw new Error('Grid focus bridge is not configured');
@@ -1627,6 +2475,33 @@ export class GridCommandPipeline<T extends object> {
                 })
             )
                 return false;
+        }
+        if (pending) {
+            pending.assertCanCommit();
+            if (pending.selection) pending.model!.assertCanCommit(pending.selection);
+            if (change) this.focusModel.assertCanCommit(change);
+            const previousState = this.getState();
+            this.acceptInteractionSource(pending);
+            if (pending.selection) pending.model!.commitPrepared(pending.selection);
+            if (change) this.focusModel.commitPrepared(change);
+            this.retainSelectedIdentities();
+            this.stampFocusProjection(focus);
+            this.cellAnchor = null;
+            const transactionVersion = ++this.transactionVersion;
+            this.hooks.scheduleRender();
+            if (options.focusDom && this.hooks.focusDom) this.runDomFocus(this.hooks.focusDom);
+            this.emitMutation(
+                source,
+                null,
+                null,
+                previousState,
+                false,
+                undefined,
+                pending.selection,
+                change,
+                transactionVersion,
+            );
+            return true;
         }
         if (change) {
             this.focusModel.commitPrepared(change);
@@ -1667,15 +2542,31 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private stampFocusProjection(focus: Readonly<FocusPosition>): void {
+        if (focus?.kind !== 'cell' || !this.hierarchy) this.focusAddress = null;
+        else {
+            const current = this.getFocusPosition();
+            const hierarchy = this.getHierarchyView();
+            if (this.focusAddress?.focus !== current || this.focusHierarchy !== hierarchy) {
+                const key = focus.node?.key ?? hierarchy?.getDisplayNodeKey(focus.displayIndex);
+                this.focusAddress = key ? Object.freeze({ focus: current, key }) : null;
+            }
+        }
         this.focusRowModelRevision = focus?.kind === 'cell' ? this.rowModelRevision : -1;
         this.focusDataVersion = this.rowModel.getDataVersion();
         this.focusMappingVersion = this.rowModel.getMappingVersion();
+        this.focusHierarchy = focus?.kind === 'cell' ? this.hierarchy : null;
     }
 
     resolveRowId(id: string): number | undefined {
         this.assertCanMutate();
+        const hierarchy = this.getHierarchyView();
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         try {
-            return this.runValueProcessing(() => this.getIdentityModel().getDisplayIndexById(id));
+            return this.runValueProcessing(() => {
+                if (!hierarchy) return identity.getDisplayIndexById(id);
+                const index = identity.getSourceIndexById(id);
+                return index === undefined ? undefined : hierarchy.getSourceDisplayIndex(index);
+            });
         } catch (error) {
             if (error instanceof RowIdentityError) this.emitValueError(error);
             throw error;
@@ -1701,8 +2592,11 @@ export class GridCommandPipeline<T extends object> {
         const index = address.displayIndex;
         if (!Number.isSafeInteger(index) || index === undefined || index < 0)
             throw new Error('Row address requires a non-negative safe display index');
+        const hierarchy = this.getHierarchyView();
         return this.runValueProcessing(() => {
-            const sourceIndex = this.rowModel.getSourceIndex(index);
+            const sourceIndex = hierarchy
+                ? hierarchy.getSourceIndex(index)
+                : this.rowModel.getSourceIndex(index);
             if (sourceIndex === undefined) return undefined;
             if (!allowUnavailable && this.rowModel.getSourceRow(sourceIndex) === undefined)
                 return undefined;
@@ -1763,7 +2657,11 @@ export class GridCommandPipeline<T extends object> {
     getState(): Readonly<GridState> {
         return Object.freeze({
             ...this.stateModel.getSnapshot(),
-            version: 3,
+            version: 4,
+            hierarchy:
+                this.publishedRemoteHierarchyState ??
+                this.hierarchyState?.getSnapshot() ??
+                FLAT_HIERARCHY_STATE,
             columns: this.columnModel.getColumnState(),
             selection: this.getSavedSelection(),
         });
@@ -1776,24 +2674,41 @@ export class GridCommandPipeline<T extends object> {
     applyColumnStatePatch(patch: Readonly<ColumnStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
         const previousState = this.getState();
+        const hierarchyCounts = this.getHierarchyView()?.getCounts();
         const count = this.captureDisplayedRowCount();
         const columns = this.columnModel.prepareColumnState(
             patch,
             this.captureColumnContext(count),
         );
         if (!columns || columns.state === previousState.columns) return;
+        const pending = this.prepareInteractionSource(source, columns.layout);
         const presentation = this.preparePresentation(
             this.stateModel.getCommittedState(),
             columns,
             count,
-        );
-        const focus = this.prepareFocusReconcile(
+            hierarchyCounts?.visibleNodes,
             this.rowModel,
-            this.getIdentityModel(),
-            columns.layout,
-            count,
-            source,
+            hierarchyCounts?.eligibleRows,
+            hierarchyCounts ? hierarchyCounts.sourceRows : undefined,
         );
+        const focus = pending
+            ? pending.focus
+            : this.prepareFocusReconcile(
+                  this.rowModel,
+                  this.getIdentityModel(),
+                  columns.layout,
+                  count,
+                  source,
+              );
+        pending?.assertCanCommit();
+        this.columnModel.assertCanCommit(columns);
+        if (pending?.selection) pending.model!.assertCanCommit(pending.selection);
+        if (focus) this.focusModel.assertCanCommit(focus);
+        if (pending) {
+            this.acceptInteractionSource(pending);
+            if (pending.selection) pending.model!.commitPrepared(pending.selection);
+            this.retainSelectedIdentities();
+        }
         this.columnModel.commitPrepared(columns);
         this.commitReconciledFocus(focus);
         this.finishMutation(
@@ -1804,7 +2719,7 @@ export class GridCommandPipeline<T extends object> {
             previousState,
             false,
             presentation,
-            null,
+            pending?.selection,
             focus,
         );
     }
@@ -1939,11 +2854,833 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private captureDisplayedRowCount(): number {
+        if (this.rowModel instanceof RemoteRowModel && this.rowModel.getHierarchyStore())
+            return this.rowModel.getDisplayedRowCount();
+        if (this.hierarchy) return this.hierarchy.getCounts().pageNodes;
         return this.runValueProcessing(() => this.rowModel.getDisplayedRowCount());
     }
 
     getRowModel(): OwnedRowModel<T> {
         return this.rowModel;
+    }
+
+    getClipboardContext(): Readonly<ClipboardTargetContext> {
+        const model = this.rowModel;
+        const hierarchy = this.getHierarchyView();
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
+        return {
+            columns: this.getSelectableColumns(),
+            rowCount: hierarchy ? hierarchy.getCounts().pageNodes : model.getDisplayedRowCount(),
+            ranges: this.getSelectionState().ranges,
+            focus: this.getFocusPosition(),
+            dataEpoch: identity.getDataEpoch(),
+            getSourceIndex: (index) =>
+                hierarchy
+                    ? hierarchy.getSourceIndex(index)
+                    : model instanceof DirectRowModel
+                      ? index
+                      : model.getSourceIndex(index),
+            getDisplayIndexById: (id): number | undefined => {
+                if (!hierarchy) return identity.getDisplayIndexById(id);
+                const sourceIndex = identity.getSourceIndexById(id);
+                return sourceIndex === undefined
+                    ? undefined
+                    : hierarchy.getSourceDisplayIndex(sourceIndex);
+            },
+            ...(hierarchy
+                ? {
+                      hierarchy: {
+                          schemaKey: this.selectionHierarchyContext(hierarchy).schemaKey,
+                          getDisplayIndex: (key: Readonly<HierarchyNodeKey>): number | undefined =>
+                              hierarchy.getNodeDisplayIndex(key),
+                          isSynthetic: (index: number): boolean =>
+                              hierarchy.getDisplayNodeKey(index) !== undefined &&
+                              hierarchy.getSourceIndex(index) === undefined,
+                      },
+                  }
+                : {}),
+        };
+    }
+
+    getHierarchyCellValue(displayIndex: number, colId: string, raw: boolean): unknown {
+        const hierarchy = this.getHierarchyView();
+        if (!hierarchy) throw new Error('Hierarchy display value requires hierarchy');
+        return hierarchy.getHierarchyCellValue(displayIndex, colId, raw);
+    }
+
+    getHierarchyCounts(): Readonly<HierarchyCounts> | null {
+        return this.getHierarchyView()?.getCounts() ?? null;
+    }
+
+    getClientHierarchy(): ClientHierarchy<T> | null {
+        return this.hierarchy instanceof ClientHierarchy ? this.hierarchy : null;
+    }
+    getHierarchyView(): HierarchyAddressView<T> | null {
+        const current = this.hierarchy;
+        if (!(current instanceof RemoteHierarchyView) || current.isCurrent()) return current;
+        if (this.remoteReadView?.isCurrent()) return this.remoteReadView;
+        const model = this.rowModel;
+        const runtime = this.hierarchyRuntime;
+        if (!(model instanceof RemoteRowModel) || !runtime || !model.getHierarchyStore())
+            throw new Error('Remote hierarchy read projection requires its active source');
+        const acceptedIdentity = this.getIdentityModel();
+        let identity = this.remoteReadIdentity;
+        if (!identity?.isSourceCurrent()) {
+            this.clearRemoteReadView();
+            identity = acceptedIdentity.isSourceCurrent()
+                ? acceptedIdentity
+                : this.prepareIdentity(model);
+            // Read candidates target an already accepted source, unlike staged query owners.
+            identity.acceptSourceRevision();
+        }
+        this.remoteReadIdentity = identity;
+        return (this.remoteReadView = new RemoteHierarchyView({
+            model,
+            identity,
+            autoColumnId: runtime.autoColumn.colId,
+            aggregateFormatter: runtime.aggregateFormatter,
+            runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
+        }));
+    }
+    private clearRemoteReadView(): void {
+        if (this.remoteReadIdentity && this.remoteReadIdentity !== this.identityModel)
+            this.remoteReadIdentity.destroy();
+        this.remoteReadView = null;
+        this.remoteReadIdentity = null;
+    }
+    private acceptRemoteHierarchyOwner(): void {
+        if (this.rowModel instanceof RemoteRowModel && this.rowModel.getHierarchyStore()) {
+            this.hierarchyState = this.rowModel.getHierarchyStore()!.getStateOwner();
+            this.publishedRemoteHierarchyState = this.hierarchyState.getSnapshot();
+        } else this.publishedRemoteHierarchyState = null;
+    }
+
+    getDisplayedRowCount(): number {
+        return this.captureDisplayedRowCount();
+    }
+
+    ensureDisplayNodeVisible(
+        address: Readonly<DisplayNodeAddress>,
+        alignment: ScrollAlignment = 'nearest',
+    ): boolean {
+        this.assertCanMutate();
+        assertAlignment(alignment);
+        const hierarchy = this.getHierarchyView();
+        if (!hierarchy) return false;
+        if (
+            !address ||
+            address.kind !== 'node' ||
+            Object.keys(address).some((key) => key !== 'kind' && key !== 'key')
+        )
+            throw new Error('Visibility requires a structural node address');
+        const index = this.runValueProcessing(() => hierarchy.getNodeDisplayIndex(address.key));
+        return index !== undefined && this.requestVisibility({ displayIndex: index, alignment });
+    }
+
+    setHierarchyMetadataLimit(limit: number): boolean {
+        this.assertCanMutate();
+        if (!Number.isSafeInteger(limit) || limit < 1)
+            throw new RangeError('Hierarchy metadata limit must be a positive safe integer');
+        if (this.rowModel instanceof RemoteRowModel && this.rowModel.getHierarchyStore())
+            return this.runValueProcessing(
+                () =>
+                    this.rowModel instanceof RemoteRowModel &&
+                    this.rowModel.setHierarchyMetadataLimit(limit),
+            );
+        throw new Error('Hierarchy metadata limits apply only to server-side hierarchy');
+    }
+
+    getGroupingState(): Readonly<HierarchyState> {
+        return (
+            this.publishedRemoteHierarchyState ??
+            this.hierarchyState?.getSnapshot() ??
+            FLAT_HIERARCHY_STATE
+        );
+    }
+    private prepareExpansionCommand(
+        handle: number | null,
+        expanded: boolean,
+    ): Readonly<PreparedGridHierarchy<T, HierarchyAddressView<T>>> | null {
+        if (this.hierarchy instanceof ClientHierarchy)
+            return prepareGridHierarchyExpansion(
+                this.hierarchy,
+                this.hierarchyState!,
+                handle,
+                expanded,
+            );
+        const rows = this.rowModel;
+        if (!(rows instanceof RemoteRowModel) || !this.hierarchyRuntime)
+            throw new Error('Expansion requires an indexed row strategy');
+        return prepareRemoteHierarchyExpansion(
+            rows,
+            {
+                model: rows,
+                identity: this.getHierarchyView()!.getIdentity(),
+                autoColumnId: this.hierarchyRuntime.autoColumn.colId,
+                aggregateFormatter: this.hierarchyRuntime.aggregateFormatter,
+                runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
+            },
+            handle,
+            expanded,
+        );
+    }
+
+    getDisplayedRowNode(index: number): Readonly<DisplayNode<T>> | undefined {
+        return this.getHierarchyView()?.getDisplayedRowNode(index);
+    }
+
+    handleHierarchyKey(key: string): boolean {
+        this.assertCanMutate();
+        const hierarchy = this.getHierarchyView();
+        const focus = this.getFocusPosition();
+        if (!hierarchy || focus?.kind !== 'cell' || focus.colId !== hierarchy.getAutoColumnId())
+            return false;
+        const node = hierarchy.getDisplayedRowNode(focus.displayIndex);
+        if (!node || node.kind === 'aggregate') return false;
+        const branch = node.kind === 'group' || node.kind === 'tree';
+        const hasChildren = branch && node.childCount.count > 0;
+        const rtl = this.columnModel.getLayoutSnapshot().context.direction === 'rtl';
+        const forward = key === (rtl ? 'ArrowLeft' : 'ArrowRight');
+        const backward = key === (rtl ? 'ArrowRight' : 'ArrowLeft');
+        const toggle = key === 'Enter' || key === ' ';
+        if (hasChildren && (toggle || (forward && !node.expanded) || (backward && node.expanded))) {
+            this.setGroupExpanded(
+                { kind: 'node', key: node.key },
+                toggle ? !node.expanded : forward,
+                'ui',
+            );
+            return true;
+        }
+        if (forward && hasChildren && node.expanded) {
+            const child = hierarchy.getDisplayedRowNode(focus.displayIndex + 1);
+            if (
+                child?.parent &&
+                hierarchy.getNodeDisplayIndex(child.parent.key) === focus.displayIndex
+            )
+                this.setFocusedDisplayCell(
+                    { row: { kind: 'node', key: child.key }, colId: focus.colId },
+                    { focusDom: false },
+                    'ui',
+                );
+            return true;
+        }
+        if (backward && node.parent && hierarchy.getNodeDisplayIndex(node.parent.key) !== undefined)
+            return this.setFocusedDisplayCell(
+                { row: node.parent, colId: focus.colId },
+                { focusDom: false },
+                'ui',
+            );
+        return false;
+    }
+
+    setRowGrouping(options: Readonly<RowGroupingOptions<T>> | false): void {
+        this.assertCanMutate();
+        if (options === false) {
+            if (this.hierarchy?.getState().mode === 'group') this.setHierarchyOptions(false);
+            return;
+        }
+        if (this.hierarchy?.getState().mode === 'tree')
+            throw new Error(
+                'setRowGrouping cannot replace active tree mode; use setHierarchyOptions',
+            );
+        const runtime = this.hierarchyRuntime;
+        const state = this.hierarchyState?.getSnapshot();
+        const common = state && state.mode !== 'flat' ? state : runtime?.state;
+        this.setHierarchyOptions({
+            rowGrouping: options,
+            valueColumns: common?.valueColumns,
+            aggregationScope: common?.aggregationScope,
+            groupTotals: common?.groupTotals,
+            grandTotal: common?.grandTotal,
+            defaultExpandedDepth: common?.expansion.defaultExpandedDepth,
+            aggregateFunctions: runtime?.aggregateFunctions,
+            aggregateFormatter: runtime?.aggregateFormatter,
+        });
+    }
+
+    setHierarchyOptions(options: Readonly<HierarchyOptions<T>> | false): void {
+        this.assertCanMutate();
+        if (options === false) {
+            if (this.hierarchy)
+                this.applyStatePatch({ version: 4, hierarchy: FLAT_HIERARCHY_STATE }, 'api');
+            return;
+        }
+        const remote =
+            this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide';
+        if (!(this.rowModel instanceof ClientSideRowModel) && !remote)
+            throw new Error('Hierarchy requires owned client or serverSide rows');
+        const runtime = normalizeHierarchyOptions(
+            options,
+            this.columnModel,
+            remote ? 'serverSide' : 'client',
+            this.identityConfig,
+        );
+        if (runtime.mode === 'flat') throw new Error('Expected active hierarchy configuration');
+        const owner = this.hierarchyState ?? new HierarchyStateModel(FLAT_HIERARCHY_STATE);
+        const previous = owner.getSnapshot();
+        const sameSchema =
+            previous.mode === runtime.mode &&
+            previous.columns.length === runtime.state.columns.length &&
+            previous.columns.every((id, index) => id === runtime.state.columns[index]);
+        const state = sameSchema
+            ? Object.freeze({
+                  ...runtime.state,
+                  expansion: Object.freeze({
+                      ...runtime.state.expansion,
+                      overrides: previous.expansion.overrides,
+                  }),
+              })
+            : runtime.state;
+        const authored = owner.prepareState(state)?.state ?? previous;
+        if (authored.mode === 'flat') throw new Error('Expected active hierarchy state');
+        if (
+            this.hierarchy &&
+            authored === previous &&
+            this.hierarchyRuntime &&
+            hierarchyRuntimesEqual(this.hierarchyRuntime, runtime)
+        )
+            return;
+        this.installHierarchyRuntime(runtime, authored, owner);
+    }
+
+    private installHierarchyRuntime(
+        runtime: Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>,
+        state: Readonly<Exclude<HierarchyState, { mode: 'flat' }>>,
+        owner: HierarchyStateModel,
+        source: GridEventSource = 'api',
+        processing: GridStateChange | null = null,
+        restoreColumns?: Readonly<ColumnState>,
+        selectionRestore?: Readonly<SelectionState>,
+    ): void {
+        const previous = this.rowModel;
+        if (previous instanceof RemoteRowModel && previous.kind === 'serverSide') {
+            this.installRemoteHierarchyRuntime(
+                runtime,
+                state,
+                owner,
+                source,
+                processing,
+                restoreColumns,
+                selectionRestore,
+            );
+            return;
+        }
+        if (!(previous instanceof ClientSideRowModel))
+            throw new Error('Hierarchy requires owned client rows');
+        let model = previous;
+        let identity = this.getIdentityModel();
+        let tree = this.treeInventory;
+        let resetHistory = false;
+        try {
+            const columns = this.columnModel.prepareHierarchyColumn(
+                runtime.autoColumn,
+                { ...this.columnModel.getLayoutSnapshot().context, isMeasurable: false },
+                restoreColumns,
+            );
+            const columnState =
+                restoreColumns === undefined
+                    ? undefined
+                    : (columns?.state ?? this.columnModel.getColumnState());
+            if (runtime.mode === 'tree') {
+                const adapter = runtime.treeData;
+                // DF-006 tracks atomic kind migration; configuration cannot re-ingest stale children.
+                if (tree && (tree.inputKind === 'path') !== (adapter.getDataPath !== undefined))
+                    throw new Error(
+                        'Changing tree input kind requires disabling hierarchy, explicit setRowData(newInput), then installing the new adapter',
+                    );
+                if (tree) {
+                    const old = tree.options.treeData;
+                    if (
+                        old.getDataPath !== adapter.getDataPath ||
+                        old.getChildren !== adapter.getChildren ||
+                        old.getTreeKey !== adapter.getTreeKey
+                    ) {
+                        resetHistory = true;
+                        tree = this.runValueProcessing(() =>
+                            prepareTreeRefresh(
+                                Object.freeze({
+                                    ...tree!,
+                                    options: Object.freeze({ ...tree!.options, treeData: adapter }),
+                                }),
+                                model,
+                            ),
+                        );
+                    }
+                } else {
+                    resetHistory = true;
+                    const prepared = this.runValueProcessing(() =>
+                        prepareTreeInput(
+                            Object.freeze(
+                                Array.from(
+                                    { length: previous.getSourceRowCount() },
+                                    (_, index) => previous.getSourceRow(index)!,
+                                ),
+                            ),
+                            { treeData: adapter, identity: this.identityConfig },
+                        ),
+                    );
+                    const sameRows =
+                        prepared.sourceRows.length === previous.getSourceRowCount() &&
+                        prepared.sourceRows.every(
+                            (row, index) => row === previous.getSourceRow(index),
+                        );
+                    if (!sameRows) {
+                        model = new ClientSideRowModel(
+                            prepared.sourceRows,
+                            undefined,
+                            previous.getDataVersion() + 1,
+                        );
+                        identity = this.prepareIdentity(model);
+                    }
+                    tree = Object.freeze({ ...prepared, rowModel: model });
+                }
+            }
+            const command = this.runValueProcessing(() =>
+                prepareGridHierarchy(
+                    {
+                        rowModel: model,
+                        identity,
+                        columnModel: this.columnModel,
+                        valueService: this.valueService,
+                        runtime,
+                        state,
+                        processing: processing?.state ?? this.stateModel.getCommittedState(),
+                        tree: runtime.mode === 'tree' ? tree : undefined,
+                    },
+                    owner,
+                    this.getClientHierarchy() ?? undefined,
+                ),
+            );
+            this.commitHierarchyView(
+                command,
+                source,
+                processing,
+                columnState,
+                model !== previous
+                    ? {
+                          previous,
+                          candidate: { rowModel: model, identity },
+                          previousEpoch: this.getIdentityModel().getDataEpoch(),
+                          nextTree: tree,
+                      }
+                    : undefined,
+                runtime,
+                owner,
+                tree,
+                resetHistory,
+                selectionRestore,
+            );
+        } catch (error) {
+            if (identity !== this.identityModel) identity.destroy();
+            if (owner !== this.hierarchyState) owner.destroy();
+            throw error;
+        }
+    }
+
+    private installRemoteHierarchyRuntime(
+        runtime: Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>,
+        state: Readonly<Exclude<HierarchyState, { mode: 'flat' }>>,
+        owner: HierarchyStateModel,
+        source: GridEventSource,
+        processing: GridStateChange | null,
+        restoreColumns?: Readonly<ColumnState>,
+        selectionRestore?: Readonly<SelectionState>,
+        preparedConfiguration?: Readonly<PreparedRemoteConfiguration<T>>,
+    ): void {
+        const model = this.rowModel;
+        if (
+            !(model instanceof RemoteRowModel) ||
+            model.kind !== 'serverSide' ||
+            runtime.mode !== 'group'
+        )
+            throw new Error('Remote hierarchy requires serverSide grouping');
+        const requested = processing?.state ?? this.stateModel.getCommittedState();
+        const configuration =
+            preparedConfiguration ??
+            model.prepareHierarchyConfiguration(
+                {
+                    rowGroupCols: state.columns,
+                    aggregateNames: new Set(Object.keys(runtime.aggregateFunctions)),
+                    expansion: state.expansion,
+                },
+                {
+                    valueCols: state.valueColumns,
+                    aggregationScope: state.aggregationScope,
+                    groupTotals: state.groupTotals,
+                    grandTotal: state.grandTotal,
+                },
+                requested,
+            );
+        let identity = this.getIdentityModel();
+        let command: Readonly<PreparedGridHierarchy<T, RemoteHierarchyView<T>>> | undefined;
+        try {
+            this.columnModel.prepareHierarchyColumn(
+                runtime.autoColumn,
+                { ...this.columnModel.getLayoutSnapshot().context, isMeasurable: false },
+                restoreColumns,
+            );
+            if (configuration?.queryChanged) identity = this.prepareIdentity(model);
+            if (
+                configuration?.queryChanged &&
+                selectionRestore &&
+                (selectionRestore.rowIds.length || selectionRestore.ranges.length)
+            )
+                throw new Error('Cannot restore unloaded selection while changing a remote query');
+            const options = {
+                model,
+                identity,
+                autoColumnId: runtime.autoColumn.colId,
+                aggregateFormatter: runtime.aggregateFormatter,
+                runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
+            };
+            command = configuration
+                ? prepareRemoteHierarchyConfiguration(model, options, configuration)
+                : prepareRemoteHierarchyInitialization(model, options, requested);
+            this.commitHierarchyView(
+                command,
+                source,
+                processing,
+                restoreColumns,
+                undefined,
+                runtime,
+                owner,
+                undefined,
+                false,
+                selectionRestore,
+                identity,
+            );
+        } catch (error) {
+            if (!command) configuration?.dispose();
+            if (identity !== this.identityModel) identity.destroy();
+            throw error;
+        }
+    }
+
+    private rememberHierarchyRuntime(
+        runtime: Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>,
+    ): void {
+        // Dormant adapters must not retain old expansion snapshots or replaced aggregate callbacks.
+        const adapter = Object.freeze({
+            ...runtime,
+            aggregateFunctions: Object.freeze({}),
+            aggregateFormatter: undefined,
+            state: Object.freeze({
+                ...runtime.state,
+                expansion: Object.freeze({
+                    defaultExpandedDepth: runtime.state.expansion.defaultExpandedDepth,
+                    overrides: Object.freeze([]),
+                }),
+            }),
+        });
+        this.hierarchyAdapters =
+            adapter.mode === 'group'
+                ? Object.freeze({ ...this.hierarchyAdapters, group: adapter })
+                : Object.freeze({ ...this.hierarchyAdapters, tree: adapter });
+    }
+
+    setGroupExpanded(
+        address: Readonly<DisplayNodeAddress>,
+        expanded: boolean,
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        if (!this.hierarchy || !this.hierarchyState)
+            throw new Error('Expansion requires active hierarchy');
+        if (address?.kind !== 'node' || address.key.kind !== 'branch')
+            throw new Error('Expansion requires a branch address');
+        const handle = this.getHierarchyView()!.getBranchHandle({ ...address.key, kind: 'branch' });
+        if (handle === undefined) throw new Error('Unknown hierarchy branch');
+        const command = this.runValueProcessing(() =>
+            this.prepareExpansionCommand(handle, expanded),
+        );
+        return command ? this.commitHierarchyView(command, source) : false;
+    }
+
+    toggleHierarchyFromUi(address: Readonly<DisplayNodeAddress>): boolean {
+        this.assertCanMutate();
+        const hierarchy = this.getHierarchyView();
+        if (
+            !hierarchy ||
+            !this.hierarchyState ||
+            address?.kind !== 'node' ||
+            address.key.kind !== 'branch'
+        )
+            return false;
+        const handle = hierarchy.getBranchHandle({ ...address.key, kind: 'branch' });
+        if (handle === undefined || hierarchy.getNodeDisplayIndex(address.key) === undefined)
+            return false;
+        const command = this.runValueProcessing(() =>
+            this.prepareExpansionCommand(handle, !hierarchy.getIndex().isExpanded(handle)),
+        );
+        if (!command) return false;
+        let focus: Readonly<FocusChange> | null;
+        try {
+            const index = command.view.hierarchy.getNodeDisplayIndex(address.key);
+            const row = this.hierarchyFocusRow(command.view.hierarchy, index ?? 0);
+            focus = this.focusModel.prepareFocus(
+                row
+                    ? { kind: 'cell', ...row, colId: this.hierarchyRuntime!.autoColumn.colId }
+                    : null,
+            );
+        } catch (error) {
+            this.discardHierarchyCommand(command, undefined, [error]);
+            throw error;
+        }
+        const accepted = this.commitHierarchyView(Object.freeze({ ...command, focus }), 'ui');
+        if (accepted && this.hooks.focusDom) this.runDomFocus(this.hooks.focusDom);
+        return accepted;
+    }
+
+    expandAllGroups(source: GridEventSource = 'api'): boolean {
+        return this.setKnownExpansion(true, source);
+    }
+    collapseAllGroups(source: GridEventSource = 'api'): boolean {
+        return this.setKnownExpansion(false, source);
+    }
+    private setKnownExpansion(expanded: boolean, source: GridEventSource): boolean {
+        this.assertCanMutate();
+        if (!this.hierarchy || !this.hierarchyState)
+            throw new Error('Expansion requires active hierarchy');
+        const command = this.runValueProcessing(() => this.prepareExpansionCommand(null, expanded));
+        return command ? this.commitHierarchyView(command, source) : false;
+    }
+
+    private commitHierarchyView(
+        command: Readonly<PreparedGridHierarchy<T, HierarchyAddressView<T>>>,
+        source: GridEventSource,
+        requestedChange: GridStateChange | null = null,
+        restoreColumns?: Readonly<ColumnState>,
+        mutation?: Readonly<HierarchySourceCommit<T>>,
+        runtime = this.hierarchyRuntime!,
+        owner = this.hierarchyState!,
+        nextTree = this.treeInventory,
+        resetHistory = false,
+        selectionRestore?: Readonly<SelectionState>,
+        nextIdentity?: RowIdentityModel<T>,
+    ): boolean {
+        const previousState = this.getState();
+        const view = command.view;
+        const current = this.getHierarchyView();
+        const projectedIdentity =
+            nextIdentity ??
+            (view.hierarchy instanceof RemoteHierarchyView
+                ? view.hierarchy.getIdentity()
+                : undefined);
+        let interaction:
+            | ReturnType<NonNullable<GridCommandPipelineHooks<T>['prepareHierarchyInteraction']>>
+            | undefined;
+        let settled = false;
+        try {
+            const requested = requestedChange?.state ?? this.stateModel.getCommittedState();
+            const change = paginationStatesEqual(requested.pagination, view.pagination)
+                ? requestedChange
+                : this.stateModel.preparePatch({ ...requested, pagination: view.pagination });
+            const columns = this.columnModel.prepareHierarchyColumn(
+                runtime.autoColumn,
+                this.runValueProcessing(() => this.captureColumnContext(view.counts.pageNodes)),
+                restoreColumns,
+            );
+            const modelChanged =
+                current === null ||
+                (projectedIdentity !== undefined && projectedIdentity !== this.identityModel) ||
+                !hierarchyRuntimesEqual(this.hierarchyRuntime!, runtime) ||
+                view.index !== current.getIndex() ||
+                view.aggregates !==
+                    (current instanceof ClientHierarchy ? current.getAggregates() : undefined) ||
+                !paginationStatesEqual(current.getPagination(), view.pagination);
+            const authoredChanged = !hierarchyStatesEqual(
+                view.hierarchy.getState(),
+                previousState.hierarchy,
+            );
+            if (
+                !change &&
+                !columns &&
+                !modelChanged &&
+                !authoredChanged &&
+                selectionRestore === undefined
+            )
+                return false;
+            const state = change?.state ?? requested;
+            let presentation = this.preparePresentation(
+                state,
+                columns,
+                view.counts.pageNodes,
+                view.counts.visibleNodes,
+                mutation?.candidate.rowModel ?? this.rowModel,
+                view.counts.eligibleRows,
+                view.counts.sourceRows,
+            );
+            interaction = this.hooks.prepareHierarchyInteraction
+                ? this.runValueProcessing(() =>
+                      this.hooks.prepareHierarchyInteraction!(view.hierarchy, presentation.layout),
+                  )
+                : undefined;
+            const previousClient =
+                mutation?.previous instanceof ClientSideRowModel ? mutation.previous : undefined;
+            const commitRenderer =
+                mutation && previousClient && this.hooks.prepareRowTransaction
+                    ? this.runValueProcessing(() =>
+                          this.hooks.prepareRowTransaction!(
+                              previousClient,
+                              mutation.candidate.rowModel,
+                          ),
+                      )
+                    : undefined;
+            const focus =
+                command.focus === undefined
+                    ? this.prepareHierarchyFocusReconcile(view.hierarchy, presentation.layout)
+                    : command.focus;
+            const selection = this.prepareHierarchySelection(
+                view.hierarchy,
+                presentation.layout,
+                source,
+                selectionRestore,
+            );
+            if (
+                !change &&
+                !columns &&
+                !modelChanged &&
+                !authoredChanged &&
+                !focus &&
+                (!selection.change ||
+                    selection.change.selection === selection.change.previousSelection)
+            )
+                return false;
+            const history =
+                mutation?.transaction && this.historyOptions !== false && !mutation.replay
+                    ? this.withIdentityErrors(source, () =>
+                          prepareRowHistory(
+                              mutation.transaction!,
+                              mutation.previousEpoch,
+                              this.historyOptions as Readonly<Required<HistoryOptions>>,
+                              mutation.cellChanges?.changes,
+                              mutation.tree,
+                          ),
+                      )
+                    : null;
+            if (interaction?.assertCanCommit) this.runValueProcessing(interaction.assertCanCommit);
+            command.assertCanCommit();
+            if (columns) this.columnModel.assertCanCommit(columns);
+            if (change) this.stateModel.assertCanCommit(change);
+            if (focus) this.focusModel.assertCanCommit(focus);
+            if (selection.change) selection.model!.assertCanCommit(selection.change);
+            const nextMode = view.hierarchy.getState().mode;
+            this.hierarchy = this.runValueProcessing(() => command.commit());
+            this.hierarchyState = owner;
+            this.hierarchyRuntime = runtime;
+            this.rememberHierarchyRuntime(runtime);
+            this.treeInventory = nextTree;
+            if (previousState.hierarchy.mode !== nextMode) {
+                this.emptySelection = null;
+                this.savedEmptySelection = null;
+            }
+            settled = true;
+            if (current instanceof ClientHierarchy) current.destroy();
+            if (mutation) {
+                this.replaceRowModel(mutation.candidate.rowModel);
+                this.commitIdentity(mutation.candidate.identity);
+                this.treeInventory = mutation.nextTree ?? mutation.tree?.inventory;
+                this.cellAnchor = null;
+            }
+            if (projectedIdentity && projectedIdentity !== this.identityModel) {
+                this.commitIdentity(projectedIdentity);
+                this.cellAnchor = null;
+            }
+            this.acceptRemoteHierarchyOwner();
+            this.clearRemoteReadView();
+            if (change) this.stateModel.commitPrepared(change);
+            if (columns) this.columnModel.commitPrepared(columns);
+            this.selectionModel = selection.model;
+            if (selection.change) selection.model!.commitPrepared(selection.change);
+            this.retainSelectedIdentities();
+            if (modelChanged) this.processingVersion++;
+            this.commitReconciledFocus(focus);
+            if (change && (change.sortChanged || change.filterChanged || change.paginationChanged))
+                this.hooks.resetScrollTop();
+            let historyReason: HistoryChangedEvent['reason'] | undefined;
+            if (resetHistory && this.historyModel?.clear()) {
+                historyReason = 'dataChange';
+            } else if (mutation?.replay) {
+                this.historyModel!.accept(mutation.replay);
+                historyReason = mutation.replay.direction;
+            } else if (mutation && history) {
+                this.historyModel ??= new UndoRedoModel(
+                    this.historyOptions as Readonly<Required<HistoryOptions>>,
+                );
+                this.historyModel.push(history, history);
+                historyReason = 'record';
+            } else if (mutation && this.historyModel?.clear())
+                historyReason =
+                    mutation.transaction &&
+                    mutation.candidate.identity.getDataEpoch() === mutation.previousEpoch
+                        ? 'limit'
+                        : 'dataChange';
+            if (interaction || commitRenderer) {
+                const prepared = presentation;
+                const acceptInteraction = interaction?.commit;
+                presentation = {
+                    ...prepared,
+                    commit: (): void => {
+                        acceptInteraction?.();
+                        commitRenderer?.();
+                        if (prepared.commit) prepared.commit();
+                        else this.hooks.updatePresentation(this.getState());
+                    },
+                };
+            }
+            this.finishMutation(
+                source,
+                state,
+                change,
+                columns?.state !== previousState.columns ? columns : null,
+                previousState,
+                modelChanged,
+                presentation,
+                selection.change,
+                focus,
+                mutation?.report,
+                mutation?.cellChanges,
+                historyReason,
+            );
+            return true;
+        } catch (error) {
+            if (!settled) {
+                settled = true;
+                this.discardHierarchyCommand(command, interaction, [error]);
+            }
+            throw error;
+        } finally {
+            if (!settled) this.discardHierarchyCommand(command, interaction);
+        }
+    }
+
+    private discardHierarchyCommand(
+        command: Readonly<PreparedGridHierarchy<T, HierarchyAddressView<T>>> | null,
+        interaction:
+            | ReturnType<NonNullable<GridCommandPipelineHooks<T>['prepareHierarchyInteraction']>>
+            | undefined,
+        causes: readonly unknown[] = [],
+        selection?: SelectionModel,
+    ): void {
+        const errors = [...causes];
+        try {
+            if (interaction?.dispose) this.runValueProcessing(() => interaction.dispose!());
+        } catch (error) {
+            errors.push(error);
+        }
+        try {
+            selection?.destroy();
+        } catch (error) {
+            errors.push(error);
+        }
+        try {
+            command?.dispose();
+        } catch (error) {
+            errors.push(error);
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1)
+            throw new AggregateError(errors, 'Hierarchy preparation and cleanup failed');
     }
 
     getDatasourceState(): Readonly<DatasourceState> | null {
@@ -1986,6 +3723,26 @@ export class GridCommandPipeline<T extends object> {
         else this.runValueProcessing(() => rows.retryFailedRows());
     }
     private resetDatasource(candidate: Readonly<PreparedRemoteState>): void {
+        if (
+            this.rowModel instanceof RemoteRowModel &&
+            this.rowModel.ownsPreparedConfiguration(candidate) &&
+            this.hierarchyRuntime
+        ) {
+            const state = candidate.hierarchyStore?.getHierarchyState();
+            if (!state || state.mode !== 'group')
+                throw new Error('Expected prepared server hierarchy refresh');
+            this.installRemoteHierarchyRuntime(
+                this.hierarchyRuntime,
+                state,
+                this.hierarchyState!,
+                'api',
+                null,
+                undefined,
+                undefined,
+                candidate,
+            );
+            return;
+        }
         const previousState = this.getState();
         const change = paginationStatesEqual(previousState.pagination, candidate.pagination)
             ? null
@@ -2037,11 +3794,20 @@ export class GridCommandPipeline<T extends object> {
             ? null
             : this.stateModel.preparePatch({ version: 1, pagination });
         const state = change?.state ?? this.stateModel.getCommittedState();
-        const revision = rows.getDataVersion();
-        const identity = this.getIdentityModel();
+        const revision =
+            rows instanceof RemoteRowModel ? rows.getChangeVersion() : rows.getDataVersion();
+        const acceptedIdentity = this.getIdentityModel();
+        const hierarchy =
+            rows instanceof RemoteRowModel && rows.getHierarchyStore()
+                ? (this.getHierarchyView() ?? undefined)
+                : undefined;
+        const identity =
+            hierarchy?.getIdentity() ??
+            (acceptedIdentity.isSourceCurrent() ? acceptedIdentity : this.prepareIdentity(rows));
         identity.invalidateSourceCache();
         return Object.freeze({
             state,
+            hierarchy,
             prepare: (
                 layout: Readonly<ColumnLayoutSnapshot<T>>,
             ): { commit: () => void; emit: () => void } => {
@@ -2053,27 +3819,46 @@ export class GridCommandPipeline<T extends object> {
                             : [{ rowId: entry.rowId, sourceIndex }];
                     }) ?? [];
                 const ranges = this.reconcileRanges(rows, identity);
+                const hierarchySelection = hierarchy
+                    ? this.prepareHierarchySelection(hierarchy, layout, 'datasource')
+                    : undefined;
                 const selection =
+                    hierarchySelection?.change ??
                     this.selectionModel?.prepareSelection(
                         entries,
                         ranges,
                         identity.getSelectionIdentity(),
-                    ) ?? null;
-                const focus = this.prepareFocusReconcile(
-                    rows,
-                    identity,
-                    layout,
-                    rows.getDisplayedRowCount(),
-                    'datasource',
-                );
+                    ) ??
+                    null;
+                const focus = hierarchy
+                    ? this.prepareHierarchyFocusReconcile(hierarchy, layout)
+                    : this.prepareFocusReconcile(
+                          rows,
+                          identity,
+                          layout,
+                          rows.getDisplayedRowCount(),
+                          'datasource',
+                      );
                 let transactionVersion = -1;
                 return {
                     commit: (): void => {
                         if (transactionVersion >= 0)
                             throw new Error('Datasource frame already committed');
-                        if (this.rowModel !== rows || rows.getDataVersion() !== revision)
+                        if (
+                            this.rowModel !== rows ||
+                            (rows instanceof RemoteRowModel
+                                ? rows.getChangeVersion()
+                                : rows.getDataVersion()) !== revision
+                        )
                             throw new Error('Stale datasource frame');
                         if (change) this.stateModel.commitPrepared(change);
+                        if (identity !== acceptedIdentity) this.commitIdentity(identity);
+                        if (hierarchy) {
+                            this.hierarchy = hierarchy;
+                            this.acceptRemoteHierarchyOwner();
+                            this.selectionModel = hierarchySelection!.model;
+                        }
+                        this.clearRemoteReadView();
                         if (selection) this.selectionModel!.commitPrepared(selection);
                         this.retainSelectedIdentities();
                         this.commitReconciledFocus(focus);
@@ -2115,6 +3900,7 @@ export class GridCommandPipeline<T extends object> {
         return Boolean(
             edit &&
             focus?.kind === 'cell' &&
+            !focus.node &&
             focus.colId === edit.colId &&
             focus.displayIndex === edit.displayIndex &&
             (!this.getIdentityModel().hasExplicitIdentity() || focus.rowId === edit.rowId),
@@ -2142,19 +3928,23 @@ export class GridCommandPipeline<T extends object> {
                 : { displayIndex: cell.row.displayIndex! };
         const column = this.columnModel.getColumnById(colId);
         if (!column) throw new Error(`Unknown column "${colId}"`);
-        if (!column.isVisible || column.kind === 'selection') return false;
+        if (!column.isVisible || column.kind !== undefined) return false;
         const displayIndex = this.resolveRowAddress(address, true);
         if (displayIndex === undefined) return false;
+        const pending = this.prepareInteractionSource(source);
+        const hierarchy = pending?.hierarchy ?? this.getHierarchyView();
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         let candidate: Omit<EditSession, 'token' | 'validationMessage'> | null;
         let editor: PreparedGridEditor | undefined;
         let focusChange: Readonly<FocusChange> | null = null;
         try {
             candidate = this.runValueProcessing(() => {
-                const sourceIndex = this.rowModel.getSourceIndex(displayIndex);
+                const sourceIndex = hierarchy
+                    ? hierarchy.getSourceIndex(displayIndex)
+                    : this.rowModel.getSourceIndex(displayIndex);
                 const data =
                     sourceIndex === undefined ? undefined : this.rowModel.getSourceRow(sourceIndex);
                 if (sourceIndex === undefined || data === undefined) return null;
-                const identity = this.getIdentityModel();
                 const rowId = identity.getRowId(sourceIndex, data);
                 if (rowId === undefined) return null;
                 const dataEpoch = identity.getDataEpoch();
@@ -2190,7 +3980,7 @@ export class GridCommandPipeline<T extends object> {
             if (candidate && focus) {
                 const position = {
                     kind: 'cell' as const,
-                    rowId: this.getIdentityModel().hasExplicitIdentity()
+                    rowId: identity.hasExplicitIdentity()
                         ? candidate.rowId
                         : String(candidate.sourceIndex),
                     displayIndex: candidate.displayIndex,
@@ -2209,6 +3999,12 @@ export class GridCommandPipeline<T extends object> {
                     )
                         candidate = null;
                 }
+            }
+            if (candidate) {
+                pending?.assertCanCommit();
+                if (pending?.selection) pending.model!.assertCanCommit(pending.selection);
+                focusChange = focus ? focusChange : (pending?.focus ?? null);
+                if (focusChange) this.focusModel.assertCanCommit(focusChange);
             }
         } catch (error) {
             const errors: unknown[] = [error];
@@ -2237,16 +4033,29 @@ export class GridCommandPipeline<T extends object> {
             }
             return false;
         }
+        const previousState = pending ? this.getState() : undefined;
         const previous = this.getEditSession();
+        if (pending) {
+            this.acceptInteractionSource(pending);
+            if (pending.selection) pending.model!.commitPrepared(pending.selection);
+            this.retainSelectedIdentities();
+        }
         this.editModel ??= new EditModel();
         const session = this.editModel.start(candidate);
         editor?.accept(session);
-        if (focus) {
-            if (focusChange) this.focusModel.commitPrepared(focusChange);
+        if (focusChange) this.focusModel.commitPrepared(focusChange);
+        if (focus || pending) {
             this.stampFocusProjection(this.focusModel.getCommittedFocus());
             this.cellAnchor = null;
         }
-        this.publishEditChange(previous, 'start', source, focusChange);
+        this.publishEditChange(
+            previous,
+            'start',
+            source,
+            focusChange,
+            pending?.selection,
+            previousState,
+        );
         return true;
     }
 
@@ -2330,6 +4139,8 @@ export class GridCommandPipeline<T extends object> {
         reason: EditSessionChangeReason,
         source: GridEventSource,
         focusChange: Readonly<FocusChange> | null = null,
+        selection: Readonly<SelectionChange> | null = null,
+        previousState?: Readonly<GridState>,
     ): void {
         this.transactionVersion++;
         this.hooks.scheduleRender();
@@ -2343,19 +4154,50 @@ export class GridCommandPipeline<T extends object> {
                 previousSession,
                 reason,
             }),
-            ...(focusChange
+            ...this.createInteractionEvents(source, selection, focusChange, previousState),
+        ]);
+    }
+
+    private createInteractionEvents(
+        source: GridEventSource,
+        selection: Readonly<SelectionChange> | null,
+        focus: Readonly<FocusChange> | null,
+        previousState?: Readonly<GridState>,
+    ): GridEventMap[GridEventType][] {
+        const changedSelection =
+            selection?.selection !== selection?.previousSelection ? selection : null;
+        const base = { source, state: this.getState(), ...this.getVersions() };
+        return [
+            ...(changedSelection
                 ? [
                       Object.freeze({
-                          type: 'focusChanged' as const,
-                          source,
-                          state: this.getState(),
-                          ...this.getVersions(),
-                          focus: focusChange.focus,
-                          previousFocus: focusChange.previousFocus,
+                          ...base,
+                          type: 'selectionChanged' as const,
+                          selection: changedSelection.selection,
+                          previousSelection: changedSelection.previousSelection,
                       }),
                   ]
                 : []),
-        ]);
+            ...(focus
+                ? [
+                      Object.freeze({
+                          ...base,
+                          type: 'focusChanged' as const,
+                          focus: focus.focus,
+                          previousFocus: focus.previousFocus,
+                      }),
+                  ]
+                : []),
+            ...(changedSelection
+                ? [
+                      Object.freeze({
+                          ...base,
+                          type: 'stateChanged' as const,
+                          previousState: previousState!,
+                      }),
+                  ]
+                : []),
+        ];
     }
 
     getVersions(): Readonly<GridCommandVersions> {
@@ -2407,32 +4249,18 @@ export class GridCommandPipeline<T extends object> {
         let bounds: Readonly<FillSelection> | null;
         try {
             bounds = this.withIdentityErrors('ui', () => {
-                const model = this.rowModel;
-                const identity = this.getIdentityModel();
-                const layout = this.columnModel.getLayoutSnapshot();
-                const columns = [
-                    ...layout.start.columns,
-                    ...layout.center.columns,
-                    ...layout.end.columns,
-                ]
-                    .filter((column) => column.kind !== 'selection')
-                    .map((column) => column.colId);
+                const context = this.getClipboardContext();
+                const columns = context.columns;
                 const targets = prepareClipboardTargets(
-                    {
-                        columns,
-                        rowCount: model.getDisplayedRowCount(),
-                        ranges: selection.ranges,
-                        focus: null,
-                        dataEpoch: identity.getDataEpoch(),
-                        getDisplayIndexById: (id): number | undefined =>
-                            identity.getDisplayIndexById(id),
-                        getSourceIndex: (index): number | undefined =>
-                            model instanceof DirectRowModel ? index : model.getSourceIndex(index),
-                    },
+                    { ...context, focus: null },
                     options.maxCells,
                 );
                 if (
                     !targets ||
+                    targets.cells.some((cell) => cell.sourceIndex === undefined) ||
+                    targets.columns.some(
+                        (id) => this.columnModel.getColumnById(id)?.kind === 'hierarchy',
+                    ) ||
                     targets.cells.length !== targets.rows.length * targets.columns.length ||
                     targets.rows.at(-1)! - targets.rows[0] + 1 !== targets.rows.length ||
                     columns.indexOf(targets.columns.at(-1)!) -
@@ -2520,6 +4348,7 @@ export class GridCommandPipeline<T extends object> {
             prepared = this.runValueProcessing(() => {
                 const model = this.rowModel;
                 const identity = this.getIdentityModel();
+                const context = this.getClipboardContext();
                 const layout = this.columnModel.getLayoutSnapshot();
                 const plan = prepareFillPlan(
                     source,
@@ -2532,22 +4361,38 @@ export class GridCommandPipeline<T extends object> {
                         ]
                             .filter((column) => column.kind !== 'selection')
                             .map((column) => column.colId),
-                        rowCount: model.getDisplayedRowCount(),
+                        rowCount: context.rowCount,
                         getDisplayIndexById: (id): number | undefined => {
                             if (!identity.hasExplicitIdentity())
                                 throw new Error(
                                     'Fill row ID addressing requires explicit identity',
                                 );
-                            return identity.getDisplayIndexById(id);
+                            return context.getDisplayIndexById(id);
                         },
                         getSourceIndex: (index): number | undefined =>
-                            model instanceof DirectRowModel ? index : model.getSourceIndex(index),
+                            context.getSourceIndex(index),
                     },
                     options.maxCells,
                 );
                 if (!plan.targets.length)
                     return {
                         result: Object.freeze({ status: 'unchanged', changes: Object.freeze([]) }),
+                    };
+                if (
+                    plan.source.some(
+                        (cell) => this.columnModel.getColumnById(cell.colId)?.kind !== undefined,
+                    ) ||
+                    plan.targets.some(
+                        (target) =>
+                            this.columnModel.getColumnById(target.cell.colId)?.kind !== undefined,
+                    )
+                )
+                    return {
+                        result: Object.freeze({
+                            status: 'readonly',
+                            index: 0,
+                            message: 'Hierarchy utility cells are read-only',
+                        }),
                     };
                 const rows = new Map<number, T>();
                 const values: unknown[] = [];
@@ -2641,7 +4486,27 @@ export class GridCommandPipeline<T extends object> {
             ),
         );
         let cellChanges: readonly Readonly<CellValueChangeRecord>[] | undefined;
+        let tree: Readonly<PreparedTreeTransaction<T>> | undefined;
         try {
+            if (this.treeInventory) {
+                const metadata = entry.hierarchy;
+                if (!metadata || metadata.inputKind !== this.treeInventory.inputKind)
+                    throw new Error('History tree adapter is stale');
+                const forwardEdges =
+                    direction === 'undo' ? metadata.inverseEdges : metadata.forwardEdges;
+                const inverseEdges =
+                    direction === 'undo' ? metadata.forwardEdges : metadata.inverseEdges;
+                const inventory = this.runValueProcessing(() =>
+                    prepareTreeReplay(this.treeInventory!, candidate, forwardEdges),
+                );
+                tree = Object.freeze({
+                    kind: 'changed',
+                    inventory,
+                    source: candidate,
+                    forwardEdges,
+                    inverseEdges,
+                });
+            }
             cellChanges =
                 entry.cellChanges &&
                 this.withIdentityErrors(source, () =>
@@ -2675,6 +4540,7 @@ export class GridCommandPipeline<T extends object> {
             source,
             cellChanges ? { origin: direction, changes: cellChanges } : undefined,
             replay,
+            tree,
         );
         return Object.freeze({ status: 'applied', direction, transaction });
     }
@@ -2688,6 +4554,22 @@ export class GridCommandPipeline<T extends object> {
             throw new Error('Row transactions require an owned client row model');
         const previousIdentity = this.getIdentityModel();
         const previousEpoch = previousIdentity.getDataEpoch();
+        if (this.treeInventory) {
+            if (!Array.isArray(transactions))
+                throw new TypeError('Row transaction batch must be an array');
+            const tree = this.withIdentityErrors('api', () =>
+                prepareTreeTransactions(this.treeInventory!, transactions, previousIdentity),
+            );
+            return this.commitRowTransaction(
+                previous,
+                tree.source,
+                previousEpoch,
+                'api',
+                undefined,
+                undefined,
+                tree,
+            );
+        }
         const candidate = this.withIdentityErrors('api', () =>
             prepareClientRowTransactions(previous, previousIdentity, transactions),
         );
@@ -2700,7 +4582,8 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<CellMutationResult> {
         this.assertCanMutate();
         const config = this.runValueProcessing(() => snapshotCellMutationOptions(options));
-        const identity = this.getIdentityModel();
+        const hierarchy = this.getHierarchyView();
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         const dataEpoch = identity.getDataEpoch();
         if (
             (config.dataEpoch !== undefined && config.dataEpoch !== dataEpoch) ||
@@ -2719,6 +4602,9 @@ export class GridCommandPipeline<T extends object> {
                     identity,
                     this.columnModel,
                     this.valueService,
+                    hierarchy
+                        ? (index): number | undefined => hierarchy.getSourceIndex(index)
+                        : undefined,
                 ),
             );
         } catch (error) {
@@ -2728,15 +4614,31 @@ export class GridCommandPipeline<T extends object> {
         }
         const result = prepared.result;
         if (result.status === 'requested') {
+            const pending = this.prepareInteractionSource(source);
+            pending?.assertCanCommit();
+            if (pending?.selection) pending.model!.assertCanCommit(pending.selection);
+            const previousState = pending ? this.getState() : undefined;
+            if (pending) {
+                this.acceptInteractionSource(pending);
+                if (pending.selection) pending.model!.commitPrepared(pending.selection);
+                if (pending.focus) this.commitReconciledFocus(pending.focus);
+                this.retainSelectedIdentities();
+            }
             const session = this.getEditSession();
             const previousEdit =
                 session?.token === this.committingEditToken ? this.editModel!.stop() : null;
-            if (previousEdit) {
+            if (previousEdit || pending) {
                 // Request delivery is accepted before observers run, just like an owned commit.
                 this.transactionVersion++;
                 this.hooks.scheduleRender();
             }
             this.emitEvents([
+                ...this.createInteractionEvents(
+                    source,
+                    pending?.selection ?? null,
+                    pending?.focus ?? null,
+                    previousState,
+                ),
                 Object.freeze({
                     type: 'cellEditRequest',
                     source,
@@ -2755,11 +4657,25 @@ export class GridCommandPipeline<T extends object> {
         const previous = this.rowModel;
         if (!(previous instanceof ClientSideRowModel))
             throw new Error('Cell writes require owned rows');
-        const candidate = this.withIdentityErrors(source, () =>
-            prepareClientRowTransaction(previous, identity, { update: prepared.updates }),
-        );
+        let tree: Readonly<PreparedTreeTransaction<T>> | undefined;
+        const candidate = this.withIdentityErrors(source, () => {
+            if (this.treeInventory) {
+                tree = prepareTreeTransaction(
+                    this.treeInventory,
+                    { update: prepared.updates },
+                    identity,
+                );
+                return tree.source;
+            }
+            return prepareClientRowTransaction(previous, identity, { update: prepared.updates });
+        });
         let accepted: Readonly<CellMutationResult>;
         try {
+            const movedIndices = tree?.source.structural
+                ? new Map(
+                      candidate.updated.map((row) => [row.previousSourceIndex, row.sourceIndex]),
+                  )
+                : undefined;
             accepted = this.withIdentityErrors(source, () =>
                 Object.freeze({
                     status: 'applied',
@@ -2767,7 +4683,11 @@ export class GridCommandPipeline<T extends object> {
                         result.changes.map((change) =>
                             Object.freeze({
                                 ...change,
-                                rowId: candidate.identity.getRowId(change.sourceIndex)!,
+                                sourceIndex:
+                                    movedIndices?.get(change.sourceIndex) ?? change.sourceIndex,
+                                rowId: candidate.identity.getRowId(
+                                    movedIndices?.get(change.sourceIndex) ?? change.sourceIndex,
+                                )!,
                             }),
                         ),
                     ),
@@ -2778,10 +4698,18 @@ export class GridCommandPipeline<T extends object> {
             throw error;
         }
         if (accepted.status !== 'applied') throw new Error('Invalid prepared cell result');
-        this.commitRowTransaction(previous, candidate, dataEpoch, source, {
-            origin,
-            changes: accepted.changes,
-        });
+        this.commitRowTransaction(
+            previous,
+            candidate,
+            dataEpoch,
+            source,
+            {
+                origin,
+                changes: accepted.changes,
+            },
+            undefined,
+            tree,
+        );
         return accepted;
     }
 
@@ -2795,7 +4723,50 @@ export class GridCommandPipeline<T extends object> {
             changes: readonly Readonly<CellValueChangeRecord>[];
         }>,
         replay?: Readonly<HistoryReplay<RowHistoryEntry<T>>>,
+        tree?: Readonly<PreparedTreeTransaction<T>>,
     ): Readonly<RowTransactionResult> {
+        if (this.hierarchy) {
+            try {
+                const report = this.withIdentityErrors(source, () =>
+                    describeRowTransaction(candidate, previousEpoch),
+                );
+                if (candidate.kind === 'unchanged') return report;
+                if (this.hierarchyRuntime!.mode === 'tree' && !tree)
+                    throw new Error(
+                        'Tree source mutation requires its prepared sidecar participant',
+                    );
+                const current = this.getClientHierarchy();
+                if (!current) throw new Error('Row transactions require client hierarchy');
+                const command = this.runValueProcessing(() =>
+                    prepareGridHierarchy(
+                        {
+                            ...current.getBuildContext().input,
+                            rowModel: candidate.rowModel,
+                            identity: candidate.identity,
+                            tree: tree?.inventory,
+                        },
+                        this.hierarchyState!,
+                        current,
+                        candidate,
+                    ),
+                );
+                this.commitHierarchyView(command, source, null, undefined, {
+                    previous,
+                    candidate,
+                    transaction: candidate,
+                    previousEpoch,
+                    report,
+                    tree,
+                    cellChanges,
+                    replay,
+                });
+                return report;
+            } catch (error) {
+                if (candidate.kind === 'changed' && this.rowModel !== candidate.rowModel)
+                    candidate.identity.destroy();
+                throw error;
+            }
+        }
         let committed = false;
         try {
             const report = this.withIdentityErrors(source, () =>
@@ -2846,6 +4817,7 @@ export class GridCommandPipeline<T extends object> {
                               previousEpoch,
                               this.historyOptions as Readonly<Required<HistoryOptions>>,
                               cellChanges?.changes,
+                              tree,
                           ),
                       )
                     : null;
@@ -2853,6 +4825,7 @@ export class GridCommandPipeline<T extends object> {
             this.processingVersion = processingVersion;
             if (stateChange) this.stateModel.commitPrepared(stateChange);
             this.replaceRowModel(candidate.rowModel);
+            this.treeInventory = tree?.inventory;
             this.commitIdentity(candidate.identity);
             if (selection) this.selectionModel!.commitPrepared(selection);
             this.retainSelectedIdentities();
@@ -2896,8 +4869,91 @@ export class GridCommandPipeline<T extends object> {
         }
     }
 
+    private replaceHierarchySource(
+        rows: readonly T[],
+        tree?: Readonly<PreparedTreeInventory<T>>,
+        refresh = false,
+    ): void {
+        const previous = this.rowModel;
+        const remote = previous instanceof RemoteRowModel && previous.kind === 'serverSide';
+        if ((!(previous instanceof ClientSideRowModel) && !remote) || !this.hierarchy)
+            throw new Error('Hierarchy source is not initialized');
+        // A staged owner carries the future data version without invalidating accepted caches.
+        const rowModel = new ClientSideRowModel(rows, undefined, previous.getDataVersion() + 1);
+        const nextTree = tree
+            ? this.runValueProcessing(() =>
+                  refresh
+                      ? prepareTreeRefresh(tree, rowModel)
+                      : Object.freeze({ ...tree, rowModel }),
+              )
+            : undefined;
+        const identity = this.prepareIdentity(rowModel);
+        const previousEpoch = this.getIdentityModel().getDataEpoch();
+        const owner = remote
+            ? new HierarchyStateModel(this.getGroupingState())
+            : this.hierarchyState!;
+        try {
+            const current = this.getClientHierarchy();
+            const state = owner.getSnapshot();
+            if (state.mode === 'flat')
+                throw new Error('Source replacement requires active hierarchy');
+            const command = this.runValueProcessing(() =>
+                prepareGridHierarchy(
+                    {
+                        ...(current?.getBuildContext().input ?? {
+                            columnModel: this.columnModel,
+                            valueService: this.valueService,
+                            runtime: this.hierarchyRuntime!,
+                            state,
+                            processing: this.stateModel.getCommittedState(),
+                        }),
+                        rowModel,
+                        identity,
+                        tree: nextTree,
+                    },
+                    owner,
+                    current ?? undefined,
+                ),
+            );
+            this.commitHierarchyView(
+                command,
+                'api',
+                null,
+                undefined,
+                {
+                    previous,
+                    candidate: Object.freeze({ rowModel, identity }),
+                    previousEpoch,
+                    nextTree,
+                },
+                this.hierarchyRuntime!,
+                owner,
+            );
+        } catch (error) {
+            if (this.rowModel !== rowModel) identity.destroy();
+            if (owner !== this.hierarchyState) owner.destroy();
+            throw error;
+        }
+    }
+
     setRowData(rowData: readonly T[]): void {
         this.assertCanMutate();
+        if (this.hierarchy) {
+            if (!Array.isArray(rowData)) throw new TypeError('Client row data must be an array');
+            let tree: Readonly<PreparedTreeInventory<T>> | undefined;
+            const rows: readonly T[] = this.runValueProcessing(() => {
+                if (this.hierarchyRuntime!.mode !== 'tree')
+                    return Object.freeze(Array.from(rowData));
+                tree = prepareTreeInput(
+                    rowData,
+                    { treeData: this.hierarchyRuntime!.treeData, identity: this.identityConfig },
+                    this.treeInventory,
+                );
+                return tree.sourceRows;
+            });
+            this.replaceHierarchySource(rows, tree);
+            return;
+        }
         const previousState = this.getState();
         const nextRowModel = new ClientSideRowModel(rowData, this.rowIdGetter);
         const identity = this.prepareIdentity(nextRowModel);
@@ -2934,6 +4990,7 @@ export class GridCommandPipeline<T extends object> {
         nextRowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         this.replaceRowModel(nextRowModel);
+        this.treeInventory = undefined;
         this.commitIdentity(identity);
         if (selection) this.selectionModel!.commitPrepared(selection);
         this.retainSelectedIdentities();
@@ -2959,6 +5016,8 @@ export class GridCommandPipeline<T extends object> {
 
     setRowSource(rowSource: RowSource<T>): void {
         this.assertCanMutate();
+        if (this.hierarchy)
+            throw new Error('Disable hierarchy before switching to a direct row source');
         const previousState = this.getState();
         const nextRowModel = new DirectRowModel(rowSource, this.rowIdGetter);
         const identity = this.prepareIdentity(nextRowModel);
@@ -2987,6 +5046,7 @@ export class GridCommandPipeline<T extends object> {
             'api',
         );
         this.replaceRowModel(nextRowModel);
+        this.treeInventory = undefined;
         this.commitIdentity(identity);
         if (selection) this.selectionModel!.commitPrepared(selection);
         this.retainSelectedIdentities();
@@ -3017,6 +5077,24 @@ export class GridCommandPipeline<T extends object> {
             this.resetDatasource(this.rowModel.prepareRefresh());
             return;
         }
+        if (this.hierarchy) {
+            const rows =
+                this.treeInventory?.sourceRows ??
+                Object.freeze(
+                    Array.from(
+                        { length: this.rowModel.getSourceRowCount() },
+                        (_, index) => this.rowModel.getSourceRow(index)!,
+                    ),
+                );
+            this.replaceHierarchySource(rows, this.treeInventory, true);
+            return;
+        }
+        const sourceRows = this.rowModel;
+        const previousTree = this.treeInventory;
+        const nextTree =
+            previousTree && sourceRows instanceof ClientSideRowModel
+                ? this.runValueProcessing(() => prepareTreeRefresh(previousTree, sourceRows))
+                : previousTree;
         const previousState = this.getState();
         const identity = this.prepareIdentity(
             this.rowModel,
@@ -3062,6 +5140,7 @@ export class GridCommandPipeline<T extends object> {
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         if (columns) this.columnModel.commitPrepared(columns);
         this.rowModel.invalidate();
+        this.treeInventory = nextTree;
         this.commitIdentity(identity);
         if (selection) this.selectionModel!.commitPrepared(selection);
         this.retainSelectedIdentities();
@@ -3087,173 +5166,350 @@ export class GridCommandPipeline<T extends object> {
     applyStatePatch(state: Readonly<GridStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
         const input = splitGridStateInput(state);
-        // Shape/identity/width failures must precede expensive row callbacks.
-        if (input.columns !== undefined) this.columnModel.prepareColumnRestore(input.columns);
-        const previousState = this.getState();
-        const requestedChange = this.stateModel.preparePatch(input.processing);
-        let change = requestedChange;
-        let commitRows: (() => void) | null = null;
-        let finalRowCount = this.captureDisplayedRowCount();
-        let totalRowCount: number | undefined;
-        let candidateView: Readonly<ClientDisplayView> | undefined;
-        let candidatePage: Readonly<{ windowStart: number; windowLength: number }> | undefined;
-        let asyncIdentity: RowIdentityModel<T> | undefined;
-        let asyncQueryChanged = false;
-        if (requestedChange && isAsyncRowModel(this.rowModel)) {
-            const candidate = this.rowModel.prepareState(requestedChange.state);
-            change = this.normalizePaginationChange(requestedChange, candidate.pagination);
-            finalRowCount = candidate.rowCount;
-            totalRowCount = candidate.totalRowCount;
-            asyncQueryChanged = candidate.queryChanged;
-            if (candidate.queryChanged) asyncIdentity = this.prepareIdentity(this.rowModel);
-            else
-                candidateView = {
-                    mapping: null,
-                    totalRowCount: candidate.totalRowCount,
-                    windowStart: candidate.pagination.enabled
-                        ? candidate.pagination.page * candidate.pagination.pageSize
-                        : 0,
-                    windowLength: candidate.rowCount,
-                };
-            if (change) commitRows = candidate.commit;
-        }
-        if (requestedChange && this.rowModel instanceof ClientSideRowModel) {
-            const rowModel = this.rowModel;
-            const paginationOnly =
-                requestedChange.paginationChanged &&
-                !requestedChange.sortChanged &&
-                !requestedChange.filterChanged;
-            if (paginationOnly) {
-                const projection = createPaginationProjection(
-                    this.rowModel.getTotalRowCount(),
-                    requestedChange.state.pagination,
+        const restoredSelection =
+            input.selection === undefined
+                ? undefined
+                : this.captureSelectionRestore(input.selection);
+        if ((this.hierarchy || input.hierarchy !== undefined) && input.hierarchy?.mode !== 'flat') {
+            const remote =
+                this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide';
+            if (!(this.rowModel instanceof ClientSideRowModel) && !remote)
+                throw new Error('Hierarchy requires owned client or serverSide rows');
+            let runtime = this.hierarchyRuntime;
+            let owner = this.hierarchyState;
+            let authored = owner?.getSnapshot() ?? FLAT_HIERARCHY_STATE;
+            const current = this.getHierarchyView();
+            const currentSchema = authored;
+            if (input.hierarchy !== undefined) {
+                const restored = prepareHierarchyRestore(
+                    input.hierarchy,
+                    {
+                        columns: this.columnModel,
+                        identity: this.identityConfig,
+                        rowMode: remote ? 'serverSide' : 'client',
+                        runtime,
+                        // The accepted inventory includes filtered-out branches. For a new
+                        // schema only snapshot shape here; preparation validates membership.
+                        getBranchStatus: (key) => {
+                            if (
+                                currentSchema.mode === 'flat' ||
+                                key.mode !== currentSchema.mode ||
+                                key.columns.length !== currentSchema.columns.length ||
+                                key.columns.some((id, index) => id !== currentSchema.columns[index])
+                            )
+                                return 'present';
+                            return !current || current.getBranchHandle(key) === undefined
+                                ? remote
+                                    ? 'unknown'
+                                    : 'absent'
+                                : 'present';
+                        },
+                    },
+                    this.hierarchyAdapters,
                 );
-                const normalizedChange = this.normalizePaginationChange(
-                    requestedChange,
-                    projection.pagination,
-                );
-                change = normalizedChange;
-                candidatePage = projection;
-                finalRowCount = projection.windowLength;
-                totalRowCount = this.rowModel.getTotalRowCount();
-                if (change)
-                    commitRows = (): void => {
-                        rowModel.commitPaginationWindow(
-                            projection.windowStart,
-                            projection.windowLength,
-                            ++this.processingVersion,
-                        );
-                    };
-            } else {
-                const result = this.createClientView(this.rowModel, requestedChange.state, source);
-                const normalizedChange = this.normalizePaginationChange(
-                    requestedChange,
-                    result.pagination,
-                );
-                change = normalizedChange;
-                candidateView = result.view;
-                finalRowCount = result.view.windowLength;
-                totalRowCount = result.view.totalRowCount;
-                if (change)
-                    commitRows = (): void => {
-                        rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
-                    };
+                runtime = restored.runtime;
+                owner ??= new HierarchyStateModel(FLAT_HIERARCHY_STATE);
+                authored = owner.prepareState(restored.state)?.state ?? authored;
             }
-        }
-        const columns = this.prepareColumns(input.columns, finalRowCount);
-        const columnChange = columns?.state !== previousState.columns ? columns : null;
-        if (!change && !columnChange) {
-            if (input.selection !== undefined)
-                this.commitSelection(
-                    this.prepareRestoredSelection(
-                        input.selection,
-                        this.rowModel,
-                        this.getIdentityModel(),
-                        this.columnModel.getLayoutSnapshot(),
-                        source,
-                        true,
-                    ),
-                    source,
-                );
+            const change = this.stateModel.preparePatch(input.processing);
+            if (
+                !change &&
+                input.columns === undefined &&
+                authored === owner?.getSnapshot() &&
+                restoredSelection === undefined
+            )
+                return;
+            if (authored.mode === 'flat' || !runtime || !owner)
+                throw new Error('Expected active hierarchy state');
+            this.installHierarchyRuntime(
+                runtime,
+                authored,
+                owner,
+                source,
+                change,
+                input.columns,
+                restoredSelection,
+            );
             return;
         }
-        const presentation = this.preparePresentation(
-            change?.state ?? this.stateModel.getCommittedState(),
-            columns,
-            finalRowCount,
-            totalRowCount,
-        );
-        if (
-            asyncQueryChanged &&
-            input.selection &&
-            (input.selection.rowIds.length || input.selection.ranges.length)
-        )
-            throw new Error('Cannot restore unloaded selection while changing a remote query');
-        const selection = asyncQueryChanged
-            ? (this.selectionModel?.prepareSelection(
-                  [],
-                  [],
-                  asyncIdentity!.getSelectionIdentity(),
-              ) ?? null)
-            : input.selection !== undefined
-              ? this.prepareRestoredSelection(
-                    input.selection,
-                    this.rowModel,
-                    this.getIdentityModel(),
-                    presentation.layout,
-                    source,
-                    true,
-                )
-              : change
-                ? this.prepareSelectionReconcile(
+        assertFlatHierarchyState(input.hierarchy);
+        let remoteConfiguration: Readonly<PreparedRemoteConfiguration<T>> | null = null;
+        let asyncIdentity: RowIdentityModel<T> | undefined;
+        try {
+            const previousHierarchy = this.hierarchy;
+            const disableHierarchy = previousHierarchy !== null && input.hierarchy?.mode === 'flat';
+            const remoteDisable = disableHierarchy && this.rowModel instanceof RemoteRowModel;
+            const flatHierarchy =
+                disableHierarchy && !remoteDisable
+                    ? this.hierarchyState!.prepareState(FLAT_HIERARCHY_STATE)
+                    : null;
+            // Shape/identity/width failures must precede expensive row callbacks.
+            const restoreColumns = disableHierarchy
+                ? (this.columnModel.prepareHierarchyColumn(
+                      null,
+                      { ...this.columnModel.getLayoutSnapshot().context, isMeasurable: false },
+                      input.columns,
+                  )?.state ?? this.columnModel.getColumnState())
+                : input.columns;
+            if (!disableHierarchy && input.columns !== undefined)
+                this.columnModel.prepareColumnRestore(input.columns);
+            const previousState = this.getState();
+            const requestedChange = this.stateModel.preparePatch(input.processing);
+            let change = requestedChange;
+            let commitRows: (() => void) | null = null;
+            let finalRowCount = this.captureDisplayedRowCount();
+            let totalRowCount: number | undefined;
+            let candidateView: Readonly<ClientDisplayView> | undefined;
+            let candidatePage: Readonly<{ windowStart: number; windowLength: number }> | undefined;
+            let asyncQueryChanged = false;
+            if ((requestedChange || remoteDisable) && isAsyncRowModel(this.rowModel)) {
+                const requested = requestedChange?.state ?? this.stateModel.getCommittedState();
+                if (remoteDisable && this.rowModel instanceof RemoteRowModel)
+                    remoteConfiguration = this.rowModel.prepareHierarchyConfiguration(
+                        null,
+                        {},
+                        requested,
+                    );
+                const candidate = remoteConfiguration ?? this.rowModel.prepareState(requested);
+                change = paginationStatesEqual(requested.pagination, candidate.pagination)
+                    ? requestedChange
+                    : this.stateModel.preparePatch({
+                          ...requested,
+                          pagination: candidate.pagination,
+                      });
+                finalRowCount = candidate.rowCount;
+                totalRowCount = candidate.totalRowCount;
+                asyncQueryChanged = candidate.queryChanged;
+                if (candidate.queryChanged) asyncIdentity = this.prepareIdentity(this.rowModel);
+                else
+                    candidateView = {
+                        mapping: null,
+                        totalRowCount: candidate.totalRowCount,
+                        windowStart: candidate.pagination.enabled
+                            ? candidate.pagination.page * candidate.pagination.pageSize
+                            : 0,
+                        windowLength: candidate.rowCount,
+                    };
+                if (change || remoteConfiguration)
+                    commitRows = (): void => {
+                        candidate.commit();
+                        remoteConfiguration = null;
+                    };
+            }
+            if (
+                (requestedChange || disableHierarchy) &&
+                this.rowModel instanceof ClientSideRowModel
+            ) {
+                const rowModel = this.rowModel;
+                const paginationOnly =
+                    !disableHierarchy &&
+                    requestedChange?.paginationChanged &&
+                    !requestedChange.sortChanged &&
+                    !requestedChange.filterChanged;
+                if (paginationOnly) {
+                    const projection = createPaginationProjection(
+                        this.rowModel.getTotalRowCount(),
+                        requestedChange.state.pagination,
+                    );
+                    const normalizedChange = this.normalizePaginationChange(
+                        requestedChange,
+                        projection.pagination,
+                    );
+                    change = normalizedChange;
+                    candidatePage = projection;
+                    finalRowCount = projection.windowLength;
+                    totalRowCount = this.rowModel.getTotalRowCount();
+                    if (change)
+                        commitRows = (): void => {
+                            rowModel.commitPaginationWindow(
+                                projection.windowStart,
+                                projection.windowLength,
+                                ++this.processingVersion,
+                            );
+                        };
+                } else {
+                    const requested = requestedChange?.state ?? this.stateModel.getCommittedState();
+                    const result = this.createClientView(this.rowModel, requested, source);
+                    change = paginationStatesEqual(requested.pagination, result.pagination)
+                        ? requestedChange
+                        : this.stateModel.preparePatch({
+                              ...requested,
+                              pagination: result.pagination,
+                          });
+                    candidateView = result.view;
+                    finalRowCount = result.view.windowLength;
+                    totalRowCount = result.view.totalRowCount;
+                    if (change || disableHierarchy)
+                        commitRows = (): void => {
+                            rowModel.commitDisplayView(
+                                result.view,
+                                ++this.processingVersion,
+                                'owned',
+                            );
+                        };
+                }
+            }
+            const columns = disableHierarchy
+                ? this.columnModel.prepareHierarchyColumn(
+                      null,
+                      this.runValueProcessing(() => this.captureColumnContext(finalRowCount)),
+                      restoreColumns,
+                  )
+                : this.prepareColumns(input.columns, finalRowCount);
+            const columnChange = columns?.state !== previousState.columns ? columns : null;
+            if (!change && !columnChange && !disableHierarchy) {
+                if (restoredSelection !== undefined)
+                    this.commitSelection(
+                        this.prepareRestoredSelection(
+                            restoredSelection,
+                            this.rowModel,
+                            this.getIdentityModel(),
+                            this.columnModel.getLayoutSnapshot(),
+                            source,
+                            true,
+                        ),
+                        source,
+                    );
+                return;
+            }
+            let presentation = this.preparePresentation(
+                change?.state ?? this.stateModel.getCommittedState(),
+                columns,
+                finalRowCount,
+                totalRowCount,
+                this.rowModel,
+                undefined,
+                // A reset targets an unloaded future source, not the old hierarchy's leaf cache.
+                asyncQueryChanged ? null : undefined,
+            );
+            if (
+                asyncQueryChanged &&
+                restoredSelection &&
+                (restoredSelection.rowIds.length || restoredSelection.ranges.length)
+            )
+                throw new Error('Cannot restore unloaded selection while changing a remote query');
+            const selection = asyncQueryChanged
+                ? (this.selectionModel?.prepareSelection(
+                      [],
+                      [],
+                      asyncIdentity!.getSelectionIdentity(),
+                  ) ?? null)
+                : restoredSelection !== undefined
+                  ? this.prepareRestoredSelection(
+                        restoredSelection,
+                        this.rowModel,
+                        this.getIdentityModel(),
+                        presentation.layout,
+                        source,
+                        true,
+                        this.selectionModel,
+                        null,
+                    )
+                  : change || disableHierarchy
+                    ? this.prepareSelectionReconcile(
+                          this.rowModel,
+                          this.getIdentityModel(),
+                          source,
+                          candidateView,
+                          candidatePage,
+                          disableHierarchy,
+                      )
+                    : null;
+            const focus = asyncQueryChanged
+                ? this.focusModel.prepareReconcile({
+                      rowCount: finalRowCount,
+                      colIds: this.getReconciliationColumns(presentation.layout),
+                      previousColIds: this.getReconciliationColumns(
+                          this.columnModel.getLayoutSnapshot(),
+                      ),
+                      row: null,
+                  })
+                : this.prepareFocusReconcile(
                       this.rowModel,
                       this.getIdentityModel(),
+                      presentation.layout,
+                      finalRowCount,
                       source,
                       candidateView,
                       candidatePage,
-                  )
-                : null;
-        const focus = asyncQueryChanged
-            ? this.focusModel.prepareReconcile({
-                  rowCount: finalRowCount,
-                  colIds: this.getReconciliationColumns(presentation.layout),
-                  previousColIds: this.getReconciliationColumns(
-                      this.columnModel.getLayoutSnapshot(),
-                  ),
-                  row: null,
-              })
-            : this.prepareFocusReconcile(
-                  this.rowModel,
-                  this.getIdentityModel(),
-                  presentation.layout,
-                  finalRowCount,
-                  source,
-                  candidateView,
-                  candidatePage,
-              );
-        // Async commits can synchronously dispatch application AbortSignal listeners.
-        // Keep their reentrant commands outside the accepted prepare/commit transaction.
-        if (commitRows) this.runValueProcessing(commitRows);
-        if (asyncIdentity) this.commitIdentity(asyncIdentity);
-        if (change) this.stateModel.commitPrepared(change);
-        if (columns) this.columnModel.commitPrepared(columns);
-        if (selection) this.selectionModel!.commitPrepared(selection);
-        if (selection) this.retainSelectedIdentities();
-        this.commitReconciledFocus(focus);
-        if (change && (change.sortChanged || change.filterChanged || change.paginationChanged)) {
-            this.hooks.resetScrollTop();
+                  );
+            let interaction:
+                | ReturnType<
+                      NonNullable<GridCommandPipelineHooks<T>['prepareHierarchyInteraction']>
+                  >
+                | undefined;
+            let settled = false;
+            try {
+                if (disableHierarchy && this.hooks.prepareHierarchyInteraction)
+                    interaction = this.runValueProcessing(() =>
+                        this.hooks.prepareHierarchyInteraction!(null, presentation.layout),
+                    );
+                if (interaction?.assertCanCommit)
+                    this.runValueProcessing(interaction.assertCanCommit);
+                remoteConfiguration?.assertCanCommit();
+                if (flatHierarchy) this.hierarchyState!.assertCanCommit(flatHierarchy);
+                if (disableHierarchy) {
+                    if (columns) this.columnModel.assertCanCommit(columns);
+                    if (change) this.stateModel.assertCanCommit(change);
+                    if (selection) this.selectionModel!.assertCanCommit(selection);
+                    if (focus) this.focusModel.assertCanCommit(focus);
+                }
+                // Async commits can synchronously dispatch application AbortSignal listeners.
+                // Keep their reentrant commands outside the accepted prepare/commit transaction.
+                if (commitRows) this.runValueProcessing(commitRows);
+                if (asyncIdentity) this.commitIdentity(asyncIdentity);
+                if (change) this.stateModel.commitPrepared(change);
+                if (columns) this.columnModel.commitPrepared(columns);
+                if (disableHierarchy) {
+                    if (flatHierarchy) this.hierarchyState!.commitPrepared(flatHierarchy);
+                    else this.hierarchyState = new HierarchyStateModel(FLAT_HIERARCHY_STATE);
+                    this.publishedRemoteHierarchyState = null;
+                    this.hierarchy = null;
+                    this.emptySelection = null;
+                    this.savedEmptySelection = null;
+                    if (previousHierarchy instanceof ClientHierarchy) previousHierarchy.destroy();
+                }
+                settled = true;
+                if (selection) this.selectionModel!.commitPrepared(selection);
+                if (selection) this.retainSelectedIdentities();
+                this.commitReconciledFocus(focus);
+                if (
+                    change &&
+                    (change.sortChanged || change.filterChanged || change.paginationChanged)
+                ) {
+                    this.hooks.resetScrollTop();
+                }
+                if (interaction) {
+                    const prepared = presentation;
+                    const accept = interaction.commit;
+                    presentation = {
+                        ...prepared,
+                        commit: (): void => {
+                            accept();
+                            if (prepared.commit) prepared.commit();
+                            else this.hooks.updatePresentation(this.getState());
+                        },
+                    };
+                }
+                this.finishMutation(
+                    source,
+                    change?.state ?? this.stateModel.getCommittedState(),
+                    change,
+                    columnChange,
+                    previousState,
+                    change !== null || disableHierarchy,
+                    presentation,
+                    selection,
+                    focus,
+                );
+            } catch (error) {
+                if (!settled) this.discardHierarchyCommand(null, interaction, [error]);
+                throw error;
+            }
+        } finally {
+            remoteConfiguration?.dispose();
+            if (asyncIdentity && asyncIdentity !== this.identityModel) asyncIdentity.destroy();
         }
-        this.finishMutation(
-            source,
-            change?.state ?? this.stateModel.getCommittedState(),
-            change,
-            columnChange,
-            previousState,
-            change !== null,
-            presentation,
-            selection,
-            focus,
-        );
     }
 
     runDomFocus(operation: () => void): void {
@@ -3266,7 +5522,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     runDatasourceCallback<R>(operation: () => R): R {
-        // Synchronous viewport pushes already run inside the frame's demand guard.
+        // Source pushes and hierarchy formatting can already be inside the frame guard.
         return this.valueProcessing ? operation() : this.runValueProcessing(operation);
     }
 
@@ -3414,8 +5670,18 @@ export class GridCommandPipeline<T extends object> {
     destroy(): void {
         this.assertCanDestroy();
         if (this.destroyed) return;
+        this.clearRemoteReadView();
         this.historyModel?.destroy();
         this.historyModel = null;
+        if (this.hierarchy instanceof ClientHierarchy) this.hierarchy.destroy();
+        this.hierarchy = null;
+        this.focusHierarchy = null;
+        this.focusAddress = null;
+        this.hierarchyState?.destroy();
+        this.hierarchyState = null;
+        this.hierarchyRuntime = undefined;
+        this.hierarchyAdapters = undefined;
+        this.treeInventory = undefined;
         this.fillSelectionCache = null;
         this.destroyed = true;
         if (isAsyncRowModel(this.rowModel))
@@ -3505,13 +5771,16 @@ export class GridCommandPipeline<T extends object> {
         rowCount: number,
         totalRowCount?: number,
         model = this.rowModel,
+        eligibleRowCount?: number | null,
+        sourceRowCount: number | null = model.getSourceRowCount(),
     ): Readonly<PreparedPresentation<T>> {
         const candidate = Object.freeze({
             state,
             layout: columns?.layout ?? this.columnModel.getLayoutSnapshot(),
             rowCount,
             totalRowCount: totalRowCount ?? model.getTotalRowCount(),
-            sourceRowCount: model.getSourceRowCount(),
+            sourceRowCount,
+            eligibleRowCount,
         });
         const commit = this.hooks.preparePresentation
             ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
@@ -3534,13 +5803,14 @@ export class GridCommandPipeline<T extends object> {
         dataRevision?: number,
     ): RowIdentityModel<T> {
         try {
-            return this.runValueProcessing(() => {
+            return this.runDatasourceCallback(() => {
                 const identity =
                     existing ??
                     new RowIdentityModel(rows, this.identityConfig, {
                         required: this.identityRequired,
                         createUUID: this.createUUID,
                         dataRevision,
+                        deferSourceRevision: true,
                     });
                 if (this.identityRequired) identity.prepareClient();
                 return identity;
@@ -3552,6 +5822,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private commitIdentity(identity: RowIdentityModel<T>): void {
+        identity.acceptSourceRevision();
         const previousEpoch = this.identityModel?.getDataEpoch();
         if (identity !== this.identityModel) this.rowAnchor = null;
         if (identity !== this.identityModel) this.identityModel?.destroy();
@@ -3691,6 +5962,19 @@ export class GridCommandPipeline<T extends object> {
                 }),
             );
 
+        const hierarchyChanged =
+            previousState !== undefined &&
+            !hierarchyStatesEqual(previousState.hierarchy, state.hierarchy);
+        if (hierarchyChanged)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'hierarchyChanged',
+                    hierarchy: state.hierarchy,
+                    previousHierarchy: previousState.hierarchy,
+                }),
+            );
+
         if (change?.sortChanged) {
             events.push(Object.freeze({ ...base, type: 'sortChanged', sort: state.sort }));
         }
@@ -3733,7 +6017,7 @@ export class GridCommandPipeline<T extends object> {
                     previousFocus: focus.previousFocus,
                 }),
             );
-        if (change || columns || changedSelection) {
+        if (change || columns || changedSelection || hierarchyChanged) {
             events.push(
                 Object.freeze({
                     ...base,
@@ -3742,7 +6026,8 @@ export class GridCommandPipeline<T extends object> {
                         previousState ??
                         Object.freeze({
                             ...change!.previousState,
-                            version: 3,
+                            version: 4,
+                            hierarchy: state.hierarchy,
                             columns: state.columns,
                             selection: this.getSavedSelection(),
                         }),
@@ -3769,8 +6054,14 @@ export class GridCommandPipeline<T extends object> {
                 Object.freeze({
                     ...base,
                     type: 'modelUpdated',
-                    rowCount: presentation?.rowCount ?? this.rowModel.getDisplayedRowCount(),
-                    totalRowCount: presentation?.totalRowCount ?? this.rowModel.getTotalRowCount(),
+                    rowCount:
+                        presentation?.rowCount ??
+                        this.hierarchy?.getCounts().pageNodes ??
+                        this.rowModel.getDisplayedRowCount(),
+                    totalRowCount:
+                        presentation?.totalRowCount ??
+                        this.hierarchy?.getCounts().visibleNodes ??
+                        this.rowModel.getTotalRowCount(),
                 }),
             );
         if (datasource) {

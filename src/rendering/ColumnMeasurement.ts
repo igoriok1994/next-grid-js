@@ -2,6 +2,8 @@ import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { RenderableRowModel } from '../model/RowModel';
 import type { ValueService } from '../model/ValueService';
 import type { SortModel } from '../types';
+import type { HierarchyView } from '../data/hierarchy/HierarchyView';
+import { resolveHierarchyCellText } from './HierarchyCellContent';
 
 export const AUTOSIZE_SAMPLE_ROWS = 200;
 
@@ -26,37 +28,78 @@ export class ColumnMeasurement<T extends object> {
         ids: readonly string[],
         rows: RenderableRowModel<T>,
         sort: SortModel = [],
+        hierarchy: HierarchyView<T> | null = null,
     ): readonly number[] {
         const container = this.root.ownerDocument.createElement('div');
         container.className = 'grid-column-measurement';
         container.setAttribute('aria-hidden', 'true');
         this.root.appendChild(container);
         try {
-            const count = Math.min(AUTOSIZE_SAMPLE_ROWS, rows.getDisplayedRowCount());
+            const count = Math.min(
+                AUTOSIZE_SAMPLE_ROWS,
+                hierarchy?.getCounts().pageNodes ?? rows.getDisplayedRowCount(),
+            );
             const checkboxColId = this.getCheckboxColId?.();
             return ids.map((id) => {
                 const column = this.columns.getColumnById(id);
                 if (!column) throw new Error(`Unknown column "${id}"`);
                 container.replaceChildren();
-                const texts: string[] = [];
+                const texts: {
+                    text: string;
+                    level: number;
+                    expandable: boolean;
+                    hasData: boolean;
+                }[] = [];
                 for (let index = 0; index < count; index++) {
-                    const row = rows.getRow(index);
+                    const meta = hierarchy?.getDisplayRow(index);
+                    if (hierarchy && meta?.availability !== 'loaded') continue;
+                    const sourceIndex = hierarchy
+                        ? hierarchy.getSourceIndex(index)
+                        : (rows.getSourceIndex(index) ?? index);
+                    if (meta && (column.kind === 'hierarchy' || sourceIndex === undefined)) {
+                        texts.push({
+                            text: resolveHierarchyCellText(hierarchy!, index, id),
+                            level: meta.level,
+                            expandable: meta.expandable,
+                            hasData: sourceIndex !== undefined,
+                        });
+                        continue;
+                    }
+                    const row = hierarchy
+                        ? sourceIndex === undefined
+                            ? undefined
+                            : hierarchy.getSourceRow(sourceIndex)
+                        : rows.getRow(index);
                     if (row !== undefined)
-                        texts.push(
-                            this.values.formatValue(
-                                column,
-                                row,
-                                rows.getSourceIndex(index) ?? index,
-                            ),
-                        );
+                        texts.push({
+                            text: this.values.formatValue(column, row, sourceIndex!),
+                            level: 1,
+                            expandable: false,
+                            hasData: true,
+                        });
                 }
                 const hasCheckbox = id === checkboxColId;
                 const header = this.header(column, sort, hasCheckbox);
                 container.appendChild(header);
-                for (const text of texts) {
+                for (const { text, level, expandable, hasData } of texts) {
                     const cell = this.root.ownerDocument.createElement('div');
                     cell.className = 'grid-cell';
-                    if (hasCheckbox) {
+                    if (column.kind === 'hierarchy') {
+                        cell.classList.add('grid-hierarchy-cell');
+                        cell.style.setProperty(
+                            '--next-grid-hierarchy-level',
+                            String(Math.max(0, level - 1)),
+                        );
+                        if (expandable) {
+                            const toggle = this.root.ownerDocument.createElement('button');
+                            toggle.className = 'grid-group-toggle';
+                            cell.appendChild(toggle);
+                        }
+                        const label = this.root.ownerDocument.createElement('span');
+                        label.className = 'grid-group-label';
+                        label.textContent = text;
+                        cell.appendChild(label);
+                    } else if (hasCheckbox && hasData) {
                         const checkbox = this.checkbox('grid-row-checkbox');
                         const content = this.root.ownerDocument.createElement('span');
                         content.className = 'grid-cell-content';

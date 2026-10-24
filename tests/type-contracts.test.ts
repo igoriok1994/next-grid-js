@@ -1,5 +1,6 @@
 import type { Grid } from '../src/grid/Grid.ts';
 import type { ValueService } from '../src/model/ValueService.ts';
+import { encodeHierarchyKey, decodeHierarchyKey } from '../src/index.ts';
 import type {
     ColumnDef,
     BaseColumnDef,
@@ -9,7 +10,72 @@ import type {
     RowSource,
     ColumnMenuItem,
     ColumnMenuOptions,
+    DisplayNode,
+    HierarchyNodeKey,
+    HierarchyOptions,
+    SelectionStateV1,
+    SelectionStateV2,
+    GridStateV3Patch,
 } from '../src/types.ts';
+
+export const canonicalServerGroupKey: string = encodeHierarchyKey('North');
+export const decodedServerGroupKey: ReturnType<typeof decodeHierarchyKey> =
+    decodeHierarchyKey(canonicalServerGroupKey);
+
+export function verifyLegacySelectionTypes(current: SelectionStateV2): void {
+    // @ts-expect-error Legacy snapshots must not accept hierarchy-capable version 2.
+    const old: SelectionStateV1 = current;
+    // @ts-expect-error Grid state v3 retains the original selection contract.
+    const patch: GridStateV3Patch = { version: 3, selection: current };
+    const legacy: SelectionStateV1 = {
+        version: 1,
+        rowIdentity: { kind: 'stable' },
+        rowIds: [],
+        ranges: [
+            {
+                rangeId: 'bad',
+                colIds: ['id'],
+                // @ts-expect-error The legacy cohort is not widened through a current alias.
+                rows: { kind: 'hierarchy', schemaKey: 'group' },
+                anchor: { kind: 'id', rowId: 'a', colId: 'id' },
+                focus: { kind: 'id', rowId: 'a', colId: 'id' },
+            },
+        ],
+    };
+    void old;
+    void patch;
+    void legacy;
+}
+
+export function verifySyntheticNodeContract(
+    node: Extract<DisplayNode<PlainRow>, { kind: 'group' }>,
+): void {
+    // @ts-expect-error Synthetic nodes cannot impersonate source data.
+    const data: PlainRow = node.data;
+    // @ts-expect-error Synthetic nodes cannot claim a source index.
+    const index: number = node.sourceIndex;
+    void data;
+    void index;
+}
+
+// @ts-expect-error A grouped leaf must distinguish its own data identity from the group path.
+export const ambiguousLeafKey: HierarchyNodeKey = {
+    mode: 'group',
+    kind: 'data',
+    columns: ['id'],
+    path: ['["number",1]'],
+};
+// @ts-expect-error A tree path never carries a grouping schema.
+export const groupedTreeKey: HierarchyNodeKey = {
+    mode: 'tree',
+    kind: 'branch',
+    columns: ['id'],
+    path: ['["string","a"]'],
+};
+export const ambiguousTreeOptions: HierarchyOptions<PlainRow> = {
+    // @ts-expect-error Tree input selects one adapter, not conflicting parentage sources.
+    treeData: { getDataPath: () => ['a'], getChildren: () => [] },
+};
 
 interface PlainRow {
     id: number;

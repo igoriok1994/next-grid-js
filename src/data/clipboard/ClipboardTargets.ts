@@ -1,4 +1,5 @@
 import type { CellRangeState, CellValueChange, FocusPosition } from '../../types.ts';
+import type { HierarchyNodeKey } from '../hierarchy/HierarchyTypes';
 
 export interface ClipboardTargetContext {
     readonly columns: readonly string[];
@@ -8,10 +9,15 @@ export interface ClipboardTargetContext {
     readonly focus: Readonly<FocusPosition>;
     readonly getSourceIndex: (displayIndex: number) => number | undefined;
     readonly getDisplayIndexById: (id: string) => number | undefined;
+    readonly hierarchy?: Readonly<{
+        schemaKey: string;
+        getDisplayIndex: (key: Readonly<HierarchyNodeKey>) => number | undefined;
+        isSynthetic: (displayIndex: number) => boolean;
+    }>;
 }
 export interface ClipboardCell {
     readonly displayIndex: number;
-    readonly sourceIndex: number;
+    readonly sourceIndex: number | undefined;
     readonly colId: string;
     readonly row: number;
     readonly column: number;
@@ -62,14 +68,16 @@ export function prepareClipboardTargets(
     if (!context.ranges.length) {
         const focus = context.focus;
         if (focus?.kind !== 'cell' || !available.has(focus.colId)) return null;
-        add(focus.displayIndex, [focus.colId]);
+        add(focus.node ? context.hierarchy?.getDisplayIndex(focus.node.key) : focus.displayIndex, [
+            focus.colId,
+        ]);
     } else
         for (const range of context.ranges) {
             const columns = range.colIds.filter((id) => available.has(id));
             if (!columns.length) continue;
             if (range.rows.kind === 'ids') {
                 for (const id of range.rows.rowIds) add(context.getDisplayIndexById(id), columns);
-            } else {
+            } else if (range.rows.kind === 'sourceIntervals') {
                 if (range.rows.dataEpoch !== context.dataEpoch) continue;
                 for (const interval of range.rows.intervals) {
                     const first = Math.max(0, interval.first);
@@ -78,6 +86,20 @@ export function prepareClipboardTargets(
                         throw new RangeError('Clipboard cell limit exceeded');
                     for (let index = first; index <= last; index++) add(index, columns);
                 }
+            } else {
+                const hierarchy = context.hierarchy;
+                if (!hierarchy || hierarchy.schemaKey !== range.rows.schemaKey)
+                    throw new Error('Clipboard hierarchy schema mismatch');
+                if (range.anchor.kind !== 'node' || range.focus.kind !== 'node')
+                    throw new Error('Clipboard hierarchy requires structural endpoints');
+                const a = hierarchy.getDisplayIndex(range.anchor.node.key);
+                const b = hierarchy.getDisplayIndex(range.focus.node.key);
+                if (a === undefined || b === undefined) continue;
+                const first = Math.min(a, b);
+                const last = Math.max(a, b);
+                if (last - first + 1 > maxCells / columns.length)
+                    throw new RangeError('Clipboard cell limit exceeded');
+                for (let index = first; index <= last; index++) add(index, columns);
             }
         }
     if (!count) return null;
@@ -88,7 +110,8 @@ export function prepareClipboardTargets(
     const cells: Readonly<ClipboardCell>[] = [];
     rows.forEach((displayIndex, row) => {
         const sourceIndex = context.getSourceIndex(displayIndex);
-        if (sourceIndex === undefined) throw new Error('Clipboard row unavailable');
+        if (sourceIndex === undefined && !context.hierarchy?.isSynthetic(displayIndex))
+            throw new Error('Clipboard row unavailable');
         columns.forEach((colId, column) => {
             if (members.get(displayIndex)!.has(colId))
                 cells.push(Object.freeze({ displayIndex, sourceIndex, colId, row, column }));

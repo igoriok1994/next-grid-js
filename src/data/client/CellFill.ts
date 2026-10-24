@@ -74,6 +74,10 @@ export function prepareFillPlan(
         throw new RangeError('Fill target must contain its source rectangle');
     if (t.bottom - t.top + 1 > maxCells / (t.right - t.left + 1))
         throw new RangeError('Fill cell limit exceeded');
+    // Validate the whole target before reading sample values or invoking any setters.
+    for (let row = t.top; row <= t.bottom; row++)
+        if (context.getSourceIndex(row) === undefined)
+            throw new Error('Fill target row is unavailable or synthetic');
     const samples: Readonly<Sample>[] = [];
     const targets: { cell: Readonly<CellAddress>; sample: number }[] = [];
     const height = s.bottom - s.top + 1;

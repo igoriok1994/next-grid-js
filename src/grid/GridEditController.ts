@@ -432,7 +432,7 @@ export class GridEditController<T extends object> {
             colId &&
             Number.isSafeInteger(displayIndex) &&
             displayIndex >= 0 &&
-            cell?.closest('[role="grid"]') === options.root
+            cell?.closest('[role="grid"], [role="treegrid"]') === options.root
         )
             if (this.start({ row: { displayIndex }, colId })) event.preventDefault();
     };

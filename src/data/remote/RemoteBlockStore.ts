@@ -8,8 +8,10 @@ import type {
     RemoteRowCount,
     RemoteRowsRequest,
     RemoteRowsResult,
+    RemoteFlatRowsResult,
 } from './RemoteTypes';
 import { normalizeRemoteCache, snapshotRemoteQuery, snapshotRowCount } from './RemoteValidation.ts';
+import type { RemoteRequestBudget } from './RemoteRequestBudget';
 
 export interface RemoteBlockStoreOptions<T extends object> extends RemoteDataOptions {
     readonly datasource: RemoteDatasource<T>;
@@ -17,6 +19,21 @@ export interface RemoteBlockStoreOptions<T extends object> extends RemoteDataOpt
     readonly onChange?: () => void;
     readonly setTimer?: (callback: () => void, delay: number) => unknown;
     readonly clearTimer?: (timer: unknown) => void;
+    readonly requestBudget?: RemoteRequestBudget;
+    readonly ownsDatasource?: boolean;
+    /** Internal generation seed when the row model replaces its cache strategy. */
+    readonly initialGeneration?: number;
+    /** Decode a current wire envelope before flat payload and identity validation. */
+    readonly projectResponse?: (
+        result: unknown,
+        request: Readonly<RemoteRowsRequest>,
+    ) => Readonly<RemoteFlatRowsResult<T>>;
+    /** Internal owner hook: prepare all structural changes; return a callback-free commit. */
+    readonly prepareAcceptance?: (
+        result: Readonly<RemoteFlatRowsResult<T>>,
+        request: Readonly<RemoteRowsRequest>,
+        count: Readonly<RemoteRowCount>,
+    ) => () => void;
 }
 
 interface Block<T extends object> {
@@ -73,6 +90,10 @@ export class RemoteBlockStore<T extends object> {
     private capacity: number;
     private getRowId?: (row: T, index: number) => string;
     private onChange?: () => void;
+    private prepareAcceptance?: RemoteBlockStoreOptions<T>['prepareAcceptance'];
+    private requestBudget?: RemoteRequestBudget;
+    private readonly ownsDatasource: boolean;
+    private projectResponse?: RemoteBlockStoreOptions<T>['projectResponse'];
     private readonly setTimer: (callback: () => void, delay: number) => unknown;
     private readonly clearTimer: (timer: unknown) => void;
     private callbackError?: string;
@@ -81,6 +102,12 @@ export class RemoteBlockStore<T extends object> {
 
     constructor(options: Readonly<RemoteBlockStoreOptions<T>>) {
         assertDatasource(options.datasource);
+        if (
+            options.initialGeneration !== undefined &&
+            (!Number.isSafeInteger(options.initialGeneration) || options.initialGeneration < 0)
+        )
+            throw new RangeError('Invalid remote initial generation');
+        this.generation = options.initialGeneration ?? 0;
         this.config = normalizeRemoteCache(options);
         this.initialCount = snapshotRowCount(
             options.initialRowCount ?? { kind: 'estimated', count: 1000 },
@@ -90,6 +117,10 @@ export class RemoteBlockStore<T extends object> {
         this.capacity = this.config.maxBlocks;
         this.getRowId = options.getRowId;
         this.onChange = options.onChange;
+        this.prepareAcceptance = options.prepareAcceptance;
+        this.requestBudget = options.requestBudget;
+        this.ownsDatasource = options.ownsDatasource !== false;
+        this.projectResponse = options.projectResponse;
         this.setTimer =
             options.setTimer ??
             ((callback, delay): unknown => globalThis.setTimeout(callback, delay));
@@ -164,23 +195,38 @@ export class RemoteBlockStore<T extends object> {
     }
 
     setRange(first: number, last: number): void {
+        this.setRanges([{ first, last }]);
+    }
+
+    /** Hierarchy demand can contain disjoint parent-local spans; do not fill their gaps. */
+    setRanges(
+        ranges: readonly Readonly<{ first: number; last: number }>[],
+        deferRequests = false,
+    ): void {
         this.assertActive();
-        if (
-            !Number.isSafeInteger(first) ||
-            !Number.isSafeInteger(last) ||
-            first < 0 ||
-            (last < first && !(first === 0 && last === -1))
-        )
-            throw new RangeError('Remote range must be ordered nonnegative indices or 0:-1');
         const visible: number[] = [];
-        const end = Math.min(last, this.count.count - 1);
-        for (
-            let start = Math.floor(first / this.config.blockSize) * this.config.blockSize;
-            start <= end;
-            start += this.config.blockSize
-        )
-            visible.push(start);
-        if (this.count.kind === 'estimated' && this.count.count === 0) visible.push(0);
+        const seen = ranges.length > 1 ? new Set<number>() : undefined;
+        for (const { first, last } of ranges) {
+            if (
+                !Number.isSafeInteger(first) ||
+                !Number.isSafeInteger(last) ||
+                first < 0 ||
+                (last < first && !(first === 0 && last === -1))
+            )
+                throw new RangeError('Remote range must be ordered nonnegative indices or 0:-1');
+            const end = Math.min(last, this.count.count - 1);
+            for (
+                let start = Math.floor(first / this.config.blockSize) * this.config.blockSize;
+                start <= end;
+                start += this.config.blockSize
+            ) {
+                if (seen?.has(start)) continue;
+                seen?.add(start);
+                visible.push(start);
+            }
+        }
+        if (ranges.length && this.count.kind === 'estimated' && this.count.count === 0)
+            visible.push(0);
         const capacity = Math.max(this.config.maxBlocks, visible.length);
         const desired = [...visible];
         const lastBlock = visible[visible.length - 1];
@@ -221,14 +267,32 @@ export class RemoteBlockStore<T extends object> {
                 });
         }
         this.evict();
-        this.pump();
+        if (!deferRequests) this.pump();
         this.notify();
+    }
+
+    /** The hierarchy owner cancels all retired parents before starting any new demand. */
+    startPendingRequests(): void {
+        this.assertActive();
+        this.pump();
+    }
+
+    /** Global hierarchy LRU may evict payloads only after retiring their demand. */
+    releaseCachedBlock(start: number): boolean {
+        this.assertActive();
+        const block = this.blocks.get(start);
+        if (!block) return false;
+        if (this.desired.includes(start)) throw new Error('Cannot evict a demanded remote block');
+        this.remove(block);
+        this.notify();
+        return true;
     }
 
     setQuery(query: Readonly<RemoteQuery>): void {
         this.assertActive();
         const snapshot = snapshotRemoteQuery(query);
         this.reset();
+        if (this.destroyed) return;
         this.query = snapshot;
         this.notify();
     }
@@ -248,9 +312,10 @@ export class RemoteBlockStore<T extends object> {
         }
         const previous = this.datasource;
         this.reset();
+        if (this.destroyed) return;
         this.datasource = datasource;
         try {
-            previous?.destroy?.();
+            if (this.ownsDatasource) previous?.destroy?.();
         } catch (error) {
             this.callbackError = message(error);
         }
@@ -274,12 +339,15 @@ export class RemoteBlockStore<T extends object> {
         this.destroyed = true;
         this.onChange = undefined;
         this.getRowId = undefined;
+        this.prepareAcceptance = undefined;
+        this.projectResponse = undefined;
         this.reset();
+        this.requestBudget = undefined;
         const datasource = this.datasource;
         this.datasource = null;
         this.query = snapshotRemoteQuery({ sort: [], filters: {}, quickFilter: '' });
         try {
-            datasource?.destroy?.();
+            if (this.ownsDatasource) datasource?.destroy?.();
         } catch (error) {
             this.callbackError = message(error);
         }
@@ -323,7 +391,22 @@ export class RemoteBlockStore<T extends object> {
         request: Readonly<RemoteRowsRequest>,
         result: Readonly<RemoteRowsResult<T>>,
     ): void {
-        if (!result || result.startRow !== request.startRow || !Array.isArray(result.rows))
+        if (this.projectResponse) {
+            result = this.projectResponse(result, request);
+            if (
+                this.destroyed ||
+                request.generation !== this.generation ||
+                this.blocks.get(block.start) !== block
+            )
+                return;
+        }
+        if (
+            !result ||
+            result.startRow !== request.startRow ||
+            !Array.isArray(result.rows) ||
+            'nodes' in result ||
+            'parentAggregate' in result
+        )
             throw new Error('Remote response must match the requested startRow and contain rows');
         const reported =
             result.rowCount === undefined ? undefined : snapshotRowCount(result.rowCount);
@@ -405,6 +488,18 @@ export class RemoteBlockStore<T extends object> {
             this.blocks.get(block.start) !== block
         )
             return;
+        const commit = this.prepareAcceptance?.(
+            result as Readonly<RemoteFlatRowsResult<T>>,
+            request,
+            count,
+        );
+        if (
+            this.destroyed ||
+            request.generation !== this.generation ||
+            this.blocks.get(block.start) !== block
+        )
+            return;
+        commit?.();
         this.count = count;
         if (reported && count === reported) this.countRequestId = request.requestId;
         for (const [index, id] of block.ids.entries())
@@ -476,7 +571,10 @@ export class RemoteBlockStore<T extends object> {
                 this.active++;
                 started = true;
                 try {
-                    observe(ticket, Promise.resolve(this.datasource!.getRows(request)));
+                    const promise = this.requestBudget
+                        ? requestWithBudget(this.requestBudget, this.datasource!, request)
+                        : this.datasource!.getRows(request);
+                    observe(ticket, Promise.resolve(promise));
                 } catch (error) {
                     this.settle(ticket, undefined, error);
                 }
@@ -514,17 +612,20 @@ export class RemoteBlockStore<T extends object> {
 
     private remove(block: Block<T>): void {
         const ticket = block.ticket;
+        const controller = ticket?.controller;
+        const timer = ticket?.timer;
         if (ticket) {
-            const { controller, timer } = ticket;
             this.detach(ticket);
             if (block.status === 'loading') this.active--;
-            if (timer !== undefined) this.clearTimer(timer);
-            controller?.abort();
             block.ticket = null;
         }
         for (const [index, id] of block.ids.entries())
             if (this.ids.get(id) === block.start + index) this.ids.delete(id);
         this.blocks.delete(block.start);
+        // Timer/abort hooks may synchronously destroy the owner or demand another block.
+        // Retire all bookkeeping first so reentrancy cannot remove this ticket twice.
+        if (timer !== undefined) this.clearTimer(timer);
+        controller?.abort();
     }
 
     private detach(ticket: Ticket<T>): void {
@@ -568,6 +669,15 @@ export class RemoteBlockStore<T extends object> {
             this.callbackError = message(error);
         }
     }
+}
+
+function requestWithBudget<T extends object>(
+    budget: RemoteRequestBudget,
+    datasource: RemoteDatasource<T>,
+    request: Readonly<RemoteRowsRequest>,
+): Promise<Readonly<RemoteRowsResult<T>>> {
+    // The queued transport callback captures no child-store or grid instance.
+    return budget.run(request.signal, () => datasource.getRows(request));
 }
 
 function assertDatasource<T extends object>(datasource: RemoteDatasource<T>): void {

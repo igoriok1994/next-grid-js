@@ -31,7 +31,7 @@ limitations remain explicitly unverified in [Deferred Work](./planning/deferred-
 - Isolated getter/formatter failures with recoverable cell error state.
 - Logical keyboard focus, ensure-visible commands and a stable composite navigation root.
 - Opt-in single/multiple row selection, embedded or separate pinned checkboxes and identity-based cell/range cohorts.
-- Atomic interaction reconciliation and v3 selection state with legacy v1/v2 patch migration.
+- Atomic interaction reconciliation and v4 grid state with legacy v1/v2/v3 patch migration.
 - Immutable client-row add/update/remove commands with atomic processing, identity reconciliation and bounded visible-row invalidation.
 - Typed and custom cell editors, atomic value parsing/validation and explicit direct-source edit requests.
 - Aggregate asynchronous row transactions with deterministic completion and cancellation.
@@ -253,7 +253,7 @@ three-engine gate.
 | `applyRowTransaction(transaction)`                                                     | Atomically add, replace or remove owned client rows by ID; return frozen ID/index metadata.                        |
 | `setRowSource(source)`                                                                 | Select direct mode and atomically clear client-only state.                                                         |
 | `refreshRows()`                                                                        | Reevaluate existing data and external callback dependencies, then invalidate rendered content.                     |
-| `getState()` / `applyState(patch)`                                                     | Read schema v3; accept v1/v2/v3 patches. Omitted groups stay unchanged; supplied columns use full restore.         |
+| `getState()` / `applyState(patch)`                                                     | Read schema v4; accept v1/v2/v3/v4 patches. Omitted groups stay unchanged; supplied columns use full restore.      |
 | `getFocusPosition()` / `setFocusedCell()` / `setFocusedHeader()`                       | Logical focus, independent of pooled DOM; optional native focus and ensure-visible behavior.                       |
 | `ensureRowVisible()` / `ensureColumnVisible()` / `ensureCellVisible()`                 | Scroll through the existing sole owner without changing page, processing, focus or selection.                      |
 | `getSelectionState()` / `applySelectionState()`                                        | Read/restore a frozen live selection snapshot independently of processing/columns and DOM focus.                   |
@@ -429,9 +429,19 @@ Sorting requires `isSortable`; filtering and quick-filter participation require 
 
 For a changed mixed command, events occur in order: `columnStateChanged`, `sortChanged`, `filterChanged`, `paginationChanged`, `selectionChanged`, `focusChanged` (only changed groups), `stateChanged`, then `modelUpdated`. Pure focus emits no persisted-state/model update; selection changes emit selection/state events without recomputing processing or layout. Column-only changes preserve processing and row-model versions/mapping and never rerun sort/filter callbacks, but can reconcile selection/focus. Events describe final committed state and share transaction/model/layout/focus/selection versions. `applyState` uses source `stateRestore`, setters use `api`, and delegated interactions use `ui`. Normalized identical commands emit nothing and schedule no render. `modelUpdated.rowCount` is page-local; `totalRowCount` is the complete matched result. Grid mutations and destroy are rejected during event delivery and diagnostics `onFrame`; readonly observations remain allowed. Listener failures do not roll back committed state and do not prevent the remaining listeners from running. `processingChanged` is reserved and not emitted by the synchronous pipeline.
 
+### Hierarchy (Phase 7 In Progress)
+
+Owned client grouping and both path/nested tree inputs share the production renderer, pools and scheduler. Server-side grouping uses the existing `serverSide` datasource with parent-local ranges, sparse display ranks, bounded metadata and a shared request/cache budget. Direct/infinite/viewport sources remain flat. Implementation checkpoints do not close Phase 7: the complete stories, performance and independent review gates are still required; see the [active plan](./planning/phase-7-implementation.md).
+
+Groups, filler parents and totals are display nodes, never fabricated source rows. `getHierarchyCounts()` separates `sourceRows`/`eligibleRows` from `visibleNodes` and page-local `pageNodes`. Remote source/eligible counts may be `null`; visible ranks may remain provisional while descendants are unknown. Do not infer exact global totals from cached leaves. Only complete authoritative server aggregate snapshots are formatted as totals.
+
+Remote selection remains loaded-only. Payload eviction can remove unavailable selection while retaining structural metadata and the focus address; actual node deletion reconciles focus to a surviving ancestor. Clipboard reads reject an unavailable row without fetching it, and a mixed leaf/synthetic write cannot partially issue an edit request. Remote leaf editing emits `cellEditRequest`, never mutates the accepted backend cache, and retains the existing edit-cancellation policy on datasource publication. Commands arriving before the next frame reconcile the current source identity as part of their own accepted transaction.
+
+Flat selection continues emitting selection `version: 1`; legacy grid state v3 accepts only that original selection shape. Active hierarchy emits selection v2 with structural range endpoints. A data-only v2 selection input can be normalized into flat v1 output. Real-device/assistive-technology deferrals remain unchanged, not passed by DOM tests.
+
 ### Column State And Sizing
 
-`getState()` emits `version: 3`, a complete `columns: { version: 1, columns: [...] }` snapshot and a selection snapshot. Each ordered column item contains `colId`, authored `width`, `isVisible`, `pinned`, and `flex`. Legacy v1/v2 patches leave omitted columns/selection unchanged; legacy constructor state uses definition defaults and empty selection. Full column restore always restores order; partial patches preserve omitted order/fields/flex unless explicitly requested. Focus is transient, not serialized.
+`getState()` emits `version: 4`, a complete `columns: { version: 1, columns: [...] }` snapshot, a selection snapshot and the authored `hierarchy` state (`flat`, `group` or `tree`). Each ordered column item contains `colId`, authored `width`, `isVisible`, `pinned`, and `flex`. Legacy v1/v2/v3 patches leave omitted state groups unchanged; legacy constructor state uses definition defaults and empty selection. Full column restore always restores order; partial patches preserve omitted order/fields/flex unless explicitly requested. Focus is transient, not serialized.
 
 ```ts
 const columns = grid.getColumnState();

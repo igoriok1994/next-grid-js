@@ -34,6 +34,7 @@ export function prepareCellChanges<T extends object>(
     identity: RowIdentityModel<T>,
     columns: ColumnModel<T>,
     values: ValueService<T>,
+    getSourceIndex?: (displayIndex: number) => number | undefined,
 ): Readonly<PreparedCellChanges<T>> {
     options = snapshotCellMutationOptions(options);
     const origin = options.origin ?? 'api';
@@ -82,7 +83,9 @@ export function prepareCellChanges<T extends object>(
         const sourceIndex =
             entry.rowId !== undefined
                 ? identity.getSourceIndexById(entry.rowId)
-                : rows.getSourceIndex(entry.displayIndex!);
+                : getSourceIndex
+                  ? getSourceIndex(entry.displayIndex!)
+                  : rows.getSourceIndex(entry.displayIndex!);
         const data = sourceIndex === undefined ? undefined : rows.getSourceRow(sourceIndex);
         if (sourceIndex === undefined || data === undefined)
             return failure('unavailable', index, 'Cell row is unavailable');

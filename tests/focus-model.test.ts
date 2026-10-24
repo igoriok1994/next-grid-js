@@ -2,10 +2,109 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { FocusModel } from '../src/model/FocusModel.ts';
 import type { FocusPosition } from '../src/types.ts';
+import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 
 const cell = { kind: 'cell', rowId: 'row-3', displayIndex: 2, colId: 'b' } as const;
 
 describe('Logical focus candidates', () => {
+    test('structural focus snapshots keys and distinguishes node identities at the same recycled rank', () => {
+        const model = new FocusModel();
+        const path = [encodeHierarchyKey('A')];
+        const position = {
+            kind: 'cell' as const,
+            displayIndex: 1,
+            colId: 'group',
+            node: {
+                kind: 'node' as const,
+                key: { kind: 'branch' as const, mode: 'group' as const, columns: ['team'], path },
+            },
+        };
+        const change = model.prepareFocus(position);
+        assert.ok(change);
+        path[0] = encodeHierarchyKey('changed');
+        model.commitPrepared(change);
+        const accepted = model.getCommittedFocus();
+        if (accepted?.kind !== 'cell' || !accepted.node) assert.fail('Expected structural focus');
+        assert.deepEqual(accepted.node.key.path, [encodeHierarchyKey('A')]);
+        assert.equal(Object.prototype.hasOwnProperty.call(accepted, 'rowId'), false);
+        assert.ok(Object.isFrozen(accepted.node));
+        assert.ok(Object.isFrozen(accepted.node.key.path));
+        assert.equal(model.prepareFocus(structuredClone(accepted)), null);
+        const other = model.prepareFocus({
+            ...accepted,
+            node: { kind: 'node', key: { ...accepted.node.key, path: [encodeHierarchyKey('B')] } },
+        });
+        assert.ok(other);
+        model.commitPrepared(other);
+        assert.ok(
+            model.prepareFocus({ kind: 'cell', rowId: null, displayIndex: 1, colId: 'group' }),
+        );
+        model.destroy();
+        assert.deepEqual(accepted.node.key.path, [encodeHierarchyKey('A')]);
+    });
+
+    test('structural reconciliation uses an explicit prepared ancestor and never falls back to another row at its old rank', () => {
+        const model = new FocusModel();
+        const node = {
+            kind: 'node' as const,
+            key: {
+                kind: 'branch' as const,
+                mode: 'tree' as const,
+                columns: [] as const,
+                path: [encodeHierarchyKey('parent'), encodeHierarchyKey('child')],
+            },
+        };
+        model.commitPrepared(
+            model.prepareFocus({ kind: 'cell', node, displayIndex: 8, colId: 'group' })!,
+        );
+        const ancestor = { ...node, key: { ...node.key, path: node.key.path.slice(0, 1) } };
+        const next = model.prepareReconcile({
+            rowCount: 2,
+            colIds: ['group'],
+            row: { displayIndex: 0, node: ancestor },
+        });
+        assert.ok(next);
+        model.assertCanCommit(next);
+        assert.equal(model.getCommittedFocus()?.kind, 'cell');
+        model.commitPrepared(next);
+        assert.throws(() => model.assertCanCommit(next), /stale|invalid/i);
+        assert.deepEqual(model.getCommittedFocus(), {
+            kind: 'cell',
+            node: ancestor,
+            displayIndex: 0,
+            colId: 'group',
+        });
+        const removed = model.prepareReconcile({ rowCount: 5, colIds: ['group'], row: null });
+        assert.ok(removed);
+        assert.equal(removed.focus, null);
+        model.commitPrepared(removed);
+    });
+
+    test('structural focus rejects hybrid identities, malformed addresses and invalid node keys before publication', () => {
+        const model = new FocusModel();
+        const node = {
+            kind: 'node',
+            key: {
+                mode: 'group',
+                kind: 'branch',
+                columns: ['team'],
+                path: [encodeHierarchyKey('A')],
+            },
+        };
+        const base = { kind: 'cell', displayIndex: 0, colId: 'group' };
+        for (const value of [
+            { ...base, rowId: 'fake', node },
+            { ...base, rowId: undefined, node },
+            { ...base, node: null },
+            { ...base, node: { ...node, extra: true } },
+            { ...base, node: { kind: 'row', key: node.key } },
+            { ...base, node: { ...node, key: { ...node.key, path: ['invalid'] } } },
+        ])
+            assert.throws(() => model.prepareFocus(value as FocusPosition));
+        assert.equal(model.getCommittedFocus(), null);
+        assert.equal(model.getVersion(), 0);
+    });
+
     test('preparation is immutable and does not publish until commit', () => {
         const model = new FocusModel();
         const input: { kind: 'cell'; rowId: string | null; displayIndex: number; colId: string } = {

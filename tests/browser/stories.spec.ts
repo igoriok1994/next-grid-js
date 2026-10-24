@@ -1,6 +1,316 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+for (const theme of ['light', 'dark']) {
+    for (const story of [
+        'multi-level-grouping',
+        'aggregation-scopes',
+        'group-and-grand-totals',
+        'hierarchy-selection',
+        'state-restore',
+        'rtl-pinned-hierarchy',
+    ]) {
+        test(`named hierarchy ${story} supports loaded selection, filtering and full restore (${theme})`, async ({
+            page,
+        }, testInfo) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(page, `grid-hierarchy--${story}`, theme);
+            const root = page.getByRole('treegrid');
+            const initial = await root.getAttribute('aria-rowcount');
+            await page.getByRole('button', { name: 'Save state', exact: true }).click();
+            await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+            await page.getByRole('button', { name: 'Select visible data', exact: true }).click();
+            await expect(page.getByRole('status')).toContainText('600 selected');
+            await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+            await expect(page.getByRole('status')).toContainText('0 selected');
+            await page.getByRole('button', { name: 'Autosize', exact: true }).click();
+            await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
+            await page.getByRole('searchbox', { name: 'Search sales' }).fill('no sales match this');
+            await expect(page.getByText('No matching rows', { exact: true })).toBeVisible();
+            await page.getByRole('button', { name: 'Restore', exact: true }).click();
+            await expect(root).toHaveAttribute('aria-rowcount', initial!);
+            await expect(page.getByRole('searchbox', { name: 'Search sales' })).toHaveValue('');
+            await expect(page.getByText('No matching rows', { exact: true })).toBeHidden();
+            await page.setViewportSize({ width: 760, height: 680 });
+            await page.screenshot({
+                path: testInfo.outputPath(`hierarchy-${story}-narrow-${theme}.png`),
+            });
+            expect(
+                await page.evaluate(
+                    () => document.documentElement.scrollWidth <= window.innerWidth,
+                ),
+            ).toBe(true);
+            expect(errors).toEqual([]);
+        });
+    }
+
+    test(`healthy server hierarchy story keeps real controls through query and restore (${theme})`, async ({
+        page,
+    }, testInfo) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await openStory(page, 'grid-hierarchy--server-groups', theme);
+        await expect(
+            page
+                .locator('.grid-group-label')
+                .filter({ hasText: /^Americas$/ })
+                .first(),
+        ).toBeVisible();
+        await page.getByRole('button', { name: 'Save state', exact: true }).click();
+        await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        await expect(
+            page
+                .locator('.grid-group-label')
+                .filter({ hasText: /^Enterprise$/ })
+                .first(),
+        ).toBeVisible();
+        await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        await expect(page.locator('.grid-row[data-node-kind="leaf"]').first()).toBeVisible();
+        await page
+            .getByRole('searchbox', { name: 'Search server sales' })
+            .fill('no sales match this');
+        await expect(page.getByText('No matching rows', { exact: true })).toBeVisible();
+        await page.getByRole('button', { name: 'Restore', exact: true }).click();
+        await expect(page.getByRole('searchbox', { name: 'Search server sales' })).toHaveValue('');
+        await expect(
+            page
+                .locator('.grid-group-label')
+                .filter({ hasText: /^Americas$/ })
+                .first(),
+        ).toBeVisible();
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await expect(
+            page
+                .locator('.grid-group-label')
+                .filter({ hasText: /^Americas$/ })
+                .first(),
+        ).toBeVisible();
+        await page.setViewportSize({ width: 760, height: 680 });
+        await page.screenshot({
+            path: testInfo.outputPath(`server-hierarchy-narrow-${theme}.png`),
+        });
+        expect(
+            await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        expect(errors).toEqual([]);
+    });
+
+    test(`hierarchical project portfolio keeps rich editable leaves and bounded narrow layout (${theme})`, async ({
+        page,
+    }, testInfo) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.goto(
+            `/iframe.html?id=grid-showcase--hierarchical-project-portfolio&viewMode=story&globals=theme:${theme}`,
+        );
+        await expect(page.getByRole('treegrid', { name: 'Project portfolio' })).toBeVisible();
+        await expect(page.locator('.next-grid-showcase-badge').first()).toBeVisible();
+        await expect(page.locator('.next-grid-showcase-progress').first()).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath(`portfolio-hierarchy-${theme}.png`) });
+        await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
+        await expect(page.getByRole('treegrid')).toHaveAttribute('aria-rowcount', '7');
+        await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        await expect(page.locator('.next-grid-showcase-badge').first()).toBeVisible();
+        await page.locator('.grid-body-viewport').evaluate((element) => {
+            element.scrollLeft = element.scrollWidth;
+        });
+        const leaf = page
+            .locator('.grid-body-center-content .grid-row[data-node-kind="leaf"]')
+            .first();
+        await leaf.locator('[data-column-id="budget"]').dblclick();
+        await expect(page.locator('.grid-editor input')).toBeVisible();
+        await page.locator('.grid-editor input').fill('1000');
+        await page.keyboard.press('Enter');
+        await expect(leaf.locator('[data-column-id="budget"]')).toHaveText('$1,000');
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        await expect(leaf.locator('[data-column-id="budget"]')).not.toHaveText('$1,000');
+        await page.locator('.grid-body-viewport').evaluate((element) => {
+            element.scrollLeft = 0;
+        });
+        await page.setViewportSize({ width: 760, height: 680 });
+        await page.screenshot({
+            path: testInfo.outputPath(`portfolio-hierarchy-narrow-${theme}.png`),
+        });
+        await page
+            .getByRole('searchbox', { name: 'Search projects' })
+            .fill('no project matches this');
+        await expect(page.getByText('No matching rows', { exact: true })).toBeVisible();
+        await page.locator('.grid-body-viewport').evaluate((element) => {
+            element.scrollLeft = element.scrollWidth;
+        });
+        await expect(
+            page.locator(
+                '.grid-body-center-content .grid-row[data-row-index="0"] [data-column-id="progress"]',
+            ),
+        ).toHaveText('');
+        expect(
+            await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        expect(errors).toEqual([]);
+    });
+
+    test(`server hierarchy story retries root and child failures with authoritative totals (${theme})`, async ({
+        page,
+    }) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.goto(
+            `/iframe.html?id=grid-hierarchy--server-failures-and-retry&viewMode=story&globals=theme:${theme}`,
+        );
+        await expect(page.getByRole('treegrid')).toBeVisible();
+        await expect(page.locator('.grid-cell-data-error').first()).toBeVisible();
+        await page.getByRole('combobox', { name: 'Server failure' }).selectOption('none');
+        await page.getByRole('button', { name: 'Retry failed rows', exact: true }).click();
+        await expect(
+            page
+                .locator('.grid-group-label')
+                .filter({ hasText: /^Americas$/ })
+                .first(),
+        ).toBeVisible();
+        await page.getByRole('combobox', { name: 'Server failure' }).selectOption('children');
+        await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        await expect(page.locator('.grid-cell-data-error').first()).toBeVisible();
+        await page.getByRole('combobox', { name: 'Server failure' }).selectOption('none');
+        await page.getByRole('button', { name: 'Retry failed rows', exact: true }).click();
+        await expect(page.locator('.grid-cell-data-error')).toHaveCount(0);
+        await expect(
+            page
+                .locator('.grid-group-label')
+                .filter({ hasText: /^Enterprise$/ })
+                .first(),
+        ).toBeVisible();
+        await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        await expect(page.locator('.grid-row[data-node-kind="leaf"]').first()).toBeVisible();
+        await expect(page.locator('.remote-hierarchy-diagnostics')).toContainText('loaded');
+        expect(errors).toEqual([]);
+    });
+
+    test(`hierarchy aggregation scope and totals controls use the committed projection (${theme})`, async ({
+        page,
+    }) => {
+        await openStory(page, 'grid-hierarchy--grouped-sales', theme);
+        const expandedCount = await page.getByRole('treegrid').getAttribute('aria-rowcount');
+        await page.getByRole('checkbox', { name: 'Group totals', exact: true }).uncheck();
+        await expect
+            .poll(async () =>
+                Number(await page.getByRole('treegrid').getAttribute('aria-rowcount')),
+            )
+            .toBeLessThan(Number(expandedCount));
+        await page.getByRole('checkbox', { name: 'Group totals', exact: true }).check();
+        await expect(page.getByRole('treegrid')).toHaveAttribute('aria-rowcount', expandedCount!);
+        await page.getByRole('searchbox', { name: 'Search sales' }).fill('Product 1');
+        const amount = page.locator(
+            '.grid-body-center-content .grid-row[data-row-index="0"] [data-column-id="revenue"]',
+        );
+        const filtered = await amount.textContent();
+        const count = await page.getByRole('treegrid').getAttribute('aria-rowcount');
+        await page.getByRole('combobox', { name: 'Aggregation scope' }).selectOption('all');
+        await expect(amount).not.toHaveText(filtered!);
+        await expect(page.getByRole('treegrid')).toHaveAttribute('aria-rowcount', count!);
+        await page.getByRole('checkbox', { name: 'Grand total', exact: true }).uncheck();
+        await expect(page.getByRole('treegrid')).toHaveAttribute(
+            'aria-rowcount',
+            String(Number(count) - 1),
+        );
+        await page.getByRole('button', { name: 'Save state', exact: true }).click();
+        await page.getByRole('combobox', { name: 'Aggregation scope' }).selectOption('filtered');
+        await page.getByRole('checkbox', { name: 'Grand total', exact: true }).check();
+        await page.getByRole('button', { name: 'Restore', exact: true }).click();
+        await expect(page.getByRole('combobox', { name: 'Aggregation scope' })).toHaveValue('all');
+        await expect(
+            page.getByRole('checkbox', { name: 'Grand total', exact: true }),
+        ).not.toBeChecked();
+        await expect(amount).not.toHaveText(filtered!);
+    });
+}
+
+for (const story of ['path-tree', 'nested-tree']) {
+    for (const theme of ['light', 'dark']) {
+        test(`hierarchy autosize keeps one pinned seam after collapse and expand (${story}/${theme})`, async ({
+            page,
+        }, testInfo) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(page, `grid-hierarchy--${story}`, theme);
+            for (const command of ['Collapse all', 'Expand all', 'Collapse all', 'Expand all']) {
+                await page.getByRole('button', { name: command, exact: true }).click();
+                await page.getByRole('button', { name: 'Autosize', exact: true }).click();
+                await page.evaluate(
+                    () =>
+                        new Promise<void>((resolve) =>
+                            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                        ),
+                );
+                const geometry = await page.evaluate(() => {
+                    const root = document.querySelector('.grid-container')!;
+                    const body = root.querySelector('.grid-body-pinned-left')!;
+                    const header = root.querySelector(
+                        '.grid-header-pinned-left .grid-header-cell',
+                    )!;
+                    return {
+                        edge: body.getBoundingClientRect().right,
+                        headerEdge: header.getBoundingClientRect().right,
+                        cells: Array.from(
+                            body.querySelectorAll('.grid-row[data-row-index] .grid-cell'),
+                            (cell) => cell.getBoundingClientRect().right,
+                        ),
+                        centerEdge: root
+                            .querySelector('.grid-body-center-content')!
+                            .getBoundingClientRect().left,
+                    };
+                });
+                await testInfo.attach(`seam-${command}`, {
+                    body: JSON.stringify(geometry, null, 2),
+                    contentType: 'application/json',
+                });
+                expect(errors).toEqual([]);
+                expect(geometry.cells.length).toBeGreaterThan(0);
+                expect(geometry.headerEdge).toBeCloseTo(geometry.edge, 1);
+                expect(geometry.centerEdge).toBeCloseTo(geometry.edge, 1);
+                await page.screenshot({ path: testInfo.outputPath(`autosize-${command}.png`) });
+                for (const cell of geometry.cells) expect(cell).toBeCloseTo(geometry.edge, 1);
+            }
+        });
+    }
+}
+
+for (const theme of ['light', 'dark']) {
+    for (const story of ['grouped-sales', 'rtl-grouped-sales', 'path-tree', 'nested-tree']) {
+        test(`hierarchy showcase ${story} supports controls and restore (${theme})`, async ({
+            page,
+        }, testInfo) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(page, `grid-hierarchy--${story}`, theme);
+            const root = page.locator('[role="treegrid"]');
+            const initial = await root.getAttribute('aria-rowcount');
+            await page.getByRole('button', { name: 'Save state', exact: true }).click();
+            await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+            await expect
+                .poll(async () => Number(await root.getAttribute('aria-rowcount')))
+                .toBeGreaterThan(Number(initial));
+            await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
+            await expect(root).toHaveAttribute('aria-rowcount', '5');
+            await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+            await expect(root).toHaveAttribute('aria-rowcount', '632');
+            await expect(
+                page.locator('.grid-group-label').filter({ hasText: /^Product \d+ total$/ }),
+            ).toHaveCount(0);
+            await page.getByRole('searchbox', { name: 'Search sales' }).fill('no sales match this');
+            await expect(page.getByText('No matching rows', { exact: true })).toBeVisible();
+            await page.getByRole('button', { name: 'Restore', exact: true }).click();
+            await expect(root).toHaveAttribute('aria-rowcount', initial!);
+            await expect(page.getByRole('searchbox', { name: 'Search sales' })).toHaveValue('');
+            await expect(page.getByText('No matching rows', { exact: true })).toBeHidden();
+            await page.getByRole('button', { name: 'Autosize', exact: true }).click();
+            await expect(page.locator('.grid-column-measurement')).toHaveCount(0);
+            await page.screenshot({ path: testInfo.outputPath(`hierarchy-${story}-${theme}.png`) });
+            expect(errors).toEqual([]);
+        });
+    }
+}
+
 test('editing validated inventory commits raw values and contains invalid drafts', async ({
     page,
 }) => {

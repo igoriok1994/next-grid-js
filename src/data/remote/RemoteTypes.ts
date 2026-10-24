@@ -1,4 +1,5 @@
 import type { FilterModel, SortModel } from '../../types';
+import type { RemoteHierarchyQuery, RemoteHierarchyResult } from './RemoteHierarchyTypes';
 
 export interface RemoteRowCount {
     readonly kind: 'estimated' | 'known' | 'final';
@@ -10,7 +11,7 @@ export interface RemoteValueColumn {
     readonly aggFunc: string;
 }
 
-export interface RemoteQuery {
+export interface RemoteQuery extends RemoteHierarchyQuery {
     readonly sort: SortModel;
     readonly filters: FilterModel;
     readonly quickFilter: string;
@@ -31,11 +32,15 @@ export interface RemoteRowsRequest extends RemoteQuery {
     readonly valueCols: readonly Readonly<RemoteValueColumn>[];
 }
 
-export interface RemoteRowsResult<T extends object> {
+export interface RemoteFlatRowsResult<T extends object> {
     readonly startRow: number;
     readonly rows: readonly T[];
+    readonly nodes?: never;
+    readonly parentAggregate?: never;
     readonly rowCount?: Readonly<RemoteRowCount>;
 }
+
+export type RemoteRowsResult<T extends object> = RemoteFlatRowsResult<T> | RemoteHierarchyResult<T>;
 
 /** A datasource instance is owned by one attached row model until replacement/destruction. */
 export interface RemoteDatasource<T extends object = Record<string, unknown>> {
@@ -60,6 +65,8 @@ export interface RemoteBlockState {
     readonly status: RemoteBlockStatus;
     readonly attempts: number;
     readonly error?: string;
+    /** Present for hierarchical diagnostics; ranges remain local to this parent. */
+    readonly groupKeys?: readonly string[];
 }
 
 export interface RemoteDataState {
@@ -73,7 +80,7 @@ export interface RemoteDataState {
     readonly callbackError?: string;
 }
 
-export interface RemoteDataOptions extends RemoteCacheOptions {
+export interface RemoteDataOptions extends RemoteCacheOptions, RemoteHierarchyQuery {
     readonly initialRowCount?: Readonly<RemoteRowCount>;
     readonly context?: unknown;
     readonly groupKeys?: readonly string[];

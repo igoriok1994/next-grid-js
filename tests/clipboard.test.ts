@@ -6,7 +6,7 @@ import {
     preparePasteChanges,
     type ClipboardTargetContext,
 } from '../src/data/clipboard/ClipboardTargets.ts';
-import type { CellRangeState } from '../src/types.ts';
+import type { CellKey, CellRangeState, HierarchyNodeKey } from '../src/types.ts';
 
 function context(): ClipboardTargetContext {
     return {
@@ -38,6 +38,72 @@ function range(
 }
 
 describe('Bounded logical clipboard targets', () => {
+    test('structural rectangles remain bounded before source reads and distinguish synthetic from unavailable rows', () => {
+        const key = (segment: string): Readonly<Extract<HierarchyNodeKey, { mode: 'tree' }>> => ({
+            mode: 'tree' as const,
+            columns: [] as readonly [],
+            path: [segment],
+            kind: 'branch' as const,
+        });
+        const endpoint = (segment: string): Readonly<Extract<CellKey, { kind: 'node' }>> => ({
+            kind: 'node' as const,
+            node: { kind: 'node' as const, key: key(segment) },
+            colId: 'a',
+        });
+        const range: CellRangeState = {
+            rangeId: 'tree',
+            rows: { kind: 'hierarchy', schemaKey: 'tree' },
+            colIds: ['a'],
+            anchor: endpoint('s:first'),
+            focus: endpoint('s:last'),
+        };
+        let reads = 0;
+        const c: ClipboardTargetContext = {
+            ...context(),
+            rowCount: 1_000_000,
+            ranges: [range],
+            getSourceIndex: (index) => {
+                reads++;
+                return index === 0 ? undefined : index;
+            },
+            hierarchy: {
+                schemaKey: 'tree',
+                getDisplayIndex: (node) => (node.path[0] === 's:first' ? 0 : 999_999),
+                isSynthetic: (index) => index === 0,
+            },
+        };
+        assert.throws(() => prepareClipboardTargets(c, 100), /limit/);
+        assert.equal(reads, 0);
+        const small = {
+            ...c,
+            hierarchy: {
+                ...c.hierarchy!,
+                getDisplayIndex: (node: Readonly<HierarchyNodeKey>): number =>
+                    node.path[0] === 's:first' ? 0 : 1,
+            },
+        };
+        const targets = prepareClipboardTargets(small, 100)!;
+        assert.deepEqual(
+            targets.cells.map((cell) => cell.sourceIndex),
+            [undefined, 1],
+        );
+        assert.throws(
+            () =>
+                prepareClipboardTargets(
+                    { ...small, hierarchy: { ...small.hierarchy, isSynthetic: () => false } },
+                    100,
+                ),
+            /unavailable/,
+        );
+        assert.equal(
+            prepareClipboardTargets(
+                { ...small, hierarchy: { ...small.hierarchy, getDisplayIndex: () => undefined } },
+                100,
+            ),
+            null,
+        );
+    });
+
     test('focus fallback and multiple range unions use visual axes, skip hidden members and deduplicate overlaps', () => {
         const c = context();
         const single = prepareClipboardTargets(c, 10)!;

@@ -9,6 +9,7 @@ import type {
     GridStatePatch as GridStateInput,
     ColumnState,
     SelectionState,
+    HierarchyState,
     NumberColumnFilterModel,
     PaginationState,
     SimpleColumnFilterModel,
@@ -17,6 +18,7 @@ import type {
     TextFilterOperator,
 } from '../types';
 import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
+import { assertSelectionStateVersion } from '../model/SelectionModel.ts';
 import {
     normalizeDateFilterOperand,
     normalizeDateTimeFilterOperand,
@@ -35,17 +37,20 @@ export function splitGridStateInput(input: Readonly<GridStateInput>): {
     readonly processing: Readonly<GridStatePatch>;
     readonly columns?: Readonly<ColumnState>;
     readonly selection?: Readonly<SelectionState>;
+    readonly hierarchy?: Readonly<HierarchyState>;
 } {
     assertRecord(input, 'Grid state patch');
     const allowed =
-        input.version === 3
-            ? new Set([...PATCH_KEYS, 'columns', 'selection'])
-            : input.version === 2
-              ? new Set([...PATCH_KEYS, 'columns'])
-              : PATCH_KEYS;
+        input.version === 4
+            ? new Set([...PATCH_KEYS, 'columns', 'selection', 'hierarchy'])
+            : input.version === 3
+              ? new Set([...PATCH_KEYS, 'columns', 'selection'])
+              : input.version === 2
+                ? new Set([...PATCH_KEYS, 'columns'])
+                : PATCH_KEYS;
     assertKnownKeys(input, allowed, 'Grid state patch');
-    if (input.version !== 1 && input.version !== 2 && input.version !== 3)
-        throw new Error('Grid state version must be 1, 2 or 3');
+    if (input.version !== 1 && input.version !== 2 && input.version !== 3 && input.version !== 4)
+        throw new Error('Grid state version must be 1, 2, 3 or 4');
     if (input.version === 1) return { processing: input };
     if (Object.prototype.hasOwnProperty.call(input, 'columns') && input.columns === undefined) {
         throw new Error('Supplied grid column state must be complete');
@@ -54,10 +59,29 @@ export function splitGridStateInput(input: Readonly<GridStateInput>): {
         const { columns, ...processing } = input;
         return { processing: { ...processing, version: 1 }, columns };
     }
-    const { columns, selection, ...processing } = input;
+    const { columns, selection, ...rest } = input;
     if (Object.prototype.hasOwnProperty.call(input, 'selection') && selection === undefined)
         throw new Error('Supplied grid selection must be complete');
-    return { processing: { ...processing, version: 1 }, columns, selection };
+    if (input.version === 3) {
+        if (selection !== undefined) assertSelectionStateVersion(selection, true);
+        return { processing: { ...rest, version: 1 }, columns, selection };
+    }
+    const { hierarchy, ...processing } = rest as Omit<
+        Extract<GridStateInput, { version: 4 }>,
+        'columns' | 'selection'
+    >;
+    if (Object.prototype.hasOwnProperty.call(input, 'hierarchy') && hierarchy === undefined)
+        throw new Error('Supplied grid hierarchy must be complete');
+    return { processing: { ...processing, version: 1 }, columns, selection, hierarchy };
+}
+
+/** Intermediate checkpoint: client/server hierarchy is activated by WP6/WP8 only. */
+export function assertFlatHierarchyState(state: Readonly<HierarchyState> | undefined): void {
+    if (state === undefined) return;
+    assertRecord(state, 'Grid hierarchy state');
+    if (state.mode !== 'flat')
+        throw new Error('Hierarchy runtime is not available before its integration checkpoint');
+    assertKnownKeys(state, new Set(['mode']), 'Flat grid hierarchy state');
 }
 
 const TEXT_FILTER_OPERATORS = new Set<TextFilterOperator>([
@@ -153,10 +177,14 @@ export class GridStateModel {
         });
     }
 
-    commitPrepared(change: GridStateChange): void {
+    assertCanCommit(change: Readonly<GridStateChange>): void {
         if (!statesEqual(this.state, change.previousState)) {
             throw new Error('Prepared grid state change is stale');
         }
+    }
+
+    commitPrepared(change: GridStateChange): void {
+        this.assertCanCommit(change);
         this.state = change.state;
     }
 
