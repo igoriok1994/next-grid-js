@@ -1,19 +1,23 @@
 import type { StorybookConfig } from '@storybook/html-vite';
-import baseConfig from '../.storybook/main';
+import type { PluginOption } from 'vite';
+import baseConfig from '../.storybook/main.ts';
+
+function withoutDeclarations(plugins: readonly PluginOption[]): PluginOption[] {
+    return plugins.flatMap((plugin): PluginOption[] => {
+        if (Array.isArray(plugin)) return withoutDeclarations(plugin);
+        if (plugin && 'name' in plugin && plugin.name.includes('dts')) return [];
+        return [plugin];
+    });
+}
 
 const config: StorybookConfig = {
     ...baseConfig,
-    async viteFinal(viteConfig) {
-        const resolved = viteConfig;
+    async viteFinal(viteConfig, options) {
+        const resolved = baseConfig.viteFinal
+            ? await baseConfig.viteFinal(viteConfig, options)
+            : viteConfig;
         if (resolved.plugins) {
-            resolved.plugins = (resolved.plugins as unknown[])
-                .flat(Infinity)
-                .filter((plugin) => {
-                    if (!plugin || typeof plugin !== 'object') return true;
-                    const name =
-                        'name' in plugin && typeof plugin.name === 'string' ? plugin.name : '';
-                    return !name.includes('dts');
-                });
+            resolved.plugins = withoutDeclarations(resolved.plugins);
         }
         resolved.build = resolved.build || {};
         resolved.build.sourcemap = false;

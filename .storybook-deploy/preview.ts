@@ -7,25 +7,11 @@ const preview: Preview = {
         ...basePreview.parameters,
         docs: {
             ...basePreview.parameters?.docs,
+            disable: true,
+            codePanel: false,
             source: {
-                type: 'none',
-            },
-        },
-        options: {
-            ...basePreview.parameters?.options,
-            storySort: {
-                order: [
-                    'Grid',
-                    [
-                        'Showcase',
-                        'Columns',
-                        'Editing',
-                        'Filtering',
-                        'Interaction',
-                        'Pagination',
-                        'Remote',
-                    ],
-                ],
+                type: 'code',
+                code: '',
             },
         },
     },

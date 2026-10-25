@@ -46,7 +46,20 @@ const preview: Preview = {
         },
         options: {
             storySort: {
-                order: ['Grid'],
+                order: [
+                    'Grid',
+                    [
+                        'Showcase',
+                        'Columns',
+                        'Editing',
+                        'Filtering',
+                        'Hierarchy',
+                        'Interaction',
+                        'Pagination',
+                        'Remote',
+                        '*',
+                    ],
+                ],
             },
         },
     },
