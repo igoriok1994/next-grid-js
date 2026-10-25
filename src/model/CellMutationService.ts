@@ -118,6 +118,10 @@ export function prepareCellChanges<T extends object>(
             newValue: entry.newValue,
         });
     }
+    // Resolve availability first, then reject utility targets before any parser,
+    // validator or setter can observe a partially accepted mutation rectangle.
+    const utility = resolved.findIndex(({ column }) => column.kind !== undefined);
+    if (utility !== -1) return failure('readonly', utility, 'Cell is read-only (disabled)');
     const mode = rows instanceof ClientSideRowModel ? 'client' : 'request';
     const mutations = new ValueMutationService(values);
     const updates = new Map<number, Readonly<RowDataUpdate<T>>>();

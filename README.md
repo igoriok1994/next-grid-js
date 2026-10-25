@@ -93,6 +93,16 @@ Give the container an explicit width and height. The root entry loads the grid s
 
 ## Public Contracts
 
+### Grouping, Aggregation and Trees (Phase 7)
+
+The current implementation adds indexed client grouping, path/nested trees,
+built-in/custom aggregation, virtualized totals and lazy server-side groups through
+the same renderer and scheduler. Phase 7 completed its desktop-first gate
+on2026-10-25, with one independent review and author-verified fixes; this is not
+a claim of completed device or screen-reader support.
+See [Hierarchy API and protocol](./docs/hierarchy.md) for examples, source/display
+counting, structural addresses, mutation rules, remote budgets and limitations.
+
 ### Asynchronous Row Models (Phase 6)
 
 The asynchronous strategies use the same native viewport, pooled cells and Grid
@@ -148,8 +158,9 @@ const remote = new Grid<Member>({
 `rowModelType: 'serverSide'` accepts the same datasource and options, and delegates
 all sort/filter/page processing to it. For example, use the options above with
 `initialState: { version: 1, pagination: { enabled: true, page: 0, pageSize: 25 } }`.
-`groupKeys`, `rowGroupCols` and `valueCols` are request metadata only: grouping and
-aggregation UI/execution belong to Phase 7. The grid does not implement HTTP,
+Without an enabled hierarchy, results remain flat rows. With server-side grouping,
+the [hierarchy protocol](./docs/hierarchy.md#server-side-group-protocol) uses
+parent-local ranges and typed nodes instead. The grid does not implement HTTP,
 authentication or a network serialization policy. Use serializable public filter
 models; function predicates cannot cross this asynchronous query boundary.
 
@@ -429,9 +440,9 @@ Sorting requires `isSortable`; filtering and quick-filter participation require 
 
 For a changed mixed command, events occur in order: `columnStateChanged`, `sortChanged`, `filterChanged`, `paginationChanged`, `selectionChanged`, `focusChanged` (only changed groups), `stateChanged`, then `modelUpdated`. Pure focus emits no persisted-state/model update; selection changes emit selection/state events without recomputing processing or layout. Column-only changes preserve processing and row-model versions/mapping and never rerun sort/filter callbacks, but can reconcile selection/focus. Events describe final committed state and share transaction/model/layout/focus/selection versions. `applyState` uses source `stateRestore`, setters use `api`, and delegated interactions use `ui`. Normalized identical commands emit nothing and schedule no render. `modelUpdated.rowCount` is page-local; `totalRowCount` is the complete matched result. Grid mutations and destroy are rejected during event delivery and diagnostics `onFrame`; readonly observations remain allowed. Listener failures do not roll back committed state and do not prevent the remaining listeners from running. `processingChanged` is reserved and not emitted by the synchronous pipeline.
 
-### Hierarchy (Phase 7 In Progress)
+### Hierarchy (Phase 7)
 
-Owned client grouping and both path/nested tree inputs share the production renderer, pools and scheduler. Server-side grouping uses the existing `serverSide` datasource with parent-local ranges, sparse display ranks, bounded metadata and a shared request/cache budget. Direct/infinite/viewport sources remain flat. Implementation checkpoints do not close Phase 7: the complete stories, performance and independent review gates are still required; see the [active plan](./planning/phase-7-implementation.md).
+Owned client grouping and both path/nested tree inputs share the production renderer, pools and scheduler. Server-side grouping uses the existing `serverSide` datasource with parent-local ranges, sparse display ranks, bounded metadata and a shared request/cache budget. Direct/infinite/viewport sources remain flat. The [Phase 7 record](./planning/phase-7-implementation.md) retains the complete frozen gate, comparative benchmarks, independent review findings and author-verified fixes, plus the unchanged device/AT limitations.
 
 Groups, filler parents and totals are display nodes, never fabricated source rows. `getHierarchyCounts()` separates `sourceRows`/`eligibleRows` from `visibleNodes` and page-local `pageNodes`. Remote source/eligible counts may be `null`; visible ranks may remain provisional while descendants are unknown. Do not infer exact global totals from cached leaves. Only complete authoritative server aggregate snapshots are formatted as totals.
 

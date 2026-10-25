@@ -399,19 +399,21 @@ export class RowRenderer<T extends object> {
             for (const cell of slot.activeCells.values()) {
                 if (this.columnModel.getColumnById(cell.colId!)?.kind === 'selection') continue;
                 const preview = context.preview;
-                const committed = this.activeHierarchy
-                    ? context.model.isDisplayCellSelected(
-                          slot.displayIndex,
-                          cell.colId!,
-                          preview?.excludedRangeId,
-                      )
-                    : context.model.isCellSelected(
-                          state.rowId,
-                          slot.sourceIndex,
-                          epoch,
-                          cell.colId!,
-                          preview?.excludedRangeId,
-                      );
+                const committed =
+                    (this.activeHierarchy !== null &&
+                        context.model.isDisplayCellSelected(
+                            slot.displayIndex,
+                            cell.colId!,
+                            preview?.excludedRangeId,
+                        )) ||
+                    (hasData &&
+                        context.model.isCellSelected(
+                            state.rowId,
+                            slot.sourceIndex,
+                            epoch,
+                            cell.colId!,
+                            preview?.excludedRangeId,
+                        ));
                 const active = preview
                     ? (slot.displayIndex >= preview.first &&
                           slot.displayIndex <= preview.last &&
@@ -431,8 +433,11 @@ export class RowRenderer<T extends object> {
             const index = context.checkboxColId
                 ? this.columnModel.getRenderIndex(context.checkboxColId)
                 : undefined;
+            // Flat unavailable rows retain a disabled control; hierarchy rows need real data.
             const target =
-                index === undefined || !hasData ? undefined : slot.activeCells.get(index);
+                index === undefined || (this.activeHierarchy !== null && !hasData)
+                    ? undefined
+                    : slot.activeCells.get(index);
             for (const cell of slot.activeCells.values()) {
                 const placed = cell === target;
                 if (cell.element.classList.contains('grid-cell-has-checkbox') !== placed)

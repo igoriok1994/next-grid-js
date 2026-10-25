@@ -28,6 +28,7 @@ export interface PreparedHierarchyStateChange {
 
 type ActiveConfig = Omit<Exclude<HierarchyState, { mode: 'flat' }>, 'expansion'>;
 interface StateRecord {
+    readonly namespace: symbol;
     readonly config: Readonly<ActiveConfig> | null;
     readonly depth: ExpansionDepth;
     readonly root: ExpansionRoot;
@@ -40,7 +41,10 @@ interface StateCandidate {
     readonly release: readonly HierarchyPath[];
 }
 
+const ownedSnapshots = new WeakMap<Readonly<HierarchyState>, StateRecord>();
+
 export class HierarchyStateModel {
+    private readonly namespace = Symbol('hierarchy paths');
     private readonly paths: HierarchyPathInterner;
     private readonly ownsPaths: boolean;
     private record: StateRecord;
@@ -99,7 +103,12 @@ export class HierarchyStateModel {
             const work = { copied: 0 };
             const value = expanded === implicit ? undefined : expanded;
             const root = updateExpansion(this.record.root, path, value, work);
-            const record = createRecord(this.record.config, this.record.depth, root);
+            const record = createRecord(
+                this.record.config,
+                this.record.depth,
+                root,
+                this.namespace,
+            );
             return this.stage(
                 {
                     record,
@@ -154,7 +163,12 @@ export class HierarchyStateModel {
             if (!release.length) return null;
             return this.stage(
                 {
-                    record: createRecord(this.record.config, this.record.depth, root),
+                    record: createRecord(
+                        this.record.config,
+                        this.record.depth,
+                        root,
+                        this.namespace,
+                    ),
                     paths: this.paths.begin(),
                     retain: [],
                     release,
@@ -192,7 +206,7 @@ export class HierarchyStateModel {
         this.assertCanMutate();
         for (const entry of expansionEntries(this.record.root)) this.paths.release(entry.path);
         if (this.ownsPaths) this.paths.destroy();
-        this.record = createRecord(null, 0, null);
+        this.record = createRecord(null, 0, null, this.namespace);
         this.candidates = new WeakMap();
         this.destroyed = true;
     }
@@ -225,7 +239,7 @@ export class HierarchyStateModel {
             }
         }
         return {
-            record: createRecord(config, depth, root),
+            record: createRecord(config, depth, root, this.namespace),
             paths,
             retain,
             release: [],
@@ -315,6 +329,12 @@ export function hierarchyStatesEqual(
     if (a.mode === 'flat' || b.mode === 'flat') return a.mode === b.mode;
     if (!sameConfig(a, b) || a.expansion.defaultExpandedDepth !== b.expansion.defaultExpandedDepth)
         return false;
+    const ownedA = ownedSnapshots.get(a);
+    const ownedB = ownedSnapshots.get(b);
+    // Same-namespace roots compare interned identities/counts, never serialized paths.
+    // The detached records contain no model/Grid owner and remain valid after destroy.
+    if (ownedA && ownedB && ownedA.namespace === ownedB.namespace)
+        return expansionsEqual(ownedA.root, ownedB.root);
     const left = a.expansion.overrides;
     const right = b.expansion.overrides;
     if (left.length !== right.length) return false;
@@ -346,8 +366,10 @@ function createRecord(
     config: Readonly<ActiveConfig> | null,
     depth: ExpansionDepth,
     root: ExpansionRoot,
+    namespace: symbol,
 ): StateRecord {
-    if (!config) return { config: null, depth: 0, root: null, snapshot: FLAT_HIERARCHY_STATE };
+    if (!config)
+        return { namespace, config: null, depth: 0, root: null, snapshot: FLAT_HIERARCHY_STATE };
     let cached: readonly Readonly<ExpansionOverride>[] | undefined;
     const expansion = Object.freeze({
         defaultExpandedDepth: depth,
@@ -376,5 +398,13 @@ function createRecord(
             return cached;
         },
     });
-    return { config, depth, root, snapshot: Object.freeze({ ...config, expansion }) };
+    const record = {
+        namespace,
+        config,
+        depth,
+        root,
+        snapshot: Object.freeze({ ...config, expansion }),
+    };
+    ownedSnapshots.set(record.snapshot, record);
+    return record;
 }

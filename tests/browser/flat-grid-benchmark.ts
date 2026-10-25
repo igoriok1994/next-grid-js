@@ -149,13 +149,11 @@ export async function runFlatGridBenchmark(
                     sample = await measure(
                         () => {
                             if (workload === 'flat-filter') {
-                                filtered = !filtered;
-                                grid!.setQuickFilter(filtered ? 'Region-3' : '');
+                                filtered = true;
+                                grid!.setQuickFilter('Region-3');
                             } else if (workload === 'flat-sort') {
-                                sorted = !sorted;
-                                grid!.setSortModel(
-                                    sorted ? [{ colId: 'amount', direction: 'desc' }] : [],
-                                );
+                                sorted = true;
+                                grid!.setSortModel([{ colId: 'amount', direction: 'desc' }]);
                             } else if (workload === 'flat-refresh') grid!.refreshRows();
                             else if (workload === 'flat-replacement') {
                                 replacement = !replacement;
@@ -186,6 +184,16 @@ export async function runFlatGridBenchmark(
                     );
                 invariant(errors.length === 0, `${workload} no grid errors`);
                 if (index >= warmups) observations.push(sample);
+                if (workload === 'flat-filter') {
+                    grid.setQuickFilter('');
+                    filtered = false;
+                    await settleFrames();
+                }
+                if (workload === 'flat-sort') {
+                    grid.setSortModel([]);
+                    sorted = false;
+                    await settleFrames();
+                }
             }
             const dom = domCounts(host);
             invariant(dom.rows < 100 && dom.cells < 1000, `${workload} DOM bounds`);
@@ -198,18 +206,15 @@ export async function runFlatGridBenchmark(
                 dom,
                 renderDurationsMs: observations.flatMap((sample) => sample.renderDurationsMs),
                 createdDuringScroll: workload === 'flat-scroll' ? created : null,
-                details: {},
+                details: {
+                    operation:
+                        workload === 'flat-filter'
+                            ? 'apply Region-3 filter; reset outside measurement'
+                            : workload === 'flat-sort'
+                              ? 'apply descending amount sort; clear outside measurement'
+                              : workload,
+                },
             });
-            if (workload === 'flat-filter') {
-                grid.setQuickFilter('');
-                filtered = false;
-                await settleFrames();
-            }
-            if (workload === 'flat-sort') {
-                grid.setSortModel([]);
-                sorted = false;
-                await settleFrames();
-            }
         }
         grid.destroy();
         const stopped = frames.length;

@@ -858,7 +858,10 @@ test('hidden active columns retain processing; full restore and constructor rest
         window.nextGridColumnFixture.restoreConstructor();
     });
     await expect(page.locator('.grid-header-cell[data-column-id="c2"]')).toHaveCSS('left', '0px');
-    expect(await page.evaluate(() => window.nextGridColumnFixture.grid.getState().version)).toBe(3);
+    expect(await page.evaluate(() => window.nextGridColumnFixture.grid.getState().version)).toBe(4);
+    expect(
+        await page.evaluate(() => window.nextGridColumnFixture.grid.getState().hierarchy),
+    ).toEqual({ mode: 'flat' });
     expect(await page.evaluate(() => window.nextGridColumnFixture.grid.getSortModel())).toEqual([
         { colId: 'c0', direction: 'asc' },
     ]);

@@ -498,6 +498,64 @@ describe('Hierarchy participants in the existing command pipeline', () => {
         h.pipeline.destroy();
     });
 
+    test('ordinary toggle does not serialize accumulated expansion paths', (t) => {
+        const h = harness();
+        h.pipeline.initialize();
+        h.pipeline.setRowData(
+            Array.from({ length: 12 }, (_, index) => ({
+                id: `row-${index}`,
+                team: `Team-${index}`,
+                amount: index,
+            })),
+        );
+        const keys = Array.from(
+            { length: 12 },
+            (_, index) => h.pipeline.getDisplayedRowNode(index)!.key,
+        );
+        for (const key of keys.slice(0, 8))
+            h.pipeline.setGroupExpanded({ kind: 'node', key }, true);
+        const ids = h.count.ids;
+        const from = t.mock.method(Array, 'from');
+        h.pipeline.setGroupExpanded({ kind: 'node', key: keys[8] }, true);
+        const enumerations = from.mock.calls.filter(
+            ({ arguments: args }) =>
+                Object.prototype.toString.call(args[0]) === '[object Generator]',
+        ).length;
+        from.mock.restore();
+        assert.equal(
+            enumerations,
+            0,
+            'routine change/event detection must not enumerate expansion snapshots',
+        );
+        assert.equal(h.count.ids, ids);
+        const state = h.pipeline.getState().hierarchy;
+        assert.ok(state.mode !== 'flat');
+        assert.equal(state.expansion.overrides.length, 9);
+        h.pipeline.destroy();
+        assert.equal(state.expansion.overrides.length, 9);
+    });
+
+    test('mixed utility-column writes reject before any earlier value setter', () => {
+        let setters = 0;
+        const h = harness(false, false, false, (params) => {
+            setters++;
+            return { ...params.data, amount: Number(params.newValue) };
+        });
+        h.pipeline.initialize();
+        h.pipeline.expandAllGroups();
+        h.pipeline.moveColumn('__next_grid_group__', 3, 'api');
+        const before = h.pipeline.getVersions();
+        const result = h.pipeline.applyCellChanges([
+            { cell: { row: { rowId: 'a' }, colId: 'amount' }, newValue: 99 },
+            { cell: { row: { rowId: 'a' }, colId: '__next_grid_group__' }, newValue: 99 },
+        ]);
+        assert.equal(result.status, 'readonly');
+        assert.equal(setters, 0);
+        assert.deepEqual(h.pipeline.getVersions(), before);
+        assert.equal(h.pipeline.getRowModel().getSourceRow(0)!.amount, 2);
+        h.pipeline.destroy();
+    });
+
     test('display cell writes resolve real hierarchy leaves and reject a mixed synthetic batch before setters', () => {
         let setters = 0;
         const h = harness(false, false, true, (params) => {

@@ -7,7 +7,7 @@ test('measurement windows exclude setup renders and retain operation render reco
     const result = await page.evaluate(async () => {
         const measurements = await import('./benchmarkMeasurements.ts');
         const frames = [{ renderDurationMs: 99 }];
-        const sample: object = await Reflect.apply(measurements.measure, undefined, [
+        const sample = await measurements.measure(
             (): void => {
                 frames.push({ renderDurationMs: 2 });
             },
@@ -16,8 +16,8 @@ test('measurement windows exclude setup renders and retain operation render reco
                 await measurements.nextTask();
             },
             frames,
-        ]);
-        return Reflect.get(sample, 'renderDurationsMs');
+        );
+        return sample.renderDurationsMs;
     });
     expect(result).toEqual([2, 3]);
 });
@@ -34,10 +34,31 @@ test('records complete hierarchy commands, deep/sparse stress and the disabled f
     expect(report.fixtureId).toBe('phase7-hierarchy-v1');
     expect(report.samples).toBe(5);
     expect(report.warmups).toBe(1);
+    expect(report.environment.viewport).toEqual([1280, 800]);
+    expect(report.cases).toHaveLength(30);
     expect(new Set(report.cases.map((item) => item.rowCount))).toEqual(
         new Set([10_000, 100_000, 1_000_000]),
     );
     expect(report.cases.every((item) => item.durationsMs.length === report.samples)).toBe(true);
+    for (const item of report.cases) {
+        const sorted = [...item.durationsMs].sort((left, right) => left - right);
+        expect(item.p50Ms).toBe(sorted[2]);
+        expect(item.p95Ms).toBe(sorted[4]);
+        expect(item.renderDurationsMs).toEqual(
+            item.observations.flatMap((sample) => sample.renderDurationsMs),
+        );
+        for (const sample of item.observations) {
+            expect(Number.isFinite(sample.commandMs) && sample.commandMs >= 0).toBe(true);
+            expect(sample.settledMs).toBeGreaterThanOrEqual(sample.commandMs);
+            if (report.environment.longTaskSupported && sample.commandMs >= 80) {
+                expect(sample.longestTaskMs).toBeGreaterThanOrEqual(50);
+                expect(sample.longTasks.length).toBeGreaterThan(0);
+            }
+        }
+    }
+    expect(report.cases.find((item) => item.workload === 'sparse-jump')?.details).toMatchObject({
+        metadataProbe: { metadataEntries: expect.any(Number), payloadRows: expect.any(Number) },
+    });
     for (const workload of [
         'flat-construction',
         'flat-filter',

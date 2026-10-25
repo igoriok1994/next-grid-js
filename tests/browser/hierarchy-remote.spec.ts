@@ -884,6 +884,29 @@ test.describe('production server hierarchy', () => {
             ),
         ).toHaveText('0');
     });
+    test('constructor metadata cap bounds accepted server rows and runtime increase retries the demanded range', async ({
+        page,
+    }) => {
+        await page.evaluate(() =>
+            window.nextGridInteractionFixture.createServerHierarchy({ metadataLimit: 8 }),
+        );
+        const north = page.locator('.grid-body-pinned-left .grid-row[data-row-index="0"]');
+        await expect(north.locator('.grid-group-label')).toHaveText('North');
+        await north.locator('.grid-group-toggle').click();
+        const leaf = page.locator(
+            '.grid-body-center-content .grid-row[data-row-index="1"] [data-column-id="id"]',
+        );
+        await expect(leaf).toHaveClass(/grid-cell-data-error/);
+        await expect(north.locator('.grid-group-label')).toHaveText('North');
+        await page.evaluate(() => {
+            const grid = window.nextGridInteractionFixture.grid;
+            grid.setHierarchyMetadataLimit(12);
+            grid.retryFailedRows();
+        });
+        await expect(leaf).toHaveText('0');
+        await expect(leaf).not.toHaveClass(/grid-cell-data-error/);
+    });
+
     test('production metadata pressure retains groups and recovers demanded errors after raising the runtime budget', async ({
         page,
     }) => {

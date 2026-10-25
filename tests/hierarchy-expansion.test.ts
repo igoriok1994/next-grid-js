@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { HierarchyStateModel } from '../src/data/hierarchy/HierarchyStateModel.ts';
+import {
+    HierarchyStateModel,
+    hierarchyStatesEqual,
+} from '../src/data/hierarchy/HierarchyStateModel.ts';
 import { encodeHierarchyKey, HierarchyPathInterner } from '../src/data/hierarchy/HierarchyKey.ts';
 import type { HierarchyBranchKey, HierarchyState } from '../src/data/hierarchy/HierarchyTypes.ts';
 
@@ -28,6 +31,28 @@ function initial(
 }
 
 describe('Owned hierarchy expansion state', () => {
+    test('detached root equality preserves equivalent policies and separates intern namespaces', () => {
+        const first = new HierarchyStateModel(initial());
+        first.commitPrepared(first.prepareExpansion(key('A'), true)!);
+        const old = first.getSnapshot();
+        first.commitPrepared(first.prepareExpansion(key('B'), true)!);
+        first.commitPrepared(first.prepareExpansion(key('B'), false)!);
+        assert.equal(hierarchyStatesEqual(old, first.getSnapshot()), true);
+        const other = new HierarchyStateModel(initial(0, [{ key: key('B'), expanded: true }]));
+        assert.equal(hierarchyStatesEqual(old, other.getSnapshot()), false);
+        const equal = new HierarchyStateModel(initial(0, [{ key: key('A'), expanded: true }]));
+        assert.equal(hierarchyStatesEqual(old, equal.getSnapshot()), true);
+        const saved = first.getSnapshot();
+        first.destroy();
+        other.destroy();
+        equal.destroy();
+        assert.equal(hierarchyStatesEqual(old, saved), true);
+        assert.equal(
+            JSON.stringify(saved).includes(encodeHierarchyKey('A').replaceAll('"', '\\"')),
+            true,
+        );
+    });
+
     test('authoritative prefix removal retires only its persistent overrides and preserves shared index paths', () => {
         const paths = new HierarchyPathInterner();
         const tx = paths.begin();

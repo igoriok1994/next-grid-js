@@ -19,5 +19,10 @@ export default defineConfig({
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
     },
-    projects: [{ name: 'chromium', use: devices['Desktop Chrome'] }],
+    projects: [
+        {
+            name: 'chromium',
+            use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+        },
+    ],
 });

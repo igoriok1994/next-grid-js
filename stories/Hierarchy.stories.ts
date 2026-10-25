@@ -146,9 +146,9 @@ function renderHierarchy(
     };
     let grid: GridApi<SalesRow> | null = null;
     let saved: Readonly<GridState> | null = null;
-    let scope: HTMLSelectElement | undefined;
-    let groupTotals: HTMLInputElement | undefined;
-    let grandTotal: HTMLInputElement | undefined;
+    let scope: HTMLSelectElement | undefined = undefined;
+    let groupTotals: HTMLInputElement | undefined = undefined;
+    let grandTotal: HTMLInputElement | undefined = undefined;
     const sync = (): void => {
         const counts = grid?.getHierarchyCounts();
         status.textContent = counts
@@ -331,7 +331,7 @@ function renderServerHierarchy(failures: boolean): HTMLElement {
     );
     const model = new ClientSideRowModel(rows);
     const values = new ValueService<SalesRow>();
-    let api: GridApi<SalesRow> | undefined;
+    let api: GridApi<SalesRow> | null = null;
     let saved: Readonly<GridState> | undefined;
     let requests = 0;
     let failure = failures ? 'root' : 'none';

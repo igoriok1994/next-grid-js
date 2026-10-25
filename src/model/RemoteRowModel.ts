@@ -5,6 +5,7 @@ import type {
     RemoteQuery,
     RemoteRowCount,
     RemoteCacheOptions,
+    RemoteDataOptions,
 } from '../data/remote/RemoteTypes';
 import { RemoteBlockStore, type RemoteBlockStoreOptions } from '../data/remote/RemoteBlockStore.ts';
 import {
@@ -20,6 +21,7 @@ import {
     normalizeRemoteCache,
     snapshotRowCount,
     remoteProcessingQueryKey,
+    normalizeHierarchyMetadataLimit,
 } from '../data/remote/RemoteValidation.ts';
 import {
     createPaginationProjection,
@@ -49,6 +51,8 @@ export interface PreparedRemoteConfiguration<T extends object> extends PreparedR
 }
 
 type Backend<T extends object> = RemoteBlockStore<T> | RemoteHierarchyStore<T>;
+type RemoteRowModelOptions<T extends object> = RemoteBlockStoreOptions<T> &
+    Pick<RemoteDataOptions, 'maxHierarchyMetadataEntries'>;
 type BackendSettings<T extends object> = Required<RemoteCacheOptions> & {
     readonly initialRowCount: Readonly<RemoteRowCount>;
 } & Pick<
@@ -78,6 +82,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     private readonly ownsDatasource: boolean;
     private backendSettings: Readonly<BackendSettings<T>> | null;
     private hierarchyConfiguration: Readonly<RemoteHierarchyConfiguration> | null;
+    private hierarchyMetadataLimit: number;
     private readonly stagedBackends = new Set<Backend<T>>();
     private readonly configurationCandidates = new WeakSet<Readonly<PreparedRemoteState>>();
     private transitioning = false;
@@ -104,11 +109,14 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
 
     constructor(
         kind: 'infinite' | 'serverSide',
-        options: Readonly<RemoteBlockStoreOptions<T>>,
+        options: Readonly<RemoteRowModelOptions<T>>,
         hierarchy?: Readonly<RemoteHierarchyConfiguration>,
     ) {
         if (hierarchy && kind !== 'serverSide')
             throw new Error('Remote hierarchy requires the serverSide row strategy');
+        this.hierarchyMetadataLimit = normalizeHierarchyMetadataLimit(
+            hierarchy?.maxHierarchyMetadataEntries ?? options.maxHierarchyMetadataEntries,
+        );
         this.kind = kind;
         assertRemoteDatasource<T>(options.datasource);
         this.datasource = options.datasource;
@@ -134,7 +142,12 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
             quickFilter: '',
         });
         this.currentQuery = this.queryBase;
-        this.hierarchyConfiguration = hierarchy ? snapshotConfiguration(hierarchy) : null;
+        this.hierarchyConfiguration = hierarchy
+            ? snapshotConfiguration({
+                  ...hierarchy,
+                  maxHierarchyMetadataEntries: this.hierarchyMetadataLimit,
+              })
+            : null;
         this.store = this.createBackend(
             this.hierarchyConfiguration,
             this.queryBase,
@@ -209,6 +222,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         if (!this.hierarchyStore || !this.hierarchyConfiguration)
             throw new Error('Metadata budget requires active serverSide hierarchy');
         if (!this.hierarchyStore.setMetadataLimit(limit)) return false;
+        this.hierarchyMetadataLimit = limit;
         this.hierarchyConfiguration = snapshotConfiguration({
             ...this.hierarchyConfiguration,
             maxHierarchyMetadataEntries: limit,
@@ -250,7 +264,8 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                   ...hierarchy,
                   maxHierarchyMetadataEntries:
                       hierarchy.maxHierarchyMetadataEntries ??
-                      this.hierarchyConfiguration?.maxHierarchyMetadataEntries,
+                      this.hierarchyConfiguration?.maxHierarchyMetadataEntries ??
+                      this.hierarchyMetadataLimit,
                   ...(sameSchema && hierarchy.expansion === undefined
                       ? {
                             expansion: {
@@ -346,6 +361,8 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                     this.store = next;
                     this.datasource = datasource;
                     this.hierarchyStore = nextHierarchy;
+                    if (nextHierarchy)
+                        this.hierarchyMetadataLimit = nextHierarchy.getMetadataLimit();
                     this.syncSourceIdentityRevision();
                     this.hierarchyConfiguration = configuration;
                     this.hierarchyVersion = nextHierarchy?.getIndex().getRankVersion() ?? 0;
@@ -872,13 +889,13 @@ function cleanupMessage(cause: unknown): string {
 }
 
 export class InfiniteRowModel<T extends object> extends RemoteRowModel<T> {
-    constructor(options: Readonly<RemoteBlockStoreOptions<T>>) {
+    constructor(options: Readonly<RemoteRowModelOptions<T>>) {
         super('infinite', options);
     }
 }
 export class ServerSideRowModel<T extends object> extends RemoteRowModel<T> {
     constructor(
-        options: Readonly<RemoteBlockStoreOptions<T>>,
+        options: Readonly<RemoteRowModelOptions<T>>,
         hierarchy?: Readonly<RemoteHierarchyConfiguration>,
     ) {
         super('serverSide', options, hierarchy);

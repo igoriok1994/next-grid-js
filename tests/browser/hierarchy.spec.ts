@@ -463,6 +463,86 @@ test('production structural copy includes empty synthetic cells and mixed paste/
     expect(result.row).toMatchObject({ kind: 'leaf', data: { id: 0, value: 0 } });
 });
 
+test('reordered utility column preflights a mixed real-row paste before setters', async ({
+    page,
+}) => {
+    await page.evaluate(() =>
+        window.nextGridInteractionFixture.createHierarchy({ trackSetters: true }),
+    );
+    const result = await page.evaluate(() => {
+        const f = window.nextGridInteractionFixture;
+        const grid = f.grid;
+        grid.expandAllGroups();
+        grid.moveColumn('__next_grid_group__', 2);
+        grid.setCellRange(
+            { row: { rowId: '0' }, colId: 'value' },
+            { row: { rowId: '0' }, colId: '__next_grid_group__' },
+        );
+        const before = {
+            state: grid.getState(),
+            history: grid.getHistoryState(),
+            events: [...f.stats.events],
+        };
+        const paste = grid.pasteFromText('99');
+        return {
+            paste,
+            before,
+            after: {
+                state: grid.getState(),
+                history: grid.getHistoryState(),
+                events: [...f.stats.events],
+            },
+            value: grid.getDisplayedRowNode(1),
+        };
+    });
+    expect(result.paste?.status).toBe('readonly');
+    expect(result.after).toEqual(result.before);
+    expect(result.value).toMatchObject({ kind: 'leaf', data: { id: 0, value: 0 } });
+});
+
+for (const entry of ['legacy-restore', 'flat-transition'] as const) {
+    test(`real hierarchy cells paint accepted identity ranges after ${entry}`, async ({ page }) => {
+        await page.evaluate((entry) => {
+            const f = window.nextGridInteractionFixture;
+            f.createHierarchy();
+            const grid = f.grid;
+            if (entry === 'flat-transition') grid.setHierarchyOptions(false);
+            else grid.expandAllGroups();
+            grid.applySelectionState({
+                version: 1,
+                rowIdentity: { kind: 'stable' },
+                rowIds: [],
+                ranges: [
+                    {
+                        rangeId: 'legacy',
+                        rows: { kind: 'ids', rowIds: ['0', '1'] },
+                        colIds: ['value'],
+                        anchor: { kind: 'id', rowId: '0', colId: 'value' },
+                        focus: { kind: 'id', rowId: '1', colId: 'value' },
+                    },
+                ],
+            });
+            if (entry === 'flat-transition') {
+                grid.setHierarchyOptions({
+                    rowGrouping: { columns: ['value'] },
+                    defaultExpandedDepth: 'all',
+                });
+            }
+        }, entry);
+        const first = page.locator('#grid .grid-row[data-row-index="1"] [data-column-id="value"]');
+        await expect(first).toHaveClass(/grid-cell-selected/);
+        await expect(first).toHaveAttribute('aria-selected', 'true');
+        await expect(
+            page.locator('#grid .grid-row[data-row-index="0"] [data-column-id="value"]'),
+        ).not.toHaveClass(/grid-cell-selected/);
+        expect(
+            await page.evaluate(
+                () => window.nextGridInteractionFixture.grid.getSelectionState().ranges,
+            ),
+        ).toHaveLength(1);
+    });
+}
+
 test('native row checkboxes and Shift cell gestures respect treegrid ownership without selecting groups', async ({
     page,
 }) => {

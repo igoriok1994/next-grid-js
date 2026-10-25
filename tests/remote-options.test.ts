@@ -4,6 +4,9 @@ import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
 import type { GridOptions } from '../src/types.ts';
 import { createGridRowModel } from '../src/grid/GridRowModels.ts';
 import { isAsyncRowModel } from '../src/model/AsyncRowModel.ts';
+import { ServerSideRowModel } from '../src/model/RemoteRowModel.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
+import { normalizeHierarchyOptions } from '../src/data/hierarchy/HierarchyNormalization.ts';
 
 function container(): HTMLElement {
     class Element {}
@@ -18,6 +21,76 @@ const base = (): { container: HTMLElement; columnDefs: [] } => ({
     columnDefs: [],
 });
 const datasource = { getRows: (): Promise<never> => new Promise(() => {}) };
+
+test('constructor metadata budget is snapshotted and survives late grouping, refresh and mode changes without I/O', () => {
+    for (const initiallyActive of [false, true]) {
+        let requests = 0;
+        let destroys = 0;
+        const remoteOptions = { maxHierarchyMetadataEntries: 64 };
+        const options = normalizeGridOptions<{ id: string }>({
+            ...base(),
+            columnDefs: [{ key: 'id' }],
+            rowModelType: 'serverSide',
+            remoteOptions,
+            datasource: {
+                getRows: (): Promise<never> => {
+                    requests++;
+                    return new Promise(() => {});
+                },
+                destroy: (): void => {
+                    destroys++;
+                },
+            },
+        });
+        assert.equal(options.rowMode, 'serverSide');
+        if (options.rowMode !== 'serverSide') assert.fail('Expected serverSide');
+        assert.equal(options.remoteOptions.maxHierarchyMetadataEntries, 64);
+        remoteOptions.maxHierarchyMetadataEntries = 1;
+        const runtime = normalizeHierarchyOptions(
+            { rowGrouping: { columns: ['id'] } },
+            new ColumnModel(options.columnDefs),
+            'serverSide',
+            options.rowIdentity,
+        );
+        const model = createGridRowModel(
+            options,
+            (): void => {},
+            undefined,
+            initiallyActive ? runtime : undefined,
+        );
+        assert.ok(model instanceof ServerSideRowModel);
+        if (!initiallyActive)
+            model.prepareHierarchyConfiguration({ rowGroupCols: ['id'] })!.commit();
+        assert.equal(model.getHierarchyStore()!.getMetadataLimit(), 64);
+        model.setHierarchyMetadataLimit(128);
+        model.prepareRefresh().commit();
+        assert.equal(model.getHierarchyStore()!.getMetadataLimit(), 128);
+        model.prepareHierarchyConfiguration(null)!.commit();
+        model.prepareHierarchyConfiguration({ rowGroupCols: ['id'] })!.commit();
+        assert.equal(model.getHierarchyStore()!.getMetadataLimit(), 128);
+        assert.equal(requests, 0);
+        model.destroy();
+        assert.equal(destroys, 1);
+    }
+});
+
+test('constructor metadata budget defaults to 10000 and rejects invalid positive safe integers', () => {
+    const options = normalizeGridOptions({ ...base(), rowModelType: 'serverSide', datasource });
+    if (options.rowMode !== 'serverSide') assert.fail('Expected serverSide');
+    assert.equal(options.remoteOptions.maxHierarchyMetadataEntries, 10_000);
+    for (const value of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, '64']) {
+        assert.throws(
+            () =>
+                normalizeGridOptions({
+                    ...base(),
+                    rowModelType: 'serverSide',
+                    datasource,
+                    remoteOptions: { maxHierarchyMetadataEntries: value },
+                } as unknown as GridOptions<object>),
+            /Remote.*maxHierarchyMetadataEntries/i,
+        );
+    }
+});
 
 test('async row identity preparation passes through the injected grid callback guard', async () => {
     let guarded = 0;

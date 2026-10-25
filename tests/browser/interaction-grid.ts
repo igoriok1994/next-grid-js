@@ -190,6 +190,7 @@ const fixture = {
             maxBlocks?: number;
             editable?: boolean;
             clipboard?: boolean;
+            metadataLimit?: number;
         } = {},
     ): void {
         grid?.destroy();
@@ -207,6 +208,7 @@ const fixture = {
             rowModelType: 'serverSide',
             remoteOptions: {
                 blockSize: options.blockSize ?? (options.anchor ? 20 : 2),
+                maxHierarchyMetadataEntries: options.metadataLimit,
                 maxBlocks: options.maxBlocks ?? (options.anchor ? 8 : 2),
                 maxConcurrentRequests: options.anchor ? 16 : 2,
                 initialRowCount: {
@@ -432,6 +434,7 @@ const fixture = {
             initialState?: Readonly<GridStatePatch>;
             customRenderer?: boolean;
             rowHeight?: number;
+            trackSetters?: boolean;
         } = {},
     ): void {
         grid?.destroy();
@@ -473,7 +476,18 @@ const fixture = {
                           }
                         : undefined,
                 },
-                { key: 'value', width: 160, isEditable: true, isFilterable: true },
+                {
+                    key: 'value',
+                    width: 160,
+                    isEditable: true,
+                    isFilterable: true,
+                    valueSetter: options.trackSetters
+                        ? (params): Row => {
+                              events.push('hierarchyValueSetter');
+                              return { ...params.data, value: Number(params.newValue) };
+                          }
+                        : undefined,
+                },
             ],
             direction: options.direction,
             rowGrouping: {

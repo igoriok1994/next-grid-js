@@ -81,6 +81,7 @@ export interface RemoteDataState {
 }
 
 export interface RemoteDataOptions extends RemoteCacheOptions, RemoteHierarchyQuery {
+    readonly maxHierarchyMetadataEntries?: number;
     readonly initialRowCount?: Readonly<RemoteRowCount>;
     readonly context?: unknown;
     readonly groupKeys?: readonly string[];

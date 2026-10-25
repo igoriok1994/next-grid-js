@@ -4,6 +4,7 @@ import type {
     RemoteRowCount,
     RemoteRowsRequest,
 } from './RemoteTypes';
+import { DEFAULT_HIERARCHY_METADATA_LIMIT } from '../hierarchy/HierarchyMetadata.ts';
 import type {
     RemoteDataOptions,
     ViewportDataOptions,
@@ -12,7 +13,11 @@ import type {
 } from './RemoteTypes';
 
 export type NormalizedRemoteOptions = Readonly<
-    Required<RemoteCacheOptions> & RemoteDataOptions & { initialRowCount: Readonly<RemoteRowCount> }
+    Required<RemoteCacheOptions> &
+        RemoteDataOptions & {
+            initialRowCount: Readonly<RemoteRowCount>;
+            maxHierarchyMetadataEntries: number;
+        }
 >;
 
 export function normalizeRemoteOptions(
@@ -33,6 +38,7 @@ export function normalizeRemoteOptions(
         'aggregationScope',
         'groupTotals',
         'grandTotal',
+        'maxHierarchyMetadataEntries',
     ]);
     const hierarchy = snapshotHierarchyQueryOptions(input);
     const groupKeys = names(input.groupKeys, false);
@@ -54,6 +60,9 @@ export function normalizeRemoteOptions(
         throw new TypeError('Remote valueCols require unique colId and string aggFunc entries');
     return Object.freeze({
         ...normalizeRemoteCache(input),
+        maxHierarchyMetadataEntries: normalizeHierarchyMetadataLimit(
+            input.maxHierarchyMetadataEntries,
+        ),
         initialRowCount: snapshotRowCount(
             input.initialRowCount ?? { kind: 'estimated', count: 1000 },
         ),
@@ -65,6 +74,12 @@ export function normalizeRemoteOptions(
             valueCols.map((item) => Object.freeze({ colId: item.colId, aggFunc: item.aggFunc })),
         ),
     });
+}
+
+export function normalizeHierarchyMetadataLimit(value = DEFAULT_HIERARCHY_METADATA_LIMIT): number {
+    if (!Number.isSafeInteger(value) || value < 1)
+        throw new RangeError('Remote maxHierarchyMetadataEntries must be a positive safe integer');
+    return value;
 }
 
 export function normalizeViewportOptions(

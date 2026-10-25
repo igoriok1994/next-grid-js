@@ -3,6 +3,7 @@ import type {
     GridOptions,
     GridRenderDiagnostics,
     HierarchyState,
+    RemoteRowsRequest,
     RemoteRowsResult,
 } from '../../src';
 import { ClientSideRowModel } from '../../src/model/RowModel';
@@ -12,6 +13,7 @@ import { ValueService } from '../../src/model/ValueService';
 import { GridStateModel } from '../../src/grid/GridStateModel';
 import { prepareClientHierarchy } from '../../src/data/hierarchy/ClientHierarchy';
 import { normalizeHierarchyOptions } from '../../src/data/hierarchy/HierarchyNormalization';
+import { RemoteHierarchyStore } from '../../src/data/remote/RemoteHierarchyStore';
 import {
     benchmarkRows,
     benchmarkColumns,
@@ -159,6 +161,10 @@ async function clientCases(
         let eventCount = 0;
         let savedHierarchy: Readonly<HierarchyState> | undefined;
         let savedJson: string | undefined;
+        const getRowId = (row: BenchmarkRow): string => {
+            counters.identity++;
+            return row.id;
+        };
         const base: GridOptions<BenchmarkRow> = {
             container: host,
             rowData: rows,
@@ -174,10 +180,7 @@ async function clientCases(
                       }
                     : column,
             ),
-            getRowId: (row): string => {
-                counters.identity++;
-                return row.id;
-            },
+            getRowId,
             rowHeight,
             defaultColDef: { isSortable: true, isFilterable: true },
             diagnostics: {
@@ -204,6 +207,7 @@ async function clientCases(
                 grid = new Grid({
                     ...base,
                     ...hierarchyOptions,
+                    getRowId,
                     rowGrouping: {
                         ...hierarchyOptions.rowGrouping,
                         keyGetter: ({ value }): string => {
@@ -301,6 +305,7 @@ async function clientCases(
             const viewport = host.querySelector<HTMLElement>('.grid-body-viewport')!;
             for (const workload of ['filter', 'edit', 'transaction', 'scroll'] as const) {
                 const measured: OperationSample[] = [];
+                const callbacks: Array<typeof counters> = [];
                 let created = 0;
                 for (let sample = 0; sample < samples + warmups; sample++) {
                     const createElement = document.createElement;
@@ -313,12 +318,14 @@ async function clientCases(
                             return createElement.call(document, tag, options);
                         };
                     let observation: OperationSample;
+                    const before = { ...counters };
+                    let calls = { ...counters };
                     try {
                         observation = await measure(
                             () => {
                                 if (workload === 'filter') {
-                                    filtered = !filtered;
-                                    grid.setQuickFilter(filtered ? 'Region-3' : '');
+                                    filtered = true;
+                                    grid.setQuickFilter('Region-3');
                                 } else if (workload === 'edit') {
                                     value++;
                                     invariant(
@@ -347,6 +354,11 @@ async function clientCases(
                                     viewport.scrollTop =
                                         (viewport.scrollHeight - viewport.clientHeight) *
                                         (sample % 2 ? 0.8 : 0.2);
+                                calls = {
+                                    identity: counters.identity - before.identity,
+                                    amountGetter: counters.amountGetter - before.amountGetter,
+                                    keyGetter: counters.keyGetter - before.keyGetter,
+                                };
                             },
                             settleFrames,
                             frames,
@@ -369,7 +381,15 @@ async function clientCases(
                         );
                         invariant(rows[0].amount === 0, 'source objects remain immutable');
                     }
-                    if (sample >= warmups) measured.push(observation);
+                    if (sample >= warmups) {
+                        measured.push(observation);
+                        callbacks.push(calls);
+                    }
+                    if (workload === 'filter') {
+                        grid.setQuickFilter('');
+                        filtered = false;
+                        await settleFrames();
+                    }
                 }
                 if (workload === 'scroll')
                     invariant(created === 0, 'hierarchy steady scroll allocates no nodes');
@@ -380,13 +400,15 @@ async function clientCases(
                     dom: domCounts(host),
                     renderDurationsMs: measured.flatMap((sample) => sample.renderDurationsMs),
                     createdDuringScroll: workload === 'scroll' ? created : null,
-                    details: { eventCount },
+                    details: {
+                        eventCount,
+                        commandCallbacks: callbacks,
+                        operation:
+                            workload === 'filter'
+                                ? 'apply Region-3 filter; reset outside measurement'
+                                : workload,
+                    },
                 });
-                if (workload === 'filter') {
-                    grid.setQuickFilter('');
-                    filtered = false;
-                    await settleFrames();
-                }
             }
             viewport.scrollTop = viewport.scrollHeight;
             await settleFrames();
@@ -425,6 +447,7 @@ async function deepCase(samples: number, warmups: number): Promise<HierarchyBenc
     const sourceConstructionMs = performance.now() - sourceStart;
     const observations: OperationSample[] = [];
     const renders: number[] = [];
+    const errors: string[] = [];
     let dom = { rows: 0, cells: 0 };
     let childrenCalls = 0;
     for (let sample = 0; sample < samples + warmups; sample++) {
@@ -448,6 +471,9 @@ async function deepCase(samples: number, warmups: number): Promise<HierarchyBenc
                     valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
                     grandTotal: true,
                     defaultExpandedDepth: 'all',
+                    onError: (event): void => {
+                        errors.push(event.message);
+                    },
                     diagnostics: {
                         onFrame: (frame): void => {
                             renders.push(frame.renderDurationMs);
@@ -478,6 +504,7 @@ async function deepCase(samples: number, warmups: number): Promise<HierarchyBenc
         grid.collapseAllGroups();
         grid.expandAllGroups();
         invariant(childrenCalls === before, 'deep toggle does not repeat ingestion');
+        invariant(errors.length === 0, `deep errors: ${errors.join(', ')}`);
         await settleFrames();
         dom = domCounts(host);
         invariant(dom.rows < 150 && dom.cells < 1500, 'deep DOM bounds');
@@ -500,6 +527,102 @@ async function deepCase(samples: number, warmups: number): Promise<HierarchyBenc
     };
 }
 
+const sparseRowCount = 1_000_000;
+const sparseCacheOptions = {
+    blockSize: 20,
+    maxBlocks: 4,
+    maxConcurrentRequests: 2,
+    prefetchBlocks: 0,
+    retryCount: 0,
+    initialRowCount: { kind: 'known' as const, count: 1 },
+};
+
+function sparseRows(request: Readonly<RemoteRowsRequest>): RemoteRowsResult<BenchmarkRow> {
+    const aggregate = {
+        revision: 'root',
+        status: 'complete' as const,
+        values: { amount: sparseRowCount },
+    };
+    if (!request.groupKeys.length)
+        return {
+            startRow: 0,
+            nodes: [
+                {
+                    kind: 'group',
+                    key: encodeHierarchyKey('Root'),
+                    label: 'Root',
+                    childCount: { kind: 'final', count: sparseRowCount },
+                    childAggregate: aggregate,
+                },
+            ],
+            rowCount: { kind: 'final', count: 1 },
+        };
+    return {
+        startRow: request.startRow,
+        nodes: Array.from(
+            { length: Math.min(request.endRow, sparseRowCount) - request.startRow },
+            (_, offset) => ({
+                kind: 'leaf',
+                data: {
+                    id: `r${request.startRow + offset}`,
+                    label: `Item ${request.startRow + offset}`,
+                    region: 'Root',
+                    team: '',
+                    amount: 1,
+                },
+            }),
+        ),
+        rowCount: { kind: 'final', count: sparseRowCount },
+        parentAggregate: aggregate,
+    };
+}
+
+async function sparseMetadataProbe(): Promise<
+    ReturnType<RemoteHierarchyStore<BenchmarkRow>['getDiagnostics']>
+> {
+    let destroyed = 0;
+    const store = new RemoteHierarchyStore<BenchmarkRow>({
+        ...sparseCacheOptions,
+        rowGroupCols: ['region'],
+        valueCols: [{ colId: 'amount', aggFunc: 'sum' }],
+        getRowId: (row): string => row.id,
+        datasource: {
+            getRows: async (request): Promise<RemoteRowsResult<BenchmarkRow>> =>
+                sparseRows(request),
+            destroy: (): void => {
+                destroyed++;
+            },
+        },
+    });
+    try {
+        store.setRange(0, 0);
+        await waitFor(() => store.getAt(0)?.kind === 'group', 'metadata probe root');
+        const root = store.getAt(0)!;
+        invariant(root.kind === 'group', 'metadata probe branch');
+        const expanded = store.prepareExpansion(root.handle, true);
+        invariant(expanded, 'metadata probe expansion');
+        store.commitExpansion(expanded);
+        for (const first of [1, 200_001, 800_001, 999_981]) {
+            const last = Math.min(first + 19, sparseRowCount);
+            store.setRange(first, last);
+            await waitFor(() => store.getSourceIndex(last) !== undefined, 'metadata probe payload');
+            const data = store.getSourceRow(store.getSourceIndex(last)!);
+            invariant(data?.id === `r${last - 1}`, 'metadata probe addressed payload');
+        }
+        const diagnostics = store.getDiagnostics();
+        invariant(
+            diagnostics.metadataEntries < 300 &&
+                diagnostics.payloadRows <= 80 &&
+                diagnostics.parentStores === 2,
+            'million-child metadata remains sparse and globally bounded',
+        );
+        return diagnostics;
+    } finally {
+        store.destroy();
+        invariant(destroyed === 1, 'metadata probe source cleanup');
+    }
+}
+
 async function sparseCase(samples: number, warmups: number): Promise<HierarchyBenchmarkCase> {
     const rowCount = 1_000_000;
     let requests = 0;
@@ -512,59 +635,13 @@ async function sparseCase(samples: number, warmups: number): Promise<HierarchyBe
         getRowId: (row): string => row.id,
         rowHeight,
         rowModelType: 'serverSide',
-        remoteOptions: {
-            blockSize: 20,
-            maxBlocks: 4,
-            maxConcurrentRequests: 2,
-            prefetchBlocks: 0,
-            retryCount: 0,
-            initialRowCount: { kind: 'known', count: 1 },
-        },
+        remoteOptions: sparseCacheOptions,
         rowGrouping: { columns: ['region'], autoColumn: { width: 200, pinned: 'start' } },
         valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
         datasource: {
             getRows: async (request): Promise<RemoteRowsResult<BenchmarkRow>> => {
                 requests++;
-                if (!request.groupKeys.length)
-                    return {
-                        startRow: 0,
-                        nodes: [
-                            {
-                                kind: 'group',
-                                key: encodeHierarchyKey('Root'),
-                                label: 'Root',
-                                childCount: { kind: 'final', count: rowCount },
-                                childAggregate: {
-                                    revision: 'root',
-                                    status: 'complete',
-                                    values: { amount: rowCount },
-                                },
-                            },
-                        ],
-                        rowCount: { kind: 'final', count: 1 },
-                    };
-                return {
-                    startRow: request.startRow,
-                    nodes: Array.from(
-                        { length: Math.min(request.endRow, rowCount) - request.startRow },
-                        (_, offset) => ({
-                            kind: 'leaf',
-                            data: {
-                                id: `r${request.startRow + offset}`,
-                                label: `Item ${request.startRow + offset}`,
-                                region: 'Root',
-                                team: '',
-                                amount: 1,
-                            },
-                        }),
-                    ),
-                    rowCount: { kind: 'final', count: rowCount },
-                    parentAggregate: {
-                        revision: 'root',
-                        status: 'complete',
-                        values: { amount: rowCount },
-                    },
-                };
+                return sparseRows(request);
             },
             destroy: (): void => {
                 destroys++;
@@ -634,9 +711,8 @@ async function sparseCase(samples: number, warmups: number): Promise<HierarchyBe
         requests,
         data: grid.getDatasourceState(),
         counts: grid.getHierarchyCounts(),
-        metadataEntries: null,
         metadataScope:
-            'Grid public diagnostics do not expose metadata cardinality; a separate typed store probe is required, never guess a private field.',
+            'Metadata cardinality comes from a separate typed store probe using the same DTO/cache configuration, not private Grid fields. Grid payload/rank/DOM/timing observations are separate.',
     };
     grid.destroy();
     const stopped = frames.length;
@@ -652,7 +728,7 @@ async function sparseCase(samples: number, warmups: number): Promise<HierarchyBe
         dom: afterDom,
         renderDurationsMs: observations.flatMap((sample) => sample.renderDurationsMs),
         createdDuringScroll: null,
-        details,
+        details: { ...details, metadataProbe: await sparseMetadataProbe() },
     };
 }
 
