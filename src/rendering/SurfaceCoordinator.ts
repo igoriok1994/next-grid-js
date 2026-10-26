@@ -57,6 +57,9 @@ export class SurfaceCoordinator {
     private direction: 'ltr' | 'rtl' = 'ltr';
     private pinOrigins: readonly [number, number] = [0, 0];
     private headerTransform: string | null = null;
+    private centerClip: string | null = null;
+    private pinBodyTransforms: [string | null, string | null] = [null, null];
+    private pinHeaderTransforms: [string | null, string | null] = [null, null];
     private headerOffsetWrites = 0;
 
     constructor(private dom: SurfaceCoordinatorDom | null) {}
@@ -209,13 +212,25 @@ export class SurfaceCoordinator {
         );
         // Chromium drops clip-path descendants near the end of a 16M-pixel canvas.
         // The positioned rectangular clip preserves native paint/hit testing without a second viewport.
-        dom.bodyCenterContent.style.clip = `rect(0px, ${this.geometry.centerCanvasWidth - rightClip}px, ${this.canvasHeight}px, ${leftClip}px)`;
-        for (const [body, header, origin] of [
-            [dom.bodyPinnedStartContent, dom.headerStartContent, this.pinOrigins[0]],
-            [dom.bodyPinnedEndContent, dom.headerEndContent, this.pinOrigins[1]],
+        const clip = `rect(0px, ${this.geometry.centerCanvasWidth - rightClip}px, ${this.canvasHeight}px, ${leftClip}px)`;
+        if (clip !== this.centerClip) {
+            dom.bodyCenterContent.style.clip = clip;
+            this.centerClip = clip;
+        }
+        for (const [body, header, origin, index] of [
+            [dom.bodyPinnedStartContent, dom.headerStartContent, this.pinOrigins[0], 0],
+            [dom.bodyPinnedEndContent, dom.headerEndContent, this.pinOrigins[1], 1],
         ] as const) {
-            body.style.transform = `translate(${origin}px,${-scrollTop}px)`;
-            header.style.transform = `translateX(${origin}px)`;
+            const bodyTransform = `translate(${origin}px,${-scrollTop}px)`;
+            const pinHeaderTransform = `translateX(${origin}px)`;
+            if (bodyTransform !== this.pinBodyTransforms[index]) {
+                body.style.transform = bodyTransform;
+                this.pinBodyTransforms[index] = bodyTransform;
+            }
+            if (pinHeaderTransform !== this.pinHeaderTransforms[index]) {
+                header.style.transform = pinHeaderTransform;
+                this.pinHeaderTransforms[index] = pinHeaderTransform;
+            }
         }
     }
 

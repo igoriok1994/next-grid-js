@@ -95,6 +95,12 @@ export class ColumnModel<T extends object> {
     private processingIndices: ReadonlyMap<string, number>;
     private state: Readonly<ColumnState>;
     private layout: Readonly<ColumnLayoutSnapshot<T>>;
+    private capacityCache: {
+        readonly layoutVersion: number;
+        readonly width: number;
+        readonly overscan: number;
+        readonly count: number;
+    } | null = null;
     private destroyed = false;
     private prepared = new WeakMap<
         PreparedColumnTransaction<T>,
@@ -538,6 +544,7 @@ export class ColumnModel<T extends object> {
         this.state = freezeState([]);
         this.initialState = this.state;
         this.prepared = new WeakMap();
+        this.capacityCache = null;
         this.layout = resolveColumnLayout(
             this.state,
             this.columnsById,
@@ -679,15 +686,21 @@ export class ColumnModel<T extends object> {
         if (n === 0 || viewportWidth === 0) return EMPTY_RANGE;
 
         const right = scrollLeft + viewportWidth;
-        let firstCol = 0;
-        while (firstCol < n - 1 && offsets[firstCol] + columns[firstCol].width <= scrollLeft) {
-            firstCol++;
+        let low = 0;
+        let high = n - 1;
+        while (low < high) {
+            const middle = low + Math.floor((high - low) / 2);
+            if (offsets[middle] + columns[middle].width <= scrollLeft) low = middle + 1;
+            else high = middle;
         }
-
-        let lastCol = firstCol;
-        while (lastCol < n - 1 && offsets[lastCol + 1] < right) {
-            lastCol++;
+        const firstCol = low;
+        high = n;
+        while (low < high) {
+            const middle = low + Math.floor((high - low) / 2);
+            if (offsets[middle] < right) low = middle + 1;
+            else high = middle;
         }
+        const lastCol = Math.max(firstCol, low - 1);
 
         return {
             first: Math.max(0, firstCol - overscan),
@@ -706,6 +719,14 @@ export class ColumnModel<T extends object> {
         }
         if (n === 0 || viewportWidth === 0) return 0;
 
+        const cached = this.capacityCache;
+        if (
+            cached?.layoutVersion === this.layout.layoutVersion &&
+            cached.width === viewportWidth &&
+            cached.overscan === overscan
+        )
+            return cached.count;
+
         let rightIndex = 0;
         let maxVisible = 0;
 
@@ -719,7 +740,14 @@ export class ColumnModel<T extends object> {
         }
 
         // One safety slot covers a viewport beginning inside the preceding column.
-        return Math.min(n, maxVisible + overscan * 2 + 1);
+        const count = Math.min(n, maxVisible + overscan * 2 + 1);
+        this.capacityCache = {
+            layoutVersion: this.layout.layoutVersion,
+            width: viewportWidth,
+            overscan,
+            count,
+        };
+        return count;
     }
 }
 

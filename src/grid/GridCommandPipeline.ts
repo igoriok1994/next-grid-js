@@ -1439,6 +1439,26 @@ export class GridCommandPipeline<T extends object> {
         return { displayIndex: index, colId, rangeId: anchor?.rangeId ?? null };
     }
 
+    getCellGestureRowKey(displayIndex: number): string | undefined {
+        return this.withIdentityErrors('ui', () => {
+            const hierarchy = this.getHierarchyView();
+            if (hierarchy) {
+                const node = hierarchy.getDisplayedRowNode(displayIndex);
+                return node?.availability === 'loaded' ? node.nodeId : undefined;
+            }
+            const rows = this.rowModel;
+            const sourceIndex = rows.getSourceIndex(displayIndex);
+            const data = rows.getRow(displayIndex);
+            const identity = this.getIdentityModel();
+            if (sourceIndex === undefined || data === undefined || !identity.isSourceCurrent())
+                return undefined;
+            // Accepted IDs bypass a cache that may still describe the previous payload.
+            if (!(rows instanceof ClientSideRowModel) && rows.getAcceptedRowId)
+                return rows.getAcceptedRowId(sourceIndex);
+            return identity.getRowId(sourceIndex, data) ?? `source:${sourceIndex}`;
+        });
+    }
+
     selectCellFromUi(
         displayIndex: number,
         colId: string,
@@ -4209,6 +4229,16 @@ export class GridCommandPipeline<T extends object> {
             processingVersion: this.processingVersion,
             layoutVersion: this.columnModel.getLayoutSnapshot().layoutVersion,
         });
+    }
+
+    /** Payload/status updates do not invalidate coordinates within the same source epoch. */
+    getRowProjectionStamp(): string {
+        const rows = this.rowModel;
+        const identity = this.getIdentityModel();
+        const source = isAsyncRowModel(rows)
+            ? rows.getSourceIdentityRevision()
+            : rows.getDataVersion();
+        return `${identity.getDataEpoch()}:${source}:${rows.getMappingVersion()}:${this.processingVersion}`;
     }
 
     applyRowTransaction(

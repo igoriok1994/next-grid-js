@@ -162,6 +162,13 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly minCenterWidth: number;
     private calibration: Readonly<ConstructionViewportMetrics>;
     private committedMetrics: Readonly<GridPresentationMetrics> | null = null;
+    private committedPresentation: {
+        readonly candidate: Readonly<GridPresentationCandidate<T>>;
+        readonly scrollbarWidth: string;
+        readonly overlayGuard: string;
+        readonly estimated: boolean;
+    } | null = null;
+    private presentationProjectionStamp: string | null = null;
     private readonly surfaceCoordinator: SurfaceCoordinator;
     private readonly pinnedInput: PinnedInputController;
     private readonly focusController: GridFocusController;
@@ -612,7 +619,6 @@ export class Grid<T extends object> implements GridApi<T> {
         });
 
         this.resizeObserver = new ResizeObserver(() => {
-            this.pinnedInput.cancel();
             // Initial/unchanged observer delivery is not a geometry change. The measured
             // presentation commit owns menu cancellation when dimensions actually change.
             this.scheduleRender();
@@ -910,8 +916,10 @@ export class Grid<T extends object> implements GridApi<T> {
                               : undefined,
                       getStamp: (): string => {
                           const versions = this.commandPipeline.getVersions();
-                          return `${versions.modelVersion}:${versions.processingVersion}:${versions.layoutVersion}:${versions.selectionVersion}:${versions.focusVersion}`;
+                          return `${this.commandPipeline.getRowProjectionStamp()}:${versions.layoutVersion}:${versions.selectionVersion}:${versions.focusVersion}`;
                       },
+                      getRowKey: (index): string | undefined =>
+                          this.commandPipeline.getCellGestureRowKey(index),
                       canStartRange: (hit, add): boolean =>
                           Boolean(
                               this.getBoundFocusTarget({ kind: 'cell', ...hit, rowId: null }),
@@ -1097,23 +1105,20 @@ export class Grid<T extends object> implements GridApi<T> {
         let rowModel = this.commandPipeline.getRowModel();
         let rowCount = this.commandPipeline.getDisplayedRowCount();
         this.displayedRowCount = rowCount;
-        if (
-            datasourceFrame ||
+        const geometryChanged =
             !this.committedMetrics ||
             this.calibration.hostWidth !== hostSize.width ||
             this.calibration.hostHeight !== hostSize.height ||
             this.committedMetrics.nativeWidth !== width ||
             this.committedMetrics.nativeHeight !== height ||
-            this.committedMetrics.nativeGutter !== gutter
-        ) {
-            this.captureColumnContext(hostSize);
-            const reflow = this.columnModel.prepareReflow(this.calibration);
+            this.committedMetrics.nativeGutter !== gutter;
+        if (datasourceFrame || geometryChanged) {
             const hierarchyCounts =
                 datasourceFrame?.hierarchy?.getCounts() ??
                 this.commandPipeline.getHierarchyCounts();
             const candidate = {
                 state: datasourceFrame?.state ?? this.stateModel.getCommittedState(),
-                layout: reflow?.layout ?? this.columnModel.getLayoutSnapshot(),
+                layout: this.columnModel.getLayoutSnapshot(),
                 rowCount,
                 totalRowCount: hierarchyCounts?.visibleNodes ?? rowModel.getTotalRowCount(),
                 sourceRowCount: hierarchyCounts
@@ -1121,7 +1126,25 @@ export class Grid<T extends object> implements GridApi<T> {
                     : rowModel.getSourceRowCount(),
                 eligibleRowCount: hierarchyCounts?.eligibleRows,
             };
-            const commit = this.preparePresentation(candidate);
+            let commit: () => void;
+            let reflow: ReturnType<ColumnModel<T>['prepareReflow']> = null;
+            if (!geometryChanged && this.canReusePresentation(candidate)) {
+                commit = (): void => {
+                    if (
+                        this.presentationProjectionStamp !==
+                        this.commandPipeline.getRowProjectionStamp()
+                    )
+                        this.cancelPresentationInteraction();
+                    this.displayedRowCount = candidate.rowCount;
+                    this.updatePresentation(candidate.state);
+                    this.presentationProjectionStamp = this.commandPipeline.getRowProjectionStamp();
+                };
+            } else {
+                this.captureColumnContext(hostSize);
+                reflow = this.columnModel.prepareReflow(this.calibration);
+                candidate.layout = reflow?.layout ?? candidate.layout;
+                commit = this.preparePresentation(candidate);
+            }
             const dataCommit = datasourceFrame?.prepare(candidate.layout);
             dataCommit?.commit();
             if (reflow) this.columnModel.commitPrepared(reflow);
@@ -1452,12 +1475,16 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             this.dom.gridContainer,
         );
+        const scrollbarWidth = getComputedStyle(this.dom.bodyViewport).scrollbarWidth;
+        const overlayGuard = getComputedStyle(this.dom.gridContainer).getPropertyValue(
+            '--next-grid-overlay-scrollbar-guard',
+        );
+        const estimated = this.hasEstimatedCount();
         return (): void => {
-            this.focusController?.beforePresentation();
-            this.selectionController?.cancel();
-            this.pinnedInput.cancel();
-            this.columnMenuController?.cancel();
+            this.cancelPresentationInteraction();
             this.committedMetrics = metrics;
+            this.committedPresentation = { candidate, scrollbarWidth, overlayGuard, estimated };
+            this.presentationProjectionStamp = this.commandPipeline.getRowProjectionStamp();
             this.displayedRowCount = candidate.rowCount;
             this.footerRenderer.render(
                 candidate.state.pagination,
@@ -1488,7 +1515,48 @@ export class Grid<T extends object> implements GridApi<T> {
         };
     }
 
-    private updatePresentation(state: Readonly<GridState> = this.commandPipeline.getState()): void {
+    private canReusePresentation(candidate: Readonly<GridPresentationCandidate<T>>): boolean {
+        const accepted = this.committedPresentation;
+        const metrics = this.committedMetrics;
+        if (!accepted || !metrics || !this.calibration.isMeasurable) return false;
+        const previous = accepted.candidate;
+        if (
+            previous.layout !== candidate.layout ||
+            previous.rowCount !== candidate.rowCount ||
+            previous.totalRowCount !== candidate.totalRowCount ||
+            previous.sourceRowCount !== candidate.sourceRowCount ||
+            previous.eligibleRowCount !== candidate.eligibleRowCount ||
+            previous.state.pagination.enabled !== candidate.state.pagination.enabled ||
+            previous.state.pagination.page !== candidate.state.pagination.page ||
+            previous.state.pagination.pageSize !== candidate.state.pagination.pageSize ||
+            accepted.estimated !== this.hasEstimatedCount()
+        )
+            return false;
+        // Styles can change without resizing the host; compare the actual accepted shell.
+        return (
+            this.dom.header.parentElement!.offsetHeight === metrics.headerHeight &&
+            this.dom.headerRow.getBoundingClientRect().height === metrics.headerRowHeight &&
+            (this.dom.footerWrapper.hidden ? 0 : this.dom.footerWrapper.offsetHeight) ===
+                metrics.footerHeight &&
+            getComputedStyle(this.dom.bodyViewport).scrollbarWidth === accepted.scrollbarWidth &&
+            getComputedStyle(this.dom.gridContainer).getPropertyValue(
+                '--next-grid-overlay-scrollbar-guard',
+            ) === accepted.overlayGuard
+        );
+    }
+
+    private cancelPresentationInteraction(): void {
+        this.focusController?.beforePresentation();
+        this.selectionController?.cancel();
+        this.pinnedInput.cancel();
+        this.columnMenuController?.cancel();
+    }
+
+    private updatePresentation(
+        state: Readonly<
+            Pick<LegacyGridState, 'pagination' | 'quickFilter' | 'filters'>
+        > = this.commandPipeline.getState(),
+    ): void {
         const rowModel = this.commandPipeline.getRowModel();
         const counts = this.commandPipeline.getHierarchyCounts();
         this.footerRenderer.render(
@@ -2130,6 +2198,9 @@ export class Grid<T extends object> implements GridApi<T> {
         this.pinnedInput.destroy();
         this.surfaceCoordinator.destroy();
         this.columnModel.destroy();
+        this.committedPresentation = null;
+        this.committedMetrics = null;
+        this.presentationProjectionStamp = null;
         this.diagnostics = undefined;
         this.columnMenuOptions = false;
         this.dom.gridContainer.remove();

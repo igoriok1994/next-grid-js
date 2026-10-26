@@ -39,6 +39,7 @@ interface RowSelectionControllerOptions {
     readonly showCheckbox?: boolean;
     readonly rangeEnabled?: boolean;
     readonly getStamp?: () => string;
+    readonly getRowKey?: (displayIndex: number) => string | undefined;
     readonly canStartRange?: (hit: Readonly<SelectionHit>, add: boolean) => boolean;
     readonly getRangeAnchor?: (
         hit: Readonly<SelectionHit>,
@@ -68,6 +69,8 @@ export class GridSelectionController {
         readonly start: Readonly<SelectionHit>;
         readonly anchor: Readonly<SelectionHit & { rangeId?: string | null }>;
         readonly stamp: string;
+        readonly startKey: string | undefined;
+        readonly anchorKey: string | undefined;
         readonly action: 'replace' | 'add' | 'extend';
         readonly fill: Readonly<FillSelection> | null;
         readonly down: Readonly<SelectionPoint>;
@@ -170,8 +173,7 @@ export class GridSelectionController {
         const gesture = this.gesture;
         if (!options || !gesture) return;
         if (
-            (gesture.fill ? options.fill?.getStamp() : (options.getStamp?.() ?? '')) !==
-                gesture.stamp ||
+            !this.isGestureCurrent() ||
             !frame.layout.context.isMeasurable ||
             frame.bodyHeight <= 0
         ) {
@@ -280,6 +282,24 @@ export class GridSelectionController {
         else operation();
     }
 
+    private isGestureCurrent(): boolean {
+        const options = this.options;
+        const gesture = this.gesture;
+        if (!options || !gesture) return false;
+        if (
+            (gesture.fill ? options.fill?.getStamp() : (options.getStamp?.() ?? '')) !==
+            gesture.stamp
+        )
+            return false;
+        return (
+            !options.getRowKey ||
+            (gesture.startKey !== undefined &&
+                gesture.anchorKey !== undefined &&
+                options.getRowKey(gesture.start.displayIndex) === gesture.startKey &&
+                options.getRowKey(gesture.anchor.displayIndex) === gesture.anchorKey)
+        );
+    }
+
     private readonly onGestureMove = (event: PointerEvent): void => {
         const options = this.options;
         const gesture = this.gesture;
@@ -315,10 +335,7 @@ export class GridSelectionController {
         const gesture = this.gesture;
         const options = this.options;
         if (!gesture || !options || gesture.id !== event.pointerId) return;
-        if (
-            (gesture.fill ? options.fill?.getStamp() : (options.getStamp?.() ?? '')) !==
-            gesture.stamp
-        ) {
+        if (!this.isGestureCurrent()) {
             this.cancel();
             return;
         }
@@ -419,15 +436,16 @@ export class GridSelectionController {
                     ? 'add'
                     : 'replace';
             if (source || options.canStartRange?.(target, action === 'add')) {
+                const anchor =
+                    source?.start ??
+                    (action === 'extend' ? (options.getRangeAnchor?.(target) ?? target) : target);
                 this.gesture = {
                     id: event.pointerId,
                     start: target,
-                    anchor:
-                        source?.start ??
-                        (action === 'extend'
-                            ? (options.getRangeAnchor?.(target) ?? target)
-                            : target),
+                    anchor,
                     stamp: source ? options.fill!.getStamp() : (options.getStamp?.() ?? ''),
+                    startKey: options.getRowKey?.(target.displayIndex),
+                    anchorKey: options.getRowKey?.(anchor.displayIndex),
                     action,
                     fill: source,
                     down: { x: event.clientX, y: event.clientY },

@@ -66,6 +66,9 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
     getMappingVersion(): number {
         return this.mappingVersion;
     }
+    getSourceIdentityRevision(): number {
+        return this.store.getSourceIdentityRevision();
+    }
     getAcceptedProcessingVersion(): number {
         return 0;
     }
@@ -238,12 +241,18 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
     }
     consumeChanges(): boolean {
         if (this.store.flush()) {
-            this.projection = createPaginationProjection(
+            const projection = createPaginationProjection(
                 this.store.getRowCount().count,
                 this.projection.pagination,
             );
+            if (
+                projection.totalRowCount !== this.projection.totalRowCount ||
+                projection.windowStart !== this.projection.windowStart ||
+                projection.windowLength !== this.projection.windowLength
+            )
+                this.mappingVersion++;
+            this.projection = projection;
             this.version++;
-            this.mappingVersion++;
             this.changed = true;
         }
         const changed = this.changed;
