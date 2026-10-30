@@ -310,14 +310,20 @@ for (const theme of ['light', 'dark', 'forced-colors'] as const) {
         await expect(cell.locator('..')).toHaveClass(/grid-row-selected/);
         const colors = await cell.evaluate((cell) => {
             const style = getComputedStyle(cell);
+            const probe = cell.ownerDocument.createElement('span');
+            probe.style.color = 'var(--next-grid-focus-color)';
+            cell.append(probe);
+            const focus = getComputedStyle(probe).color;
+            probe.remove();
             return {
                 outline: style.outlineColor,
                 text: style.color,
+                focus,
                 width: style.outlineWidth,
                 offset: style.outlineOffset,
             };
         });
-        expect(colors.outline).toBe(colors.text);
+        expect(colors.outline).toBe(theme === 'forced-colors' ? colors.text : colors.focus);
         expect(colors.width).toBe('2px');
         expect(colors.offset).toBe('-2px');
         expect(await cell.boundingBox()).toEqual(before);

@@ -5,6 +5,55 @@ import type { SelectionModel } from '../model/SelectionModel';
 import type { GridValueError } from '../model/ValueService';
 import type { CellSelectionPreview } from '../grid/GridSelectionController';
 import type { RowSlot } from './RowPool';
+import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
+
+const RANGE_EDGES = [
+    [1, 'grid-range-top'],
+    [2, 'grid-range-bottom'],
+    [4, 'grid-range-start'],
+    [8, 'grid-range-end'],
+] as const;
+
+function columnAt<T extends object>(
+    layout: Readonly<ColumnLayoutSnapshot<T>>,
+    index: number,
+): string | undefined {
+    if (index < 0) return undefined;
+    if (index < layout.start.columns.length) return layout.start.columns[index].colId;
+    index -= layout.start.columns.length;
+    if (index < layout.center.columns.length) return layout.center.columns[index].colId;
+    return layout.end.columns[index - layout.center.columns.length]?.colId;
+}
+
+/** Second bounded pass: neighbors have finished painting; no source/identity reads. */
+export function paintRangeEdges(rows: ReadonlyMap<number, RowSlot>, lastRow: number): void {
+    for (const [index, row] of rows) {
+        const before = rows.get(index - 1);
+        const after = rows.get(index + 1);
+        for (const cell of row.activeCells.values()) {
+            let edges = 0;
+            if (cell.selectionActive) {
+                edges = cell.selectionInlineEdges;
+                if (
+                    index === 0 ||
+                    (before && !before.activeCells.get(cell.columnIndex)?.selectionActive)
+                )
+                    edges |= 1;
+                if (
+                    index === lastRow ||
+                    (after && !after.activeCells.get(cell.columnIndex)?.selectionActive)
+                )
+                    edges |= 2;
+            }
+            const changed = cell.selectionEdges ^ edges;
+            if (changed) {
+                for (const [bit, name] of RANGE_EDGES)
+                    if (changed & bit) cell.element.classList.toggle(name, Boolean(edges & bit));
+                cell.selectionEdges = edges;
+            }
+        }
+    }
+}
 
 export interface RowSelectionRenderContext<T extends object> {
     readonly model: SelectionModel;
@@ -76,21 +125,31 @@ export function paintRowSelection<T extends object>(
                 hasHierarchy,
                 context.preview?.excludedRangeId,
             );
-            for (const cell of slot.activeCells.values()) {
-                if (columns.getColumnById(cell.colId!)?.kind === 'selection') continue;
+            const layout = columns.getLayoutSnapshot();
+            const isSelected = (colId: string | undefined): boolean => {
+                if (!colId || columns.getColumnById(colId)?.kind === 'selection') return false;
                 const preview = context.preview;
                 let committed = false;
-                for (const selected of selectionColumns)
-                    if (selected.has(cell.colId!)) {
+                for (const selected of selectionColumns) {
+                    if (selected.has(colId)) {
                         committed = true;
                         break;
                     }
-                const active = preview
+                }
+                return preview
                     ? (slot.displayIndex >= preview.first &&
                           slot.displayIndex <= preview.last &&
-                          preview.colIds.has(cell.colId!)) ||
-                      (preview.add && committed)
+                          preview.colIds.has(colId)) ||
+                          (preview.add && committed)
                     : committed;
+            };
+            for (const cell of slot.activeCells.values()) {
+                if (columns.getColumnById(cell.colId!)?.kind === 'selection') continue;
+                const active = isSelected(cell.colId!);
+                cell.selectionInlineEdges = active
+                    ? (isSelected(columnAt(layout, cell.logicalColumnIndex - 1)) ? 0 : 4) |
+                      (isSelected(columnAt(layout, cell.logicalColumnIndex + 1)) ? 0 : 8)
+                    : 0;
                 if (cell.selectionActive !== active) {
                     cell.element.classList.toggle('grid-cell-selected', active);
                     cell.element.setAttribute('aria-selected', String(active));

@@ -21,10 +21,21 @@
         border: 2px solid transparent;
         border-radius: 0;
         outline: none;
-        background: transparent;
+        background: var(--next-grid-editor-background, var(--next-grid-control-bg, #ffffff));
+        // Keep the parent's inset focus/validation frame visible through the transparent border.
+        background-clip: padding-box;
         color: var(--next-grid-editor-text, var(--next-grid-text-primary, #1a1a1a));
         font: inherit;
         resize: none;
+    }
+
+    option {
+        color: var(--next-grid-editor-text, var(--next-grid-text-primary, #1a1a1a));
+        background: var(--next-grid-editor-background, var(--next-grid-control-bg, #ffffff));
+    }
+
+    option:disabled {
+        color: var(--next-grid-text-secondary, #62676d);
     }
 
     > textarea {
@@ -75,7 +86,7 @@
 }
 
 .grid-container .grid-row.grid-row-selected .grid-cell.grid-focus-active {
-    outline-color: var(--next-grid-row-selected-text, #ffffff);
+    outline-color: var(--next-grid-focus-color, #1a73e8);
 }
 
 .grid-container .grid-row .grid-cell.grid-cell-selected.grid-focus-active {
@@ -559,7 +570,7 @@
     height: var(--next-grid-checkbox-size, 14px);
     margin: 0;
     margin-inline-end: var(--next-grid-checkbox-gap, 6px);
-    accent-color: var(--next-grid-row-selected-bg, #0078d4);
+    accent-color: var(--next-grid-checkbox-accent, #146cc4);
 
     &[hidden] {
         display: none;
@@ -640,20 +651,59 @@
 }
 
 .grid-row.grid-row-selected {
-    background: var(--next-grid-row-selected-bg, #0078d4);
+    background: var(--next-grid-current-row-selected-bg, var(--next-grid-row-selected-bg, #eaf2fb));
 
-    .grid-cell:not(.grid-cell-error) {
-        color: var(--next-grid-row-selected-text, #ffffff);
+    .grid-cell:not(.grid-cell-error, .grid-cell-data-error) {
+        color: var(--next-grid-row-selected-text, #1a1a1a);
     }
 }
 
-.grid-container .grid-cell.grid-cell-selected:not(.grid-cell-error) {
-    background: var(--next-grid-cell-selected-bg, #d7eaff);
-    color: var(--next-grid-cell-selected-text, #1a1a1a);
+.grid-container .grid-cell.grid-cell-selected:not(.grid-cell-error, .grid-cell-data-error) {
+    background: var(
+        --next-grid-current-cell-selected-bg,
+        var(--next-grid-cell-selected-bg, #d6e7fa)
+    );
+    color: var(
+        --next-grid-current-cell-selected-text,
+        var(--next-grid-cell-selected-text, #1a1a1a)
+    );
+}
+
+.grid-container:not(:focus-within) {
+    --next-grid-current-row-selected-bg: var(--next-grid-row-selected-inactive-bg, #f0f2f4);
+    --next-grid-current-cell-selected-bg: var(--next-grid-cell-selected-inactive-bg, #e4e8ed);
+    --next-grid-current-cell-selected-text: var(--next-grid-cell-selected-inactive-text, #1a1a1a);
+    --next-grid-current-range-border: var(--next-grid-cell-selected-inactive-border, #62676d);
+}
+
+.grid-row.grid-row-hover:not(.grid-row-selected) {
+    background: var(--next-grid-row-hover-bg, #f3f6fa);
+}
+
+.grid-cell.grid-cell-selected::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+    pointer-events: none;
+    border: 0 solid
+        var(--next-grid-current-range-border, var(--next-grid-cell-selected-border, #1a73e8));
+}
+
+.grid-cell.grid-range-top::after {
+    border-top-width: 1px;
+}
+.grid-cell.grid-range-bottom::after {
+    border-bottom-width: 1px;
+}
+.grid-cell.grid-range-start::after {
+    border-inline-start-width: 1px;
+}
+.grid-cell.grid-range-end::after {
+    border-inline-end-width: 1px;
 }
 
 @media (forced-colors: active) {
-    .grid-container .grid-cell.grid-cell-selected:not(.grid-cell-error) {
+    .grid-container .grid-cell.grid-cell-selected:not(.grid-cell-error, .grid-cell-data-error) {
         background: Highlight;
         color: HighlightText;
     }
@@ -663,9 +713,12 @@
     .grid-row.grid-row-selected {
         background: Highlight;
 
-        .grid-cell:not(.grid-cell-error) {
+        .grid-cell:not(.grid-cell-error, .grid-cell-data-error) {
             color: HighlightText;
         }
+    }
+    .grid-cell.grid-cell-selected::after {
+        border-color: HighlightText;
     }
 }
 
@@ -764,6 +817,11 @@
 .grid-pagination-page-size {
     min-width: 58px;
     padding: 0 6px;
+
+    option {
+        background: var(--next-grid-control-bg, #ffffff);
+        color: var(--next-grid-text-primary, #1a1a1a);
+    }
 }
 
 @container (max-width: 420px) {

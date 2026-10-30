@@ -723,6 +723,45 @@ checks are not a physical pen or Android support claim. Editors, clipboard/paste
 fill/history and custom renderer lifecycles are implemented in Phase 5;
 whole-phase verification remains open.
 
+## Interaction Themes
+
+Use `next-grid-theme-light` / `next-grid-theme-dark` on the `.grid-container`
+or a surrounding theme scope. An explicit frame theme wins over surrounding
+scopes; otherwise the nearest scope wins, then `prefers-color-scheme`.
+Native controls inherit the same resolved `color-scheme`. Nearest-scope styling
+uses CSS `@scope` in the current supported browser matrix; older browsers are
+not newly certified by this behavior.
+
+Selection colors are independent: `--next-grid-row-selected-bg/text` for rows,
+`--next-grid-cell-selected-bg/text` for ranges,
+`--next-grid-cell-selected-border` for the range contour,
+`--next-grid-focus-color` for the active cell,
+`--next-grid-checkbox-accent` for native checkboxes, and the retained
+`--next-grid-fill-handle-color` for the fill handle. These suffixes denote
+separate custom properties, for example `--next-grid-row-selected-text`.
+Existing token names remain valid; when overriding a background, check its
+corresponding text color as well. Inline frame tokens and application stylesheet
+overrides remain available.
+
+`--next-grid-row-selected-inactive-bg`,
+`--next-grid-cell-selected-inactive-bg/text` and
+`--next-grid-cell-selected-inactive-border` control retained selection when focus
+leaves the entire visual grid. Editors, menus and footer controls inside the
+frame keep the active palette; this does not alter logical selection or focus.
+Ranges outline the selected union, not every cell or an artificial viewport
+rectangle. Logical row hover spans pinned fragments; zebra remains off.
+
+`--next-grid-loading-text`, `--next-grid-data-error-bg/text` and
+`--next-grid-editor-invalid-border` cover asynchronous and validation states.
+Error cells keep their own text/background under selection. Native select
+editors use opaque theme pairs and retain native keyboard behavior; popup
+appearance still depends on browser/OS.
+
+Storybook `Grid/Themes/Interaction States` and `Rtl Interaction States` expose
+selection, native editors, validation, badges and live loading/error states,
+including an independent grid theme on the opposite page theme. The same
+story glob and source-hidden deployment configuration include these examples.
+
 ## Development
 
 ```bash

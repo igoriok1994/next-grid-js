@@ -7,6 +7,63 @@ const scenes = [
     ['budget-planner', 'Budget planner', 'budgets', 'BUD-080'],
     ['release-control', 'Release control', 'releases', 'REL-080'],
 ] as const;
+
+for (const theme of ['light', 'dark']) {
+    for (const story of ['interaction-states', 'rtl-interaction-states']) {
+        test(`theme matrix ${story} preserves editors, local themes and status states (${theme})`, async ({
+            page,
+        }) => {
+            await page.setViewportSize({ width: 1440, height: 1000 });
+            await page.goto(
+                `/iframe.html?id=grid-themes--${story}&viewMode=story&globals=theme:${theme}`,
+            );
+            const main = page.getByRole('grid', { name: 'Theme interaction matrix', exact: true });
+            await expect(main.locator('.grid-cell-selected').first()).toBeVisible();
+            await expect(main.locator('.grid-header-checkbox:visible')).toHaveJSProperty(
+                'indeterminate',
+                true,
+            );
+            await expect(
+                page
+                    .getByRole('grid', { name: 'Loading', exact: true })
+                    .locator('.grid-cell-loading')
+                    .first(),
+            ).toBeVisible();
+            await expect(
+                page
+                    .getByRole('grid', { name: 'Data error', exact: true })
+                    .locator('.grid-cell-data-error')
+                    .first(),
+            ).toBeVisible();
+            await expect(
+                page
+                    .getByRole('grid', { name: 'Formatter error', exact: true })
+                    .locator('.grid-cell-error')
+                    .first(),
+            ).toBeVisible();
+            await expect(page.getByLabel('Unavailable preset')).toBeDisabled();
+            const local = page.getByLabel('Grid theme', { exact: true });
+            await local.selectOption(theme === 'light' ? 'Dark' : 'Light');
+            await expect(main).toHaveCSS('color-scheme', theme === 'light' ? 'dark' : 'light');
+            const badge = main.locator('.grid-row[data-row-index="0"] .next-grid-showcase-badge');
+            await expect(badge).toHaveCSS(
+                'color',
+                theme === 'light' ? 'rgb(125, 224, 180)' : 'rgb(23, 104, 71)',
+                { timeout: 1500 },
+            );
+            await page.getByLabel('Interaction state', { exact: true }).selectOption('Editing');
+            await expect(main.locator('.grid-editor select')).toBeVisible();
+            await main.locator('.grid-editor select').selectOption('Paid');
+            await page.keyboard.press('Enter');
+            await page.getByLabel('Interaction state', { exact: true }).selectOption('Invalid');
+            await expect(main.locator('.grid-editor-invalid')).toBeVisible();
+            await expect(main.locator('.grid-editor input')).toHaveValue('-1');
+            await page.keyboard.press('Escape');
+            await local.selectOption('Page theme');
+            await expect(main).toHaveCSS('color-scheme', theme);
+        });
+    }
+}
 async function open(page: Page, story: string, name: string, theme = 'light'): Promise<void> {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(

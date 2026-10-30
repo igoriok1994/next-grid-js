@@ -7,7 +7,11 @@ import type { RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyView';
 import { bindHierarchyCellContent } from './HierarchyCellContent';
 import { CellRendererLifecycle, type CellRendererContext } from './CellRendererLifecycle.ts';
-import { paintRowSelection, type RowSelectionRenderContext } from './SelectionPainter.ts';
+import {
+    paintRowSelection,
+    paintRangeEdges,
+    type RowSelectionRenderContext,
+} from './SelectionPainter.ts';
 import { resolveRowRenderOffset } from './ViewportNavigation.ts';
 
 export interface RowRenderStats {
@@ -308,6 +312,11 @@ export class RowRenderer<T extends object> {
             if (hierarchy || clearHierarchy) this.bindHierarchyRow(slot, hierarchyRow);
             if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
         }
+        if (selection?.cellEnabled)
+            paintRangeEdges(
+                this.activeRows,
+                (hierarchy?.getCounts().pageNodes ?? rowModel.getDisplayedRowCount()) - 1,
+            );
         this.bindRowOwnership(bindings.length ? rowRange : { first: 0, last: -1 });
         return this.createResult(errors);
     }
@@ -497,6 +506,7 @@ export class RowRenderer<T extends object> {
             cell.colId === column.colId
         )
             return false;
+        cell.logicalColumnIndex = binding.logicalIndex - 1;
         const changed =
             cell.left !== offset || cell.width !== column.width || cell.colId !== column.colId;
         cell.element.style.display = 'flex';

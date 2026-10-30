@@ -112,6 +112,7 @@ import {
     type NavigationTarget,
 } from '../model/GridNavigation';
 import { GridFocusController } from './GridFocusController';
+import { RowHoverController } from './RowHoverController';
 import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
 import { GridClipboardController } from './GridClipboardController.ts';
@@ -174,6 +175,7 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly surfaceCoordinator: SurfaceCoordinator;
     private readonly pinnedInput: PinnedInputController;
     private readonly focusController: GridFocusController;
+    private readonly rowHover: RowHoverController;
     private readonly keyboardController: GridKeyboardController;
     private readonly selectionController: GridSelectionController | null;
     private editController: GridEditController<T> | null = null;
@@ -387,6 +389,7 @@ export class Grid<T extends object> implements GridApi<T> {
                   }
                 : undefined,
         );
+        this.rowHover = new RowHoverController(this.dom.gridRoot, this.rowRenderer.getActiveRows());
         this.footerRenderer = new FooterRenderer(this.dom.footerWrapper, this.dom.footer);
         this.overlayRenderer = new OverlayRenderer(
             this.dom.overlayWrapper,
@@ -1087,6 +1090,7 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private onScroll(): void {
+        this.rowHover.clear();
         const previous = this.surfaceCoordinator.getNativeOffsets();
         this.surfaceCoordinator.captureOffsets();
         const current = this.surfaceCoordinator.getNativeOffsets();
@@ -2174,6 +2178,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.keyboardController.destroy();
         this.selectionController?.destroy();
         this.focusController.destroy();
+        this.rowHover.destroy();
         this.dom.bodyViewport.removeEventListener('scroll', this.onScroll);
         this.setHierarchyInputEnabled(false);
         this.headerInteractionController.destroy();

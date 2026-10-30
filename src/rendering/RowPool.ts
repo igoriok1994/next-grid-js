@@ -28,6 +28,9 @@ export interface CellSlot {
     focusVersion: number;
     selectionVersion: number;
     selectionActive: boolean | null;
+    selectionInlineEdges: number;
+    selectionEdges: number;
+    logicalColumnIndex: number;
     focusActive: boolean;
 }
 
@@ -308,6 +311,9 @@ export class RowPool {
                 focusVersion: -1,
                 selectionVersion: -1,
                 selectionActive: null,
+                selectionInlineEdges: 0,
+                selectionEdges: 0,
+                logicalColumnIndex: -1,
                 focusActive: false,
             };
             slot.freeCells.push(cell);
@@ -337,6 +343,9 @@ export class RowPool {
         cell.selectionVersion = -1;
         if (cell.selectionActive !== null) cell.element.removeAttribute('aria-selected');
         cell.selectionActive = null;
+        cell.selectionInlineEdges = 0;
+        cell.selectionEdges = 0;
+        cell.logicalColumnIndex = -1;
         cell.focusActive = false;
         // Keep the physical parent marker: reset identity, not the reusable fragment structure.
         cell.element.className = 'grid-cell';
