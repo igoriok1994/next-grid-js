@@ -11,6 +11,7 @@ export default defineConfig({
         '**/column-engine.spec.ts',
         '**/datasource-frame.spec.ts',
         '**/stabilization-scroll.spec.ts',
+        '**/row-rasterization.spec.ts',
         '**/surface-rows.spec.ts',
         '**/pinned-grid.spec.ts',
         '**/column-groups.spec.ts',

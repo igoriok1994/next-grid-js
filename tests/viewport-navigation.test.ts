@@ -5,10 +5,46 @@ import {
     resolveRowVisibility,
     resolveColumnVisibility,
     alignVisibleOffset,
+    resolveRowRenderOffset,
 } from '../src/rendering/ViewportNavigation.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 
 describe('Scaled visibility and inverse scrolling', () => {
+    test('render compensation snaps to physical pixels without changing spacing or logical scroll', () => {
+        const viewport = new ViewportModel(26);
+        viewport.update({ scrollTop: 100, scrollLeft: 0, width: 900, height: 468 });
+        const scroll = viewport.getVerticalScrollState(1_000_000);
+        const before = { ...scroll };
+        for (const ratio of [1, 1.25, 1.5, 2, 3]) {
+            const offset = resolveRowRenderOffset(scroll, ratio);
+            assert.ok(Math.abs(offset * ratio - Math.round(offset * ratio)) < 1e-8);
+            assert.ok(
+                Math.abs(offset - (scroll.physicalScrollTop - scroll.logicalScrollTop)) <=
+                    0.5 / ratio,
+            );
+            assert.ok(Math.abs(23 * 26 + offset - (22 * 26 + offset) - 26) < 1e-10);
+            const renderedTop = scroll.physicalScrollTop - offset;
+            const boundary = 23 * 26 - renderedTop;
+            assert.equal(Math.floor((renderedTop + boundary - 0.01) / 26), 22);
+            assert.equal(Math.floor((renderedTop + boundary + 0.01) / 26), 23);
+        }
+        assert.deepEqual(scroll, before);
+        assert.deepEqual(viewport.getVerticalScrollState(1_000_000), before);
+        assert.equal(
+            resolveRowRenderOffset({ logicalScrollTop: 100.25, physicalScrollTop: 100.25 }, 1.25),
+            0,
+        );
+        assert.equal(
+            resolveRowRenderOffset(
+                { logicalScrollTop: 26_000_000 - 468, physicalScrollTop: 16_000_000 - 468 },
+                1.25,
+            ),
+            -10_000_000,
+        );
+        for (const ratio of [0, -1, NaN, Infinity])
+            assert.throws(() => resolveRowRenderOffset(scroll, ratio), /pixel ratio/);
+    });
+
     test('logical-to-physical conversion inverts the accepted canvas/body scaling', () => {
         const viewport = new ViewportModel(57, 8, 2, 16_000_000);
         viewport.update({ scrollTop: 0, scrollLeft: 0, width: 500, height: 405 });

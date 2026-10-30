@@ -1,6 +1,17 @@
-import type { ScrollAlignment } from '../types.ts';
+import type { ScrollAlignment, VerticalScrollState } from '../types.ts';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import type { PinnedSurfaceGeometry } from '../model/PinnedSurfaceGeometry.ts';
+
+/** Quantize only the shared scaled-canvas compensation, never row spacing or logical scroll. */
+export function resolveRowRenderOffset(
+    scroll: Readonly<VerticalScrollState>,
+    devicePixelRatio = 1,
+): number {
+    if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0)
+        throw new Error('Device pixel ratio must be positive and finite');
+    const offset = scroll.physicalScrollTop - scroll.logicalScrollTop;
+    return Math.round(offset * devicePixelRatio) / devicePixelRatio;
+}
 
 export interface SelectionPoint {
     readonly x: number;

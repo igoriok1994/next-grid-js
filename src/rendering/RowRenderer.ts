@@ -8,6 +8,7 @@ import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyVie
 import { bindHierarchyCellContent } from './HierarchyCellContent';
 import { CellRendererLifecycle, type CellRendererContext } from './CellRendererLifecycle.ts';
 import { paintRowSelection, type RowSelectionRenderContext } from './SelectionPainter.ts';
+import { resolveRowRenderOffset } from './ViewportNavigation.ts';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -177,11 +178,20 @@ export class RowRenderer<T extends object> {
                         (hierarchy?.getDisplayRow(displayIndex)?.availability ??
                             rowModel.getRowStatus?.(displayIndex))) &&
                 cell.layoutVersion === this.columnModel.getLayoutSnapshot().layoutVersion &&
-                row.top ===
-                    displayIndex * this.rowHeight -
-                        verticalScroll.logicalScrollTop +
-                        verticalScroll.physicalScrollTop,
+                row.top === displayIndex * this.rowHeight + this.getRowRenderOffset(verticalScroll),
             )
+        );
+    }
+
+    getRenderedScrollTop(verticalScroll: Readonly<VerticalScrollState>): number {
+        return verticalScroll.physicalScrollTop - this.getRowRenderOffset(verticalScroll);
+    }
+
+    private getRowRenderOffset(verticalScroll: Readonly<VerticalScrollState>): number {
+        if (verticalScroll.physicalScrollTop === verticalScroll.logicalScrollTop) return 0;
+        return resolveRowRenderOffset(
+            verticalScroll,
+            this.bodyContent.ownerDocument.defaultView?.devicePixelRatio ?? 1,
         );
     }
 
@@ -256,6 +266,7 @@ export class RowRenderer<T extends object> {
         const mappingVersion = rowModel.getMappingVersion();
         const bindings = this.prepareBindings(columnRange, surfaces);
         const desired = new Set(bindings.map((binding) => binding.columnIndex));
+        const renderOffset = this.getRowRenderOffset(verticalScroll);
         for (let displayIndex = rowRange.first; displayIndex <= rowRange.last; displayIndex++) {
             let slot = this.activeRows.get(displayIndex);
             if (!slot) {
@@ -267,7 +278,7 @@ export class RowRenderer<T extends object> {
             const sourceIndex = hierarchy
                 ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
                 : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
-            if (this.bindRow(slot, displayIndex, sourceIndex, verticalScroll)) {
+            if (this.bindRow(slot, displayIndex, sourceIndex, renderOffset)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
             }
             const data = bindings.length
@@ -371,12 +382,9 @@ export class RowRenderer<T extends object> {
         slot: RowSlot,
         displayIndex: number,
         sourceIndex: number,
-        verticalScroll: VerticalScrollState,
+        renderOffset: number,
     ): boolean {
-        const top =
-            displayIndex * this.rowHeight -
-            verticalScroll.logicalScrollTop +
-            verticalScroll.physicalScrollTop;
+        const top = displayIndex * this.rowHeight + renderOffset;
         if (
             slot.displayIndex === displayIndex &&
             slot.sourceIndex === sourceIndex &&

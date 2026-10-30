@@ -1347,7 +1347,9 @@ export class Grid<T extends object> implements GridApi<T> {
                 geometry: this.surfaceCoordinator.getGeometry(),
                 rowCount,
                 rowHeight: this.viewportModel.getRowHeight(),
-                logicalTop: this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop,
+                logicalTop: this.rowRenderer.getRenderedScrollTop(
+                    this.viewportModel.getVerticalScrollState(rowCount),
+                ),
                 logicalLeft: snapshot.scrollLeft,
                 bodyHeight: snapshot.height,
                 bottomLane,
@@ -1364,8 +1366,9 @@ export class Grid<T extends object> implements GridApi<T> {
                     this.viewportModel.update(actual);
                     return {
                         logicalLeft: actual.scrollLeft,
-                        logicalTop:
-                            this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop,
+                        logicalTop: this.rowRenderer.getRenderedScrollTop(
+                            this.viewportModel.getVerticalScrollState(rowCount),
+                        ),
                         physicalTop: actual.scrollTop,
                     };
                 },
@@ -1955,7 +1958,7 @@ export class Grid<T extends object> implements GridApi<T> {
             )
         )
             return null;
-        const logical = verticalScroll.logicalScrollTop;
+        const logical = this.rowRenderer.getRenderedScrollTop(verticalScroll);
         const top = position.displayIndex * this.viewportModel.getRowHeight();
         if (top >= logical + snapshot.height || top + this.viewportModel.getRowHeight() <= logical)
             return null;
