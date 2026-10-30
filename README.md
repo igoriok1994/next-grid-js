@@ -15,6 +15,23 @@ limitations remain explicitly unverified in [Deferred Work](./planning/deferred-
 
 ## Current Capabilities
 
+Phase 7 completed its admitted desktop-first gate on2026-10-25: indexed client
+grouping, aggregates/totals, path/nested trees and bounded server-side hierarchy.
+The [Phase 7 record](./planning/phase-7-implementation.md) retains its evidence.
+[Pre-Phase-8 stabilization](./planning/pre-phase-8-stabilization-implementation.md)
+completed its admitted scope on2026-10-30. Its pre-review whole-project gate
+passed936 unit tests and1670 browser scenarios, with two expected non-Chromium
+clipboard-permission skips. One independent review found a scroll-reset recovery
+gap; the author fixed it and passed937 units,733 relevant browser cases, three
+processing matrices and packaging/strict consumer checks. This was not an
+independent re-review or a complete post-fix interaction rerun. The whole-hierarchy performance gate was admitted on
+2026-10-30 with one explicit 10k replacement exception (p95 2.2 -> 2.5 ms);
+the other workloads retain the 10% guard. On
+2026-10-29 the user explicitly admitted recorded Firefox header/body and
+center/pinned motion drift as a current limitation while retaining the scroll
+architecture (DF-007). It is not fixed. Earlier settled geometry or compositor
+recordings do not establish universal scroll synchronization.
+
 - Recycled row, cell, and header pools bounded by the visible viewport and overscan.
 - Vertical and horizontal virtualization with lazy access to million-row sources.
 - Client array, synchronous direct/lazy, asynchronous infinite/server-side and live viewport strategies.
@@ -307,6 +324,18 @@ This data API bypasses cell editability/parsing/validation, like `setRowData()`.
 The frozen `RowTransactionResult` contains applied/unchanged status, old/new data epochs and source-index/ID metadata, not row graphs. Added/removed entries use final/previous indices respectively; updates expose both old and new IDs/indices, including row-key changes. Stable IDs preserve surviving selection/focus. Value-only generated-ID replacements preserve the epoch and assigned IDs; structural generated transactions start a new epoch and clear transient selection/focus. Transient gesture anchors reset on accepted data commands. Direct/lazy structural transactions reject without scanning the source.
 
 Unchanged visible rows retain their content bindings; changed rows and source-index shifts reformat through the normal frame. Cross-row/external formatter dependencies still require explicit `refreshRows()`. After existing column/pagination/selection/focus/state events, one `rowDataChanged` event carries `transaction: RowTransactionResult`, followed by `modelUpdated`, with the same committed versions. Event observers may read state but cannot mutate/destroy the grid; an observer failure does not undo a committed transaction. Enabled history joins this batch as documented below.
+
+### Client Mutation Processing
+
+The internal row-key update path can reuse client group ranks and built-in ancestor
+aggregates for a complete non-structural batch with unchanged IDs, raw group keys,
+schema and empty sort/filter/quick-filter state. Unknown processing/mutation
+callbacks, custom aggregators, tree adapters, query or structural changes keep
+the full preparation path. Min/max may rescan an affected subtree. Source arrays,
+identity reverse maps and leaf inventories can still require O(n) copies; this
+is not an O(1) command guarantee. External dependencies/in-place mutations still
+require `refreshRows()`. The optimization changes no public transaction or history
+contract; measured workloads and limitations are in the stabilization plan.
 
 ### Async Row Transactions
 
@@ -709,6 +738,15 @@ Install Chromium once with `npm run test:browser:install`. `npm run test:browser
 
 The Storybook test server uses `agent_sandbox/storybook-tests-cache/` through its `CACHE_DIR` environment, keeping its generated modules and dependency cache separate from a running developer Storybook instance.
 
+`Grid/Stabilization/ScrollAndLiveUpdates` and `RtlScrollAndLiveUpdates` combine
+100k lazy viewport rows and1,000 columns, live payload updates during selection,
+pins, datasource failure/recovery and refresh/destroy cleanup. Frame load is
+story-only, bounded0-40ms and disabled by default; it is not production work or
+a portable FPS benchmark. The datasource subscription owns its update timer.
+Diagnostic counters use `aria-live="off"`; automated selection/geometry checks
+do not establish actual screen-reader, touch or compositor support. Both stories
+use the shared theme/lifecycle and the same source-hidden deployment configuration.
+
 `Grid/Interaction` contains keyboard, row/range selection, checkbox, identity,
 state restore, error/recovery, pinned/grouped RTL and client/direct stress stories.
 Its controls call the public Grid API. `npm run test:interaction` runs the
@@ -772,6 +810,14 @@ selected-surface prototype, not a substitute for production or real-device
 verification. `Grid/Columns/Interactive` covers resize/reorder/visibility,
 fit/autosize, flex and full restore; `StateTransactions` adds legacy constructor
 and partial/legacy/full restoration with computed columns and shared defaults.
+
+The maintained scroll profile is reproducible with
+`npm run test:columns -- --grep "stabilization scroll profile"`: 100k rows x
+1000 columns, both axes/directions, pinned surfaces, three engines, and bounded
+inclusive JS-stage instrumentation. It is not an FPS or compositor-drift test.
+`npm run test:hierarchy-benchmark` uses 25 measured samples and one warm-up for
+all 30 workloads. See the stabilization plan for paired baseline provenance,
+raw-result limitations and the explicitly admitted budget exception.
 
 ## Third-Party Notices
 

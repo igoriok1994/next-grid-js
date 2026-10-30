@@ -58,13 +58,22 @@ test('recycled and destroyed renderers release instances, roots and old row grap
             const p = Reflect.get(window, 'rendererGc') as {
                 grid: Grid<{ id: string; value: number; payload: unknown[] }>;
             };
+            const rowRenderer = Reflect.get(p.grid, 'rowRenderer') as object;
+            const registry = Reflect.get(
+                Reflect.get(rowRenderer, 'rendererLifecycle'),
+                'renderers',
+            ) as Map<object, object>;
+            if (!(registry instanceof Map)) throw new Error('Missing renderer ownership registry');
             p.grid.destroy();
             await new Promise<void>((resolve) =>
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
             );
-            return Reflect.get(p.grid, 'rowRenderer').renderers.size;
+            return {
+                remaining: registry.size,
+                ownerReleased: Reflect.get(rowRenderer, 'rendererLifecycle') === null,
+            };
         }),
-    ).toBe(0);
+    ).toEqual({ remaining: 0, ownerReleased: true });
     if (session) {
         await session.send('HeapProfiler.collectGarbage');
         await session.send('HeapProfiler.collectGarbage');

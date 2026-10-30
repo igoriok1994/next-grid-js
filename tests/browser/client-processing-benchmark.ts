@@ -170,6 +170,7 @@ interface CommandSnapshot {
 }
 
 interface CommandObservation extends Omit<CommandSnapshot, 'rowModel'> {
+    readonly identityEpochChanged: boolean;
     readonly rowModelReplaced: boolean;
     readonly mappingReferencePreserved: boolean;
     readonly callbackCounts: Readonly<CallbackCounts>;
@@ -571,6 +572,7 @@ function createCommandOperation(
                     ];
         return {
             state,
+            identityEpochChanged: workload === 'refresh' || replaced,
             view: reference.view,
             versions: {
                 focusVersion: before.versions.focusVersion,
@@ -603,8 +605,14 @@ function createCommandOperation(
     };
     const getObservation = (): CommandObservation => {
         const snapshot = captureCommandSnapshot(pipeline);
+        const identity = snapshot.state.selection.rowIdentity;
+        const previousIdentity = before.state.selection.rowIdentity;
         return {
             ...snapshot,
+            identityEpochChanged:
+                identity.kind === 'generated' &&
+                previousIdentity.kind === 'generated' &&
+                identity.dataEpoch !== previousIdentity.dataEpoch,
             rowModelReplaced: snapshot.rowModel !== before.rowModel,
             mappingReferencePreserved: snapshot.view.mapping === before.view.mapping,
             callbackCounts: freezeCallbackCounts(callbackCounts),
@@ -613,7 +621,7 @@ function createCommandOperation(
             eventMetadataValid: events.every(
                 (event) =>
                     event.source === 'api' &&
-                    statesEqual(event.state, requestedState) &&
+                    statesEqual(event.state, snapshot.state) &&
                     event.transactionVersion === before.versions.transactionVersion + 1 &&
                     event.modelVersion === before.versions.modelVersion + 1,
             ),
@@ -734,9 +742,15 @@ function commandObservationsEqual(
     expected: CommandObservation,
 ): boolean {
     return (
-        statesEqual(actual.state, expected.state) &&
+        commandStatesEqual(actual.state, expected.state, expected.identityEpochChanged) &&
+        actual.identityEpochChanged === expected.identityEpochChanged &&
         viewsEqual(actual.view, expected.view) &&
-        JSON.stringify(actual.versions) === JSON.stringify(expected.versions) &&
+        actual.versions.selectionVersion === expected.versions.selectionVersion &&
+        actual.versions.focusVersion === expected.versions.focusVersion &&
+        actual.versions.transactionVersion === expected.versions.transactionVersion &&
+        actual.versions.modelVersion === expected.versions.modelVersion &&
+        actual.versions.processingVersion === expected.versions.processingVersion &&
+        actual.versions.layoutVersion === expected.versions.layoutVersion &&
         actual.dataVersion === expected.dataVersion &&
         actual.mappingVersion === expected.mappingVersion &&
         actual.acceptedVersion === expected.acceptedVersion &&
@@ -751,6 +765,34 @@ function commandObservationsEqual(
 
 function statesEqual(left: Readonly<GridState>, right: Readonly<GridState>): boolean {
     return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function commandStatesEqual(
+    actual: Readonly<GridState>,
+    expected: Readonly<GridState>,
+    epochChanged: boolean,
+): boolean {
+    if (!epochChanged) return statesEqual(actual, expected);
+    const current = actual.selection.rowIdentity;
+    const previous = expected.selection.rowIdentity;
+    if (
+        current.kind !== 'generated' ||
+        previous.kind !== 'generated' ||
+        typeof current.dataEpoch !== 'string' ||
+        current.dataEpoch.length === 0 ||
+        current.dataEpoch === previous.dataEpoch
+    )
+        return false;
+    return statesEqual(
+        {
+            ...actual,
+            selection: {
+                ...actual.selection,
+                rowIdentity: { ...current, dataEpoch: previous.dataEpoch },
+            },
+        },
+        expected,
+    );
 }
 
 function viewsEqual(
@@ -775,6 +817,29 @@ function verifyValidatorSensitivity(): boolean {
     const actual = operation.getObservation();
     const expected = operation.getExpectation();
     if (!commandObservationsEqual(actual, expected) || !actual.view.mapping) return false;
+    const reorderedVersions = {
+        layoutVersion: actual.versions.layoutVersion,
+        processingVersion: actual.versions.processingVersion,
+        modelVersion: actual.versions.modelVersion,
+        transactionVersion: actual.versions.transactionVersion,
+        focusVersion: actual.versions.focusVersion,
+        selectionVersion: actual.versions.selectionVersion,
+    };
+    if (!commandObservationsEqual({ ...actual, versions: reorderedVersions }, expected))
+        return false;
+    const versionCorruptions = (
+        [
+            'selectionVersion',
+            'focusVersion',
+            'transactionVersion',
+            'modelVersion',
+            'processingVersion',
+            'layoutVersion',
+        ] as const
+    ).map((key) => ({
+        ...actual,
+        versions: { ...actual.versions, [key]: actual.versions[key] + 1 },
+    }));
     const corrupted = actual.view.mapping.slice();
     [corrupted[0], corrupted[1]] = [corrupted[1], corrupted[0]];
     return [
@@ -784,7 +849,7 @@ function verifyValidatorSensitivity(): boolean {
             ...actual,
             state: { ...actual.state, pagination: { ...actual.state.pagination, page: 0 } },
         },
-        { ...actual, versions: { ...actual.versions, transactionVersion: 0 } },
+        ...versionCorruptions,
         { ...actual, mappingVersion: actual.mappingVersion + 1 },
         { ...actual, trace: [...actual.trace].reverse() },
         { ...actual, commandCounts: { ...actual.commandCounts, renderSchedules: 0 } },
@@ -796,6 +861,7 @@ function verifyValidatorSensitivity(): boolean {
             },
         },
         { ...actual, eventMetadataValid: false },
+        { ...actual, identityEpochChanged: true },
     ].every((bad) => !commandObservationsEqual(bad, expected));
 }
 
@@ -807,10 +873,28 @@ function verifyRefreshChangesResult(): boolean {
     operation.resetCommandCounts();
     operation.run();
     const after = operation.getObservation();
+    const expected = operation.getExpectation();
+    const identity = after.state.selection.rowIdentity;
+    if (identity.kind !== 'generated') return false;
     return (
         operation.validate().parity &&
         !viewsEqual(before, after.view) &&
-        !commandObservationsEqual({ ...after, view: before }, operation.getExpectation())
+        !commandObservationsEqual({ ...after, view: before }, expected) &&
+        !commandObservationsEqual({ ...after, state: expected.state }, expected) &&
+        !commandObservationsEqual({ ...after, identityEpochChanged: false }, expected) &&
+        !commandObservationsEqual(
+            {
+                ...after,
+                state: {
+                    ...after.state,
+                    selection: {
+                        ...after.state.selection,
+                        rowIdentity: { ...identity, dataEpoch: '' },
+                    },
+                },
+            },
+            expected,
+        )
     );
 }
 

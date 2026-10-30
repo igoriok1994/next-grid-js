@@ -101,7 +101,8 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     private dataVersion = 0;
     private hierarchyDataVersion = 0;
     private mappingVersion = 0;
-    private changed = false;
+    private changeRevision = 0;
+    private acknowledgedRevision = 0;
     private destroyed = false;
     private identityGetter?: (row: T, index: number) => string;
     private providedId?: (row: T, index: number) => string;
@@ -179,6 +180,36 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     /** Candidate freshness includes availability/authored changes, not only source values. */
     getChangeVersion(): number {
         return this.version;
+    }
+    getDatasourceRevision(): number {
+        return this.changeRevision;
+    }
+    getPendingDatasourceRevision(): number | null {
+        return !this.destroyed && this.changeRevision > this.acknowledgedRevision
+            ? this.changeRevision
+            : null;
+    }
+    getDatasourceOwner(): object {
+        return this.store;
+    }
+    getDatasourceGeneration(): number {
+        return this.store.getGeneration();
+    }
+    flushPendingDatasourceChanges(): void {
+        // Remote stores publish accepted responses before notifying the row model.
+    }
+    acknowledgeDatasourceRevision(revision: number, owner: object, generation: number): boolean {
+        if (
+            this.destroyed ||
+            owner !== this.store ||
+            generation !== this.store.getGeneration() ||
+            !Number.isSafeInteger(revision) ||
+            revision < 0 ||
+            revision > this.changeRevision
+        )
+            return false;
+        this.acknowledgedRevision = Math.max(this.acknowledgedRevision, revision);
+        return true;
     }
     getSourceIdentityRevision(): number {
         return this.sourceIdentityRevision;
@@ -379,7 +410,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                     this.mappingVersion++;
                     this.version++;
                     this.dataVersion++;
-                    this.changed = true;
+                    this.changeRevision++;
                     // Abort may call application listeners. The new state is already installed;
                     // reentrant destruction wins and cannot resurrect either backend.
                     previous.destroy();
@@ -444,7 +475,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                         if (this.mappingVersion === mappingVersion) this.mappingVersion++;
                         if (this.version === version) this.version++;
                     }
-                    this.changed = true;
+                    this.changeRevision++;
                 } finally {
                     this.transitioning = false;
                 }
@@ -681,7 +712,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                     this.version++;
                     if (!this.hierarchyStore || (queryChanged && this.dataVersion === dataVersion))
                         this.dataVersion++;
-                    this.changed = true;
+                    this.changeRevision++;
                 } finally {
                     this.transitioning = false;
                 }
@@ -760,7 +791,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                     this.mappingVersion++;
                     this.version++;
                     this.dataVersion++;
-                    this.changed = true;
+                    this.changeRevision++;
                 } finally {
                     if (datasource && previous !== datasource) this.disposeSource(previous);
                     this.transitioning = false;
@@ -770,9 +801,11 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         });
     }
     consumeChanges(): boolean {
-        const changed = this.changed;
-        this.changed = false;
-        return changed;
+        const revision = this.getPendingDatasourceRevision();
+        return (
+            revision !== null &&
+            this.acknowledgeDatasourceRevision(revision, this.store, this.store.getGeneration())
+        );
     }
     setRemoteDatasource(datasource: RemoteDatasource<T>): void {
         this.prepareRefresh(datasource).commit();
@@ -825,7 +858,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         )
             this.dataVersion++;
         this.hierarchyDataVersion = hierarchyDataVersion;
-        this.changed = true;
+        this.changeRevision++;
         this.notify();
     }
     private syncSourceIdentityRevision(): void {

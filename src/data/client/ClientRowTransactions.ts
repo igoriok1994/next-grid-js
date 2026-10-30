@@ -195,19 +195,20 @@ export function prepareClientRowTransactions<T extends object>(
         undefined,
         rows.getDataVersion() + 1,
     );
-    const nextIdentity = identity.prepareClientTransaction(rowModel, structural);
+    const updated = Object.freeze(
+        Array.from(targetedUpdates).flatMap((index) => {
+            const record = changed.get(index);
+            return record ? [record] : [];
+        }),
+    );
+    const nextIdentity = identity.prepareClientTransaction(rowModel, structural, updated);
     return Object.freeze({
         kind: 'changed',
         rowModel,
         identity: nextIdentity,
         structural,
         added: Object.freeze(added),
-        updated: Object.freeze(
-            Array.from(targetedUpdates).flatMap((index) => {
-                const record = changed.get(index);
-                return record ? [record] : [];
-            }),
-        ),
+        updated,
         removed: Object.freeze(Array.from(removals.values())),
     });
 }

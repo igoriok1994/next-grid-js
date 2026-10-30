@@ -5,6 +5,96 @@ test.beforeEach(async ({ page }) => {
     await page.waitForFunction(() => window.nextGridInteractionFixture?.stats.frames.length > 1);
 });
 
+test('row selection scratch releases borrowed columns after a failed cell paint and destroy', async ({
+    page,
+}) => {
+    const result = await page.evaluate(async () => {
+        const fixture = window.nextGridInteractionFixture;
+        fixture.create({ rows: 10, pinned: true, cellSelection: { mode: 'range' } });
+        await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        fixture.grid.setCellRange(
+            { row: { displayIndex: 1 }, colId: 'c0' },
+            { row: { displayIndex: 2 }, colId: 'c1' },
+        );
+        await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const renderer = Reflect.get(fixture.grid, 'rowRenderer') as object;
+        const slots = Reflect.get(renderer, 'activeRows') as Map<
+            number,
+            import('../../src/rendering/RowPool').RowSlot
+        >;
+        const slot = slots.get(1)!;
+        slot.activeCells.values().next().value!.selectionActive = false;
+        const pipeline = Reflect.get(fixture.grid, 'commandPipeline') as {
+            getSelectionModel(): unknown;
+            getIdentityModel(): unknown;
+            getRowModel(): { getSourceRow(index: number): object; getDataVersion(): number };
+        };
+        const rowModel = pipeline.getRowModel();
+        const paint = Reflect.get(renderer, 'paintRowSelection');
+        if (typeof paint !== 'function') throw new Error('Missing actual selection painter');
+        const args = [
+            slot,
+            rowModel.getSourceRow(slot.sourceIndex),
+            rowModel.getDataVersion(),
+            {
+                model: pipeline.getSelectionModel(),
+                identity: pipeline.getIdentityModel(),
+                rowEnabled: false,
+                cellEnabled: true,
+            },
+            [],
+        ];
+        const original = DOMTokenList.prototype.toggle;
+        let failures = 0;
+        let caught = '';
+        DOMTokenList.prototype.toggle = function (token: string, force?: boolean): boolean {
+            if (token === 'grid-cell-selected' && failures === 0) {
+                failures++;
+                throw new Error('selection paint failure');
+            }
+            return force === undefined
+                ? original.call(this, token)
+                : original.call(this, token, force);
+        };
+        try {
+            try {
+                Reflect.apply(paint, renderer, args);
+            } catch (error) {
+                caught = error instanceof Error ? error.message : String(error);
+            }
+            const scratch = Reflect.get(renderer, 'selectionColumns') as ReadonlySet<string>[];
+            if (!Array.isArray(scratch)) throw new Error('Missing enabled selection scratch');
+            const retained = scratch.length;
+            DOMTokenList.prototype.toggle = original;
+            Reflect.apply(paint, renderer, args);
+            const count = document.querySelectorAll('#grid .grid-cell-selected').length;
+            fixture.grid.destroy();
+            return {
+                failures,
+                caught,
+                count,
+                retained,
+                released: Reflect.get(renderer, 'selectionColumns') === null,
+                afterDestroy: scratch.length,
+            };
+        } finally {
+            DOMTokenList.prototype.toggle = original;
+        }
+    });
+    expect(result).toEqual({
+        failures: 1,
+        caught: 'selection paint failure',
+        count: 4,
+        retained: 0,
+        released: true,
+        afterDestroy: 0,
+    });
+});
+
 for (const direction of ['ltr', 'rtl'] as const) {
     test(`cell gestures combine rows and focus, extend active range and honor shortcuts (${direction})`, async ({
         page,

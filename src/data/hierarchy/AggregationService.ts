@@ -287,8 +287,9 @@ export class AggregationService<T extends object> {
             (column) => column.custom?.accumulator !== undefined,
         );
         const matchedOldSources = new Set<number>();
+        // Parent changes are consumed only when collecting custom reducer deltas.
         const changedAncestry =
-            incremental && topologyChanged
+            needsReducerDeltas && incremental && topologyChanged
                 ? changedParentPaths(topology, old.topology)
                 : new Set<number>();
         const reusableSource = sourceCacheValid;
@@ -707,7 +708,8 @@ function snapshotTopology(
     }
     const edges = new Set<number>();
     for (const node of result.values()) {
-        if (new Set(node.children).size !== node.children.length)
+        // Snapshot children are frozen arrays; fewer than two entries cannot duplicate.
+        if (node.children.length > 1 && new Set(node.children).size !== node.children.length)
             throw new Error('Duplicate aggregate child membership');
         if (node.parentHandle !== null && !result.has(node.parentHandle))
             throw new Error('Missing aggregate parent');
@@ -867,7 +869,8 @@ function postorder(
         order.push(handle);
         const node = topology.get(handle);
         if (!node) throw new Error('Missing aggregate topology node');
-        for (const child of children.get(handle) ?? []) stack.push(child);
+        const descendants = children.get(handle);
+        if (descendants) for (const child of descendants) stack.push(child);
     }
     if (visited.size !== selected.size) throw new Error('Aggregate topology cycle');
     return order.reverse();

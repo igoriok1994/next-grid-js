@@ -338,9 +338,32 @@ test.describe('production server hierarchy', () => {
                 ),
             )
             .toBe(true);
-        const before = await page.evaluate(() => [
-            ...window.nextGridInteractionFixture.stats.events,
-        ]);
+        // Collapse can queue an availability frame; it is not caused by the late reply.
+        await page.evaluate(
+            () =>
+                new Promise<void>((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                ),
+        );
+        const snapshot = (): Promise<{
+            events: string[];
+            versions: unknown;
+            pending: number | null;
+        }> =>
+            page.evaluate(() => {
+                const fixture = window.nextGridInteractionFixture;
+                const pipeline = Reflect.get(fixture.grid, 'commandPipeline') as {
+                    getVersions(): unknown;
+                    getRowModel(): { getPendingDatasourceRevision(): number | null };
+                };
+                return {
+                    events: [...fixture.stats.events],
+                    versions: pipeline.getVersions(),
+                    pending: pipeline.getRowModel().getPendingDatasourceRevision(),
+                };
+            });
+        const before = await snapshot();
+        expect(before.pending).toBeNull();
         await replyManualServer(page, north.requestId, 2);
         await page.evaluate(
             () =>
@@ -358,9 +381,7 @@ test.describe('production server hierarchy', () => {
                 '.grid-body-center-content .grid-row[data-row-index="2"] [data-column-id="id"]',
             ),
         ).toHaveText('100');
-        expect(await page.evaluate(() => window.nextGridInteractionFixture.stats.events)).toEqual(
-            before,
-        );
+        expect(await snapshot()).toEqual(before);
         await page.evaluate(() => {
             const grid = window.nextGridInteractionFixture.grid;
             grid.setGroupExpanded({ kind: 'node', key: grid.getDisplayedRowNode(0)!.key }, true);
@@ -970,6 +991,7 @@ test.describe('production server hierarchy', () => {
             const south = grid.getDisplayedRowNode(5)!;
             grid.setRowSelected({ displayIndex: 1 }, true);
             const oldId = grid.getSelectionState().rowIds[0];
+            if (oldId === undefined) throw new Error('Expected selected North identity');
             grid.setGroupExpanded({ kind: 'node', key: south.key }, true);
             grid.setGroupExpanded({ kind: 'node', key: north.key }, false);
             return oldId;
@@ -987,9 +1009,25 @@ test.describe('production server hierarchy', () => {
                 ),
             )
             .toBe(2);
+        // Complete the prior collapse frame, not the held South response tested below.
+        await expect
+            .poll(() =>
+                page.evaluate(() => {
+                    const f = window.nextGridInteractionFixture;
+                    const pipeline = Reflect.get(f.grid, 'commandPipeline') as {
+                        getRowModel(): { getPendingDatasourceRevision(): number | null };
+                    };
+                    return {
+                        rowIds: f.grid.getSelectionState().rowIds,
+                        pending: pipeline.getRowModel().getPendingDatasourceRevision(),
+                    };
+                }),
+            )
+            .toEqual({ rowIds: [], pending: null });
         const result = await page.evaluate(async (southSegment) => {
             const f = window.nextGridInteractionFixture;
             const grid = f.grid;
+            const framesBefore = f.stats.frames.length;
             const before = grid.getSelectionState();
             grid.setHierarchyMetadataLimit(8);
             grid.setHierarchyMetadataLimit(100);
@@ -1013,8 +1051,11 @@ test.describe('production server hierarchy', () => {
             const leaf = grid.getDisplayedRowNode(2)!;
             if (leaf.kind !== 'leaf') throw new Error('Expected accepted South leaf');
             const preCommand = grid.getSelectionState();
+            const framesBeforeCommand = f.stats.frames.length;
             const changed = grid.setRowSelected({ displayIndex: 2 }, true);
             return {
+                framesBefore,
+                framesBeforeCommand,
                 before,
                 preCommand,
                 changed,
@@ -1024,6 +1065,7 @@ test.describe('production server hierarchy', () => {
                 identity: grid.getSelectionState().rowIdentity,
             };
         }, encodeHierarchyKey('South'));
+        expect(result.framesBeforeCommand).toBe(result.framesBefore);
         expect(result.before.rowIds).toEqual([]);
         expect(result.preCommand).toEqual(result.before);
         expect(result.changed).toBe(true);

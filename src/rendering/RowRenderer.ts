@@ -1,21 +1,13 @@
-import type {
-    IndexRange,
-    VerticalScrollState,
-    FocusPosition,
-    GridApi,
-    CellRendererParams,
-    CellRendererInstance,
-    GridErrorOperation,
-} from '../types';
+import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot, RowSurface } from './RowPool';
 import type { ClientSideRowModel, RenderableRowModel } from '../model/RowModel';
 import { GridValueError, type ValueService } from '../model/ValueService';
-import { RowIdentityError, type RowIdentityModel } from '../model/RowIdentityModel.ts';
-import type { SelectionModel } from '../model/SelectionModel.ts';
-import type { CellSelectionPreview } from '../grid/GridSelectionController.ts';
+import type { RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyView';
 import { bindHierarchyCellContent } from './HierarchyCellContent';
+import { CellRendererLifecycle, type CellRendererContext } from './CellRendererLifecycle.ts';
+import { paintRowSelection, type RowSelectionRenderContext } from './SelectionPainter.ts';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -25,15 +17,6 @@ export interface RowRenderStats {
 
 export interface RowRenderResult extends RowRenderStats {
     readonly errors: readonly (GridValueError | RowIdentityError)[];
-}
-
-export interface RowSelectionRenderContext<T extends object> {
-    readonly model: SelectionModel;
-    readonly identity: RowIdentityModel<T>;
-    readonly checkboxColId?: string | null;
-    readonly rowEnabled?: boolean;
-    readonly cellEnabled?: boolean;
-    readonly preview?: Readonly<CellSelectionPreview> | null;
 }
 
 export interface RowSurfaceContext {
@@ -48,23 +31,6 @@ interface RowBinding<T extends object> {
     readonly surface: RowSurface;
     readonly left: number;
 }
-
-interface RendererContext<T extends object> {
-    readonly api: GridApi<T>;
-    readonly getIdentity: () => RowIdentityModel<T>;
-}
-interface RendererEntry<T extends object> {
-    readonly instance: CellRendererInstance<T>;
-    readonly destroy: CellRendererInstance<T>['destroy'];
-    readonly mount?: CellRendererInstance<T>['mount'];
-    readonly update?: CellRendererInstance<T>['update'];
-    readonly element: HTMLElement;
-    readonly rowId: string;
-    readonly dataEpoch: string;
-    readonly colId: string;
-    sourceIndex: number;
-}
-type RendererOperation = Extract<GridErrorOperation, `renderer${string}`>;
 
 let rendererSequence = 0;
 
@@ -83,9 +49,8 @@ export class RowRenderer<T extends object> {
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
     private ownershipRange: Readonly<IndexRange> | null = null;
     private hasBodyFocus = false;
-    private readonly renderers: Map<CellSlot, RendererEntry<T>> | null;
-    private readonly rendererInstances: WeakSet<object> | null;
-    private readonly rendererRoots: WeakSet<HTMLElement> | null;
+    private rendererLifecycle: CellRendererLifecycle<T> | null;
+    private selectionColumns: ReadonlySet<string>[] | null = null;
 
     constructor(
         private readonly pool: RowPool,
@@ -95,11 +60,11 @@ export class RowRenderer<T extends object> {
         private rowHeight: number,
         private readonly headerRowCount = 1,
         private readonly rowOwner?: HTMLElement,
-        private rendererContext?: RendererContext<T>,
+        rendererContext?: CellRendererContext<T>,
     ) {
-        this.renderers = rendererContext ? new Map() : null;
-        this.rendererInstances = rendererContext ? new WeakSet() : null;
-        this.rendererRoots = rendererContext ? new WeakSet() : null;
+        this.rendererLifecycle = rendererContext
+            ? new CellRendererLifecycle(rendererContext, this.valueService)
+            : null;
     }
 
     setRowHeight(height: number): void {
@@ -122,7 +87,7 @@ export class RowRenderer<T extends object> {
         const oldMappingVersion = previous.getMappingVersion();
         const dataVersion = next.getDataVersion();
         const mappingVersion = next.getMappingVersion();
-        const previousRendererEpoch = this.rendererContext?.getIdentity().getDataEpoch();
+        const previousRendererEpoch = this.rendererLifecycle?.getDataEpoch();
         const patches = [...this.activeRows].map(([displayIndex, slot]) => {
             const before = previous.getSourceIndex(displayIndex);
             const after = next.getSourceIndex(displayIndex);
@@ -136,7 +101,7 @@ export class RowRenderer<T extends object> {
                 cells: [...slot.activeCells.values()].map((cell) => ({
                     cell,
                     custom:
-                        this.renderers !== null &&
+                        this.rendererLifecycle !== null &&
                         Boolean(this.columnModel.getRenderColumn(cell.columnIndex)?.cellRenderer),
                     current:
                         sameRow &&
@@ -152,7 +117,7 @@ export class RowRenderer<T extends object> {
             this.activeRowModel = next;
             const rendererEpochChanged =
                 previousRendererEpoch !== undefined &&
-                this.rendererContext!.getIdentity().getDataEpoch() !== previousRendererEpoch;
+                this.rendererLifecycle!.getDataEpoch() !== previousRendererEpoch;
             for (const patch of patches) {
                 if (patch.slot.selection) patch.slot.selection.rowModelVersion = -1;
                 for (const { cell, current: unchanged, custom } of patch.cells) {
@@ -357,113 +322,22 @@ export class RowRenderer<T extends object> {
         context: Readonly<RowSelectionRenderContext<T>>,
         errors: (GridValueError | RowIdentityError)[],
     ): void {
-        const state = slot.selection;
-        if (!state) throw new Error('Missing enabled row-selection pool metadata');
-        const hasData = data !== undefined;
-        if (
-            state.sourceIndex !== slot.sourceIndex ||
-            state.dataVersion !== dataVersion ||
-            state.rowModelVersion !== this.rowModelVersion ||
-            state.hasData !== hasData
-        ) {
-            state.rowId = null;
-            try {
-                if (hasData)
-                    state.rowId = context.identity.getRowId(slot.sourceIndex, data) ?? null;
-            } catch (error) {
-                if (!(error instanceof RowIdentityError)) throw error;
-                errors.push(error);
-            }
-            state.sourceIndex = slot.sourceIndex;
-            state.dataVersion = dataVersion;
-            state.rowModelVersion = this.rowModelVersion;
-            state.hasData = hasData;
-        }
-        const selected =
-            context.rowEnabled !== false &&
-            state.rowId !== null &&
-            context.model.isRowSelected(state.rowId);
-        for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end]) {
-            if (element && element.classList.contains('grid-row-selected') !== selected)
-                element.classList.toggle('grid-row-selected', selected);
-        }
-        const aria = context.rowEnabled === false || state.rowId === null ? null : selected;
-        if (state.selected !== aria) {
-            if (aria === null) slot.element.removeAttribute('aria-selected');
-            else slot.element.setAttribute('aria-selected', String(aria));
-            state.selected = aria;
-        }
-        if (context.cellEnabled) {
-            const epoch = context.identity.getDataEpoch();
-            const version = context.model.getVersion();
-            for (const cell of slot.activeCells.values()) {
-                if (this.columnModel.getColumnById(cell.colId!)?.kind === 'selection') continue;
-                const preview = context.preview;
-                const committed =
-                    (this.activeHierarchy !== null &&
-                        context.model.isDisplayCellSelected(
-                            slot.displayIndex,
-                            cell.colId!,
-                            preview?.excludedRangeId,
-                        )) ||
-                    (hasData &&
-                        context.model.isCellSelected(
-                            state.rowId,
-                            slot.sourceIndex,
-                            epoch,
-                            cell.colId!,
-                            preview?.excludedRangeId,
-                        ));
-                const active = preview
-                    ? (slot.displayIndex >= preview.first &&
-                          slot.displayIndex <= preview.last &&
-                          preview.colIds.has(cell.colId!)) ||
-                      (preview.add && committed)
-                    : committed;
-                if (cell.selectionActive !== active) {
-                    cell.element.classList.toggle('grid-cell-selected', active);
-                    cell.element.setAttribute('aria-selected', String(active));
-                    cell.selectionActive = active;
-                }
-                cell.selectionVersion = version;
-            }
-        }
-        const checkbox = state.checkbox;
-        if (checkbox) {
-            const index = context.checkboxColId
-                ? this.columnModel.getRenderIndex(context.checkboxColId)
-                : undefined;
-            // Flat unavailable rows retain a disabled control; hierarchy rows need real data.
-            const target =
-                index === undefined || (this.activeHierarchy !== null && !hasData)
-                    ? undefined
-                    : slot.activeCells.get(index);
-            for (const cell of slot.activeCells.values()) {
-                const placed = cell === target;
-                if (cell.element.classList.contains('grid-cell-has-checkbox') !== placed)
-                    cell.element.classList.toggle('grid-cell-has-checkbox', placed);
-            }
-            if (target) {
-                if (checkbox.parentElement !== target.element)
-                    target.element.insertBefore(checkbox, target.element.firstChild);
-                if (checkbox.hidden) checkbox.hidden = false;
-            } else if (checkbox.parentElement) {
-                checkbox.remove();
-                checkbox.hidden = true;
-            }
-            if (checkbox.checked !== selected) checkbox.checked = selected;
-            if (checkbox.disabled !== (state.rowId === null))
-                checkbox.disabled = state.rowId === null;
-            const label = state.rowId === null ? 'Unavailable row' : `Select row ${state.rowId}`;
-            if (checkbox.getAttribute('aria-label') !== label)
-                checkbox.setAttribute('aria-label', label);
-        }
+        paintRowSelection(
+            slot,
+            data,
+            dataVersion,
+            context,
+            errors,
+            this.rowModelVersion,
+            this.columnModel,
+            this.activeHierarchy !== null,
+            context.cellEnabled ? (this.selectionColumns ??= []) : null,
+        );
     }
 
     destroy(): readonly GridValueError[] {
         const errors: GridValueError[] = [];
-        if (this.renderers)
-            for (const cell of this.renderers.keys()) this.disposeRenderer(cell, errors);
+        this.rendererLifecycle?.destroy(errors);
         for (const slot of this.activeRows.values()) {
             this.pool.releaseRow(slot);
         }
@@ -473,7 +347,8 @@ export class RowRenderer<T extends object> {
         this.rowOwner?.removeAttribute('aria-owns');
         this.ownershipRange = null;
         this.hasBodyFocus = false;
-        this.rendererContext = undefined;
+        this.rendererLifecycle = null;
+        this.selectionColumns = null;
         return errors;
     }
 
@@ -484,9 +359,9 @@ export class RowRenderer<T extends object> {
         for (const [displayIndex, slot] of this.activeRows) {
             if (displayIndex < range.first || displayIndex > range.last) {
                 this.activeRows.delete(displayIndex);
-                if (this.renderers)
+                if (this.rendererLifecycle)
                     for (const cell of slot.activeCells.values())
-                        this.disposeRenderer(cell, errors);
+                        this.rendererLifecycle!.dispose(cell, errors);
                 this.pool.releaseRow(slot);
             }
         }
@@ -545,8 +420,8 @@ export class RowRenderer<T extends object> {
     ): void {
         for (const columnIndex of slot.activeCells.keys()) {
             if (!desired.has(columnIndex)) {
-                if (this.renderers)
-                    this.disposeRenderer(slot.activeCells.get(columnIndex)!, errors);
+                if (this.rendererLifecycle)
+                    this.rendererLifecycle!.dispose(slot.activeCells.get(columnIndex)!, errors);
                 this.pool.releaseCell(slot, columnIndex);
             }
         }
@@ -584,7 +459,7 @@ export class RowRenderer<T extends object> {
             } catch (error) {
                 if (!(error instanceof GridValueError)) throw error;
                 if (this.hasAsyncStatus) cell.asyncStatus = status;
-                if (this.renderers) this.disposeRenderer(cell, errors);
+                if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
                 if (
                     this.bindCellError(
                         cell,
@@ -760,12 +635,12 @@ export class RowRenderer<T extends object> {
             column.kind !== 'selection' &&
             (column.kind === 'hierarchy' || rowData === undefined)
         ) {
-            if (this.renderers) this.disposeRenderer(cell, errors);
+            if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
             bindHierarchyCellContent(this.activeHierarchy!, hierarchyRow, slot, cell, column.colId);
         } else if (rowData !== undefined && column.kind === undefined && column.cellRenderer) {
-            this.bindRenderer(cell, column, rowData, sourceIndex, displayIndex, errors);
+            this.rendererLifecycle!.bind(cell, column, rowData, sourceIndex, displayIndex, errors);
         } else {
-            if (this.renderers) this.disposeRenderer(cell, errors);
+            if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
             if (column.kind === 'hierarchy') {
                 cell.element.classList.remove('grid-hierarchy-cell');
                 cell.element.style.removeProperty('--next-grid-hierarchy-level');
@@ -830,162 +705,6 @@ export class RowRenderer<T extends object> {
         }
     }
 
-    private bindRenderer(
-        cell: CellSlot,
-        column: Readonly<NormalizedColumn<T>>,
-        data: T,
-        sourceIndex: number,
-        displayIndex: number,
-        errors: (GridValueError | RowIdentityError)[],
-    ): void {
-        const context = this.rendererContext!;
-        const identity = context.getIdentity();
-        const rowId = invokeRenderer('rendererFactory', column.colId, sourceIndex, () => {
-            const id = identity.getRowId(sourceIndex, data);
-            if (id === undefined) throw new Error('Renderer row identity is unavailable');
-            return id;
-        });
-        const dataEpoch = identity.getDataEpoch();
-        const previous = this.renderers!.get(cell);
-        if (
-            previous &&
-            (previous.rowId !== rowId ||
-                previous.dataEpoch !== dataEpoch ||
-                previous.colId !== column.colId)
-        )
-            this.disposeRenderer(cell, errors);
-        const value = this.valueService.getValue(column, data, sourceIndex);
-        const params: Readonly<CellRendererParams<T>> = Object.freeze({
-            data,
-            colId: column.colId,
-            value,
-            formattedValue: this.valueService.formatResolvedValue(column, data, sourceIndex, value),
-            sourceIndex,
-            displayIndex,
-            rowId,
-            dataEpoch,
-            document: cell.element.ownerDocument,
-            api: context.api,
-        });
-        const current = this.renderers!.get(cell);
-        if (current) {
-            current.sourceIndex = sourceIndex;
-            if (current.update) {
-                const retained = invokeRenderer('rendererUpdate', column.colId, sourceIndex, () =>
-                    current.update!.call(current.instance, params),
-                );
-                if (current.element.parentElement !== cell.content)
-                    throw new GridValueError(
-                        'rendererUpdate',
-                        column.colId,
-                        [sourceIndex],
-                        'Renderer update must retain its owned root',
-                    );
-                if (retained) return;
-            }
-            this.disposeRenderer(cell, errors);
-        }
-        let candidate: CellRendererInstance<T> | undefined;
-        let ownsCandidate = false;
-        let root: HTMLElement | undefined;
-        let destroy: CellRendererInstance<T>['destroy'] | undefined;
-        let mount: CellRendererInstance<T>['mount'];
-        let update: CellRendererInstance<T>['update'];
-        try {
-            candidate = invokeRenderer('rendererFactory', column.colId, sourceIndex, () =>
-                column.cellRenderer!(params),
-            );
-            const instance = candidate;
-            root = invokeRenderer('rendererFactory', column.colId, sourceIndex, () => {
-                if (!instance || typeof instance !== 'object')
-                    throw new TypeError('Renderer factory must return an instance');
-                if (this.rendererInstances!.has(instance))
-                    throw new Error('Renderer instance cannot be shared or reused');
-                this.rendererInstances!.add(instance);
-                ownsCandidate = true;
-                destroy = instance.destroy;
-                mount = instance.mount;
-                update = instance.update;
-                for (const name of ['destroy', 'mount', 'update'] as const) {
-                    const method = { destroy, mount, update }[name];
-                    if (
-                        (name === 'destroy' || method !== undefined) &&
-                        typeof method !== 'function'
-                    )
-                        throw new TypeError(`Renderer ${name} must be a function`);
-                }
-                const element = instance.element;
-                const ElementClass = params.document.defaultView?.HTMLElement;
-                if (
-                    !ElementClass ||
-                    !(element instanceof ElementClass) ||
-                    element.ownerDocument !== params.document ||
-                    element.parentNode ||
-                    element.isConnected
-                )
-                    throw new TypeError(
-                        'Renderer element must be a detached same-document HTMLElement',
-                    );
-                if (this.rendererRoots!.has(element))
-                    throw new Error('Renderer root cannot be shared or reused');
-                this.rendererRoots!.add(element);
-                return element;
-            });
-            const entry: RendererEntry<T> = {
-                instance,
-                destroy: destroy!,
-                mount,
-                update,
-                element: root,
-                rowId,
-                dataEpoch,
-                colId: column.colId,
-                sourceIndex,
-            };
-            this.renderers!.set(cell, entry);
-            ownsCandidate = false;
-            cell.content!.replaceChildren(root);
-            invokeRenderer('rendererMount', column.colId, sourceIndex, () => mount?.call(instance));
-            if (root.parentElement !== cell.content)
-                throw new GridValueError(
-                    'rendererMount',
-                    column.colId,
-                    [sourceIndex],
-                    'Renderer mount must retain its owned root',
-                );
-        } catch (error) {
-            if (ownsCandidate && candidate && typeof destroy === 'function') {
-                try {
-                    invokeRenderer('rendererDestroy', column.colId, sourceIndex, () =>
-                        destroy!.call(candidate!),
-                    );
-                } catch (cleanup) {
-                    if (cleanup instanceof GridValueError) errors.push(cleanup);
-                    else throw cleanup;
-                } finally {
-                    root?.remove();
-                }
-            }
-            throw error;
-        }
-    }
-
-    private disposeRenderer(cell: CellSlot, errors: (GridValueError | RowIdentityError)[]): void {
-        const entry = this.renderers!.get(cell);
-        if (!entry) return;
-        this.renderers!.delete(cell);
-        try {
-            invokeRenderer('rendererDestroy', entry.colId, entry.sourceIndex, () =>
-                entry.destroy.call(entry.instance),
-            );
-        } catch (error) {
-            if (error instanceof GridValueError) errors.push(error);
-            else throw error;
-        } finally {
-            entry.element.remove();
-        }
-    }
-
     private bindCellError(
         cell: CellSlot,
         error: GridValueError,
@@ -1036,44 +755,5 @@ export class RowRenderer<T extends object> {
             cellContentWrites: this.stats.cellContentWrites,
             errors: Object.freeze([...errors]),
         });
-    }
-}
-
-function invokeRenderer<R>(
-    operation: RendererOperation,
-    colId: string,
-    sourceIndex: number,
-    callback: () => R,
-): R {
-    try {
-        const result = callback();
-        if (
-            result !== null &&
-            (typeof result === 'object' || typeof result === 'function') &&
-            typeof Reflect.get(result, 'then') === 'function'
-        ) {
-            try {
-                Promise.prototype.then.call(result, undefined, (): undefined => undefined);
-            } catch {
-                /* not a native Promise */
-            }
-            throw new TypeError('Renderer callbacks must be synchronous');
-        }
-        if (operation === 'rendererUpdate' && typeof result !== 'boolean')
-            throw new TypeError('Renderer update must return a boolean');
-        if (
-            (operation === 'rendererMount' || operation === 'rendererDestroy') &&
-            result !== undefined
-        )
-            throw new TypeError('Renderer mount/destroy must return void');
-        return result;
-    } catch (cause) {
-        throw new GridValueError(
-            operation,
-            colId,
-            [sourceIndex],
-            cause instanceof Error ? cause.message : String(cause),
-            cause,
-        );
     }
 }

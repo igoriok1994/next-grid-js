@@ -1,9 +1,195 @@
 import { expect, test } from '@playwright/test';
 import { decodeTsv } from '../../src/data/clipboard/TsvCodec.ts';
+import type { Grid } from '../../src/grid/Grid';
+import type { ClientHierarchy } from '../../src/data/hierarchy/ClientHierarchy';
 
 test.beforeEach(async ({ page }) => {
     await page.goto('/interaction-grid.html');
     await page.waitForFunction(() => window.nextGridInteractionFixture?.stats.frames.length > 1);
+});
+
+test('row-key grouped payload batches equal full preparation through selection, history and failures', async ({
+    page,
+}) => {
+    const reports = await page.evaluate(async () => {
+        type Row = { id: string; country: string; team: string; amount: number; label: string };
+        const fixture = window.nextGridInteractionFixture;
+        const Constructor = fixture.grid.constructor as typeof Grid;
+        fixture.grid.destroy();
+        const settle = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        const reports = [];
+        for (const fallback of [false, true]) {
+            const rows: Row[] = [
+                { id: 'a', country: 'US', team: 'Red', amount: 30, label: 'A' },
+                { id: 'b', country: 'DE', team: 'Blue', amount: 10, label: 'B' },
+                { id: 'c', country: 'US', team: 'Red', amount: 20, label: 'C' },
+                { id: 'd', country: 'US', team: 'Blue', amount: 40, label: 'D' },
+            ];
+            const events: string[] = [];
+            const grid = new Constructor<Row>({
+                container: document.querySelector<HTMLElement>('#grid')!,
+                rowData: rows,
+                rowKey: 'id',
+                rowSelection: { mode: 'multiple' },
+                history: {},
+                columnDefs: [
+                    {
+                        key: 'label',
+                        width: 150,
+                        ...(fallback ? { comparator: (): number => 0 } : {}),
+                    },
+                    { key: 'country', width: 100 },
+                    { key: 'team', width: 100 },
+                    {
+                        key: 'amount',
+                        width: 120,
+                        cellDataType: 'number',
+                        formatter: ({ value }): string => `$${value}`,
+                    },
+                ],
+                rowGrouping: {
+                    columns: ['country', 'team'],
+                    autoColumn: { width: 180, pinned: 'start' },
+                },
+                valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
+                groupTotals: true,
+                grandTotal: true,
+                defaultExpandedDepth: 'all',
+                onHierarchyChanged: (): void => {
+                    events.push('hierarchy');
+                },
+                onStateChanged: (): void => {
+                    events.push('state');
+                },
+                onSelectionChanged: (): void => {
+                    events.push('selection');
+                },
+            });
+            grid.addEventListener('rowDataChanged', () => events.push('rows'));
+            const pipeline = Reflect.get(grid, 'commandPipeline') as {
+                getClientHierarchy(): ClientHierarchy<Row>;
+                getVersions(): object;
+            };
+            const snapshots = [];
+            const reused = [];
+            try {
+                await settle();
+                const initial = pipeline.getClientHierarchy();
+                const index = initial.getBuildContext().index;
+                const nodeIds = Array.from(
+                    { length: grid.getHierarchyCounts()!.pageNodes },
+                    (_, i) => grid.getDisplayedRowNode(i)!.nodeId,
+                );
+                const ids = rows.map((_, i) => initial.getIdentity().getRowId(i)!);
+                grid.setRowSelected({ rowId: ids[0] }, true);
+                grid.setFocusedCell({ row: { rowId: ids[0] }, colId: 'amount' });
+                await settle();
+                const nodes = new Set(document.querySelectorAll('#grid .grid-cell'));
+                const snapshot = (): unknown => ({
+                    nodes: Array.from({ length: grid.getHierarchyCounts()!.pageNodes }, (_, i) => {
+                        const node = grid.getDisplayedRowNode(i)!;
+                        if (node.nodeId !== nodeIds[i])
+                            throw new Error('Stable node ownership changed');
+                        // Each grid has its own owner prefix; compare the retained handle separately.
+                        return {
+                            ...node,
+                            nodeId: node.nodeId.slice(node.nodeId.lastIndexOf('-') + 1),
+                        };
+                    }),
+                    counts: grid.getHierarchyCounts(),
+                    state: grid.getState(),
+                    history: grid.getHistoryState(),
+                    focus: grid.getFocusPosition(),
+                    selection: grid.getSelectionState(),
+                    versions: pipeline.getVersions(),
+                    events: [...events],
+                    cells: [
+                        ...document.querySelectorAll<HTMLElement>(
+                            '#grid .grid-row[data-row-index] .grid-cell',
+                        ),
+                    ]
+                        .filter(
+                            (cell) =>
+                                Number(cell.closest<HTMLElement>('.grid-row')!.dataset.rowIndex) >=
+                                0,
+                        )
+                        .map((cell) => [
+                            Number(cell.closest<HTMLElement>('.grid-row')!.dataset.rowIndex),
+                            cell.dataset.columnId,
+                            cell.textContent,
+                        ])
+                        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+                });
+                events.length = 0;
+                grid.applyRowTransaction({
+                    update: [{ rowId: ids[0], data: { ...rows[0], label: 'Changed' } }],
+                });
+                await settle();
+                reused.push(pipeline.getClientHierarchy().getBuildContext().index === index);
+                snapshots.push(snapshot());
+                grid.applyRowTransaction({
+                    update: [
+                        { rowId: ids[0], data: { ...rows[0], label: 'Changed', amount: 7 } },
+                        { rowId: ids[1], data: { ...rows[1], amount: 6 } },
+                    ],
+                });
+                await settle();
+                reused.push(pipeline.getClientHierarchy().getBuildContext().index === index);
+                snapshots.push(snapshot());
+                const before = JSON.stringify(snapshot());
+                const errors: string[] = [];
+                for (const update of [
+                    [{ rowId: ids[0], data: { ...rows[0], id: 'b' } }],
+                    [0, 2].map((i) => ({
+                        rowId: ids[i],
+                        data: { ...rows[i], amount: Number.MAX_VALUE },
+                    })),
+                ]) {
+                    try {
+                        grid.applyRowTransaction({ update });
+                    } catch (error) {
+                        errors.push(error instanceof Error ? error.message : String(error));
+                    }
+                    await settle();
+                    if (JSON.stringify(snapshot()) !== before)
+                        throw new Error('Rejected batch changed accepted state');
+                }
+                const undo = grid.undo().status;
+                await settle();
+                snapshots.push(snapshot());
+                const redo = grid.redo().status;
+                await settle();
+                snapshots.push(snapshot());
+                reports.push({
+                    snapshots,
+                    reused,
+                    undo,
+                    redo,
+                    errors,
+                    nodesReused: [...document.querySelectorAll('#grid .grid-cell')].every((node) =>
+                        nodes.has(node),
+                    ),
+                });
+            } finally {
+                grid.destroy();
+            }
+        }
+        return reports;
+    });
+    expect(reports[0].snapshots).toEqual(reports[1].snapshots);
+    expect(reports[0].reused).toEqual([true, true]);
+    expect(reports[1].reused).toEqual([false, false]);
+    for (const report of reports) {
+        expect(report.undo).toBe('applied');
+        expect(report.redo).toBe('applied');
+        expect(report.errors).toHaveLength(2);
+        expect(report.errors[0]).toContain('Duplicate row ID');
+        expect(report.errors[1]).toContain('overflow');
+        expect(report.nodesReused).toBe(true);
+    }
 });
 
 test('production grouping renders synthetic cells without leaf callbacks and toggles one shared projection', async ({

@@ -270,6 +270,14 @@ test('row-selection disabled adds no paint, checkbox nodes or eager identity sca
     );
     expect(await page.evaluate(() => window.nextGridInteractionFixture.stats.ids)).toBe(0);
     expect(
+        await page.evaluate(() =>
+            Reflect.get(
+                Reflect.get(window.nextGridInteractionFixture.grid, 'rowRenderer') as object,
+                'selectionColumns',
+            ),
+        ),
+    ).toBeNull();
+    expect(
         await page.evaluate(() => {
             const pool = Reflect.get(window.nextGridInteractionFixture.grid, 'rowPool') as object;
             const slots = Reflect.get(pool, 'slots') as readonly { selection: unknown }[];

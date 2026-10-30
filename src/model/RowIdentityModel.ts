@@ -13,6 +13,13 @@ export type NormalizedRowIdentity<T extends object> =
 
 type OwnedRows<T extends object> = OwnedRowModel<T>;
 
+interface ClientIdentityUpdate<T extends object> {
+    readonly sourceIndex: number;
+    readonly previousSourceIndex: number;
+    readonly previousData: T;
+    readonly data: T;
+}
+
 export class RowIdentityError extends Error {
     readonly operation = 'rowIdentity' as const;
     readonly colId = undefined;
@@ -53,6 +60,7 @@ export class RowIdentityModel<T extends object> {
     private readonly conflicts = new Map<string, readonly number[]>();
     private readonly retained = new Set<number>();
     private clientPrepared = false;
+    private clientSourceVersion: number | null = null;
 
     constructor(
         rows: OwnedRows<T>,
@@ -149,6 +157,9 @@ export class RowIdentityModel<T extends object> {
     hasExplicitIdentity(): boolean {
         return this.config !== null;
     }
+    getRowKeyFields(): readonly string[] | null {
+        return this.config?.kind === 'key' ? this.config.keys : null;
+    }
     getCacheSize(): number {
         return this.clientIds?.length ?? this.byIndex.size;
     }
@@ -161,6 +172,7 @@ export class RowIdentityModel<T extends object> {
     prepareClientTransaction(
         rows: ClientSideRowModel<T>,
         structural: boolean,
+        updates?: readonly Readonly<ClientIdentityUpdate<T>>[],
     ): RowIdentityModel<T> {
         const current = this.assertActive();
         if (!(current instanceof ClientSideRowModel) || !(rows instanceof ClientSideRowModel))
@@ -173,6 +185,19 @@ export class RowIdentityModel<T extends object> {
             dataRevision: this.revision + 1,
         });
         try {
+            if (
+                !structural &&
+                updates !== undefined &&
+                updates.length > 0 &&
+                updates.length < current.getSourceRowCount() &&
+                this.config?.kind === 'key' &&
+                this.clientPrepared &&
+                this.clientIds !== null &&
+                this.clientSourceVersion === current.getDataVersion()
+            ) {
+                candidate.prepareClientKeyPatch(this, updates);
+                return candidate;
+            }
             if (
                 !structural &&
                 this.config?.kind === 'generated' &&
@@ -191,11 +216,56 @@ export class RowIdentityModel<T extends object> {
         }
     }
 
+    private prepareClientKeyPatch(
+        previous: RowIdentityModel<T>,
+        updates: readonly Readonly<ClientIdentityUpdate<T>>[],
+    ): void {
+        const rows = this.assertActive();
+        const oldRows = previous.assertActive();
+        const changed = new Map<number, T>();
+        // The source participant supplies the complete immutable update inventory.
+        for (const update of updates) {
+            const index = update.sourceIndex;
+            if (
+                !Number.isSafeInteger(index) ||
+                index < 0 ||
+                index >= rows.getSourceRowCount() ||
+                index !== update.previousSourceIndex ||
+                changed.has(index)
+            )
+                throw new Error('Invalid non-structural identity patch');
+            if (
+                oldRows.getSourceRow(index) !== update.previousData ||
+                rows.getSourceRow(index) !== update.data
+            )
+                throw new Error('Stale non-structural identity patch');
+            changed.set(index, update.data);
+        }
+        const ids = [...previous.clientIds!];
+        const reverse = new Map(previous.byId);
+        // Remove the entire old cohort before checking new IDs, so key swaps are atomic.
+        const indices = [...changed.keys()].sort((left, right) => left - right);
+        for (const index of indices) reverse.delete(ids[index]);
+        for (const index of indices) {
+            const id = this.computeId(changed.get(index)!, index);
+            const existing = reverse.get(id);
+            if (existing !== undefined)
+                this.rejectDuplicate(id, Math.min(existing, index), Math.max(existing, index));
+            ids[index] = id;
+            reverse.set(id, index);
+        }
+        this.clientIds = Object.freeze(ids);
+        this.byId = reverse;
+        this.clientPrepared = true;
+        this.clientSourceVersion = rows.getDataVersion();
+    }
+
     prepareClient(): void {
         const rows = this.assertActive();
         if (!(rows instanceof ClientSideRowModel) || this.clientPrepared) return;
         if (this.isIndexIdentity()) {
             this.clientPrepared = true;
+            this.clientSourceVersion = rows.getDataVersion();
             return;
         }
         // Publish no partial reverse index when an operand/getter fails late.
@@ -218,6 +288,7 @@ export class RowIdentityModel<T extends object> {
         this.clientIds = Object.freeze(ids);
         this.byId = reverse;
         this.clientPrepared = true;
+        this.clientSourceVersion = rows.getDataVersion();
     }
 
     getRowId(sourceIndex: number, suppliedData?: T): string | undefined {
@@ -294,7 +365,7 @@ export class RowIdentityModel<T extends object> {
     }
 
     retainSourceIndices(indices: Iterable<number>): void {
-        this.assertActive();
+        if (this.assertActive() instanceof ClientSideRowModel) return;
         this.retained.clear();
         for (const index of indices) this.retained.add(index);
         this.evictDirectEntries();
@@ -312,6 +383,7 @@ export class RowIdentityModel<T extends object> {
         this.config = null;
         this.createUUID = null;
         this.clientIds = null;
+        this.clientSourceVersion = null;
         this.byIndex.clear();
         this.byId.clear();
         this.conflicts.clear();

@@ -4,6 +4,7 @@ import type {
     GridDiagnosticsOptions,
     GridEventListener,
     GridEventType,
+    GridEventSource,
     GridOptions,
     GridRenderDiagnostics,
     GridState,
@@ -76,15 +77,11 @@ import {
     captureConstructionViewportMetrics,
     type ConstructionViewportMetrics,
 } from '../rendering/ConstructionViewportMetrics.ts';
-import {
-    measureGridPresentation,
-    type GridPresentationMetrics,
-} from '../rendering/GridLayoutMeasurement.ts';
+import type { GridPresentationMetrics } from '../rendering/GridLayoutMeasurement.ts';
+import { GridPresentationCoordinator } from './GridPresentationCoordinator';
+import { GridRenderPipeline, type GridFrameContext } from './GridRenderPipeline';
 import { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
-import {
-    resolvePinnedSurfaceGeometry,
-    toLogicalCenterOffset,
-} from '../model/PinnedSurfaceGeometry';
+import { toLogicalCenterOffset } from '../model/PinnedSurfaceGeometry';
 import { PinnedInputController } from './PinnedInputController';
 import type { ColumnLayoutContext, ColumnPartition } from '../model/ColumnLayout';
 import { normalizeGridOptions } from './GridOptionsModel';
@@ -105,7 +102,7 @@ import type { RemoteHierarchyAnchor } from '../data/remote/RemoteHierarchyStore'
 import { createGridRowModel } from './GridRowModels';
 import { RowIdentityModel } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
-import { RowRenderer } from '../rendering/RowRenderer';
+import { RowRenderer, type RowRenderResult } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
 import {
@@ -119,7 +116,7 @@ import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
 import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
-import { GridSelectionController } from './GridSelectionController';
+import { GridSelectionController, type SelectionFrame } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
 
 interface GridHierarchyScrollAnchor<T extends object> {
@@ -160,15 +157,20 @@ export class Grid<T extends object> implements GridApi<T> {
     private frame = 0;
     private readonly direction: 'ltr' | 'rtl';
     private readonly minCenterWidth: number;
-    private calibration: Readonly<ConstructionViewportMetrics>;
-    private committedMetrics: Readonly<GridPresentationMetrics> | null = null;
-    private committedPresentation: {
-        readonly candidate: Readonly<GridPresentationCandidate<T>>;
-        readonly scrollbarWidth: string;
-        readonly overlayGuard: string;
-        readonly estimated: boolean;
-    } | null = null;
-    private presentationProjectionStamp: string | null = null;
+    private readonly presentation: GridPresentationCoordinator<T>;
+    private readonly renderPipeline: GridRenderPipeline<T>;
+    private readonly renderContext: GridFrameContext<T> = {
+        rowModel: null,
+        viewport: null,
+        rowCount: 0,
+        headerRowHeight: 0,
+    };
+    private get calibration(): Readonly<ConstructionViewportMetrics> {
+        return this.presentation.getCalibration();
+    }
+    private get committedMetrics(): Readonly<GridPresentationMetrics> | null {
+        return this.presentation?.getMetrics() ?? null;
+    }
     private readonly surfaceCoordinator: SurfaceCoordinator;
     private readonly pinnedInput: PinnedInputController;
     private readonly focusController: GridFocusController;
@@ -180,8 +182,19 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
     private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
-    private reportedHeaderOffsetWrites = 0;
     private destroyed = false;
+    private initialized = false;
+    private framePresentationActive = false;
+    private pendingCommandPresentation: {
+        readonly source: GridEventSource;
+        readonly version: number;
+        resetScrollTop: boolean;
+    } | null = null;
+    private presentationFailure: {
+        attempts: number;
+        invalidationKey: string;
+        source: GridEventSource;
+    } | null = null;
     private hierarchyInputEnabled = false;
     private hierarchyScrollAnchor: Readonly<GridHierarchyScrollAnchor<T>> | null = null;
 
@@ -251,20 +264,20 @@ export class Grid<T extends object> implements GridApi<T> {
                 hierarchy = Object.freeze({ ...restored.runtime, state: restored.state });
             }
         }
-        this.calibration = Object.freeze({
+        const calibration = Object.freeze({
             ...captureConstructionViewportMetrics(this.container, this.direction),
             minCenterWidth: this.minCenterWidth,
         });
         if (hierarchy.mode !== 'flat')
             this.columnModel.prepareHierarchyColumn(
                 hierarchy.autoColumn,
-                { ...this.calibration, isMeasurable: false },
+                { ...calibration, isMeasurable: false },
                 initialState?.columns,
             );
         else
             this.columnModel.prepareColumnRestore(
                 initialState?.columns ?? this.columnModel.getColumnState(),
-                this.calibration,
+                calibration,
             );
         let currentRowModel = createGridRowModel(
             normalized,
@@ -436,12 +449,24 @@ export class Grid<T extends object> implements GridApi<T> {
                 },
                 onDataEpochChanged: (): void => this.transactionQueue?.cancel('dataEpochChanged'),
                 resetScrollTop: (): void => {
-                    this.hierarchyScrollAnchor = null;
-                    this.dom.bodyViewport.scrollTop = 0;
-                    this.surfaceCoordinator.captureOffsets();
+                    this.resetCommandScrollTop();
                 },
                 updatePresentation: (state): void => this.updatePresentation(state),
                 scheduleRender: (): void => this.scheduleRender(),
+                onMutationAccepted: (source, version, resetScrollTop): void => {
+                    // A newer presentation must not discard an unfinished accepted reset.
+                    this.pendingCommandPresentation = {
+                        source,
+                        version,
+                        resetScrollTop:
+                            resetScrollTop ||
+                            this.pendingCommandPresentation?.resetScrollTop === true,
+                    };
+                },
+                onPresentationFailure: (cause, source): void => {
+                    if (!this.initialized) throw cause;
+                    this.handlePresentationFailure(cause, source);
+                },
                 ensureVisible: (request): boolean => this.ensureVisibility(request),
                 canFocus: (position): boolean => this.canFocus(position),
                 focusDom: (): void => this.focusController.requestDomFocus(),
@@ -617,6 +642,32 @@ export class Grid<T extends object> implements GridApi<T> {
                 ),
             requestFrame: (): void => this.scheduleRender(),
         });
+
+        this.presentation = new GridPresentationCoordinator<T>(
+            {
+                container: this.container,
+                dom: this.dom,
+                direction: this.direction,
+                minCenterWidth: this.minCenterWidth,
+                viewport: this.viewportModel,
+                surfaces: this.surfaceCoordinator,
+                footer: this.footerRenderer,
+                overlay: this.overlayRenderer,
+                pinnedInput: this.pinnedInput,
+                cancelInteraction: (): void => this.cancelPresentationInteraction(),
+                getProjectionStamp: (): string => this.commandPipeline.getRowProjectionStamp(),
+                isEstimated: (): boolean => this.hasEstimatedCount(),
+                setRowCount: (count): void => {
+                    this.displayedRowCount = count;
+                },
+                updatePresentation: (state): void => this.updatePresentation(state),
+                getOverlayFlags: (
+                    state,
+                ): { filtered?: boolean; loading?: boolean; error?: boolean } =>
+                    this.getRemoteOverlayFlags(state),
+            },
+            calibration,
+        );
 
         this.resizeObserver = new ResizeObserver(() => {
             // Initial/unchanged observer delivery is not a geometry change. The measured
@@ -1002,9 +1053,32 @@ export class Grid<T extends object> implements GridApi<T> {
                 ),
             );
 
+        this.renderPipeline = new GridRenderPipeline({
+            dom: this.dom,
+            columns: this.columnModel,
+            viewport: this.viewportModel,
+            surfaces: this.surfaceCoordinator,
+            pool: this.rowPool,
+            rows: this.rowRenderer,
+            headers: this.headerRenderer,
+            groups: this.groupHeaderRenderer,
+            headerRowCount: this.headerRowCount,
+            commands: this.commandPipeline,
+            state: this.stateModel,
+            focus: this.focusController,
+            edit: this.editController,
+            selection: this.selectionController,
+            menu: this.columnMenuController,
+            rowSelectionEnabled: this.rowSelectionOptions !== false,
+            cellSelectionEnabled: this.cellSelectionEnabled,
+            getCheckboxColumnId: (): string | null => this.getCheckboxColumnId(),
+            getBoundFocusTarget: (position): HTMLElement | null =>
+                this.getBoundFocusTarget(position),
+        });
         try {
             this.commandPipeline.initialize();
             this.renderFrame();
+            this.initialized = true;
         } catch (error) {
             this.destroy();
             throw error;
@@ -1079,20 +1153,121 @@ export class Grid<T extends object> implements GridApi<T> {
         time = this.container.ownerDocument.defaultView?.performance.now() ?? 0,
     ): void {
         if (this.destroyed) return;
-
+        this.framePresentationActive = true;
         try {
             this.renderFrameUnsafe(time);
         } catch (error) {
-            if (error instanceof GridValueError) this.commandPipeline.emitValueError(error);
+            const blocked = this.commandPipeline.isDatasourceFrameBlocked();
+            const acceptedDatasource = this.commandPipeline.hasPendingDatasourcePresentation();
+            const acceptedCommand = blocked ? null : this.pendingCommandPresentation;
+            if (
+                this.initialized &&
+                this.framePresentationActive &&
+                (this.presentationFailure || acceptedDatasource || acceptedCommand || blocked)
+            ) {
+                if (this.presentationFailure || acceptedDatasource || acceptedCommand) {
+                    this.handlePresentationFailure(
+                        error,
+                        this.presentationFailure?.source ??
+                            (acceptedDatasource ? 'datasource' : acceptedCommand!.source),
+                    );
+                } else {
+                    this.cancelPresentationInteraction();
+                    this.overlayRenderer.render(
+                        resolveOverlayState({
+                            sourceRowCount: null,
+                            totalRowCount: null,
+                            rowCount: null,
+                            error: true,
+                        }),
+                    );
+                    this.commandPipeline.emitPresentationError(error, 'datasource');
+                }
+                return;
+            }
+            if (error instanceof GridValueError)
+                this.commandPipeline.emitPresentationError(error, 'api');
             throw error;
+        } finally {
+            this.framePresentationActive = false;
         }
+    }
+
+    private handlePresentationFailure(cause: unknown, source: GridEventSource): void {
+        const attempts = (this.presentationFailure?.attempts ?? 0) + 1;
+        this.cancelPresentationInteraction();
+        this.presentationFailure = {
+            attempts,
+            source,
+            invalidationKey: this.getPresentationInvalidationKey(),
+        };
+        if (attempts === 1) this.scheduleRender();
+        else this.overlayRenderer.render({ kind: 'error', message: 'Unable to display rows' });
+        const failures: unknown[] = [];
+        try {
+            this.commandPipeline.emitAcceptedDatasourceEvents();
+        } catch (error) {
+            failures.push(error);
+        }
+        try {
+            this.commandPipeline.emitPresentationError(cause, source);
+        } catch (error) {
+            failures.push(error);
+        }
+        if (failures.length === 1) throw failures[0];
+        if (failures.length > 1)
+            throw new AggregateError(failures, 'Presentation failure listener delivery failed');
+    }
+
+    // Only evaluated while a frame is failed/blocked, never on healthy steady scrolling.
+    private readonly getPresentationInvalidationKey = (): string => {
+        const versions = this.commandPipeline.getVersions();
+        const rootStyle = getComputedStyle(this.dom.gridContainer);
+        return JSON.stringify([
+            versions.modelVersion,
+            versions.layoutVersion,
+            versions.focusVersion,
+            versions.selectionVersion,
+            this.container.clientWidth,
+            this.container.clientHeight,
+            this.dom.bodyViewport.clientWidth,
+            this.dom.bodyViewport.clientHeight,
+            this.dom.bodyViewport.offsetWidth,
+            this.dom.bodyViewport.offsetHeight,
+            this.dom.header.parentElement!.offsetHeight,
+            this.dom.headerRow.getBoundingClientRect().height,
+            this.dom.footerWrapper.hidden ? 0 : this.dom.footerWrapper.offsetHeight,
+            getComputedStyle(this.dom.bodyViewport).scrollbarWidth,
+            rootStyle.getPropertyValue('--next-grid-overlay-scrollbar-guard'),
+            rootStyle.getPropertyValue('--next-grid-header-row-height'),
+        ]);
+    };
+
+    private resetCommandScrollTop(): void {
+        const command = this.pendingCommandPresentation;
+        this.hierarchyScrollAnchor = null;
+        this.dom.bodyViewport.scrollTop = 0;
+        this.surfaceCoordinator.captureOffsets();
+        if (command) command.resetScrollTop = false;
     }
 
     private renderFrameUnsafe(time: number): void {
         const startedAt = this.diagnostics ? performance.now() : 0;
         const scrollTopAtStart = this.surfaceCoordinator.getNativeOffsets().scrollTop;
-        const datasourceFrame = this.commandPipeline.prepareDatasourceFrame();
-        let emitDatasource: (() => void) | undefined;
+        if (this.presentationFailure && this.presentationFailure.attempts > 1) {
+            if (this.presentationFailure.invalidationKey === this.getPresentationInvalidationKey())
+                return;
+            this.presentationFailure.attempts = 0;
+        }
+        const repairPresentation = this.presentationFailure !== null;
+        const presentationFailureAtStart = this.presentationFailure;
+        const datasourceFrame = this.commandPipeline.prepareDatasourceFrame(
+            this.getPresentationInvalidationKey,
+        );
+        if (this.commandPipeline.isDatasourceFrameBlocked()) return;
+        // Retry only unfinished presentation work, never its accepted logical command.
+        if (repairPresentation && this.pendingCommandPresentation?.resetScrollTop)
+            this.resetCommandScrollTop();
         const viewport = this.dom.bodyViewport;
         const hostSize = { width: this.container.clientWidth, height: this.container.clientHeight };
         const width = viewport.clientWidth;
@@ -1112,44 +1287,45 @@ export class Grid<T extends object> implements GridApi<T> {
             this.committedMetrics.nativeWidth !== width ||
             this.committedMetrics.nativeHeight !== height ||
             this.committedMetrics.nativeGutter !== gutter;
-        if (datasourceFrame || geometryChanged) {
-            const hierarchyCounts =
-                datasourceFrame?.hierarchy?.getCounts() ??
-                this.commandPipeline.getHierarchyCounts();
-            const candidate = {
-                state: datasourceFrame?.state ?? this.stateModel.getCommittedState(),
-                layout: this.columnModel.getLayoutSnapshot(),
-                rowCount,
-                totalRowCount: hierarchyCounts?.visibleNodes ?? rowModel.getTotalRowCount(),
-                sourceRowCount: hierarchyCounts
-                    ? hierarchyCounts.sourceRows
-                    : rowModel.getSourceRowCount(),
-                eligibleRowCount: hierarchyCounts?.eligibleRows,
-            };
-            let commit: () => void;
-            let reflow: ReturnType<ColumnModel<T>['prepareReflow']> = null;
-            if (!geometryChanged && this.canReusePresentation(candidate)) {
-                commit = (): void => {
-                    if (
-                        this.presentationProjectionStamp !==
-                        this.commandPipeline.getRowProjectionStamp()
-                    )
-                        this.cancelPresentationInteraction();
-                    this.displayedRowCount = candidate.rowCount;
-                    this.updatePresentation(candidate.state);
-                    this.presentationProjectionStamp = this.commandPipeline.getRowProjectionStamp();
+        if (datasourceFrame || geometryChanged || repairPresentation) {
+            try {
+                const hierarchyCounts =
+                    datasourceFrame?.hierarchy?.getCounts() ??
+                    this.commandPipeline.getHierarchyCounts();
+                const candidate = {
+                    state: datasourceFrame?.state ?? this.stateModel.getCommittedState(),
+                    layout: this.columnModel.getLayoutSnapshot(),
+                    rowCount,
+                    totalRowCount: hierarchyCounts?.visibleNodes ?? rowModel.getTotalRowCount(),
+                    sourceRowCount: hierarchyCounts
+                        ? hierarchyCounts.sourceRows
+                        : rowModel.getSourceRowCount(),
+                    eligibleRowCount: hierarchyCounts?.eligibleRows,
                 };
-            } else {
-                this.captureColumnContext(hostSize);
-                reflow = this.columnModel.prepareReflow(this.calibration);
-                candidate.layout = reflow?.layout ?? candidate.layout;
-                commit = this.preparePresentation(candidate);
+                let commit: () => void;
+                let reflow: ReturnType<ColumnModel<T>['prepareReflow']> = null;
+                if (
+                    !geometryChanged &&
+                    !repairPresentation &&
+                    this.presentation.canReuse(candidate)
+                ) {
+                    commit = (): void => {
+                        this.presentation.commitDataOnly(candidate);
+                    };
+                } else {
+                    this.captureColumnContext(hostSize);
+                    reflow = this.columnModel.prepareReflow(this.calibration);
+                    candidate.layout = reflow?.layout ?? candidate.layout;
+                    commit = this.preparePresentation(candidate);
+                }
+                const dataCommit = datasourceFrame?.prepare(candidate.layout);
+                dataCommit?.commit();
+                if (reflow) this.columnModel.commitPrepared(reflow);
+                commit();
+            } catch (error) {
+                datasourceFrame?.rejectPreparation();
+                throw error;
             }
-            const dataCommit = datasourceFrame?.prepare(candidate.layout);
-            dataCommit?.commit();
-            if (reflow) this.columnModel.commitPrepared(reflow);
-            commit();
-            emitDatasource = dataCommit?.emit;
         }
         this.columnResizeController.validateActive();
         this.columnReorderController.onFrame();
@@ -1164,40 +1340,41 @@ export class Grid<T extends object> implements GridApi<T> {
                 snapshot,
                 scrollTopAtStart,
             );
+        let releasedSelectionFrame: Readonly<SelectionFrame<T>> | null = null;
         if (selectionRect) {
-            this.selectionController?.advance(
-                {
-                    layout: this.columnModel.getLayoutSnapshot(),
-                    geometry: this.surfaceCoordinator.getGeometry(),
-                    rowCount,
-                    rowHeight: this.viewportModel.getRowHeight(),
-                    logicalTop:
-                        this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop,
-                    logicalLeft: snapshot.scrollLeft,
-                    bodyHeight: snapshot.height,
-                    bottomLane,
-                    left: selectionRect.left,
-                    top: selectionRect.top,
-                    physicalTop: snapshot.scrollTop,
-                    maxPhysicalTop: Math.max(
-                        0,
-                        this.viewportModel.getPhysicalCanvasHeight(rowCount) - snapshot.height,
-                    ),
-                    writeOffsets: (left, top) => {
-                        this.surfaceCoordinator.writeOffsets(left, top);
-                        const actual = this.captureViewport();
-                        this.viewportModel.update(actual);
-                        return {
-                            logicalLeft: actual.scrollLeft,
-                            logicalTop:
-                                this.viewportModel.getVerticalScrollState(rowCount)
-                                    .logicalScrollTop,
-                            physicalTop: actual.scrollTop,
-                        };
-                    },
+            const selectionFrame: Readonly<SelectionFrame<T>> = {
+                layout: this.columnModel.getLayoutSnapshot(),
+                geometry: this.surfaceCoordinator.getGeometry(),
+                rowCount,
+                rowHeight: this.viewportModel.getRowHeight(),
+                logicalTop: this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop,
+                logicalLeft: snapshot.scrollLeft,
+                bodyHeight: snapshot.height,
+                bottomLane,
+                left: selectionRect.left,
+                top: selectionRect.top,
+                physicalTop: snapshot.scrollTop,
+                maxPhysicalTop: Math.max(
+                    0,
+                    this.viewportModel.getPhysicalCanvasHeight(rowCount) - snapshot.height,
+                ),
+                writeOffsets: (left, top) => {
+                    this.surfaceCoordinator.writeOffsets(left, top);
+                    const actual = this.captureViewport();
+                    this.viewportModel.update(actual);
+                    return {
+                        logicalLeft: actual.scrollLeft,
+                        logicalTop:
+                            this.viewportModel.getVerticalScrollState(rowCount).logicalScrollTop,
+                        physicalTop: actual.scrollTop,
+                    };
                 },
-                time,
-            );
+            };
+            // Do not interleave a new logical command before accepted metadata is delivered.
+            // Held gestures still advance normally; a release finishes later in this same frame.
+            if (datasourceFrame && this.selectionController?.hasReleasedGesture())
+                releasedSelectionFrame = selectionFrame;
+            else this.selectionController?.advance(selectionFrame, time);
             // A released fill gesture can accept a new row/view candidate in this frame.
             if (rowModel !== this.commandPipeline.getRowModel()) {
                 rowModel = this.commandPipeline.getRowModel();
@@ -1207,163 +1384,80 @@ export class Grid<T extends object> implements GridApi<T> {
             snapshot = this.captureViewport();
             this.viewportModel.update(snapshot);
         }
-        const verticalScroll = this.viewportModel.getVerticalScrollState(rowCount);
-        const canvasHeightWrite = this.rowRenderer.setCanvasHeight(
-            this.viewportModel.getPhysicalCanvasHeight(rowCount),
-        );
-        const columnRange = this.viewportModel.getColumnRange(this.columnModel);
-        const layout = this.columnModel.getLayoutSnapshot();
-        const centerCapacity =
-            snapshot.width > 0
-                ? this.columnModel.getMaxVisibleColumnCount(
-                      snapshot.width,
-                      this.viewportModel.getColumnOverscan(),
-                  )
-                : 0;
-        const pinnedCapacity = [layout.start.renderRange, layout.end.renderRange].reduce(
-            (sum, range) => sum + Math.max(0, range.last - range.first + 1),
-            0,
-        );
-        const cellCapacity = centerCapacity + pinnedCapacity;
-        this.rowPool.ensureCapacity(
-            this.dom.bodyCenterContent,
-            this.viewportModel.getRequiredRowCapacity(),
-            cellCapacity,
-            layout.start.columns.length + layout.end.columns.length > 0
-                ? { start: this.dom.bodyPinnedStartContent, end: this.dom.bodyPinnedEndContent }
-                : undefined,
-            this.commandPipeline.getHierarchyView() !== null,
-        );
-        this.headerRenderer.ensureCapacity(cellCapacity);
-        this.groupHeaderRenderer?.ensureCapacity(cellCapacity * (this.headerRowCount - 1));
-        const groupLabels = this.groupHeaderRenderer?.render(
-            layout,
-            columnRange,
-            this.surfaceCoordinator.getGeometry().centerCanvasWidth,
-            this.committedMetrics?.headerRowHeight ?? 0,
-        );
-
-        const headerOffsetWrites = this.surfaceCoordinator.getHeaderOffsetWriteCount();
-        const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
-        this.reportedHeaderOffsetWrites = headerOffsetWrites;
-        const rowRange = this.viewportModel.getRowRange(rowCount);
-        if (isAsyncRowModel(rowModel))
-            this.commandPipeline.runValueProcessing(() => rowModel.setRange(rowRange));
-        this.editController?.beforeBind((session) => {
-            if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
-                return false;
-            const column = this.columnModel.getColumnById(session.colId);
-            if (!column?.isVisible || !getReachableLeafIds(layout).includes(session.colId))
-                return false;
-            if (column.pinned) return true;
-            const index = layout.center.columns.findIndex((item) => item.colId === session.colId);
-            return index >= columnRange.first && index <= columnRange.last;
-        });
-        const versions = this.commandPipeline.getVersions();
-        this.focusController.beforeBind(
-            `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
-        );
-        const rowStats = this.commandPipeline.runValueProcessing(() =>
-            this.rowRenderer.render(
-                rowModel,
-                rowRange,
-                columnRange,
-                verticalScroll,
-                {
-                    centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
-                },
-                this.commandPipeline.getSelectionModel()
-                    ? {
-                          model: this.commandPipeline.getSelectionModel()!,
-                          identity: this.commandPipeline.getIdentityModel(),
-                          checkboxColId: this.getCheckboxColumnId(),
-                          rowEnabled: this.rowSelectionOptions !== false,
-                          cellEnabled: this.cellSelectionEnabled,
-                          preview: this.selectionController?.getPreview() ?? null,
-                      }
-                    : undefined,
-                this.commandPipeline.getHierarchyView(),
-            ),
-        );
-        const headerStats = this.headerRenderer.render(
-            columnRange,
-            this.stateModel.getCommittedState().sort,
-            {
-                start: this.dom.headerStartRow,
-                end: this.dom.headerEndRow,
-                centerCanvasWidth: this.surfaceCoordinator.getGeometry().centerCanvasWidth,
-                groupLabels,
-            },
-            this.getCheckboxColumnId() !== null
-                ? {
-                      colId: this.getCheckboxColumnId(),
-                      summary: this.commandPipeline.getRowSelectionSummary(),
-                  }
-                : undefined,
-        );
-        this.columnMenuController?.afterRender();
-        this.dom.gridRoot.setAttribute(
-            'role',
-            this.commandPipeline.getHierarchyView() ? 'treegrid' : 'grid',
-        );
-        this.dom.gridRoot.setAttribute(
-            'aria-rowcount',
-            String(
-                isAsyncRowModel(rowModel) && rowModel.getRowCountState().kind === 'estimated'
-                    ? -1
-                    : rowCount + this.headerRowCount,
-            ),
-        );
-        this.dom.gridRoot.setAttribute(
-            'aria-colcount',
-            String(
-                layout.start.columns.length +
-                    layout.center.columns.length +
-                    layout.end.columns.length,
-            ),
-        );
-
-        const position = this.focusController.ownsNavigationFocus()
-            ? this.commandPipeline.getFocusPosition()
-            : null;
-        const visiblePosition = position && this.getBoundFocusTarget(position) ? position : null;
-        this.rowRenderer.paintFocus(visiblePosition, versions.focusVersion);
-        this.headerRenderer.paintFocus(visiblePosition, versions.focusVersion);
-        this.focusController.afterBind();
-        this.editController?.afterBind();
-        this.selectionController?.paintFillHandle();
+        const acceptedCommand = this.pendingCommandPresentation;
+        const frameContext = this.renderContext;
+        frameContext.rowModel = rowModel;
+        frameContext.viewport = snapshot;
+        frameContext.rowCount = rowCount;
+        frameContext.headerRowHeight = this.committedMetrics?.headerRowHeight ?? 0;
+        let rowStats: Readonly<RowRenderResult>;
+        try {
+            rowStats = this.renderPipeline.render(frameContext);
+        } finally {
+            frameContext.rowModel = null;
+            frameContext.viewport = null;
+        }
+        const verticalScroll = this.renderPipeline.getVerticalScroll();
+        const rowRange = this.renderPipeline.getRowRange();
+        const columnRange = this.renderPipeline.getColumnRange();
         if (this.hierarchyScrollAnchor || this.commandPipeline.getHierarchyView())
             this.captureHierarchyScrollAnchor(rowModel, rowCount, verticalScroll);
 
-        if (this.diagnostics) {
-            const diagnostics: GridRenderDiagnostics = {
-                frame: ++this.frame,
-                viewport: { ...snapshot },
-                rowRange: { ...rowRange },
-                columnRange: { ...columnRange },
-                dom: {
-                    allocatedRows: this.rowPool.getRowCapacity(),
-                    allocatedCells: this.rowPool.getAllocatedCellCount(),
-                    allocatedHeaders: this.headerRenderer.getCapacity(),
-                    activeRows: this.rowPool.getActiveRowCount(),
-                    activeCells: this.rowPool.getActiveCellCount(),
-                    activeHeaders: this.headerRenderer.getActiveCellCount(),
-                    allocatedHeaderGroups: this.groupHeaderRenderer?.getCapacity() ?? 0,
-                    activeHeaderGroups: this.groupHeaderRenderer?.getActiveCount() ?? 0,
-                },
-                writes: {
-                    canvasHeight: canvasHeightWrite ? 1 : 0,
-                    headerOffset: headerOffsetWrite,
-                    rowLayout: rowStats.rowLayoutWrites,
-                    cellLayout: rowStats.cellLayoutWrites,
-                    cellContent: rowStats.cellContentWrites,
-                    headerBindings: headerStats.bindingWrites,
-                },
-                renderDurationMs: performance.now() - startedAt,
-            };
-            this.commandPipeline.runDomFocus(() => this.diagnostics?.onFrame(diagnostics));
+        // DOM work is complete. Diagnostics/listener failures must not trigger DOM repair.
+        if (this.presentationFailure === presentationFailureAtStart)
+            this.presentationFailure = null;
+        if (this.pendingCommandPresentation === acceptedCommand)
+            this.pendingCommandPresentation = null;
+        this.framePresentationActive = false;
+        let finalizationFailures: unknown[] | undefined;
+        try {
+            if (this.diagnostics) {
+                const frameWrites = this.renderPipeline.getWrites();
+                const diagnostics: GridRenderDiagnostics = {
+                    frame: ++this.frame,
+                    viewport: { ...snapshot },
+                    rowRange: { ...rowRange },
+                    columnRange: { ...columnRange },
+                    dom: {
+                        allocatedRows: this.rowPool.getRowCapacity(),
+                        allocatedCells: this.rowPool.getAllocatedCellCount(),
+                        allocatedHeaders: this.headerRenderer.getCapacity(),
+                        activeRows: this.rowPool.getActiveRowCount(),
+                        activeCells: this.rowPool.getActiveCellCount(),
+                        activeHeaders: this.headerRenderer.getActiveCellCount(),
+                        allocatedHeaderGroups: this.groupHeaderRenderer?.getCapacity() ?? 0,
+                        activeHeaderGroups: this.groupHeaderRenderer?.getActiveCount() ?? 0,
+                    },
+                    writes: {
+                        canvasHeight: frameWrites.canvasHeight,
+                        headerOffset: frameWrites.headerOffset,
+                        rowLayout: rowStats.rowLayoutWrites,
+                        cellLayout: rowStats.cellLayoutWrites,
+                        cellContent: rowStats.cellContentWrites,
+                        headerBindings: frameWrites.headerBindings,
+                    },
+                    renderDurationMs: performance.now() - startedAt,
+                };
+                this.commandPipeline.runDomFocus(() => this.diagnostics?.onFrame(diagnostics));
+            }
+        } catch (cause) {
+            finalizationFailures = [cause];
         }
-        emitDatasource?.();
+        try {
+            this.commandPipeline.completeDatasourcePresentation();
+        } catch (cause) {
+            (finalizationFailures ??= []).push(cause);
+        }
+        if (releasedSelectionFrame) {
+            try {
+                this.selectionController?.advance(releasedSelectionFrame, time);
+            } catch (cause) {
+                (finalizationFailures ??= []).push(cause);
+            }
+        }
+        if (finalizationFailures?.length === 1) throw finalizationFailures[0];
+        if (finalizationFailures)
+            throw new AggregateError(finalizationFailures, 'Frame finalization failed');
         this.commandPipeline.emitValueErrors(rowStats.errors);
     }
 
@@ -1443,106 +1537,11 @@ export class Grid<T extends object> implements GridApi<T> {
     private captureColumnContext(
         hostSize?: Readonly<{ width: number; height: number }>,
     ): Readonly<ColumnLayoutContext> {
-        this.calibration = Object.freeze({
-            ...captureConstructionViewportMetrics(
-                this.container,
-                this.direction,
-                getComputedStyle(this.dom.bodyViewport).scrollbarWidth,
-                hostSize,
-            ),
-            minCenterWidth: this.minCenterWidth,
-        });
-        return this.calibration;
+        return this.presentation.captureContext(hostSize);
     }
 
     private preparePresentation(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
-        const canvasHeight = this.viewportModel.getPhysicalCanvasHeight(candidate.rowCount);
-        const geometry = resolvePinnedSurfaceGeometry({
-            ...this.calibration,
-            startClipWidth: candidate.layout.start.clipWidth,
-            endClipWidth: candidate.layout.end.clipWidth,
-            centerContentWidth: candidate.layout.center.totalWidth,
-        });
-        const metrics = measureGridPresentation(
-            this.container,
-            this.calibration,
-            {
-                canvasWidth: geometry.nativeCanvasWidth,
-                canvasHeight,
-                totalRowCount: candidate.totalRowCount,
-                pagination: candidate.state.pagination,
-                pinBudgetExceeded: candidate.layout.pinBudgetExceeded,
-            },
-            this.dom.gridContainer,
-        );
-        const scrollbarWidth = getComputedStyle(this.dom.bodyViewport).scrollbarWidth;
-        const overlayGuard = getComputedStyle(this.dom.gridContainer).getPropertyValue(
-            '--next-grid-overlay-scrollbar-guard',
-        );
-        const estimated = this.hasEstimatedCount();
-        return (): void => {
-            this.cancelPresentationInteraction();
-            this.committedMetrics = metrics;
-            this.committedPresentation = { candidate, scrollbarWidth, overlayGuard, estimated };
-            this.presentationProjectionStamp = this.commandPipeline.getRowProjectionStamp();
-            this.displayedRowCount = candidate.rowCount;
-            this.footerRenderer.render(
-                candidate.state.pagination,
-                candidate.totalRowCount,
-                candidate.layout.pinBudgetExceeded,
-                this.hasEstimatedCount(),
-            );
-            this.surfaceCoordinator.commitLayout(candidate.layout, metrics, canvasHeight);
-            this.pinnedInput.setEnabled(
-                candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0,
-            );
-            this.overlayRenderer.render(
-                resolveOverlayState({
-                    sourceRowCount: candidate.sourceRowCount,
-                    totalRowCount:
-                        candidate.eligibleRowCount === undefined
-                            ? candidate.totalRowCount
-                            : candidate.eligibleRowCount,
-                    rowCount:
-                        candidate.eligibleRowCount === undefined
-                            ? candidate.rowCount
-                            : candidate.eligibleRowCount === null
-                              ? null
-                              : Math.min(candidate.rowCount, candidate.eligibleRowCount),
-                    ...this.getRemoteOverlayFlags(candidate.state),
-                }),
-            );
-        };
-    }
-
-    private canReusePresentation(candidate: Readonly<GridPresentationCandidate<T>>): boolean {
-        const accepted = this.committedPresentation;
-        const metrics = this.committedMetrics;
-        if (!accepted || !metrics || !this.calibration.isMeasurable) return false;
-        const previous = accepted.candidate;
-        if (
-            previous.layout !== candidate.layout ||
-            previous.rowCount !== candidate.rowCount ||
-            previous.totalRowCount !== candidate.totalRowCount ||
-            previous.sourceRowCount !== candidate.sourceRowCount ||
-            previous.eligibleRowCount !== candidate.eligibleRowCount ||
-            previous.state.pagination.enabled !== candidate.state.pagination.enabled ||
-            previous.state.pagination.page !== candidate.state.pagination.page ||
-            previous.state.pagination.pageSize !== candidate.state.pagination.pageSize ||
-            accepted.estimated !== this.hasEstimatedCount()
-        )
-            return false;
-        // Styles can change without resizing the host; compare the actual accepted shell.
-        return (
-            this.dom.header.parentElement!.offsetHeight === metrics.headerHeight &&
-            this.dom.headerRow.getBoundingClientRect().height === metrics.headerRowHeight &&
-            (this.dom.footerWrapper.hidden ? 0 : this.dom.footerWrapper.offsetHeight) ===
-                metrics.footerHeight &&
-            getComputedStyle(this.dom.bodyViewport).scrollbarWidth === accepted.scrollbarWidth &&
-            getComputedStyle(this.dom.gridContainer).getPropertyValue(
-                '--next-grid-overlay-scrollbar-guard',
-            ) === accepted.overlayGuard
-        );
+        return this.presentation.prepare(candidate);
     }
 
     private cancelPresentationInteraction(): void {
@@ -2153,6 +2152,10 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.assertCanDestroy();
         if (this.destroyed) return;
         this.destroyed = true;
+        this.presentationFailure = null;
+        this.pendingCommandPresentation = null;
+        this.renderContext.rowModel = null;
+        this.renderContext.viewport = null;
         this.hierarchyScrollAnchor = null;
         this.transactionQueue?.destroy();
         this.transactionQueue = null;
@@ -2198,9 +2201,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.pinnedInput.destroy();
         this.surfaceCoordinator.destroy();
         this.columnModel.destroy();
-        this.committedPresentation = null;
-        this.committedMetrics = null;
-        this.presentationProjectionStamp = null;
+        this.presentation.destroy();
+        this.renderPipeline.destroy();
         this.diagnostics = undefined;
         this.columnMenuOptions = false;
         this.dom.gridContainer.remove();

@@ -409,7 +409,7 @@ test('mount cannot silently detach the captured root and leave a live empty reso
         return {
             errors: p.errors,
             log: p.log,
-            owned: Reflect.get(p.grid, 'rowRenderer').renderers.size,
+            owned: Reflect.get(p.grid, 'rowRenderer').rendererLifecycle.renderers.size,
         };
     });
     expect(result).toEqual({ errors: ['rendererMount'], log: ['destroy'], owned: 0 });
@@ -519,7 +519,7 @@ test('million-row direct source is lazy, releases unavailable owners and reaches
         return {
             reads: Number(Reflect.get(window, 'directRendererReads')),
             live: document.querySelectorAll('.consumer-renderer').length,
-            owned: Reflect.get(p.grid, 'rowRenderer').renderers.size,
+            owned: Reflect.get(p.grid, 'rowRenderer').rendererLifecycle.renderers.size,
             allocated: Reflect.get(p.grid, 'rowPool').getRowCapacity(),
         };
     });
@@ -658,13 +658,20 @@ for (const mode of [
         expect(uncaught).toEqual([]);
         const cleanup = await page.evaluate(() => {
             const p = Reflect.get(window, 'rendererProbe') as Probe;
+            const rowRenderer = Reflect.get(p.grid, 'rowRenderer') as object;
+            const registry = Reflect.get(
+                Reflect.get(rowRenderer, 'rendererLifecycle'),
+                'renderers',
+            ) as Map<object, object>;
+            if (!(registry instanceof Map)) throw new Error('Missing renderer ownership registry');
             p.grid.destroy();
             return {
                 live: document.querySelectorAll('.grid-container').length,
-                owned: Reflect.get(p.grid, 'rowRenderer').renderers.size,
+                owned: registry.size,
+                ownerReleased: Reflect.get(rowRenderer, 'rendererLifecycle') === null,
             };
         });
-        expect(cleanup).toEqual({ live: 0, owned: 0 });
+        expect(cleanup).toEqual({ live: 0, owned: 0, ownerReleased: true });
     });
 }
 
@@ -730,7 +737,7 @@ test('missing update recreates, element getter is captured once, and plain grids
         return {
             content: document.querySelector('.grid-cell[data-column-id="value"]')?.textContent,
             hosts: document.querySelectorAll('.grid-cell-content').length,
-            registry: Reflect.get(p.grid, 'rowRenderer').renderers,
+            registry: Reflect.get(p.grid, 'rowRenderer').rendererLifecycle,
         };
     });
     expect(plain).toEqual({ content: '2', hosts: 0, registry: null });
@@ -957,7 +964,13 @@ for (const direction of ['ltr', 'rtl'] as const) {
             };
             const live = document.querySelectorAll('.stress-renderer').length;
             const allocated = Reflect.get(p.grid, 'rowPool').getAllocatedCellCount();
-            const owned = Reflect.get(p.grid, 'rowRenderer').renderers.size;
+            const rowRenderer = Reflect.get(p.grid, 'rowRenderer') as object;
+            const registry = Reflect.get(
+                Reflect.get(rowRenderer, 'rendererLifecycle'),
+                'renderers',
+            ) as Map<object, object>;
+            if (!(registry instanceof Map)) throw new Error('Missing renderer ownership registry');
+            const owned = registry.size;
             const counts = { ...p.stats };
             p.grid.destroy();
             return {
@@ -966,7 +979,8 @@ for (const direction of ['ltr', 'rtl'] as const) {
                 owned,
                 counts,
                 final: { ...p.stats },
-                remaining: Reflect.get(p.grid, 'rowRenderer').renderers.size,
+                remaining: registry.size,
+                ownerReleased: Reflect.get(rowRenderer, 'rendererLifecycle') === null,
             };
         });
         expect(final.live).toBe(final.owned);
@@ -976,5 +990,6 @@ for (const direction of ['ltr', 'rtl'] as const) {
         expect(final.counts.reads).toBeLessThan(500);
         expect(final.final.created).toBe(final.final.destroyed);
         expect(final.remaining).toBe(0);
+        expect(final.ownerReleased).toBe(true);
     });
 }

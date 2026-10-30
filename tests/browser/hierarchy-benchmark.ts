@@ -706,7 +706,11 @@ async function sparseCase(samples: number, warmups: number): Promise<HierarchyBe
         afterDom.rows === beforeDom.rows && afterDom.cells === beforeDom.cells,
         'sparse jumps retain DOM capacity',
     );
-    invariant(requests < 40 && errors.length === 0, 'sparse bounded demand, no grid errors');
+    // Four setup requests plus six per jump retain the original 40-request bound at six jumps.
+    invariant(
+        requests < 4 + 6 * (samples + warmups) && errors.length === 0,
+        'sparse bounded demand, no grid errors',
+    );
     const details = {
         requests,
         data: grid.getDatasourceState(),
@@ -733,7 +737,7 @@ async function sparseCase(samples: number, warmups: number): Promise<HierarchyBe
 }
 
 async function run(): Promise<HierarchyBenchmarkReport> {
-    const samples = 5;
+    const samples = 25;
     const warmups = 1;
     const cases: HierarchyBenchmarkCase[] = [
         ...(await runFlatGridBenchmark(Grid, host, samples, warmups)),
@@ -755,7 +759,7 @@ async function run(): Promise<HierarchyBenchmarkReport> {
             longTaskSupported: PerformanceObserver.supportedEntryTypes.includes('longtask'),
         },
         measurementScope:
-            'Synchronous complete commands separately from settled/render observations. Source/headless build includes aggregation, not pure index CPU. Queued timer delay is not native input latency. Five samples: empirical p95 is the largest sample; no FPS promise or heap/object byte estimate.',
+            'Synchronous complete commands separately from settled/render observations. Source/headless build includes aggregation, not pure index CPU. Queued timer delay is not native input latency. Empirical percentiles use nearest rank; all raw samples are retained. No FPS promise or heap/object byte estimate.',
         cases,
     };
 }

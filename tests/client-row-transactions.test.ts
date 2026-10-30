@@ -46,6 +46,165 @@ function data(model: ClientSideRowModel<Row>): readonly Row[] {
     );
 }
 
+function withIdentityComputations(work: (count: () => number) => void): void {
+    const prototype = RowIdentityModel.prototype;
+    const original = Reflect.get(prototype, 'computeId') as (data: Row, index: number) => string;
+    let count = 0;
+    Reflect.set(
+        prototype,
+        'computeId',
+        function (this: RowIdentityModel<Row>, row: Row, index: number): string {
+            count++;
+            return original.call(this, row, index);
+        },
+    );
+    try {
+        work(() => count);
+    } finally {
+        Reflect.set(prototype, 'computeId', original);
+    }
+}
+
+describe('Prepared row-key identity patches', () => {
+    test('stale patch proofs reject and missing proofs or invalidated source caches fall back', () => {
+        const h = harness({ kind: 'key', keys: ['id'] });
+        const acceptedIds = initial.map((_, index) => h.identity.getRowId(index)!);
+        const next = { id: 'a', value: 11 };
+        const rows = new ClientSideRowModel([next, initial[1], initial[2]], undefined, 1);
+        const update = {
+            sourceIndex: 0,
+            previousSourceIndex: 0,
+            previousData: initial[0],
+            data: next,
+        };
+        for (const updates of [
+            [update, update],
+            [{ ...update, sourceIndex: -1 }],
+            [{ ...update, previousSourceIndex: 1 }],
+            [{ ...update, previousData: { ...initial[0] } }],
+            [{ ...update, data: { ...next } }],
+        ])
+            assert.throws(
+                () => h.identity.prepareClientTransaction(rows, false, updates),
+                /identity patch/,
+            );
+        for (const [index, id] of acceptedIds.entries()) {
+            assert.equal(h.identity.getRowId(index), id);
+            assert.equal(h.identity.getSourceIndexById(id), index);
+        }
+        for (const proof of [undefined, []])
+            withIdentityComputations((count) => {
+                const candidate = h.identity.prepareClientTransaction(rows, false, proof);
+                assert.equal(count(), 3);
+                candidate.destroy();
+            });
+        h.rows.invalidate();
+        withIdentityComputations((count) => {
+            const candidate = h.identity.prepareClientTransaction(rows, false, [update]);
+            assert.equal(count(), 3);
+            candidate.destroy();
+        });
+    });
+
+    test('composite key edits equal a full rebuild and retain the accepted reverse index until commit', () => {
+        const config = { kind: 'key' as const, keys: ['id', 'value'] };
+        const h = harness(config);
+        const old = h.identity.getRowId(1)!;
+        const candidate = prepareClientRowTransaction(h.rows, h.identity, {
+            update: [{ rowId: old, data: { id: 'b', value: 20 } }],
+        });
+        const full = new RowIdentityModel(candidate.rowModel, config);
+        full.prepareClient();
+        for (let index = 0; index < initial.length; index++) {
+            const id = full.getRowId(index)!;
+            assert.equal(candidate.identity.getRowId(index), id);
+            assert.equal(candidate.identity.getSourceIndexById(id), index);
+        }
+        assert.equal(h.identity.getSourceIndexById(old), 1);
+        assert.equal(candidate.identity.getSourceIndexById(old), undefined);
+        full.destroy();
+        candidate.identity.destroy();
+    });
+
+    test('only changed row keys are resolved and either identity owner can be destroyed independently', () => {
+        const h = harness({ kind: 'key', keys: ['id'] });
+        const a = h.identity.getRowId(0)!;
+        const c = h.identity.getRowId(2)!;
+        withIdentityComputations((count) => {
+            const candidate = prepareClientRowTransaction(h.rows, h.identity, {
+                update: [{ rowId: a, data: { id: 'a', value: 8 } }],
+            });
+            assert.equal(count(), 1);
+            assert.equal(candidate.identity.getRowId(0), a);
+            assert.equal(candidate.identity.getSourceIndexById(c), 2);
+            assert.equal(candidate.identity.getDataEpoch(), h.identity.getDataEpoch());
+            candidate.identity.destroy();
+            assert.equal(h.identity.getSourceIndexById(c), 2);
+            const next = prepareClientRowTransaction(h.rows, h.identity, {
+                update: [{ rowId: a, data: { id: 'a', value: 9 } }],
+            });
+            assert.equal(count(), 2);
+            h.identity.destroy();
+            assert.equal(next.identity.getSourceIndexById(c), 2);
+            assert.equal(next.identity.getRowId(0), a);
+            next.identity.destroy();
+        });
+    });
+
+    test('a prepared multi-row key swap validates final uniqueness without changing accepted IDs', () => {
+        const h = harness({ kind: 'key', keys: ['id'] });
+        const a = h.identity.getRowId(0)!;
+        const b = h.identity.getRowId(1)!;
+        withIdentityComputations((count) => {
+            const candidate = prepareClientRowTransaction(h.rows, h.identity, {
+                update: [
+                    { rowId: b, data: { id: 'a', value: 2 } },
+                    { rowId: a, data: { id: 'b', value: 1 } },
+                ],
+            });
+            assert.equal(count(), 2);
+            assert.equal(candidate.identity.getSourceIndexById(a), 1);
+            assert.equal(candidate.identity.getSourceIndexById(b), 0);
+            assert.equal(h.identity.getSourceIndexById(a), 0);
+            assert.equal(h.identity.getSourceIndexById(b), 1);
+            candidate.identity.destroy();
+        });
+    });
+
+    test('duplicates reject atomically while structural and callback identities keep full validation', (t) => {
+        t.mock.method(console, 'warn', (): void => {});
+        const h = harness({ kind: 'key', keys: ['id'] });
+        const a = h.identity.getRowId(0)!;
+        assert.throws(
+            () =>
+                prepareClientRowTransaction(h.rows, h.identity, {
+                    update: [{ rowId: a, data: { id: 'c', value: 8 } }],
+                }),
+            (error: unknown) => {
+                assert.ok(error instanceof RowIdentityError);
+                assert.deepEqual(error.sourceIndices, [0, 2]);
+                return true;
+            },
+        );
+        assert.equal(h.identity.getSourceIndexById(a), 0);
+        withIdentityComputations((count) => {
+            const structural = prepareClientRowTransaction(h.rows, h.identity, {
+                add: [{ id: 'd', value: 4 }],
+            });
+            assert.equal(count(), 4);
+            structural.identity.destroy();
+        });
+        const callbacks = harness();
+        withIdentityComputations((count) => {
+            const candidate = prepareClientRowTransaction(callbacks.rows, callbacks.identity, {
+                update: [{ rowId: 'a', data: { id: 'a', value: 7 } }],
+            });
+            assert.equal(count(), 3);
+            candidate.identity.destroy();
+        });
+    });
+});
+
 function queueHarness(): {
     queue: GridTransactionQueue<Row>;
     jobs: (() => void)[];

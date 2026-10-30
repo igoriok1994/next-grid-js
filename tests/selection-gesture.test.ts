@@ -69,6 +69,8 @@ class GestureSurface {
 function gestureHarness(
     initialX = 100,
     role: 'grid' | 'treegrid' = 'grid',
+    getRowKey?: (displayIndex: number) => string | undefined,
+    rangeAnchor?: number,
 ): {
     root: GestureSurface & { capture: number | null };
     document: GestureSurface;
@@ -76,7 +78,7 @@ function gestureHarness(
     controller: GridSelectionController;
     pointer: (x: number, y: number) => object;
     frame: () => Readonly<SelectionFrame<{ value: number }>>;
-    start: () => void;
+    start: (extend?: boolean) => void;
     invalidate: () => void;
     readonly stats: { frames: number; commits: number; nativeX: number; clicks: number };
 } {
@@ -145,6 +147,11 @@ function gestureHarness(
         cellSelectionEnabled: true,
         rangeEnabled: true,
         getStamp: (): string => stamp,
+        getRowKey,
+        getRangeAnchor: (hit): Readonly<{ displayIndex: number; colId: string }> => ({
+            ...hit,
+            displayIndex: rangeAnchor ?? hit.displayIndex,
+        }),
         canStartRange: (): boolean => true,
         requestFrame: (): void => {
             frames++;
@@ -195,8 +202,8 @@ function gestureHarness(
         controller,
         pointer,
         frame,
-        start(): void {
-            root.emit('pointerdown', pointer(150, 20));
+        start(extend = false): void {
+            root.emit('pointerdown', { ...pointer(150, 20), shiftKey: extend });
             document.emit('pointermove', pointer(150, 75));
         },
         invalidate(): void {
@@ -209,6 +216,31 @@ function gestureHarness(
 }
 
 describe('Delegated selection gesture lifetime', () => {
+    test('payload changes preserve drag, but replaced or unavailable start/anchor keys cancel', () => {
+        for (const invalidation of ['start', 'anchor', 'unavailable', 'none'] as const) {
+            const keys = new Map([
+                [3, 'row-3'],
+                [2, 'row-2'],
+            ]);
+            const h = gestureHarness(100, 'grid', (index) => keys.get(index), 2);
+            h.start(true);
+            h.controller.advance(h.frame(), 100);
+            assert.equal(h.controller.isActive(), true);
+            h.controller.advance(h.frame(), 116);
+            assert.equal(h.controller.isActive(), true, 'stable row keys retain the gesture');
+            if (invalidation === 'start') keys.set(3, 'replacement');
+            if (invalidation === 'anchor') keys.set(2, 'replacement');
+            if (invalidation === 'unavailable') keys.delete(2);
+            h.document.emit('pointerup', h.pointer(150, 75));
+            h.controller.advance(h.frame(), 132);
+            assert.equal(h.stats.commits, invalidation === 'none' ? 1 : 0);
+            assert.equal(h.controller.isActive(), false);
+            assert.equal(h.root.capture, null);
+            assert.equal(h.document.count(), 0);
+            h.controller.destroy();
+        }
+    });
+
     test('grid and treegrid use the same delegated gesture lifetime and root boundary', () => {
         for (const role of ['grid', 'treegrid'] as const) {
             const h = gestureHarness(100, role);

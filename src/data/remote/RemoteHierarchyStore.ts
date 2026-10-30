@@ -1,3 +1,8 @@
+import {
+    prepareRemoteHierarchyMetadata,
+    type RemoteHierarchyAncestor,
+    type SourceLocation,
+} from './RemoteHierarchyReducer.ts';
 import type {
     ExpansionDepth,
     AggregateValue,
@@ -13,11 +18,7 @@ import {
     type SparseLocation,
     type HierarchyProjection,
 } from '../hierarchy/HierarchyIndex.ts';
-import {
-    encodeHierarchyKey,
-    HierarchyPathInterner,
-    type HierarchyPath,
-} from '../hierarchy/HierarchyKey.ts';
+import { HierarchyPathInterner, type HierarchyPath } from '../hierarchy/HierarchyKey.ts';
 import {
     HierarchyStateModel,
     type PreparedHierarchyStateChange,
@@ -54,7 +55,6 @@ import {
     normalizeRemoteCache,
 } from './RemoteValidation.ts';
 import {
-    mergeRemoteAggregateSnapshot,
     getRemoteAggregateValue,
     snapshotRemoteHierarchyResult,
     validateRemoteHierarchyRequest,
@@ -75,10 +75,6 @@ export interface RemoteHierarchyStoreOptions<T extends object> extends RemoteDat
 
 let hierarchyOwnerSequence = 0;
 
-interface RemoteHierarchyAncestor {
-    readonly handle: number;
-    readonly parent: Readonly<RemoteHierarchyAncestor> | null;
-}
 /** Lightweight metadata only: never retain a previous index, payload or source owner. */
 export interface RemoteHierarchyAnchor {
     readonly owner: string;
@@ -96,12 +92,6 @@ interface ParentStore<T extends object> {
     readonly access: Map<number, number>;
     available: Set<number>;
     reportedCollision?: string;
-}
-interface SourceLocation {
-    readonly handle: number;
-    readonly parent: number | null;
-    readonly position: number;
-    readonly id: string;
 }
 
 export interface PreparedRemoteHierarchyExpansion<T extends object> {
@@ -906,110 +896,29 @@ export class RemoteHierarchyStore<T extends object> {
         envelope: Readonly<RemoteHierarchyResult<T>>,
     ): () => void {
         const index = this.index;
-        let handleSerial = this.nextHandle;
-        let slotSerial = this.nextSlot;
-        let freeUsed = 0;
-        const entries: HierarchyIndexEntry<T>[] = [];
-        const totals: Extract<InternalNode<T>, { kind: 'aggregate' }>[] = [];
-        const locations = new Map<number, SourceLocation>();
-        const ids = new Map<string, number>();
-        const childAggregates = new Map<number, Readonly<RemoteAggregateSnapshot>>();
-        const newTotals = new Map<number, number>();
-        const keys = new Map<string, number>();
-        const coverage = new Map<number, HierarchyPath>();
-        const ancestry = new Map<number, Readonly<RemoteHierarchyAncestor>>();
-        for (let offset = 0; offset < result.rows.length; offset++) {
-            const position = result.startRow + offset;
-            if (position >= count.count) break;
-            const descriptor = result.rows[offset];
-            const accepted = index.getChildAt(parent.handle, position);
-            const handle = accepted?.handle ?? handleSerial++;
-            const base = {
-                handle,
-                parentHandle: parent.handle,
-                siblingIndex: position,
-                level: parent.path.length + 1,
-            };
-            if (descriptor.kind === 'group') {
-                if (!this.ancestry.has(handle)) {
-                    const link = parent.handle === null ? null : this.ancestry.get(parent.handle);
-                    if (link === undefined)
-                        throw new Error('Missing accepted group ancestry metadata');
-                    ancestry.set(handle, Object.freeze({ handle, parent: link }));
-                }
-                if (accepted && (accepted.kind !== 'group' || accepted.segment !== descriptor.key))
-                    throw new Error('Remote sibling key changed within one generation');
-                const prior = this.keys.get(parent.handle)?.get(descriptor.key);
-                if ((prior !== undefined && prior !== handle) || keys.has(descriptor.key))
-                    throw new Error('Duplicate remote hierarchy sibling key across blocks');
-                keys.set(descriptor.key, handle);
-                const branchPath = [...parent.path, descriptor.key];
-                const path = this.paths.find(branchPath);
-                if (path && !this.covered.has(path.id)) coverage.set(handle, path);
-                const totalHandle = this.query.groupTotals
-                    ? (this.totals.get(handle) ?? handleSerial++)
-                    : undefined;
-                if (totalHandle !== undefined && !this.totals.has(handle)) {
-                    totals.push({
-                        handle: totalHandle,
-                        parentHandle: handle,
-                        siblingIndex: 0,
-                        segment: '',
-                        kind: 'aggregate',
-                        totalKind: 'groupTotal',
-                        level: base.level + 1,
-                    });
-                    newTotals.set(handle, totalHandle);
-                }
-                if (descriptor.childAggregate) {
-                    const previous = this.aggregates.get(handle);
-                    childAggregates.set(
-                        handle,
-                        previous
-                            ? mergeRemoteAggregateSnapshot(previous, descriptor.childAggregate)
-                            : descriptor.childAggregate,
-                    );
-                }
-                entries.push({
-                    node: {
-                        ...base,
-                        kind: 'group',
-                        segment: descriptor.key,
-                        label: descriptor.label,
-                    },
-                    childCount: descriptor.childCount.count,
-                    childCountKind: descriptor.childCount.kind,
-                    expanded: this.stateOwner.isExpanded({
-                        mode: 'group',
-                        columns: this.query.rowGroupCols,
-                        path: branchPath,
-                        kind: 'branch',
-                    }),
-                    ...(totalHandle === undefined ? {} : { totalHandle }),
-                });
-            } else {
-                if (accepted && accepted.kind !== 'leaf')
-                    throw new Error('Remote sibling kind changed within one generation');
-                const slot =
-                    accepted?.kind === 'leaf'
-                        ? accepted.sourceIndex
-                        : freeUsed < this.freeSlots.length
-                          ? this.freeSlots[this.freeSlots.length - 1 - freeUsed++]
-                          : slotSerial++;
-                const id =
-                    this.getRowId?.(descriptor.data, slot) ??
-                    `remote:${this.generation}:${parent.handle ?? 'root'}:${position}`;
-                if (this.destroyed || this.generation !== parent.generation || index !== this.index)
-                    return (): void => {};
-                if (typeof id !== 'string' || !id.trim())
-                    throw new Error('Remote hierarchy leaf ID must be nonblank');
-                if (
-                    (accepted?.kind === 'leaf' && accepted.rowId !== id) ||
-                    (this.ids.has(id) &&
-                        this.locations.get(this.ids.get(id)!)?.handle !== handle) ||
-                    ids.has(id)
-                ) {
-                    const previous = ids.get(id) ?? this.ids.get(id);
+        const reduction = prepareRemoteHierarchyMetadata(
+            {
+                index,
+                nextHandle: this.nextHandle,
+                nextSlot: this.nextSlot,
+                generation: this.generation,
+                freeSlots: this.freeSlots,
+                ancestry: this.ancestry,
+                keys: this.keys,
+                paths: this.paths,
+                covered: this.covered,
+                query: this.query,
+                totals: this.totals,
+                aggregates: this.aggregates,
+                ids: this.ids,
+                locations: this.locations,
+                stateOwner: this.stateOwner,
+                getRowId: (data, slot) => this.getRowId?.(data, slot),
+                isCurrent: () =>
+                    !this.destroyed &&
+                    this.generation === parent.generation &&
+                    index === this.index,
+                reportCollision: (id, previous, slot, position): void => {
                     const collision = `${id.slice(0, 512)}:${previous}:${position}`;
                     if (parent.reportedCollision !== collision) {
                         parent.reportedCollision = collision;
@@ -1026,23 +935,27 @@ export class RemoteHierarchyStore<T extends object> {
                             /* Diagnostics cannot accept an invalid response. */
                         }
                     }
-                    throw new Error(
-                        `Duplicate or changed remote hierarchy leaf ID "${id.slice(0, 512)}"`,
-                    );
-                }
-                ids.set(id, slot);
-                locations.set(slot, { handle, parent: parent.handle, position, id });
-                entries.push({
-                    node: {
-                        ...base,
-                        kind: 'leaf',
-                        segment: encodeHierarchyKey(id),
-                        sourceIndex: slot,
-                        rowId: id,
-                    },
-                });
-            }
-        }
+                },
+            },
+            parent,
+            result,
+            count,
+        );
+        if (!reduction) return (): void => {};
+        const {
+            handleSerial,
+            slotSerial,
+            freeUsed,
+            entries,
+            totals,
+            locations,
+            ids,
+            childAggregates,
+            newTotals,
+            keys,
+            coverage,
+            ancestry,
+        } = reduction;
         let reclaimed: readonly number[] = [];
         let candidate: Readonly<PreparedHierarchyIndexChange<T>> | null;
         const prepare = (): Readonly<PreparedHierarchyIndexChange<T>> | null => {

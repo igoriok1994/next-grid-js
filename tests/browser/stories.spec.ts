@@ -1,6 +1,185 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+test.describe('Storybook development watcher', () => {
+    test('trace resources do not reload the preview between stories', async ({ page }) => {
+        const reloads: string[] = [];
+        page.on('websocket', (socket) => {
+            socket.on('framereceived', ({ payload }) => {
+                const message: unknown = JSON.parse(String(payload));
+                if (
+                    typeof message === 'object' &&
+                    message !== null &&
+                    'type' in message &&
+                    message.type === 'full-reload'
+                )
+                    reloads.push(String(payload));
+            });
+        });
+        for (const story of ['state-restore', 'generated-uuid']) {
+            await openStory(page, `grid-interaction--${story}`);
+            await page.locator('.grid-row[data-row-index="2"] .grid-row-checkbox').check();
+            await expect(page.locator('.next-grid-interaction-summary')).toContainText(
+                '1 row selected',
+            );
+        }
+        expect(reloads).toEqual([]);
+    });
+});
+
+for (const theme of ['light', 'dark']) {
+    for (const direction of ['ltr', 'rtl']) {
+        test(`stabilization ${direction} live scroll recovery and cleanup (${theme})`, async ({
+            page,
+            request,
+        }, info) => {
+            const id = `grid-stabilization--${direction === 'rtl' ? 'rtl-' : ''}scroll-and-live-updates`;
+            const index = await request.get('/index.json');
+            expect(index.ok()).toBe(true);
+            const catalog = (await index.json()) as { entries: Record<string, unknown> };
+            expect(catalog.entries[id]).toBeDefined();
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await page.addInitScript((): void => {
+                const active = new Set<number>();
+                let created = 0;
+                let cleared = 0;
+                const set = window.setInterval;
+                const clear = window.clearInterval;
+                Object.defineProperty(window, 'setInterval', {
+                    configurable: true,
+                    writable: true,
+                    value: (handler: TimerHandler, delay?: number, ...args: unknown[]): number => {
+                        const id = Reflect.apply(set, window, [handler, delay, ...args]) as number;
+                        if (typeof handler === 'function' && handler.name === 'publishLiveRows') {
+                            active.add(id);
+                            created++;
+                        }
+                        return id;
+                    },
+                });
+                Object.defineProperty(window, 'clearInterval', {
+                    configurable: true,
+                    writable: true,
+                    value: (id?: number): void => {
+                        if (id !== undefined && active.delete(id)) cleared++;
+                        Reflect.apply(clear, window, [id]);
+                    },
+                });
+                Reflect.set(window, '__stabilizationTimers', {
+                    snapshot: (): object => ({ active: active.size, created, cleared }),
+                });
+            });
+            const timers = (): Promise<{ active: number; created: number; cleared: number }> =>
+                page.evaluate(() =>
+                    (
+                        Reflect.get(window, '__stabilizationTimers') as {
+                            snapshot(): { active: number; created: number; cleared: number };
+                        }
+                    ).snapshot(),
+                );
+            await openStory(page, id, theme);
+            const status = page.getByRole('status', { name: 'Live diagnostics' });
+            const updates = async (): Promise<number> =>
+                Number((await status.textContent())?.match(/(\d+) updates/)?.[1] ?? -1);
+            await expect(status).toContainText('100000 rows');
+            await expect(status).toContainText('1000 columns');
+            await expect.poll(async () => (await timers()).active).toBe(1);
+            const first = page.locator(
+                '.grid-body-center-content .grid-row[data-row-index="0"] [data-column-id="c1"]',
+            );
+            const target = page.locator(
+                '.grid-body-center-content .grid-row[data-row-index="2"] [data-column-id="c2"]',
+            );
+            const initial = await first.textContent();
+            const start = await first.boundingBox();
+            const end = await target.boundingBox();
+            if (!start || !end) throw new Error('Expected live selection targets');
+            const count = await updates();
+            await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+            await page.mouse.down();
+            await expect.poll(updates).toBeGreaterThan(count + 1);
+            await expect(first).not.toHaveText(initial!);
+            await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 5 });
+            await page.mouse.up();
+            await expect
+                .poll(() => page.locator('.grid-body-center-content .grid-cell-selected').count())
+                .toBeGreaterThan(1);
+            await page.getByLabel('Live updates', { exact: true }).uncheck();
+            await page.getByLabel('Frame load (ms)', { exact: true }).fill('4');
+            const viewport = page.locator('.grid-body-viewport');
+            const oldLeft = await viewport.evaluate((element) => element.scrollLeft);
+            const box = await viewport.boundingBox();
+            if (!box) throw new Error('Expected native viewport');
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.wheel(direction === 'rtl' ? -800 : 800, 0);
+            await expect
+                .poll(() => viewport.evaluate((element) => element.scrollLeft))
+                .not.toBe(oldLeft);
+            await expect
+                .poll(() =>
+                    page.evaluate(() => {
+                        const cells = [
+                            ...document.querySelectorAll<HTMLElement>(
+                                '.grid-body-center-content .grid-row[data-row-index="0"] .grid-cell',
+                            ),
+                        ];
+                        const deltas = cells.flatMap((cell) => {
+                            const header = document.querySelector<HTMLElement>(
+                                `.grid-header-viewport .grid-header-cell[data-column-id="${cell.dataset.columnId}"]`,
+                            );
+                            return header
+                                ? [
+                                      Math.abs(
+                                          header.getBoundingClientRect().left -
+                                              cell.getBoundingClientRect().left,
+                                      ),
+                                  ]
+                                : [];
+                        });
+                        return deltas.length ? Math.max(...deltas) : Number.MAX_VALUE;
+                    }),
+                )
+                .toBeLessThanOrEqual(1);
+            await page.getByRole('button', { name: 'Fail source', exact: true }).click();
+            await expect(status).toContainText('Simulated datasource failure');
+            await page.getByRole('button', { name: 'Recover', exact: true }).click();
+            await expect(status).toContainText('healthy');
+            const created = (await timers()).created;
+            await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+            await expect.poll(async () => (await timers()).created).toBe(created + 1);
+            await expect.poll(async () => (await timers()).active).toBe(1);
+            await page.getByLabel('Pinned columns', { exact: true }).uncheck();
+            await page.getByLabel('Pinned columns', { exact: true }).check();
+            expect(await page.locator('.grid-row').count()).toBeLessThan(150);
+            expect(await page.locator('.grid-cell').count()).toBeLessThan(1500);
+            await page.screenshot({
+                path: info.outputPath(`stabilization-${direction}-${theme}-desktop.png`),
+            });
+            await page.setViewportSize({ width: 760, height: 680 });
+            await page.screenshot({
+                path: info.outputPath(`stabilization-${direction}-${theme}.png`),
+            });
+            expect(
+                await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+            ).toBe(true);
+            await page.setViewportSize({ width: 390, height: 844 });
+            await page.screenshot({
+                path: info.outputPath(`stabilization-${direction}-${theme}-mobile.png`),
+            });
+            expect(
+                await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+            ).toBe(true);
+            await page.getByRole('button', { name: 'Destroy', exact: true }).click();
+            await expect(page.locator('.grid-container')).toHaveCount(0);
+            await expect.poll(async () => (await timers()).active).toBe(0);
+            const final = await timers();
+            expect(final.cleared).toBe(final.created);
+            expect(errors).toEqual([]);
+        });
+    }
+}
+
 for (const theme of ['light', 'dark']) {
     for (const story of [
         'multi-level-grouping',

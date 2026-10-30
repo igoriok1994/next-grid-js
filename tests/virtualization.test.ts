@@ -17,6 +17,108 @@ const columns = [
 ];
 
 describe('ColumnModel', () => {
+    test('wide range lookup is logarithmic and preserves fractional/exclusive boundaries', () => {
+        const model = new ColumnModel<{ value: number }>(
+            Array.from({ length: 10_000 }, (_, index) => ({
+                key: 'value',
+                colId: String(index),
+                width: 90.5,
+            })),
+        );
+        const layout = model.getLayoutSnapshot();
+        let reads = 0;
+        const offsets = new Proxy(layout.center.offsets, {
+            get(target, property, receiver): unknown {
+                if (typeof property === 'string' && /^\d+$/.test(property)) reads++;
+                return Reflect.get(target, property, receiver);
+            },
+        });
+        Reflect.set(model, 'layout', { ...layout, center: { ...layout.center, offsets } });
+        for (const [left, width, overscan, first, last] of [
+            [9990 * 90.5, 90.5, 0, 9990, 9990],
+            [9990 * 90.5 - 0.25, 0.25, 0, 9989, 9989],
+            [9990 * 90.5, 90.5, 2, 9988, 9992],
+            [model.getTotalWidth() + 1, 100, 0, 9999, 9999],
+        ]) {
+            reads = 0;
+            assert.deepEqual(model.getVisibleRange(left, width, overscan), { first, last });
+            assert.ok(reads <= 30, `range lookup read ${reads} offsets`);
+        }
+        assert.deepEqual(model.getVisibleRange(0, 0), { first: 0, last: -1 });
+        model.destroy();
+    });
+
+    test('capacity reuses one layout/width/overscan key and invalidates every geometry change', () => {
+        const model = new ColumnModel<{ value: number }>(
+            Array.from({ length: 40 }, (_, index) => ({
+                key: 'value',
+                colId: String(index),
+                width: index % 2 ? 80 : 120,
+                minWidth: 40,
+            })),
+        );
+        const context = {
+            availableWidth: 600,
+            minCenterWidth: 80,
+            isMeasurable: true,
+            direction: 'ltr',
+        } as const;
+        model.commitPrepared(model.prepareReflow(context)!);
+        const observe = (): { reads: () => number } => {
+            const layout = model.getLayoutSnapshot();
+            let reads = 0;
+            const offsets = new Proxy(layout.center.offsets, {
+                get(target, property, receiver): unknown {
+                    if (typeof property === 'string' && /^\d+$/.test(property)) reads++;
+                    return Reflect.get(target, property, receiver);
+                },
+            });
+            Reflect.set(model, 'layout', { ...layout, center: { ...layout.center, offsets } });
+            return { reads: (): number => reads };
+        };
+        const verify = (): void => {
+            const counter = observe();
+            const capacity = model.getMaxVisibleColumnCount(350, 2);
+            const first = counter.reads();
+            assert.ok(first > 0, 'new layout must recompute capacity');
+            assert.equal(model.getMaxVisibleColumnCount(350, 2), capacity);
+            assert.equal(counter.reads(), first, 'retained key must not read offsets again');
+            for (const left of [0, 79.5, 350, model.getTotalWidth() - 1]) {
+                const range = model.getVisibleRange(left, 350, 2);
+                assert.ok(range.last - range.first + 1 <= capacity);
+            }
+        };
+        verify();
+        for (const columns of [
+            [{ colId: '0', width: 200 }],
+            [{ colId: '1', isVisible: false }],
+            [{ colId: '2', pinned: 'start' as const }],
+            [{ colId: '3', flex: 1 }],
+        ]) {
+            model.commitPrepared(model.prepareColumnState({ version: 1, columns }, context)!);
+            verify();
+        }
+        model.commitPrepared(
+            model.prepareColumnState(
+                { version: 1, applyOrder: true, columns: [{ colId: '39' }] },
+                context,
+            )!,
+        );
+        verify();
+        model.commitPrepared(model.prepareReflow({ ...context, availableWidth: 700 })!);
+        verify();
+        const counter = observe();
+        model.getMaxVisibleColumnCount(351, 2);
+        const widthReads = counter.reads();
+        assert.ok(widthReads > 0);
+        model.getMaxVisibleColumnCount(351, 3);
+        assert.ok(counter.reads() > widthReads, 'overscan changes the capacity key');
+        const cache: unknown = Reflect.get(model, 'capacityCache');
+        assert.ok(cache && typeof cache === 'object' && !(cache instanceof Map));
+        model.destroy();
+        assert.equal(Reflect.get(model, 'capacityCache'), null);
+    });
+
     test('returns constructor-computed total widths', () => {
         assert.equal(new ColumnModel<TestRow>([]).getTotalWidth(), 0);
         assert.equal(new ColumnModel<TestRow>([{ key: 'id', width: 42 }]).getTotalWidth(), 42);

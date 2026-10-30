@@ -12,6 +12,142 @@ interface Row {
     id: string;
     value: number;
 }
+test('coalesced pending revision advances before flush and ignores stale row deliveries', () => {
+    const h = harness();
+    h.store.setRange(0, 9);
+    const generation = h.store.getGeneration();
+    const baseline = h.store.getRevision();
+    h.consumer().push({ generation, version: 1, startRow: 0, rows: [{ id: 'a', value: 1 }] });
+    const first = h.store.getRevision();
+    h.consumer().push({ generation, version: 2, startRow: 0, rows: [{ id: 'a', value: 2 }] });
+    const second = h.store.getRevision();
+    assert.ok(first > baseline && second > first);
+    assert.equal(h.store.getRow(0), undefined);
+    h.store.flush();
+    assert.equal(h.store.getRevision(), second);
+    assert.equal(h.store.getRow(0)?.value, 2);
+    h.consumer().push({ generation, version: 1, startRow: 0, rows: [{ id: 'a', value: 1 }] });
+    assert.equal(h.store.getRevision(), second);
+    h.store.refresh();
+    assert.ok(h.store.getRevision() > second);
+    h.store.destroy();
+});
+
+test('viewport acknowledgement retains newer unflushed pushes and rejects retired generations', () => {
+    let consumer: Readonly<ViewportConsumer<Row>> | undefined;
+    let generation = 0;
+    const model = new ViewportRowModel<Row>({
+        initialRowCount: { kind: 'known', count: 100 },
+        getRowId: (row): string => row.id,
+        datasource: {
+            connect: (next): ViewportSubscription => {
+                consumer = next;
+                return {
+                    setViewport: (request): void => {
+                        generation = request.generation;
+                    },
+                    destroy: (): void => {},
+                };
+            },
+        },
+    });
+    model.setRange({ first: 0, last: 9 });
+    model.consumeChanges();
+    assert.equal(model.getPendingDatasourceRevision(), null);
+    const owner = model.getDatasourceOwner();
+    consumer!.push({ generation, version: 1, startRow: 0, rows: [{ id: 'a', value: 1 }] });
+    const first = model.getPendingDatasourceRevision()!;
+    model.flushPendingDatasourceChanges();
+    assert.equal(model.getRow(0)?.value, 1);
+    consumer!.push({ generation, version: 2, startRow: 0, rows: [{ id: 'a', value: 2 }] });
+    const second = model.getPendingDatasourceRevision()!;
+    assert.ok(second > first);
+    assert.equal(model.getRow(0)?.value, 1);
+    assert.equal(model.acknowledgeDatasourceRevision(first, owner, generation), true);
+    assert.equal(model.getPendingDatasourceRevision(), second);
+    model.flushPendingDatasourceChanges();
+    assert.equal(model.getRow(0)?.value, 2);
+    assert.equal(model.getPendingDatasourceRevision(), second);
+    assert.equal(model.acknowledgeDatasourceRevision(second, owner, generation), true);
+    assert.equal(model.getPendingDatasourceRevision(), null);
+    model.invalidate();
+    const reset = model.getPendingDatasourceRevision();
+    assert.ok(reset !== null && reset > second);
+    assert.equal(model.acknowledgeDatasourceRevision(second, owner, generation), false);
+    assert.equal(model.getPendingDatasourceRevision(), reset);
+    model.destroy();
+    assert.equal(model.acknowledgeDatasourceRevision(second, owner, generation), false);
+});
+
+test('identity revision ignores initial/payload loads but advances on replacement and reset', () => {
+    const h = harness();
+    h.store.setRange(0, 9);
+    const generation = h.store.getGeneration();
+    const revision = h.store.getSourceIdentityRevision();
+    for (const version of [1, 2]) {
+        h.consumer().push({
+            generation,
+            version,
+            startRow: 0,
+            rows: [{ id: 'a', value: version }],
+        });
+        assert.equal(h.store.flush(), true);
+        assert.equal(h.store.getRow(0)?.value, version);
+        assert.equal(h.store.getSourceIdentityRevision(), revision);
+    }
+    h.consumer().push({ generation, version: 3, startRow: 0, rows: [{ id: 'b', value: 3 }] });
+    h.store.flush();
+    assert.equal(h.store.getSourceIdentityRevision(), revision + 1);
+    assert.equal(h.store.getSourceIndexById('a'), undefined);
+    assert.equal(h.store.getSourceIndexById('b'), 0);
+    h.store.refresh();
+    assert.equal(h.store.getSourceIdentityRevision(), revision + 2);
+    h.store.destroy();
+});
+
+test('viewport payload versions preserve mapping while row count changes advance it', () => {
+    let consumer: Readonly<ViewportConsumer<Row>> | undefined;
+    let generation = 0;
+    const model = new ViewportRowModel<Row>({
+        initialRowCount: { kind: 'known', count: 100 },
+        getRowId: (row): string => row.id,
+        datasource: {
+            connect: (next): ViewportSubscription => {
+                consumer = next;
+                return {
+                    setViewport: (request): void => {
+                        generation = request.generation;
+                    },
+                    destroy: (): void => {},
+                };
+            },
+        },
+    });
+    model.setRange({ first: 0, last: 9 });
+    model.consumeChanges();
+    const mapping = model.getMappingVersion();
+    let data = model.getDataVersion();
+    for (const version of [1, 2]) {
+        consumer!.push({ generation, version, startRow: 0, rows: [{ id: 'a', value: version }] });
+        assert.equal(model.consumeChanges(), true);
+        assert.equal(model.getMappingVersion(), mapping);
+        assert.ok(model.getDataVersion() > data);
+        data = model.getDataVersion();
+        assert.equal(model.getRow(0)?.value, version);
+    }
+    consumer!.push({
+        generation,
+        version: 3,
+        startRow: 0,
+        rows: [],
+        rowCount: { kind: 'final', count: 5 },
+    });
+    model.consumeChanges();
+    assert.equal(model.getMappingVersion(), mapping + 1);
+    assert.equal(model.getDisplayedRowCount(), 5);
+    model.destroy();
+});
+
 test('duplicate push diagnostics are bounded and deduplicated in one delivery generation', (context) => {
     const warn = context.mock.method(console, 'warn', (): void => {});
     const h = harness();

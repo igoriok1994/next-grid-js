@@ -14,88 +14,227 @@ test.beforeEach(async ({ page }) => {
     await page.waitForFunction(() => window.nextGridInteractionFixture?.stats.frames.length > 1);
 });
 
-test('retained Grid and transaction result release owned rows on replacement/destroy (Chromium GC)', async ({
+test('row-key updates and key swaps preserve selection, atomic failures and undo ownership', async ({
     page,
-    browserName,
 }) => {
-    await page.evaluate(async () => {
-        const f = window.nextGridInteractionFixture;
-        const Constructor = f.grid.constructor as typeof Grid;
-        f.grid.destroy();
-        const oldRow = { id: 'a', value: 1 };
-        const currentRow = { id: 'a', value: 2 };
+    const report = await page.evaluate(async () => {
+        const fixture = window.nextGridInteractionFixture;
+        const Constructor = fixture.grid.constructor as typeof Grid;
+        fixture.grid.destroy();
         const grid = new Constructor<{ id: string; value: number }>({
             container: document.querySelector<HTMLElement>('#grid')!,
-            rowData: [oldRow],
-            getRowId: (row): string => row.id,
-            columnDefs: [{ key: 'value' }],
+            rowData: [
+                { id: 'a', value: 1 },
+                { id: 'b', value: 2 },
+                { id: 'c', value: 3 },
+            ],
+            rowKey: 'id',
+            rowSelection: { mode: 'multiple' },
+            history: {},
+            columnDefs: [{ key: 'id' }, { key: 'value', isEditable: true }],
         });
         const settle = (): Promise<void> =>
             new Promise((resolve) =>
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
             );
+        const values = (): string[] =>
+            [
+                ...document.querySelectorAll<HTMLElement>(
+                    '#grid .grid-body .grid-row[data-row-index] [data-column-id="value"]',
+                ),
+            ]
+                .filter((cell) => cell.closest<HTMLElement>('.grid-row')!.dataset.rowIndex !== '-1')
+                .sort(
+                    (left, right) =>
+                        Number(left.closest<HTMLElement>('.grid-row')!.dataset.rowIndex) -
+                        Number(right.closest<HTMLElement>('.grid-row')!.dataset.rowIndex),
+                )
+                .map((cell) => cell.textContent ?? '');
         await settle();
-        const result = grid.applyRowTransaction({ update: [{ rowId: 'a', data: currentRow }] });
+        grid.selectAllRows('page');
+        const ids = grid.getSelectionState().rowIds;
+        if (ids.length !== 3) throw new Error('Missing actual row-key identities');
+        grid.clearSelection();
+        grid.setRowSelected({ rowId: ids[0] }, true);
         await settle();
-        const probe: RetentionProbe = {
-            grid,
-            result,
-            oldRow: new WeakRef(oldRow),
-            currentRow: new WeakRef(currentRow),
-        };
-        Reflect.set(window, 'rowTransactionRetention', probe);
+        const nodes = new Set(document.querySelectorAll('#grid .grid-cell'));
+        try {
+            grid.applyRowTransaction({ update: [{ rowId: ids[0], data: { id: 'a', value: 8 } }] });
+            await settle();
+            const payload = values();
+            grid.applyRowTransaction({
+                update: [
+                    { rowId: ids[1], data: { id: 'a', value: 2 } },
+                    { rowId: ids[0], data: { id: 'b', value: 9 } },
+                ],
+            });
+            await settle();
+            const swapped = values();
+            const selected = [
+                ...document.querySelectorAll<HTMLElement>('#grid .grid-body .grid-row-selected'),
+            ].map((row) => row.dataset.rowIndex);
+            const before = {
+                state: grid.getState(),
+                history: grid.getHistoryState(),
+                values: values(),
+            };
+            let duplicate = '';
+            try {
+                grid.applyRowTransaction({
+                    update: [{ rowId: ids[1], data: { id: 'c', value: 10 } }],
+                });
+            } catch (error) {
+                duplicate = error instanceof Error ? error.message : String(error);
+            }
+            await settle();
+            const after = {
+                state: grid.getState(),
+                history: grid.getHistoryState(),
+                values: values(),
+            };
+            const undo = grid.undo().status;
+            await settle();
+            const undone = values();
+            const redo = grid.redo().status;
+            await settle();
+            return {
+                payload,
+                swapped,
+                selected,
+                before,
+                after,
+                duplicate,
+                undo,
+                redo,
+                undone,
+                redone: values(),
+                selectedIdPreserved:
+                    JSON.stringify(grid.getSelectionState().rowIds) === JSON.stringify([ids[0]]),
+                nodesReused: [...document.querySelectorAll('#grid .grid-cell')].every((node) =>
+                    nodes.has(node),
+                ),
+            };
+        } finally {
+            grid.destroy();
+        }
     });
-    const session = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
-    if (session) {
-        await session.send('HeapProfiler.collectGarbage');
-        await session.send('HeapProfiler.collectGarbage');
-        expect(
-            await page.evaluate(() => {
-                const probe = Reflect.get(window, 'rowTransactionRetention') as RetentionProbe;
-                return {
-                    old: Boolean(probe.oldRow.deref()),
-                    current: Boolean(probe.currentRow.deref()),
-                };
-            }),
-        ).toEqual({ old: false, current: true });
-    }
-    const cleanup = await page.evaluate(() => {
-        const probe = Reflect.get(window, 'rowTransactionRetention') as RetentionProbe;
-        probe.grid.destroy();
-        const pipeline = Reflect.get(probe.grid, 'commandPipeline') as object;
-        const rows = Reflect.get(pipeline, 'rowModel') as { getSourceRowCount(): number };
-        const renderer = Reflect.get(probe.grid, 'rowRenderer') as object;
-        return {
-            rows: rows.getSourceRowCount(),
-            identity: Reflect.get(pipeline, 'identityModel'),
-            activeModel: Reflect.get(renderer, 'activeRowModel'),
-            nodes: document.querySelectorAll('.grid-container').length,
-            status: probe.result.status,
-        };
-    });
-    expect(cleanup).toEqual({
-        rows: 0,
-        identity: null,
-        activeModel: null,
-        nodes: 0,
-        status: 'applied',
-    });
-    if (session) {
-        await session.send('HeapProfiler.collectGarbage');
-        await session.send('HeapProfiler.collectGarbage');
-        expect(
-            await page.evaluate(() => {
-                const probe = Reflect.get(window, 'rowTransactionRetention') as RetentionProbe;
-                return {
-                    old: Boolean(probe.oldRow.deref()),
-                    current: Boolean(probe.currentRow.deref()),
-                };
-            }),
-        ).toEqual({ old: false, current: false });
-        await session.detach();
-    }
-    await page.evaluate(() => Reflect.deleteProperty(window, 'rowTransactionRetention'));
+    expect(report.payload).toEqual(['8', '2', '3']);
+    expect(report.swapped).toEqual(['9', '2', '3']);
+    expect(report.selected).toEqual(['1']);
+    expect(report.after).toEqual(report.before);
+    expect(report.duplicate).toContain('Duplicate row ID');
+    expect(report.undo).toBe('applied');
+    expect(report.redo).toBe('applied');
+    expect(report.undone).toEqual(['8', '2', '3']);
+    expect(report.redone).toEqual(['9', '2', '3']);
+    expect(report.selectedIdPreserved).toBe(true);
+    expect(report.nodesReused).toBe(true);
 });
+
+for (const grouped of [false, true])
+    test(`retained Grid and transaction result release owned rows on replacement/destroy (grouped=${grouped}, Chromium GC)`, async ({
+        page,
+        browserName,
+    }) => {
+        await page.evaluate(async (grouped) => {
+            const f = window.nextGridInteractionFixture;
+            const Constructor = f.grid.constructor as typeof Grid;
+            f.grid.destroy();
+            const oldRow = { id: 'a', value: 1 };
+            const currentRow = { id: 'a', value: 2 };
+            const common = {
+                container: document.querySelector<HTMLElement>('#grid')!,
+                rowData: [oldRow, { id: 'b', value: 3 }],
+                rowKey: 'id' as const,
+                columnDefs: [{ key: 'id' as const }, { key: 'value' as const }],
+            };
+            const grid = new Constructor<{ id: string; value: number }>(
+                grouped
+                    ? {
+                          ...common,
+                          rowGrouping: { columns: ['id'] },
+                          valueColumns: [{ colId: 'value', aggFunc: 'sum' }],
+                          defaultExpandedDepth: 'all',
+                      }
+                    : common,
+            );
+            const settle = (): Promise<void> =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                );
+            await settle();
+            const pipeline = Reflect.get(grid, 'commandPipeline') as {
+                getIdentityModel(): { getRowId(index: number): string };
+            };
+            const result = grid.applyRowTransaction({
+                update: [
+                    {
+                        rowId: pipeline.getIdentityModel().getRowId(0),
+                        data: currentRow,
+                    },
+                ],
+            });
+            await settle();
+            const probe: RetentionProbe = {
+                grid,
+                result,
+                oldRow: new WeakRef(oldRow),
+                currentRow: new WeakRef(currentRow),
+            };
+            Reflect.set(window, 'rowTransactionRetention', probe);
+        }, grouped);
+        const session =
+            browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+        if (session) {
+            await session.send('HeapProfiler.collectGarbage');
+            await session.send('HeapProfiler.collectGarbage');
+            expect(
+                await page.evaluate(() => {
+                    const probe = Reflect.get(window, 'rowTransactionRetention') as RetentionProbe;
+                    return {
+                        old: Boolean(probe.oldRow.deref()),
+                        current: Boolean(probe.currentRow.deref()),
+                    };
+                }),
+            ).toEqual({ old: false, current: true });
+        }
+        const cleanup = await page.evaluate(() => {
+            const probe = Reflect.get(window, 'rowTransactionRetention') as RetentionProbe;
+            probe.grid.destroy();
+            const pipeline = Reflect.get(probe.grid, 'commandPipeline') as object;
+            const rows = Reflect.get(pipeline, 'rowModel') as { getSourceRowCount(): number };
+            const renderer = Reflect.get(probe.grid, 'rowRenderer') as object;
+            return {
+                rows: rows.getSourceRowCount(),
+                identity: Reflect.get(pipeline, 'identityModel'),
+                activeModel: Reflect.get(renderer, 'activeRowModel'),
+                nodes: document.querySelectorAll('.grid-container').length,
+                status: probe.result.status,
+            };
+        });
+        expect(cleanup).toEqual({
+            rows: 0,
+            identity: null,
+            activeModel: null,
+            nodes: 0,
+            status: 'applied',
+        });
+        if (session) {
+            await session.send('HeapProfiler.collectGarbage');
+            await session.send('HeapProfiler.collectGarbage');
+            expect(
+                await page.evaluate(() => {
+                    const probe = Reflect.get(window, 'rowTransactionRetention') as RetentionProbe;
+                    return {
+                        old: Boolean(probe.oldRow.deref()),
+                        current: Boolean(probe.currentRow.deref()),
+                    };
+                }),
+            ).toEqual({ old: false, current: false });
+            await session.detach();
+        }
+        await page.evaluate(() => Reflect.deleteProperty(window, 'rowTransactionRetention'));
+    });
 
 test('row data revisions distinguish changed formatter errors without repeating unrelated cell errors', async ({
     page,

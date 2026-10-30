@@ -87,6 +87,32 @@ body.sb-main-centered #storybook-root {
     }
 }
 
+.next-grid-stabilization-story {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+
+    .next-grid-story-toolbar > label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font:
+            12px/1.4 system-ui,
+            sans-serif;
+    }
+
+    input[type='number'] {
+        width: 64px;
+    }
+
+    .next-grid-story-status {
+        min-width: 0;
+        padding-top: 8px;
+        overflow-wrap: anywhere;
+        font:
+            12px/1.4 system-ui,
+            sans-serif;
+    }
+}
+
 .next-grid-story:has(.next-grid-story-after) {
     grid-template-rows: auto minmax(0, 1fr) auto;
 }

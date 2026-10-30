@@ -109,11 +109,14 @@ function harness(
     requests: Readonly<RemoteRowsRequest>[];
     resolvers: ((result: RemoteRowsResult<Row>) => void)[];
     presentationFailure: (fail: boolean) => void;
+    commitFailure: (fail: boolean) => void;
     destroyed: () => number;
+    eventService: GridEventService;
 } {
     const requests: Readonly<RemoteRowsRequest>[] = [];
     const resolvers: ((result: RemoteRowsResult<Row>) => void)[] = [];
     let fail = false;
+    let failCommit = false;
     let destroyed = 0;
     const rows = new InfiniteRowModel<Row>({
         initialRowCount: { kind: 'known', count: 100 },
@@ -147,6 +150,7 @@ function harness(
         },
     ]);
     const stateModel = new GridStateModel(initialState, (id) => columns.hasColumn(id));
+    const eventService = new GridEventService();
     const pipeline = new GridCommandPipeline({
         rowModel: rows,
         rowIdGetter: (row): string => row.id,
@@ -158,7 +162,7 @@ function harness(
         stateModel,
         columnModel: columns,
         valueService: new ValueService<Row>(),
-        eventService: new GridEventService(),
+        eventService,
         hooks: {
             resetScrollTop: (): void => {},
             updatePresentation: (): void => {},
@@ -167,7 +171,9 @@ function harness(
             ensureVisible: (): boolean => true,
             preparePresentation: (): (() => void) => {
                 if (fail) throw new Error('presentation rejected');
-                return (): void => {};
+                return (): void => {
+                    if (failCommit) throw new Error('native presentation rejected');
+                };
             },
         },
     });
@@ -181,15 +187,282 @@ function harness(
         presentationFailure: (value): void => {
             fail = value;
         },
+        commitFailure: (value): void => {
+            failCommit = value;
+        },
         destroyed: () => destroyed,
+        eventService,
     };
 }
+test('an accepted API mutation delivers its logical event even if native presentation fails', () => {
+    const h = harness();
+    const events: number[] = [];
+    h.eventService.addEventListener('stateChanged', (event) =>
+        events.push(event.transactionVersion),
+    );
+    const before = h.pipeline.getVersions();
+    h.commitFailure(true);
+    assert.throws(
+        () =>
+            h.pipeline.applyStatePatch(
+                { version: 1, sort: [{ colId: 'value', direction: 'desc' }] },
+                'api',
+            ),
+        /native presentation rejected/,
+    );
+    assert.equal(h.pipeline.getState().sort[0]?.direction, 'desc');
+    assert.equal(h.pipeline.getVersions().modelVersion, before.modelVersion + 1);
+    assert.deepEqual(events, [before.transactionVersion + 1]);
+    h.pipeline.destroy();
+});
 test('remote pipeline initializes constructor pagination without I/O or local processing', () => {
     const h = harness({ version: 1, pagination: { enabled: true, page: 2, pageSize: 10 } });
     assert.equal(h.rows.getDisplayedRowCount(), 10);
     assert.equal(h.rows.getSourceIndex(0), 20);
     assert.equal(h.requests.length, 0);
     h.pipeline.destroy();
+});
+
+test('datasource preparation failure retains pending work without retrying unchanged inputs', () => {
+    const h = harness();
+    let key = 'layout-1';
+    const pending = h.rows.getPendingDatasourceRevision();
+    assert.notEqual(pending, null);
+    const frame = h.pipeline.prepareDatasourceFrame((): string => key)!;
+    assert.equal(h.rows.getPendingDatasourceRevision(), pending);
+    frame.rejectPreparation();
+    assert.equal(
+        h.pipeline.prepareDatasourceFrame((): string => key),
+        null,
+    );
+    assert.equal(h.rows.getPendingDatasourceRevision(), pending);
+    key = 'layout-2';
+    const retry = h.pipeline
+        .prepareDatasourceFrame((): string => key)!
+        .prepare(h.columns.getLayoutSnapshot());
+    retry.commit();
+    assert.equal(h.rows.getPendingDatasourceRevision(), pending);
+    retry.emit();
+    assert.equal(h.rows.getPendingDatasourceRevision(), null);
+    h.pipeline.destroy();
+});
+
+test('datasource delivery is frozen at acceptance and cannot be repeated after a later source update', async () => {
+    const h = harness();
+    const delivered: unknown[] = [];
+    h.eventService.addEventListener('datasourceChanged', (event) => delivered.push(event.data));
+    h.rows.setRange({ first: 0, last: 9 });
+    h.resolvers[0]({
+        startRow: 0,
+        rows: Array.from({ length: 10 }, (_, i) => ({ id: String(i), value: i })),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const frame = h.pipeline.prepareDatasourceFrame()!.prepare(h.columns.getLayoutSnapshot());
+    frame.commit();
+    const accepted = h.pipeline.getDatasourceState();
+    h.rows.setRange({ first: 20, last: 29 });
+    const newer = h.rows.getPendingDatasourceRevision();
+    frame.emit();
+    assert.deepEqual(delivered, [accepted]);
+    assert.equal(h.rows.getPendingDatasourceRevision(), newer);
+    frame.emit();
+    assert.equal(delivered.length, 1);
+    h.pipeline.destroy();
+});
+
+test('a failed datasource listener does not repeat delivery or logical acceptance', () => {
+    const h = harness();
+    let calls = 0;
+    h.eventService.addEventListener('datasourceChanged', (): void => {
+        calls++;
+        throw new Error('listener');
+    });
+    const frame = h.pipeline.prepareDatasourceFrame()!.prepare(h.columns.getLayoutSnapshot());
+    frame.commit();
+    const versions = h.pipeline.getVersions();
+    assert.throws(() => frame.emit(), AggregateError);
+    assert.equal(h.rows.getPendingDatasourceRevision(), null);
+    assert.equal(h.pipeline.prepareDatasourceFrame(), null);
+    assert.doesNotThrow(() => frame.emit());
+    assert.equal(calls, 1);
+    assert.deepEqual(h.pipeline.getVersions(), versions);
+    h.pipeline.destroy();
+});
+
+test('a retired datasource frame cannot deliver after destroy', () => {
+    const h = harness();
+    let calls = 0;
+    h.eventService.addEventListener('datasourceChanged', () => {
+        calls++;
+    });
+    const frame = h.pipeline.prepareDatasourceFrame()!.prepare(h.columns.getLayoutSnapshot());
+    frame.commit();
+    h.pipeline.destroy();
+    assert.doesNotThrow(() => frame.emit());
+    assert.equal(calls, 0);
+    h.pipeline.destroy();
+});
+
+for (const stage of ['prepare', 'commit'] as const) {
+    test(`datasource ${stage} rejects an intervening accepted command before writing metadata`, () => {
+        const h = harness();
+        const prepared = h.pipeline.prepareDatasourceFrame()!;
+        const frame = stage === 'commit' ? prepared.prepare(h.columns.getLayoutSnapshot()) : null;
+        h.pipeline.setFocusedHeader('value');
+        const before = h.pipeline.getVersions();
+        const pending = h.rows.getPendingDatasourceRevision();
+        assert.throws(
+            () => (frame ? frame.commit() : prepared.prepare(h.columns.getLayoutSnapshot())),
+            /stale datasource/i,
+        );
+        assert.deepEqual(h.pipeline.getVersions(), before);
+        assert.equal(h.rows.getPendingDatasourceRevision(), pending);
+        prepared.rejectPreparation();
+        assert.equal(h.pipeline.isDatasourceFrameBlocked(), false);
+        const current = h.pipeline.prepareDatasourceFrame()!.prepare(h.columns.getLayoutSnapshot());
+        current.commit();
+        current.emit();
+        assert.equal(h.pipeline.getFocusPosition()?.kind, 'header');
+        h.pipeline.destroy();
+    });
+}
+
+test('remote acknowledgement cannot consume newer responses or a replaced datasource generation', async () => {
+    const h = harness();
+    h.rows.setRange({ first: 0, last: 9 });
+    const owner = h.rows.getDatasourceOwner();
+    const generation = h.rows.getDatasourceGeneration();
+    const loading = h.rows.getPendingDatasourceRevision()!;
+    h.resolvers[0]({
+        startRow: 0,
+        rows: Array.from({ length: 10 }, (_, i) => ({ id: String(i), value: i })),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const loaded = h.rows.getPendingDatasourceRevision()!;
+    assert.ok(loaded > loading);
+    assert.equal(h.rows.acknowledgeDatasourceRevision(loading, owner, generation), true);
+    assert.equal(h.rows.getPendingDatasourceRevision(), loaded);
+    assert.equal(h.rows.acknowledgeDatasourceRevision(loaded, owner, generation), true);
+    assert.equal(h.rows.getPendingDatasourceRevision(), null);
+    h.rows.invalidate();
+    const replacement = h.rows.getPendingDatasourceRevision();
+    assert.ok(replacement !== null && replacement > loaded);
+    assert.equal(h.rows.acknowledgeDatasourceRevision(loaded, owner, generation), false);
+    assert.equal(h.rows.getPendingDatasourceRevision(), replacement);
+    h.pipeline.destroy();
+    assert.equal(h.rows.acknowledgeDatasourceRevision(loaded, owner, generation), false);
+});
+
+test('datasource coordinator keeps preparation pending until an accepted presentation', async () => {
+    const { DatasourceFrameCoordinator } =
+        await import('../src/grid/DatasourceFrameCoordinator.ts');
+    const h = harness();
+    const coordinator = new DatasourceFrameCoordinator();
+    const first = coordinator.prepare(h.rows)!;
+    const revision = h.rows.getPendingDatasourceRevision();
+    const candidate = coordinator.prepare(h.rows)!;
+    assert.throws(() => coordinator.assertCurrent(first), /stale/i);
+    assert.equal(h.rows.getPendingDatasourceRevision(), revision);
+    let commits = 0;
+    coordinator.accept(candidate, (): void => {
+        commits++;
+    });
+    assert.equal(commits, 1);
+    assert.equal(
+        coordinator.prepare(h.rows),
+        null,
+        'accepted metadata must not replay before presentation',
+    );
+    assert.equal(
+        h.rows.getPendingDatasourceRevision(),
+        revision,
+        'presentation has not acknowledged the source',
+    );
+    assert.equal(coordinator.acknowledgeAccepted(candidate), true);
+    assert.equal(h.rows.getPendingDatasourceRevision(), null);
+    assert.throws(
+        () =>
+            coordinator.accept(candidate, (): void => {
+                commits++;
+            }),
+        /stale/i,
+    );
+    assert.equal(commits, 1);
+    coordinator.destroy();
+    h.pipeline.destroy();
+});
+
+test('datasource coordinator suppresses failed inputs until revision or invalidation changes', async () => {
+    const { DatasourceFrameCoordinator } =
+        await import('../src/grid/DatasourceFrameCoordinator.ts');
+    const h = harness();
+    const coordinator = new DatasourceFrameCoordinator();
+    const candidate = coordinator.prepare(h.rows)!;
+    coordinator.rejectPreparation(candidate, 'layout-1');
+    assert.notEqual(h.rows.getPendingDatasourceRevision(), null);
+    assert.equal(
+        coordinator.prepare(h.rows, (): string => 'layout-1'),
+        null,
+    );
+    assert.equal(coordinator.isBlocked(), true);
+    const retry = coordinator.prepare(h.rows, (): string => 'layout-2')!;
+    assert.equal(coordinator.isBlocked(), false);
+    coordinator.rejectPreparation(retry, 'layout-2');
+    h.rows.setRange({ first: 0, last: 9 });
+    assert.notEqual(
+        coordinator.prepare(h.rows, (): string => 'layout-2'),
+        null,
+    );
+    coordinator.destroy();
+    h.pipeline.destroy();
+});
+
+test('datasource coordinator rejects candidates made stale by an accepted response', async () => {
+    const { DatasourceFrameCoordinator } =
+        await import('../src/grid/DatasourceFrameCoordinator.ts');
+    const h = harness();
+    const coordinator = new DatasourceFrameCoordinator();
+    h.rows.setRange({ first: 0, last: 9 });
+    const candidate = coordinator.prepare(h.rows)!;
+    h.resolvers[0]({
+        startRow: 0,
+        rows: Array.from({ length: 10 }, (_, i) => ({ id: String(i), value: i })),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.throws(() => coordinator.accept(candidate, (): void => {}), /stale/i);
+    const next = coordinator.prepare(h.rows)!;
+    assert.ok(next.revision > candidate.revision);
+    coordinator.accept(next, (): void => {});
+    assert.equal(coordinator.acknowledgeAccepted(next), true);
+    assert.equal(h.rows.getPendingDatasourceRevision(), null);
+    coordinator.destroy();
+    h.pipeline.destroy();
+});
+
+test('datasource coordinator retires tokens on source replacement and releases only its own lifetime', async () => {
+    const { DatasourceFrameCoordinator } =
+        await import('../src/grid/DatasourceFrameCoordinator.ts');
+    const h = harness();
+    const other = harness();
+    const coordinator = new DatasourceFrameCoordinator();
+    const retired = coordinator.prepare(h.rows)!;
+    coordinator.accept(retired, (): void => {});
+    h.rows.invalidate();
+    assert.equal(coordinator.acknowledgeAccepted(retired), false);
+    const next = coordinator.prepare(other.rows)!;
+    assert.throws(() => coordinator.accept(retired, (): void => {}), /stale/i);
+    coordinator.accept(next, (): void => {});
+    coordinator.destroy();
+    assert.equal(coordinator.acknowledgeAccepted(next), false);
+    assert.throws(() => coordinator.prepare(other.rows), /destroyed/i);
+    assert.equal(other.rows.getTotalRowCount(), 100);
+    assert.equal(h.destroyed(), 0);
+    assert.equal(other.destroyed(), 0);
+    h.pipeline.destroy();
+    other.pipeline.destroy();
 });
 
 test('datasource identity callbacks reuse an active processing guard but cannot mutate the grid', () => {

@@ -5,6 +5,8 @@ export default defineConfig({
     ...baseConfig,
     testMatch: [
         '**/column-engine.spec.ts',
+        '**/datasource-frame.spec.ts',
+        '**/stabilization-scroll.spec.ts',
         '**/surface-rows.spec.ts',
         '**/pinned-grid.spec.ts',
         '**/column-groups.spec.ts',

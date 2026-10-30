@@ -406,6 +406,70 @@ describe('Row identity projection and bounded capabilities', () => {
         assert.equal(calls, 3);
     });
 
+    test('client retention does not consume an unused source-sized cohort but still checks lifecycle', () => {
+        const identity = new RowIdentityModel(new ClientSideRowModel(rows), {
+            kind: 'key',
+            keys: ['id'],
+        });
+        identity.prepareClient();
+        let iterations = 0;
+        function* indices(): Generator<number> {
+            iterations++;
+            yield* rows.keys();
+        }
+        const ids = rows.map((_, index) => identity.getRowId(index));
+        identity.retainSourceIndices(indices());
+        assert.equal(iterations, 0);
+        assert.equal((Reflect.get(identity, 'retained') as ReadonlySet<number>).size, 0);
+        assert.deepEqual(
+            rows.map((_, index) => identity.getRowId(index)),
+            ids,
+        );
+        identity.destroy();
+        assert.throws(() => identity.retainSourceIndices(indices()), /destroyed/);
+        assert.equal(iterations, 0);
+    });
+
+    test('direct retention consumes lazy indices synchronously and rejects stale epochs before iteration', () => {
+        class RevisionedRows extends DirectRowModel<Row> {
+            revision = 0;
+            getSourceIdentityRevision(): number {
+                return this.revision;
+            }
+        }
+        let getters = 0;
+        const source = new RevisionedRows({
+            getRowCount: (): number => rows.length,
+            getRow: (index): Row => rows[index],
+            getRowId: (row): string => {
+                getters++;
+                return String(row.id);
+            },
+        });
+        const identity = new RowIdentityModel(source, null, { directCacheLimit: 1 });
+        identity.getRowId(0);
+        let iterations = 0;
+        function* indices(): Generator<number> {
+            iterations++;
+            yield 0;
+        }
+        identity.retainSourceIndices(indices());
+        assert.equal(iterations, 1);
+        identity.getRowId(1);
+        identity.getRowId(2);
+        const calls = getters;
+        assert.equal(identity.getRowId(0), '1');
+        assert.equal(getters, calls);
+        assert.ok(identity.getCacheSize() <= 2);
+        source.revision++;
+        assert.throws(() => identity.retainSourceIndices(indices()), /epoch is stale/);
+        assert.equal(iterations, 1);
+        assert.deepEqual([...(Reflect.get(identity, 'retained') as ReadonlySet<number>)], [0]);
+        identity.destroy();
+        assert.throws(() => identity.retainSourceIndices(indices()), /destroyed/);
+        assert.equal(iterations, 1);
+    });
+
     test('lazy million-source reads stay bounded and retained identities are not evicted', () => {
         let reads = 0;
         let getters = 0;

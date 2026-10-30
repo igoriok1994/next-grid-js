@@ -32,7 +32,7 @@ test('records complete hierarchy commands, deep/sparse stress and the disabled f
         contentType: 'application/json',
     });
     expect(report.fixtureId).toBe('phase7-hierarchy-v1');
-    expect(report.samples).toBe(5);
+    expect(report.samples).toBe(25);
     expect(report.warmups).toBe(1);
     expect(report.environment.viewport).toEqual([1280, 800]);
     expect(report.cases).toHaveLength(30);
@@ -42,8 +42,8 @@ test('records complete hierarchy commands, deep/sparse stress and the disabled f
     expect(report.cases.every((item) => item.durationsMs.length === report.samples)).toBe(true);
     for (const item of report.cases) {
         const sorted = [...item.durationsMs].sort((left, right) => left - right);
-        expect(item.p50Ms).toBe(sorted[2]);
-        expect(item.p95Ms).toBe(sorted[4]);
+        expect(item.p50Ms).toBe(sorted[12]);
+        expect(item.p95Ms).toBe(sorted[23]);
         expect(item.renderDurationsMs).toEqual(
             item.observations.flatMap((sample) => sample.renderDurationsMs),
         );
@@ -59,6 +59,9 @@ test('records complete hierarchy commands, deep/sparse stress and the disabled f
     expect(report.cases.find((item) => item.workload === 'sparse-jump')?.details).toMatchObject({
         metadataProbe: { metadataEntries: expect.any(Number), payloadRows: expect.any(Number) },
     });
+    const sparse = report.cases.find((item) => item.workload === 'sparse-jump')!;
+    expect(sparse.details.requests).toBeLessThan(4 + 6 * (report.samples + report.warmups));
+    expect(sparse.details.data).toMatchObject({ cacheCapacity: 4, pendingRequests: 0 });
     for (const workload of [
         'flat-construction',
         'flat-filter',

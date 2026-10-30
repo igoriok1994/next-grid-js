@@ -191,6 +191,38 @@ export class SelectionModel {
         );
     }
 
+    /** Recomputed per logical row; output borrows column sets only until painting finishes. */
+    collectCellSelectionColumns(
+        output: ReadonlySet<string>[],
+        rowId: string | null,
+        sourceIndex: number,
+        dataEpoch: string,
+        displayIndex: number,
+        hasData: boolean,
+        hasHierarchy: boolean,
+        excludedRangeId?: string,
+    ): void {
+        output.length = 0;
+        const hasDisplay = hasHierarchy && Number.isSafeInteger(displayIndex) && displayIndex >= 0;
+        for (const range of this.ranges) {
+            if (range.state.rangeId === excludedRangeId) continue;
+            const displaySelected =
+                hasDisplay &&
+                range.displayRows !== null &&
+                displayIndex >= range.displayRows.first &&
+                displayIndex <= range.displayRows.last;
+            const cohort = range.state.rows;
+            const dataSelected =
+                hasData &&
+                (range.rows
+                    ? rowId !== null && range.rows.has(rowId)
+                    : cohort.kind === 'sourceIntervals' &&
+                      cohort.dataEpoch === dataEpoch &&
+                      includesIndex(cohort.intervals, sourceIndex));
+            if (displaySelected || dataSelected) output.push(range.columns);
+        }
+    }
+
     prepareRows(
         rows: readonly Readonly<SelectedRowEntry>[],
         identity?: SelectionState['rowIdentity'],

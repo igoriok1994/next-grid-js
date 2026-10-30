@@ -648,6 +648,38 @@ describe('Hierarchy participants in the existing command pipeline', () => {
         h.pipeline.destroy();
     });
 
+    test('retained hierarchy selection passes a lazy identity cohort without changing selection', (context) => {
+        const h = harness(false, false, true, undefined, false, {
+            rowSelection: { mode: 'multiple', retainHiddenSelection: true },
+        });
+        h.pipeline.initialize();
+        h.pipeline.selectAllRows('filtered');
+        const selection = h.pipeline.getSelectionState();
+        const versions = h.pipeline.getVersions();
+        const identity = h.pipeline.getIdentityModel();
+        const retain = identity.retainSourceIndices.bind(identity);
+        const cohorts: Iterable<number>[] = [];
+        context.mock.method(identity, 'retainSourceIndices', (indices: Iterable<number>): void => {
+            cohorts.push(indices);
+            retain(indices);
+        });
+        h.events.length = 0;
+        h.pipeline.expandAllGroups();
+        h.pipeline.collapseAllGroups();
+        assert.equal(h.pipeline.getIdentityModel(), identity);
+        assert.deepEqual(h.pipeline.getSelectionState(), selection);
+        assert.equal(h.pipeline.getVersions().selectionVersion, versions.selectionVersion);
+        assert.equal(h.pipeline.getVersions().transactionVersion, versions.transactionVersion + 2);
+        assert.equal(h.events.filter((event) => event.type === 'selectionChanged').length, 0);
+        assert.equal(h.events.filter((event) => event.type === 'hierarchyChanged').length, 2);
+        assert.equal(cohorts.length, 2);
+        for (const cohort of cohorts) {
+            assert.equal(Array.isArray(cohort), false);
+            assert.deepEqual([...cohort], [0, 1, 2]);
+        }
+        h.pipeline.destroy();
+    });
+
     test('row select-all uses eligible source membership, page ranks and not synthetic or collapsed nodes', () => {
         const h = harness(false, false, true, undefined, false, {
             rowSelection: { mode: 'multiple', retainHiddenSelection: true },

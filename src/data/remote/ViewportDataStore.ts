@@ -55,6 +55,7 @@ export class ViewportDataStore<T extends object> {
     private readonly pending = new Map<number, RowVersion<T>>();
     private readonly ids = new Map<string, number>();
     private generation = 0;
+    private revision = 0;
     private identityRevision = 0;
     private range: Readonly<{ first: number; last: number }> | null = null;
     private dirty = false;
@@ -88,6 +89,9 @@ export class ViewportDataStore<T extends object> {
     }
     getGeneration(): number {
         return this.generation;
+    }
+    getRevision(): number {
+        return this.revision;
     }
     getSourceIdentityRevision(): number {
         return this.identityRevision;
@@ -133,6 +137,7 @@ export class ViewportDataStore<T extends object> {
         }
         if (this.range?.first === first && this.range.last === last) return;
         this.generation++;
+        this.revision++;
         this.reportedCollision = undefined;
         this.range = Object.freeze({ first, last });
         this.pending.clear();
@@ -362,6 +367,7 @@ export class ViewportDataStore<T extends object> {
         for (const [id, index] of ids) this.ids.set(id, index);
     }
     private markPending(): void {
+        this.revision++;
         if (this.dirty) return;
         this.dirty = true;
         try {
@@ -372,6 +378,7 @@ export class ViewportDataStore<T extends object> {
     }
     private reset(): void {
         this.generation++;
+        this.revision++;
         this.identityRevision++;
         this.reportedCollision = undefined;
         this.range = null;

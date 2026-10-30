@@ -1,0 +1,231 @@
+import type { FocusPosition, IndexRange, VerticalScrollState, ViewportSnapshot } from '../types';
+import type { OwnedRowModel } from '../model/RowModel';
+import type { ColumnModel } from '../model/ColumnModel';
+import { getReachableLeafIds } from '../model/GridNavigation';
+import { isAsyncRowModel } from '../model/AsyncRowModel';
+import type { GridDom } from '../rendering/DomBuilder';
+import type { ViewportModel } from '../rendering/ViewportModel';
+import type { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
+import type { RowPool } from '../rendering/RowPool';
+import type { RowRenderer, RowRenderResult } from '../rendering/RowRenderer';
+import type { HeaderRenderer } from '../rendering/HeaderRenderer';
+import type { GroupHeaderRenderer } from '../rendering/GroupHeaderRenderer';
+import type { GridCommandPipeline } from './GridCommandPipeline';
+import type { GridStateModel } from './GridStateModel';
+import type { GridFocusController } from './GridFocusController';
+import type { GridEditController } from './GridEditController';
+import type { GridSelectionController } from './GridSelectionController';
+import type { ColumnMenuController } from './ColumnMenuController';
+
+/** Reused only during a synchronous frame; Grid clears borrowed source references afterward. */
+export interface GridFrameContext<T extends object> {
+    rowModel: OwnedRowModel<T> | null;
+    viewport: Readonly<ViewportSnapshot> | null;
+    rowCount: number;
+    headerRowHeight: number;
+}
+
+interface RenderServices<T extends object> {
+    readonly dom: GridDom;
+    readonly columns: ColumnModel<T>;
+    readonly viewport: ViewportModel;
+    readonly surfaces: SurfaceCoordinator;
+    readonly pool: RowPool;
+    readonly rows: RowRenderer<T>;
+    readonly headers: HeaderRenderer<T>;
+    readonly groups: GroupHeaderRenderer | null;
+    readonly headerRowCount: number;
+    readonly commands: GridCommandPipeline<T>;
+    readonly state: GridStateModel;
+    readonly focus: GridFocusController;
+    readonly edit: GridEditController<T> | null;
+    readonly selection: GridSelectionController | null;
+    readonly menu: ColumnMenuController | null;
+    readonly rowSelectionEnabled: boolean;
+    readonly cellSelectionEnabled: boolean;
+    readonly getCheckboxColumnId: () => string | null;
+    readonly getBoundFocusTarget: (position: NonNullable<FocusPosition>) => HTMLElement | null;
+}
+
+/** Shared range/pool/bind using captured viewport metrics; owns no scheduler. */
+export class GridRenderPipeline<T extends object> {
+    private rowRange: Readonly<IndexRange> = { first: 0, last: -1 };
+    private columnRange: Readonly<IndexRange> = { first: 0, last: -1 };
+    private verticalScroll: Readonly<VerticalScrollState> | null = null;
+    private reportedHeaderOffsetWrites = 0;
+    private readonly writes = { canvasHeight: 0, headerOffset: 0, headerBindings: 0 };
+
+    constructor(private services: Readonly<RenderServices<T>> | null) {}
+
+    render(frame: Readonly<GridFrameContext<T>>): Readonly<RowRenderResult> {
+        const services = this.assertActive();
+        const { rowModel, viewport: snapshot, rowCount } = frame;
+        if (!rowModel || !snapshot) throw new Error('Missing current grid frame context');
+        const verticalScroll = services.viewport.getVerticalScrollState(rowCount);
+        const canvasHeightWrite = services.rows.setCanvasHeight(
+            services.viewport.getPhysicalCanvasHeight(rowCount),
+        );
+        const columnRange = services.viewport.getColumnRange(services.columns);
+        const layout = services.columns.getLayoutSnapshot();
+        const centerCapacity =
+            snapshot.width > 0
+                ? services.columns.getMaxVisibleColumnCount(
+                      snapshot.width,
+                      services.viewport.getColumnOverscan(),
+                  )
+                : 0;
+        const pinnedCapacity = [layout.start.renderRange, layout.end.renderRange].reduce(
+            (sum, range) => sum + Math.max(0, range.last - range.first + 1),
+            0,
+        );
+        const cellCapacity = centerCapacity + pinnedCapacity;
+        services.pool.ensureCapacity(
+            services.dom.bodyCenterContent,
+            services.viewport.getRequiredRowCapacity(),
+            cellCapacity,
+            layout.start.columns.length + layout.end.columns.length > 0
+                ? {
+                      start: services.dom.bodyPinnedStartContent,
+                      end: services.dom.bodyPinnedEndContent,
+                  }
+                : undefined,
+            services.commands.getHierarchyView() !== null,
+        );
+        services.headers.ensureCapacity(cellCapacity);
+        services.groups?.ensureCapacity(cellCapacity * (services.headerRowCount - 1));
+        const groupLabels = services.groups?.render(
+            layout,
+            columnRange,
+            services.surfaces.getGeometry().centerCanvasWidth,
+            frame.headerRowHeight,
+        );
+
+        const headerOffsetWrites = services.surfaces.getHeaderOffsetWriteCount();
+        const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
+        this.reportedHeaderOffsetWrites = headerOffsetWrites;
+        const rowRange = services.viewport.getRowRange(rowCount);
+        if (isAsyncRowModel(rowModel))
+            services.commands.runValueProcessing(() => rowModel.setRange(rowRange));
+        services.edit?.beforeBind((session) => {
+            if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
+                return false;
+            const column = services.columns.getColumnById(session.colId);
+            if (!column?.isVisible || !getReachableLeafIds(layout).includes(session.colId))
+                return false;
+            if (column.pinned) return true;
+            const index = layout.center.columns.findIndex((item) => item.colId === session.colId);
+            return index >= columnRange.first && index <= columnRange.last;
+        });
+        const versions = services.commands.getVersions();
+        services.focus.beforeBind(
+            `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
+        );
+        const rowStats = services.commands.runValueProcessing(() =>
+            services.rows.render(
+                rowModel,
+                rowRange,
+                columnRange,
+                verticalScroll,
+                {
+                    centerCanvasWidth: services.surfaces.getGeometry().centerCanvasWidth,
+                },
+                services.commands.getSelectionModel()
+                    ? {
+                          model: services.commands.getSelectionModel()!,
+                          identity: services.commands.getIdentityModel(),
+                          checkboxColId: services.getCheckboxColumnId(),
+                          rowEnabled: services.rowSelectionEnabled,
+                          cellEnabled: services.cellSelectionEnabled,
+                          preview: services.selection?.getPreview() ?? null,
+                      }
+                    : undefined,
+                services.commands.getHierarchyView(),
+            ),
+        );
+        const headerStats = services.headers.render(
+            columnRange,
+            services.state.getCommittedState().sort,
+            {
+                start: services.dom.headerStartRow,
+                end: services.dom.headerEndRow,
+                centerCanvasWidth: services.surfaces.getGeometry().centerCanvasWidth,
+                groupLabels,
+            },
+            services.getCheckboxColumnId() !== null
+                ? {
+                      colId: services.getCheckboxColumnId(),
+                      summary: services.commands.getRowSelectionSummary(),
+                  }
+                : undefined,
+        );
+        services.menu?.afterRender();
+        services.dom.gridRoot.setAttribute(
+            'role',
+            services.commands.getHierarchyView() ? 'treegrid' : 'grid',
+        );
+        services.dom.gridRoot.setAttribute(
+            'aria-rowcount',
+            String(
+                isAsyncRowModel(rowModel) && rowModel.getRowCountState().kind === 'estimated'
+                    ? -1
+                    : rowCount + services.headerRowCount,
+            ),
+        );
+        services.dom.gridRoot.setAttribute(
+            'aria-colcount',
+            String(
+                layout.start.columns.length +
+                    layout.center.columns.length +
+                    layout.end.columns.length,
+            ),
+        );
+
+        const position = services.focus.ownsNavigationFocus()
+            ? services.commands.getFocusPosition()
+            : null;
+        const visiblePosition =
+            position && services.getBoundFocusTarget(position) ? position : null;
+        services.rows.paintFocus(visiblePosition, versions.focusVersion);
+        services.headers.paintFocus(visiblePosition, versions.focusVersion);
+        services.focus.afterBind();
+        services.edit?.afterBind();
+        services.selection?.paintFillHandle();
+        this.rowRange = rowRange;
+        this.columnRange = columnRange;
+        this.verticalScroll = verticalScroll;
+        this.writes.canvasHeight = canvasHeightWrite ? 1 : 0;
+        this.writes.headerOffset = headerOffsetWrite;
+        this.writes.headerBindings = headerStats.bindingWrites;
+        return rowStats;
+    }
+
+    getRowRange(): Readonly<IndexRange> {
+        return this.rowRange;
+    }
+    getColumnRange(): Readonly<IndexRange> {
+        return this.columnRange;
+    }
+    getVerticalScroll(): Readonly<VerticalScrollState> {
+        if (!this.verticalScroll) throw new Error('Grid frame has not been bound');
+        return this.verticalScroll;
+    }
+    getWrites(): Readonly<{ canvasHeight: number; headerOffset: number; headerBindings: number }> {
+        return this.writes;
+    }
+
+    destroy(): void {
+        this.services = null;
+        this.verticalScroll = null;
+        this.rowRange = { first: 0, last: -1 };
+        this.columnRange = { first: 0, last: -1 };
+        this.reportedHeaderOffsetWrites = 0;
+        this.writes.canvasHeight = 0;
+        this.writes.headerOffset = 0;
+        this.writes.headerBindings = 0;
+    }
+
+    private assertActive(): Readonly<RenderServices<T>> {
+        if (!this.services) throw new Error('Cannot use a destroyed grid render pipeline');
+        return this.services;
+    }
+}

@@ -1,0 +1,192 @@
+import type { LegacyGridState } from '../types';
+import type { GridDom } from '../rendering/DomBuilder';
+import type { FooterRenderer } from '../rendering/FooterRenderer';
+import type { OverlayRenderer } from '../rendering/OverlayRenderer';
+import type { ViewportModel } from '../rendering/ViewportModel';
+import type { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
+import { resolvePinnedSurfaceGeometry } from '../model/PinnedSurfaceGeometry';
+import {
+    captureConstructionViewportMetrics,
+    type ConstructionViewportMetrics,
+} from '../rendering/ConstructionViewportMetrics';
+import {
+    measureGridPresentation,
+    type GridPresentationMetrics,
+} from '../rendering/GridLayoutMeasurement';
+import { resolveOverlayState, type OverlayInput } from '../rendering/OverlayModel';
+import type { PinnedInputController } from './PinnedInputController';
+import type { GridPresentationCandidate } from './GridCommandContext';
+
+interface PresentationServices<T extends object> {
+    readonly container: HTMLElement;
+    readonly dom: GridDom;
+    readonly direction: 'ltr' | 'rtl';
+    readonly minCenterWidth: number;
+    readonly viewport: ViewportModel;
+    readonly surfaces: SurfaceCoordinator;
+    readonly footer: FooterRenderer;
+    readonly overlay: OverlayRenderer;
+    readonly pinnedInput: PinnedInputController;
+    readonly cancelInteraction: () => void;
+    readonly getProjectionStamp: () => string;
+    readonly isEstimated: () => boolean;
+    readonly setRowCount: (count: number) => void;
+    readonly updatePresentation: (state: Readonly<LegacyGridState>) => void;
+    readonly getOverlayFlags: (
+        state: Readonly<GridPresentationCandidate<T>['state']>,
+    ) => Pick<OverlayInput, 'filtered' | 'loading' | 'error'>;
+}
+
+/** Owns shell measurement and the accepted geometry fingerprint, not frames or row models. */
+export class GridPresentationCoordinator<T extends object> {
+    private metrics: Readonly<GridPresentationMetrics> | null = null;
+    private accepted: {
+        readonly candidate: Readonly<GridPresentationCandidate<T>>;
+        readonly scrollbarWidth: string;
+        readonly overlayGuard: string;
+        readonly estimated: boolean;
+    } | null = null;
+    private projectionStamp: string | null = null;
+
+    constructor(
+        private services: Readonly<PresentationServices<T>> | null,
+        private calibration: Readonly<ConstructionViewportMetrics>,
+    ) {}
+
+    getCalibration(): Readonly<ConstructionViewportMetrics> {
+        return this.calibration;
+    }
+
+    getMetrics(): Readonly<GridPresentationMetrics> | null {
+        return this.metrics;
+    }
+
+    captureContext(
+        hostSize?: Readonly<{ width: number; height: number }>,
+    ): Readonly<ConstructionViewportMetrics> {
+        const services = this.assertActive();
+        this.calibration = Object.freeze({
+            ...captureConstructionViewportMetrics(
+                services.container,
+                services.direction,
+                getComputedStyle(services.dom.bodyViewport).scrollbarWidth,
+                hostSize,
+            ),
+            minCenterWidth: services.minCenterWidth,
+        });
+        return this.calibration;
+    }
+
+    prepare(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
+        const services = this.assertActive();
+        const canvasHeight = services.viewport.getPhysicalCanvasHeight(candidate.rowCount);
+        const geometry = resolvePinnedSurfaceGeometry({
+            ...this.calibration,
+            startClipWidth: candidate.layout.start.clipWidth,
+            endClipWidth: candidate.layout.end.clipWidth,
+            centerContentWidth: candidate.layout.center.totalWidth,
+        });
+        const metrics = measureGridPresentation(
+            services.container,
+            this.calibration,
+            {
+                canvasWidth: geometry.nativeCanvasWidth,
+                canvasHeight,
+                totalRowCount: candidate.totalRowCount,
+                pagination: candidate.state.pagination,
+                pinBudgetExceeded: candidate.layout.pinBudgetExceeded,
+            },
+            services.dom.gridContainer,
+        );
+        const scrollbarWidth = getComputedStyle(services.dom.bodyViewport).scrollbarWidth;
+        const overlayGuard = getComputedStyle(services.dom.gridContainer).getPropertyValue(
+            '--next-grid-overlay-scrollbar-guard',
+        );
+        const estimated = services.isEstimated();
+        return (): void => {
+            this.assertActive();
+            services.cancelInteraction();
+            this.metrics = metrics;
+            this.accepted = { candidate, scrollbarWidth, overlayGuard, estimated };
+            this.projectionStamp = services.getProjectionStamp();
+            services.setRowCount(candidate.rowCount);
+            services.footer.render(
+                candidate.state.pagination,
+                candidate.totalRowCount,
+                candidate.layout.pinBudgetExceeded,
+                services.isEstimated(),
+            );
+            services.surfaces.commitLayout(candidate.layout, metrics, canvasHeight);
+            services.pinnedInput.setEnabled(
+                candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0,
+            );
+            services.overlay.render(
+                resolveOverlayState({
+                    sourceRowCount: candidate.sourceRowCount,
+                    totalRowCount:
+                        candidate.eligibleRowCount === undefined
+                            ? candidate.totalRowCount
+                            : candidate.eligibleRowCount,
+                    rowCount:
+                        candidate.eligibleRowCount === undefined
+                            ? candidate.rowCount
+                            : candidate.eligibleRowCount === null
+                              ? null
+                              : Math.min(candidate.rowCount, candidate.eligibleRowCount),
+                    ...services.getOverlayFlags(candidate.state),
+                }),
+            );
+        };
+    }
+
+    canReuse(candidate: Readonly<GridPresentationCandidate<T>>): boolean {
+        const services = this.assertActive();
+        const accepted = this.accepted;
+        const metrics = this.metrics;
+        if (!accepted || !metrics || !this.calibration.isMeasurable) return false;
+        const previous = accepted.candidate;
+        if (
+            previous.layout !== candidate.layout ||
+            previous.rowCount !== candidate.rowCount ||
+            previous.totalRowCount !== candidate.totalRowCount ||
+            previous.sourceRowCount !== candidate.sourceRowCount ||
+            previous.eligibleRowCount !== candidate.eligibleRowCount ||
+            previous.state.pagination.enabled !== candidate.state.pagination.enabled ||
+            previous.state.pagination.page !== candidate.state.pagination.page ||
+            previous.state.pagination.pageSize !== candidate.state.pagination.pageSize ||
+            accepted.estimated !== services.isEstimated()
+        )
+            return false;
+        const dom = services.dom;
+        return (
+            dom.header.parentElement!.offsetHeight === metrics.headerHeight &&
+            dom.headerRow.getBoundingClientRect().height === metrics.headerRowHeight &&
+            (dom.footerWrapper.hidden ? 0 : dom.footerWrapper.offsetHeight) ===
+                metrics.footerHeight &&
+            getComputedStyle(dom.bodyViewport).scrollbarWidth === accepted.scrollbarWidth &&
+            getComputedStyle(dom.gridContainer).getPropertyValue(
+                '--next-grid-overlay-scrollbar-guard',
+            ) === accepted.overlayGuard
+        );
+    }
+
+    commitDataOnly(candidate: Readonly<GridPresentationCandidate<T>>): void {
+        const services = this.assertActive();
+        if (this.projectionStamp !== services.getProjectionStamp()) services.cancelInteraction();
+        services.setRowCount(candidate.rowCount);
+        services.updatePresentation(candidate.state);
+        this.projectionStamp = services.getProjectionStamp();
+    }
+
+    destroy(): void {
+        this.accepted = null;
+        this.metrics = null;
+        this.projectionStamp = null;
+        this.services = null;
+    }
+
+    private assertActive(): Readonly<PresentationServices<T>> {
+        if (!this.services) throw new Error('Cannot use a destroyed grid presentation coordinator');
+        return this.services;
+    }
+}

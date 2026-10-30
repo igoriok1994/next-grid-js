@@ -6,7 +6,7 @@ import type {
     ClientHierarchy,
 } from '../src/data/hierarchy/ClientHierarchy.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
-import { RowIdentityModel } from '../src/model/RowIdentityModel.ts';
+import { RowIdentityModel, type NormalizedRowIdentity } from '../src/model/RowIdentityModel.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
@@ -19,13 +19,30 @@ import type {
     HierarchyBranchKey,
     LegacyGridStatePatch,
     RowDataTransaction,
+    ColumnDef,
 } from '../src/types.ts';
+
+type ColumnCallbacks = Partial<
+    Pick<
+        ColumnDef<Row>,
+        | 'valueGetter'
+        | 'valueParser'
+        | 'valueValidator'
+        | 'valueSetter'
+        | 'valueEquals'
+        | 'isEditable'
+        | 'comparator'
+        | 'filterPredicate'
+        | 'quickFilterTextGetter'
+    >
+>;
 
 interface Row {
     id: string;
     country: string | number | null | undefined;
     team: string;
     amount: number;
+    note?: string;
 }
 const rows: readonly Row[] = [
     { id: 'a', country: 'US', team: 'Red', amount: 30 },
@@ -42,19 +59,30 @@ function input(
         defaultExpandedDepth: 'all',
     },
     processing?: LegacyGridStatePatch,
+    identityKind: 'getter' | 'key' = 'getter',
+    callbacks: ColumnCallbacks = {},
 ): ClientHierarchyInput<Row> {
     const rowModel = new ClientSideRowModel(data);
     const columnModel = new ColumnModel<Row>([
         { key: 'id', isSortable: true, isFilterable: true },
         { key: 'country', isSortable: true, isFilterable: true },
         { key: 'team', isSortable: true, isFilterable: true },
-        { key: 'amount', cellDataType: 'number', isSortable: true, isFilterable: true },
+        {
+            key: 'amount',
+            cellDataType: 'number',
+            isSortable: true,
+            isFilterable: true,
+            ...callbacks,
+        },
     ]);
-    const config = {
-        kind: 'getter',
-        getRowId: (row: Row): string => row.id,
-        sourceProvided: false,
-    } as const;
+    const config: NormalizedRowIdentity<Row> =
+        identityKind === 'key'
+            ? { kind: 'key', keys: ['id'] }
+            : {
+                  kind: 'getter',
+                  getRowId: (row: Row): string => row.id,
+                  sourceProvided: false,
+              };
     const identity = new RowIdentityModel(rowModel, config, {
         createEpoch: (): string => 'source-one',
     });
@@ -91,6 +119,231 @@ function prepare(source: ClientHierarchyInput<Row>): ClientHierarchy<Row> {
 }
 
 describe('Prepared client grouping projection', () => {
+    test('opaque column callbacks keep the full builder rather than infer dependencies', () => {
+        const cases: readonly ColumnCallbacks[] = [
+            { valueGetter: () => 1 },
+            { valueParser: () => 1 },
+            { valueValidator: () => null },
+            { valueSetter: () => rows[0] },
+            { valueEquals: () => false },
+            { isEditable: () => true },
+            { comparator: () => 0 },
+            { filterPredicate: () => true },
+            { quickFilterTextGetter: () => '' },
+        ];
+        for (const callbacks of cases) {
+            const source = input(rows, undefined, undefined, 'key', callbacks);
+            const accepted = prepare(source);
+            const oldIndex = accepted.getBuildContext().index;
+            const changes = prepareClientRowTransaction(source.rowModel, source.identity, {
+                update: [
+                    { rowId: source.identity.getRowId(0)!, data: { ...rows[0], note: 'payload' } },
+                ],
+            });
+            const candidate = clientModule.prepareClientHierarchy(source, accepted, changes);
+            assert.notEqual(candidate.hierarchy.getBuildContext().index, oldIndex);
+            assert.equal(oldIndex.getVersion(), 0);
+            candidate.dispose();
+            changes.identity.destroy();
+            source.identity.destroy();
+            accepted.destroy();
+        }
+    });
+
+    test('query, membership, identity, structural and custom aggregate changes retain full preparation', () => {
+        for (const mode of [
+            'sort',
+            'quick',
+            'group-key',
+            'row-id',
+            'structural',
+            'identity-callback',
+            'group-callback',
+            'custom-aggregate',
+        ]) {
+            const options: HierarchyOptions<Row> | undefined =
+                mode === 'group-callback'
+                    ? {
+                          rowGrouping: {
+                              columns: ['country', 'team'],
+                              keyGetter: ({ value }) => String(value),
+                          },
+                      }
+                    : mode === 'custom-aggregate'
+                      ? {
+                            rowGrouping: { columns: ['country', 'team'] },
+                            valueColumns: [{ colId: 'amount', aggFunc: 'custom' }],
+                            aggregateFunctions: { custom: { compute: () => 1 } },
+                        }
+                      : undefined;
+            const processing: LegacyGridStatePatch | undefined =
+                mode === 'sort'
+                    ? { version: 1, sort: [{ colId: 'amount', direction: 'asc' }] }
+                    : mode === 'quick'
+                      ? { version: 1, quickFilter: 'US' }
+                      : undefined;
+            const source = input(
+                rows,
+                options,
+                processing,
+                mode === 'identity-callback' ? 'getter' : 'key',
+            );
+            const accepted = prepare(source);
+            const oldIndex = accepted.getBuildContext().index;
+            const data =
+                mode === 'group-key'
+                    ? { ...rows[0], country: 'FR' }
+                    : mode === 'row-id'
+                      ? { ...rows[0], id: 'changed' }
+                      : { ...rows[0], note: 'payload' };
+            const changes = prepareClientRowTransaction(
+                source.rowModel,
+                source.identity,
+                mode === 'structural'
+                    ? {
+                          add: [{ id: 'new', country: 'FR', team: 'New', amount: 1 }],
+                      }
+                    : { update: [{ rowId: source.identity.getRowId(0)!, data }] },
+            );
+            const candidate = clientModule.prepareClientHierarchy(source, accepted, changes);
+            assert.notEqual(candidate.hierarchy.getBuildContext().index, oldIndex, mode);
+            assert.equal(oldIndex.getVersion(), 0, mode);
+            candidate.dispose();
+            changes.identity.destroy();
+            source.identity.destroy();
+            accepted.destroy();
+        }
+    });
+
+    for (const aggFunc of ['sum', 'count', 'avg', 'min', 'max'])
+        test(`row-key payload/aggregate updates share ranks and equal the full builder (${aggFunc})`, () => {
+            const source = input(
+                rows,
+                {
+                    rowGrouping: { columns: ['country', 'team'] },
+                    valueColumns: [{ colId: 'amount', aggFunc }],
+                    groupTotals: true,
+                    grandTotal: true,
+                    defaultExpandedDepth: 'all',
+                },
+                undefined,
+                'key',
+            );
+            let accepted = prepare(source);
+            const snapshot = (view: ClientHierarchy<Row>): unknown => ({
+                counts: view.getCounts(),
+                state: view.getState(),
+                pagination: view.getPagination(),
+                nodes: Array.from({ length: view.getCounts().pageNodes }, (_, index) =>
+                    view.getDisplayedRowNode(index),
+                ),
+            });
+            for (const sourceIndex of [0, 1]) {
+                const context = accepted.getBuildContext();
+                const oldIndex = context.index;
+                const oldRankVersion = oldIndex.getRankVersion();
+                const before = snapshot(accepted);
+                const previousData = context.input.rowModel.getSourceRow(sourceIndex)!;
+                const data =
+                    sourceIndex === 0
+                        ? { ...previousData, note: 'updated payload' }
+                        : { ...previousData, amount: 41 };
+                const changes = prepareClientRowTransaction(
+                    context.input.rowModel,
+                    context.input.identity,
+                    {
+                        update: [{ rowId: context.input.identity.getRowId(sourceIndex)!, data }],
+                    },
+                );
+                // An equivalent new runtime forces the original full builder, not this fast path.
+                const full = clientModule.prepareClientHierarchy(
+                    {
+                        ...context.input,
+                        runtime: Object.freeze({ ...context.input.runtime }),
+                    },
+                    accepted,
+                    changes,
+                );
+                const patch = clientModule.prepareClientHierarchy(context.input, accepted, changes);
+                assert.notEqual(full.hierarchy.getBuildContext().index, oldIndex);
+                assert.equal(patch.hierarchy.getBuildContext().index, oldIndex);
+                assert.deepEqual(snapshot(patch.hierarchy), snapshot(full.hierarchy));
+                assert.deepEqual(snapshot(accepted), before);
+                assert.equal(patch.aggregates.work.valueReads, 1);
+                // This counter includes the leaf record and root as well as grouping levels.
+                assert.equal(
+                    patch.aggregates.work.groupsComputed,
+                    context.state.columns.length + 2,
+                );
+                full.dispose();
+                const oldIdentity = accepted.getIdentity();
+                accepted = patch.commit();
+                oldIdentity.destroy();
+                assert.equal(oldIndex.getRankVersion(), oldRankVersion);
+                assert.equal(accepted.getSourceRow(sourceIndex), data);
+                assert.equal(
+                    accepted
+                        .getBuildContext()
+                        .leaves.get(accepted.getBuildContext().sourceLeaves[sourceIndex])?.data,
+                    data,
+                );
+            }
+            accepted.getIdentity().destroy();
+            accepted.destroy();
+        });
+
+    test('payload batches reject overflow atomically and abandoned candidates do not damage shared owners', () => {
+        const source = input(rows, undefined, undefined, 'key');
+        const accepted = prepare(source);
+        const context = accepted.getBuildContext();
+        const snapshot = (): unknown => ({
+            nodes: Array.from({ length: accepted.getCounts().pageNodes }, (_, index) =>
+                accepted.getDisplayedRowNode(index),
+            ),
+            aggregates: accepted.getAggregates(),
+            counts: accepted.getCounts(),
+            version: context.index.getVersion(),
+        });
+        const before = snapshot();
+        const overflow = prepareClientRowTransaction(source.rowModel, source.identity, {
+            update: [0, 2].map((index) => ({
+                rowId: source.identity.getRowId(index)!,
+                data: { ...rows[index], amount: Number.MAX_VALUE },
+            })),
+        });
+        assert.throws(
+            () => clientModule.prepareClientHierarchy(source, accepted, overflow),
+            /overflow/i,
+        );
+        assert.deepEqual(snapshot(), before);
+        overflow.identity.destroy();
+
+        const changes = prepareClientRowTransaction(source.rowModel, source.identity, {
+            update: [0, 1].map((index) => ({
+                rowId: source.identity.getRowId(index)!,
+                data: { ...rows[index], amount: 7, note: 'batch' },
+            })),
+        });
+        const abandoned = clientModule.prepareClientHierarchy(source, accepted, changes);
+        assert.equal(abandoned.hierarchy.getBuildContext().index, context.index);
+        abandoned.dispose();
+        assert.deepEqual(snapshot(), before);
+        const candidate = clientModule.prepareClientHierarchy(source, accepted, changes);
+        const competing = clientModule.prepareClientHierarchy(source, accepted, changes);
+        const current = candidate.commit();
+        assert.throws(() => competing.commit(), /stale|superseded/i);
+        competing.dispose();
+        accepted.destroy();
+        source.identity.destroy();
+        assert.equal(current.getBuildContext().index, context.index);
+        assert.equal(current.getAggregates().getValues(0)?.amount, 74);
+        assert.equal(current.getSourceRow(0), changes.updated[0].data);
+        assert.equal(current.getSourceRow(1), changes.updated[1].data);
+        assert.equal(current.getSourceRow(2), rows[2]);
+        changes.identity.destroy();
+        current.destroy();
+    });
+
     test('structural rank lookup and ancestor fallback use the shared index without reading source rows', () => {
         const source = input(rows, {
             rowGrouping: { columns: ['country', 'team'] },

@@ -68,6 +68,58 @@ function createHarness(
 }
 
 describe('GridCommandPipeline', () => {
+    test('post-commit scroll failure completes versions and logical events before recovery', () => {
+        const columns = new ColumnModel<TestRow>([{ key: 'score', isSortable: true }]);
+        const eventService = new GridEventService();
+        const events: string[] = [];
+        for (const type of ['sortChanged', 'stateChanged', 'modelUpdated'] as const)
+            eventService.addEventListener(type, (event) =>
+                events.push(`${event.type}:${event.transactionVersion}:${event.modelVersion}`),
+            );
+        let accepted = 0;
+        let repaired = 0;
+        let scheduled = 0;
+        const pipeline = new GridCommandPipeline({
+            rowModel: new ClientSideRowModel(rows),
+            columnModel: columns,
+            stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
+            valueService: new ValueService<TestRow>(),
+            eventService,
+            hooks: {
+                resetScrollTop: (): void => {
+                    throw new Error('native reset failed');
+                },
+                updatePresentation: (): void => {},
+                scheduleRender: (): void => {
+                    scheduled++;
+                },
+                onMutationAccepted: (): void => {
+                    accepted++;
+                },
+                onPresentationFailure: (cause): void => {
+                    assert.match(String(cause), /native reset failed/);
+                    repaired++;
+                },
+            },
+        });
+        pipeline.initialize();
+        const before = pipeline.getVersions();
+        pipeline.applyStatePatch(
+            { version: 1, sort: [{ colId: 'score', direction: 'asc' }] },
+            'api',
+        );
+        assert.equal(pipeline.getRowModel().getSourceIndex(0), 1);
+        assert.equal(pipeline.getVersions().transactionVersion, 1);
+        assert.equal(pipeline.getVersions().modelVersion, 1);
+        assert.equal(pipeline.getVersions().processingVersion, before.processingVersion + 1);
+        assert.deepEqual(events, ['sortChanged:1:1', 'stateChanged:1:1', 'modelUpdated:1:1']);
+        assert.deepEqual(
+            { accepted, repaired, scheduled },
+            { accepted: 1, repaired: 1, scheduled: 1 },
+        );
+        pipeline.destroy();
+    });
+
     test('menu providers are read-only and restore their guard after a failure', () => {
         const { pipeline, events } = createHarness();
         const state = pipeline.getState();

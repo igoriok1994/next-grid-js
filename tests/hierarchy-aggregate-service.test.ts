@@ -72,6 +72,88 @@ const rows: readonly Row[] = [
 ];
 
 describe('Prepared hierarchy aggregate owner', () => {
+    test('parent-change analysis is reserved for custom reducer deltas during topology changes', () => {
+        const registry: Readonly<Record<string, AggregateDefinition>> = {
+            compute: {
+                compute: ({ values }): number =>
+                    [...values].reduce<number>((sum, value) => sum + Number(value), 0),
+            },
+            reducer: {
+                compute: (): number => 0,
+                accumulator: {
+                    create: (): Record<string, number> => ({ total: 0 }),
+                    add: (state, value): Record<string, number> => ({
+                        total: Number(state.total) + Number(value),
+                    }),
+                    finish: (state): number => Number(state.total),
+                },
+            },
+        };
+        for (const aggregate of ['sum', 'count', 'avg', 'min', 'max', 'compute', 'reducer']) {
+            const base = input(rows, aggregate, registry);
+            const service = new aggregateModule.AggregationService<Row>();
+            const accepted = service.prepare(base);
+            accepted.commit();
+            const moved = new Map(base.topology);
+            moved.set(1, { ...moved.get(1)!, children: [4, 5] });
+            moved.set(2, { ...moved.get(2)!, children: [3, 6] });
+            moved.set(3, { ...moved.get(3)!, parentHandle: 2 });
+            const nextInput = { ...base, topology: moved };
+            const affected = new Set([3]);
+            const original = globalThis.Set;
+            let fullKeySets = 0;
+            globalThis.Set = class<T> extends original<T> {
+                constructor(values?: Iterable<T> | null) {
+                    if (Object.prototype.toString.call(values) === '[object Map Iterator]')
+                        fullKeySets++;
+                    super(values);
+                }
+            };
+            let candidate: ReturnType<typeof service.prepare>;
+            try {
+                candidate = service.prepare(nextInput, accepted, affected);
+            } finally {
+                globalThis.Set = original;
+            }
+            // Full topology validation is mandatory; only reducer deltas need a second walk.
+            assert.equal(fullKeySets, aggregate === 'reducer' ? 2 : 1, aggregate);
+            const oracleService = new aggregateModule.AggregationService<Row>();
+            const oracle = oracleService.prepare(nextInput);
+            for (const handle of [0, 1, 2])
+                assert.deepEqual(candidate.getValues(handle), oracle.getValues(handle), aggregate);
+            assert.equal(candidate.work.valueReads, 0, aggregate);
+            candidate.commit();
+            oracleService.destroy();
+            service.destroy();
+        }
+    });
+
+    test('snapshot validation avoids duplicate sets for zero/single-child nodes without borrowing caller arrays', () => {
+        const base = input(rows);
+        const original = globalThis.Set;
+        let trivialSets = 0;
+        const service = new aggregateModule.AggregationService<Row>();
+        globalThis.Set = class<T> extends original<T> {
+            constructor(values?: Iterable<T> | null) {
+                if (Array.isArray(values) && values.length < 2) trivialSets++;
+                super(values);
+            }
+        };
+        let candidate: ReturnType<typeof service.prepare>;
+        try {
+            candidate = service.prepare(base);
+        } finally {
+            globalThis.Set = original;
+        }
+        assert.equal(trivialSets, 0);
+        assert.equal(candidate.getValues(0)?.amount, 112);
+        assert.equal(candidate.work.valueReads, 4);
+        (base.topology.get(3)!.children as number[]).push(999);
+        candidate.commit();
+        assert.equal(candidate.getValues(0)?.amount, 112);
+        service.destroy();
+    });
+
     test('an add-only ordered reducer rebuilds affected groups when filtering admits an earlier source', () => {
         const registry: Readonly<Record<string, AggregateDefinition>> = {
             custom: {

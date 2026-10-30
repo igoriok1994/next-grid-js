@@ -1,0 +1,148 @@
+import type {
+    CellEditParams,
+    CellEditorInstance,
+    CellEditorParams,
+    ValueChangeParams,
+} from './editing';
+import type { GridApi } from './options';
+import type { ColumnFilterModel } from './state';
+
+export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
+
+export interface ValueGetterParams<T extends object> {
+    readonly data: T;
+    readonly colId: string;
+}
+
+export interface CellRendererParams<T extends object> extends ValueGetterParams<T> {
+    readonly value: unknown;
+    readonly formattedValue: string;
+    readonly sourceIndex: number;
+    readonly displayIndex: number;
+    readonly rowId: string;
+    readonly dataEpoch: string;
+    readonly document: Document;
+    readonly api: GridApi<T>;
+}
+
+export interface CellRendererInstance<T extends object> {
+    readonly element: HTMLElement;
+    destroy(): void;
+    mount?(): void;
+    update?(params: Readonly<CellRendererParams<T>>): boolean;
+}
+
+export interface ValueFormatterParams<T extends object> extends ValueGetterParams<T> {
+    readonly value: unknown;
+}
+
+export interface QuickFilterTextGetterParams<T extends object> extends ValueFormatterParams<T> {
+    readonly formattedValue: string;
+}
+
+export interface FilterPredicateParams<T extends object> {
+    readonly value: unknown;
+    readonly data: T;
+    readonly colId: string;
+    readonly sourceIndex: number;
+    readonly model: Readonly<ColumnFilterModel>;
+}
+
+export interface ComparatorParams<T extends object> {
+    readonly valueA: unknown;
+    readonly valueB: unknown;
+    readonly dataA: T;
+    readonly dataB: T;
+    readonly colId: string;
+}
+
+export type ColumnPin = 'start' | 'end' | null;
+
+export interface ColumnGroupDef {
+    readonly groupId: string;
+    readonly name?: string;
+    readonly children: readonly (string | ColumnGroupDef)[];
+}
+
+export interface ColumnMenuParams<T extends object> {
+    readonly colId: string;
+    readonly name: string;
+    readonly column: Readonly<ColumnStateItem>;
+    readonly api: GridApi<T>;
+}
+
+export interface ColumnMenuItem<T extends object> {
+    readonly name: string;
+    readonly isDisabled?: boolean;
+    readonly action: (params: Readonly<ColumnMenuParams<T>>) => void;
+}
+
+export interface ColumnMenuOptions<T extends object> {
+    readonly getItems?: (params: Readonly<ColumnMenuParams<T>>) => readonly ColumnMenuItem<T>[];
+}
+
+export interface ColumnStateItem {
+    readonly colId: string;
+    readonly width: number;
+    readonly isVisible: boolean;
+    readonly pinned: ColumnPin;
+    readonly flex: number | null;
+}
+
+export interface ColumnState {
+    readonly version: 1;
+    readonly columns: readonly Readonly<ColumnStateItem>[];
+}
+
+export type ColumnStateItemPatch = Readonly<
+    Pick<ColumnStateItem, 'colId'> & Partial<Omit<ColumnStateItem, 'colId'>>
+>;
+
+export interface ColumnStatePatch {
+    readonly version: 1;
+    readonly columns?: readonly ColumnStateItemPatch[];
+    readonly applyOrder?: boolean;
+}
+
+export interface BaseColumnDef<T extends object = Record<string, unknown>> {
+    name?: string;
+    width?: number;
+    minWidth?: number;
+    maxWidth?: number;
+    flex?: number | null;
+    pinned?: ColumnPin;
+    isVisible?: boolean;
+    isMovable?: boolean;
+    cellDataType?: CellDataType;
+    isSortable?: boolean;
+    isResizable?: boolean;
+    isFilterable?: boolean;
+    isEditable?: boolean | ((params: CellEditParams<T>) => boolean);
+    valueParser?: (params: ValueChangeParams<T>) => unknown;
+    valueValidator?: (params: ValueChangeParams<T>) => string | null;
+    valueSetter?: (params: ValueChangeParams<T>) => T;
+    valueEquals?: (params: ValueChangeParams<T>) => boolean;
+    formatter?: (params: ValueFormatterParams<T>) => string;
+    comparator?: (params: ComparatorParams<T>) => number;
+    quickFilterTextGetter?: (params: QuickFilterTextGetterParams<T>) => string;
+    filterPredicate?: (params: FilterPredicateParams<T>) => boolean;
+    editor?: (value: unknown, row: T) => HTMLElement;
+    cellEditor?: (params: Readonly<CellEditorParams<T>>) => CellEditorInstance;
+    cellRenderer?: (params: Readonly<CellRendererParams<T>>) => CellRendererInstance<T>;
+}
+
+export interface DataColumnDef<T extends object> extends BaseColumnDef<T> {
+    key: keyof T & string;
+    colId?: string;
+    valueGetter?: (params: ValueGetterParams<T>) => unknown;
+}
+
+export interface ComputedColumnDef<T extends object> extends BaseColumnDef<T> {
+    key?: never;
+    colId: string;
+    valueGetter: (params: ValueGetterParams<T>) => unknown;
+}
+
+export type ColumnDef<T extends object = Record<string, unknown>> =
+    | DataColumnDef<T>
+    | ComputedColumnDef<T>;

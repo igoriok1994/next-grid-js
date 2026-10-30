@@ -109,6 +109,8 @@ export interface RemoteChildrenAcceptance<T extends object> {
     readonly pruneCollapsed?: readonly number[];
 }
 
+const EMPTY_SIBLINGS = Object.freeze({ root: null, count: 0 });
+
 /** Payload inventory is separate from the persistent weighted sibling sequences. */
 export class HierarchyIndex<T extends object> implements HierarchyProjection<T> {
     private readonly records = new Map<number, NodeRecord<T>>();
@@ -213,7 +215,8 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             if (seen.has(handle)) throw new Error('Hierarchy parent cycle');
             seen.add(handle);
             order.push(handle);
-            for (const child of children.get(handle) ?? []) stack.push(child);
+            const descendants = children.get(handle);
+            if (descendants) for (const child of descendants) stack.push(child);
         }
         if (seen.size !== this.records.size)
             throw new Error('Hierarchy parent cycle or disconnected node');
@@ -221,6 +224,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             handles: readonly number[],
             totalHandle?: number,
         ): { root: WeightedSequence | null; count: number } => {
+            if (handles.length === 0) return EMPTY_SIBLINGS;
             const sorted = handles
                 .filter((handle) => handle !== totalHandle)
                 .map((handle) => this.records.get(handle)!)
@@ -243,7 +247,11 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         for (let index = order.length - 1; index >= 0; index--) {
             const handle = order[index];
             const record = this.records.get(handle)!;
-            const prepared = prepareSiblings(children.get(handle) ?? [], record.totalHandle);
+            // Most records are leaves: no temporary filter/map/sort arrays for absent children.
+            const descendants = children.get(handle);
+            const prepared = descendants
+                ? prepareSiblings(descendants, record.totalHandle)
+                : EMPTY_SIBLINGS;
             const count = record.childCount === -1 ? prepared.count : record.childCount;
             assertCount(count);
             if (
@@ -267,7 +275,10 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 }),
             );
         }
-        const roots = prepareSiblings(children.get(null) ?? [], this.rootTotalHandle);
+        const rootHandles = children.get(null);
+        const roots = rootHandles
+            ? prepareSiblings(rootHandles, this.rootTotalHandle)
+            : EMPTY_SIBLINGS;
         if (options.rootCount !== undefined) assertCount(options.rootCount);
         this.rootCount = options.rootCount ?? roots.count;
         if (this.rootCount < roots.count)
@@ -576,6 +587,44 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             if (record.totalHandle !== undefined) stack.push(record.totalHandle);
         }
         return truncateSequence(children, count, work);
+    }
+
+    /** Client-only data replacement; structural records and weighted sequences stay shared. */
+    prepareClientPayloadUpdates(
+        updates: readonly Readonly<{ handle: number; data: T }>[],
+    ): Readonly<PreparedHierarchyIndexChange<T>> | null {
+        this.assertActive();
+        if (this.remote) throw new Error('Client payload patches cannot own remote payloads');
+        if (!Array.isArray(updates)) throw new TypeError('Client payload updates must be an array');
+        const patches = new Map<number, NodeRecord<T>>();
+        const seen = new Set<number>();
+        for (const { handle, data } of updates) {
+            if (seen.has(handle)) throw new Error('Duplicate client payload handle');
+            seen.add(handle);
+            const record = this.records.get(handle);
+            const node = record?.node;
+            if (
+                !record ||
+                !node ||
+                (node.kind !== 'leaf' && !(node.kind === 'tree' && node.hasData))
+            )
+                throw new Error('Client payload updates require an existing data node');
+            if (data === null || typeof data !== 'object')
+                throw new TypeError('Client payload must be an object');
+            if (node.data === data) continue;
+            patches.set(
+                handle,
+                Object.freeze({ ...record, node: Object.freeze({ ...node, data }) }),
+            );
+        }
+        return patches.size
+            ? this.createCandidate(patches, this.roots, {
+                  nodesVisited: updates.length,
+                  recordsPatched: patches.size,
+                  sequenceNodesCopied: 0,
+                  fullMapCopies: 0,
+              })
+            : null;
     }
 
     preparePayloadEviction(

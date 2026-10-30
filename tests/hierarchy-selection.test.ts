@@ -34,6 +34,64 @@ function range(): CellRangeState {
 const stable = { kind: 'stable' as const };
 
 describe('Versioned hierarchy selection and grid state', () => {
+    test('row-factored columns preserve data/display union and re-read ranks without a selection version change', () => {
+        let position = 4;
+        let lookups = 0;
+        const projected = {
+            ...hierarchy,
+            getDisplayIndex: (): number => {
+                lookups++;
+                return position;
+            },
+        };
+        const model = new SelectionModel(false, stable, { mode: 'range' }, projected);
+        model.commitPrepared(
+            model.prepareRanges([
+                range(),
+                {
+                    rangeId: 'data',
+                    rows: { kind: 'ids', rowIds: ['row'] },
+                    colIds: ['name'],
+                    anchor: { kind: 'id', rowId: 'row', colId: 'name' },
+                    focus: { kind: 'id', rowId: 'row', colId: 'name' },
+                },
+            ])!,
+        );
+        const output: ReadonlySet<string>[] = [];
+        const verify = (): void => {
+            const preparedLookups = lookups;
+            for (const displayIndex of [-1, 0, 4, 7, Number.NaN])
+                for (const rowId of ['row', null])
+                    for (const hasData of [false, true])
+                        for (const excluded of [undefined, 'structural', 'data']) {
+                            model.collectCellSelectionColumns(
+                                output,
+                                rowId,
+                                0,
+                                'e1',
+                                displayIndex,
+                                hasData,
+                                true,
+                                excluded,
+                            );
+                            for (const colId of ['amount', 'name', 'other'])
+                                assert.equal(
+                                    output.some((columns) => columns.has(colId)),
+                                    model.isDisplayCellSelected(displayIndex, colId, excluded) ||
+                                        (hasData &&
+                                            model.isCellSelected(rowId, 0, 'e1', colId, excluded)),
+                                );
+                        }
+            assert.equal(lookups, preparedLookups);
+        };
+        verify();
+        const version = model.getVersion();
+        position = 7;
+        model.commitPrepared(model.prepareHierarchy({ ...projected })!);
+        assert.equal(model.getVersion(), version);
+        verify();
+    });
+
     test('hierarchy ranges compile ranks once per preparation and render membership never calls the resolver', () => {
         let lookups = 0;
         const end = { ...key, path: [encodeHierarchyKey('Sales')] };

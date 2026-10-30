@@ -118,6 +118,9 @@ export class GridSelectionController {
     isActive(): boolean {
         return this.gesture !== null;
     }
+    hasReleasedGesture(): boolean {
+        return this.gesture?.released ?? false;
+    }
     needsFrame(): boolean {
         return this.continuation;
     }

@@ -175,6 +175,12 @@ for (const lazy of [false, true])
                         ) as GridCommandPipeline<Row>;
                         const pool = Reflect.get(grid, 'rowPool') as RowPool;
                         const rowRenderer = Reflect.get(grid, 'rowRenderer') as RowRenderer<Row>;
+                        const rendererRegistry = Reflect.get(
+                            Reflect.get(rowRenderer, 'rendererLifecycle'),
+                            'renderers',
+                        ) as Map<object, object>;
+                        if (!(rendererRegistry instanceof Map))
+                            throw new Error('Missing renderer ownership registry');
                         grid.addEventListener('cellEditRequest', (event): void => {
                             requests.push(event.changes);
                         });
@@ -504,9 +510,9 @@ for (const lazy of [false, true])
                                 rows: pool.getRowCapacity(),
                                 cells: pool.getAllocatedCellCount(),
                                 activeRows: rowRenderer.getActiveRows().size,
-                                renderers: (
-                                    Reflect.get(rowRenderer, 'renderers') as Map<object, object>
-                                ).size,
+                                renderers: rendererRegistry.size,
+                                rendererOwnerReleased:
+                                    Reflect.get(rowRenderer, 'rendererLifecycle') === null,
                                 sourceRows: pipeline.getRowModel().getSourceRowCount(),
                                 identities: Reflect.get(pipeline, 'identityModel'),
                                 history: Reflect.get(pipeline, 'historyModel'),
@@ -571,6 +577,7 @@ for (const lazy of [false, true])
                     cells: 0,
                     activeRows: 0,
                     renderers: 0,
+                    rendererOwnerReleased: true,
                     sourceRows: 0,
                     identities: null,
                     history: null,

@@ -1,6 +1,18 @@
+import { buildClientGrouping } from './ClientGroupingBuilder.ts';
+import { buildClientTree } from './ClientTreeBuilder.ts';
+import { prepareClientHierarchyPayload } from './ClientHierarchyPayload.ts';
+import {
+    sameStrings,
+    invoke,
+    findGroup,
+    type ActiveState,
+    type GroupRecord,
+    type Inventory,
+    type HierarchyStructure,
+} from './ClientHierarchyBuildContext.ts';
 import type { ClientSideRowModel } from '../../model/RowModel';
 import type { HierarchyAddressView, HierarchyRow } from './HierarchyView';
-import type { ColumnModel, NormalizedColumn } from '../../model/ColumnModel';
+import type { ColumnModel } from '../../model/ColumnModel';
 import type { ValueService } from '../../model/ValueService';
 import type { RowIdentityModel } from '../../model/RowIdentityModel';
 import type { LegacyGridState, PaginationState } from '../../types';
@@ -9,15 +21,12 @@ import type {
     HierarchyBranchKey,
     HierarchyCounts,
     HierarchyNodeKey,
-    HierarchyState,
     AggregateValue,
-    HierarchyKeyValue,
 } from './HierarchyTypes';
 import type { NormalizedHierarchyOptions } from './HierarchyNormalization';
-import { normalizeHierarchyState } from './HierarchyNormalization.ts';
+
 import {
     encodeHierarchyKey,
-    decodeHierarchyKey,
     validateHierarchyNodeKey,
     materializeHierarchyPath,
     type HierarchyPath,
@@ -36,14 +45,10 @@ import {
     type AggregateTopologyNode,
     type PreparedAggregates,
 } from './AggregationService.ts';
-import { createClientDataView } from '../client/ClientDataPipeline.ts';
-import {
-    createPaginationProjection,
-    type PaginationProjection,
-} from '../client/ClientSidePagination.ts';
+
+import { createPaginationProjection } from '../client/ClientSidePagination.ts';
 import type { ClientRowTransactionCandidate } from '../client/ClientRowTransactions';
 
-type ActiveState = Exclude<HierarchyState, { mode: 'flat' }>;
 export interface ClientHierarchyInput<T extends object> {
     readonly tree?: Readonly<PreparedTreeInventory<T>>;
     readonly rowModel: ClientSideRowModel<T>;
@@ -70,54 +75,7 @@ export interface PreparedClientHierarchy<T extends object> {
 export interface ClientHierarchyRow<T extends object> extends HierarchyRow<T> {
     readonly node: Readonly<InternalNode<T>>;
 }
-interface GroupRecord {
-    readonly handle: number;
-    readonly parent: number | null;
-    readonly segment: string;
-    readonly level: number;
-    readonly firstSource: number;
-    readonly keyValue: HierarchyKeyValue;
-    readonly label: string;
-    readonly path: HierarchyPath;
-    readonly sourceIndex?: number;
-    readonly children: Map<string, number>;
-    readonly leaves: number[];
-    totalHandle?: number;
-    eligible: boolean;
-}
-interface LeafRecord<T extends object> {
-    readonly handle: number;
-    readonly parent: number;
-    readonly sourceIndex: number;
-    readonly rowId: string;
-    readonly data: T;
-}
-interface Inventory<T extends object> {
-    input: Readonly<ClientHierarchyInput<T>>;
-    state: Readonly<ActiveState>;
-    readonly groups: ReadonlyMap<number, GroupRecord>;
-    readonly leaves: ReadonlyMap<number, LeafRecord<T>>;
-    readonly sourceLeaves: readonly number[];
-    readonly eligibleSourceIndices: ReadonlySet<number> | null;
-    readonly visibleChildren: ReadonlyMap<number, readonly number[]>;
-    readonly totals: ReadonlyMap<number, number>;
-    readonly grandTotal: number | undefined;
-    readonly index: HierarchyIndex<T>;
-    view: Readonly<HierarchyProjection<T>>;
-    readonly service: AggregationService<T>;
-    readonly aggregates: Readonly<PreparedAggregates>;
-    readonly projection: Readonly<PaginationProjection>;
-    readonly counts: Readonly<HierarchyCounts>;
-    readonly sourceVersion: number;
-    readonly nextHandle: number;
-    readonly ownerId: string;
-    readonly revision: number;
-    readonly keyColumns: readonly Readonly<NormalizedColumn<T>>[];
-    readonly keyReader: ValueService<T>['getValue'];
-    readonly sourceEpoch: string;
-    readonly stableIdentity: boolean;
-    readonly aggregateTopology: ReadonlyMap<number, Readonly<AggregateTopologyNode>>;
-}
+
 let ownerSequence = 0;
 const EMPTY_VALUES: Readonly<Record<string, AggregateValue>> = Object.freeze({});
 
@@ -586,460 +544,17 @@ export function prepareClientHierarchy<T extends object>(
             const counts = Object.freeze({ ...old.counts, pageNodes: projection.windowLength });
             return finishCandidate({ ...old, input, projection, counts }, previous, false);
         }
-        if (input.runtime.mode === 'tree') return prepareTreeStructure(input, previous, changes);
-        if (input.state.mode !== 'group') throw new Error('Expected grouped hierarchy state');
-        const columns = resolveGroupingColumns(input);
-        const schemaMatches =
-            old !== undefined &&
-            old.state.mode === 'group' &&
-            sameStrings(input.state.columns, old.state.columns);
-        const sourceEpoch = input.identity.getDataEpoch();
-        const keyCacheReusable =
-            schemaMatches &&
-            old.sourceEpoch === sourceEpoch &&
-            input.valueService === old.input.valueService &&
-            old.keyReader === input.valueService.getValue &&
-            old.input.runtime.mode === 'group' &&
-            old.input.runtime.rowGrouping.keyGetter === input.runtime.rowGrouping.keyGetter &&
-            columns.every(
-                (column, index) =>
-                    column.key === old.keyColumns[index].key &&
-                    column.valueGetter === old.keyColumns[index].valueGetter,
-            ) &&
-            ((input.rowModel === old.input.rowModel && sourceVersion === old.sourceVersion) ||
-                (changes !== undefined &&
-                    old.input.rowModel.getDataVersion() === old.sourceVersion));
-        let nextHandle = schemaMatches ? old.nextHandle : 1;
-        const allocate = (): number => {
-            if (!Number.isSafeInteger(nextHandle + 1))
-                throw new RangeError('Hierarchy handle capacity exceeded');
-            return nextHandle++;
-        };
-        const root: GroupRecord = {
-            handle: 0,
-            parent: null,
-            segment: '',
-            level: 0,
-            firstSource: -1,
-            keyValue: undefined,
-            label: '',
-            path: schemaMatches
-                ? old.groups.get(0)!.path
-                : Object.freeze({ id: 0, parent: null, segment: '', depth: 0 }),
-            children: new Map(),
-            leaves: [],
-            eligible: false,
-        };
-        const groups = new Map<number, GroupRecord>([[0, root]]);
-        const leaves = new Map<number, LeafRecord<T>>();
-        const sourceLeaves: number[] = [];
-        const oldLeaves = new Map<number, Map<string, number>>();
-        if (schemaMatches)
-            for (const leaf of old.leaves.values()) {
-                const siblings = oldLeaves.get(leaf.parent) ?? new Map<string, number>();
-                siblings.set(leaf.rowId, leaf.handle);
-                oldLeaves.set(leaf.parent, siblings);
-            }
-        const count = input.rowModel.getSourceRowCount();
-        const sourceRemap = new Map<number, number>();
-        const changedSources = new Map(
-            changes?.updated.map((row) => [row.sourceIndex, row.previousSourceIndex]),
-        );
-        const addedSources = new Set(changes?.added.map((row) => row.sourceIndex));
-        const ensureGroup = (
-            parent: GroupRecord,
-            segment: string,
-            sourceIndex: number,
-        ): GroupRecord => {
-            let handle = parent.children.get(segment);
-            if (handle === undefined) {
-                handle = schemaMatches
-                    ? old.groups.get(parent.handle)?.children.get(segment)
-                    : undefined;
-                handle ??= allocate();
-                parent.children.set(segment, handle);
-                const keyValue = decodeHierarchyKey(segment);
-                const path = schemaMatches ? old.groups.get(handle)?.path : undefined;
-                groups.set(handle, {
-                    handle,
-                    parent: parent.handle,
-                    segment,
-                    level: parent.level + 1,
-                    firstSource: sourceIndex,
-                    keyValue,
-                    label: groupLabel(keyValue),
-                    path:
-                        path?.parent === parent.path
-                            ? path
-                            : Object.freeze({
-                                  id: handle,
-                                  parent: parent.path,
-                                  segment,
-                                  depth: parent.level + 1,
-                              }),
-                    children: new Map(),
-                    leaves: [],
-                    eligible: false,
-                });
-            }
-            return groups.get(handle)!;
-        };
-        for (let sourceIndex = 0; sourceIndex < count; sourceIndex++) {
-            const data = input.rowModel.getSourceRow(sourceIndex)!;
-            const rowId = invoke(input, () => input.identity.getRowId(sourceIndex, data));
-            if (rowId === undefined) throw new Error('Missing hierarchy source row identity');
-            const previousSource =
-                old === undefined
-                    ? undefined
-                    : (changedSources.get(sourceIndex) ??
-                      (addedSources.has(sourceIndex)
-                          ? undefined
-                          : old.stableIdentity
-                            ? invoke(input, () => old.input.identity.getSourceIndexById(rowId))
-                            : old.sourceEpoch === sourceEpoch
-                              ? sourceIndex
-                              : undefined));
-            if (previousSource !== undefined) sourceRemap.set(sourceIndex, previousSource);
-            let parent = root;
-            const cachedLeaf =
-                keyCacheReusable &&
-                previousSource !== undefined &&
-                (previousSource === sourceIndex ||
-                    input.runtime.rowGrouping.keyGetter === undefined)
-                    ? old.leaves.get(old.sourceLeaves[previousSource])
-                    : undefined;
-            if (cachedLeaf?.data === data) {
-                // Reuse interned parent links instead of storing a full key path per source row.
-                const missing: GroupRecord[] = [];
-                let cached = old!.groups.get(cachedLeaf.parent)!;
-                while (!groups.has(cached.handle)) {
-                    missing.push(cached);
-                    cached = old!.groups.get(cached.parent!)!;
-                }
-                parent = groups.get(cached.handle)!;
-                for (let index = missing.length - 1; index >= 0; index--)
-                    parent = ensureGroup(parent, missing[index].segment, sourceIndex);
-            } else
-                for (const column of columns) {
-                    let segment: string;
-                    try {
-                        segment = invoke(input, () => {
-                            const value = input.valueService.getValue(column, data, sourceIndex);
-                            const key =
-                                input.runtime.mode === 'group' &&
-                                input.runtime.rowGrouping.keyGetter
-                                    ? input.runtime.rowGrouping.keyGetter({
-                                          data,
-                                          colId: column.colId,
-                                          sourceIndex,
-                                          value,
-                                      })
-                                    : value;
-                            return encodeHierarchyKey(
-                                key as Parameters<typeof encodeHierarchyKey>[0],
-                            );
-                        });
-                    } catch (error) {
-                        throw new Error(
-                            `Column "${column.colId}" grouping key at source row ${sourceIndex} failed: ${error instanceof Error ? error.message : String(error)}`,
-                        );
-                    }
-                    parent = ensureGroup(parent, segment, sourceIndex);
-                }
-            const handle = oldLeaves.get(parent.handle)?.get(rowId) ?? allocate();
-            if (leaves.has(handle)) throw new Error('Duplicate hierarchy leaf identity');
-            leaves.set(handle, { handle, parent: parent.handle, sourceIndex, rowId, data });
-            parent.leaves.push(handle);
-            sourceLeaves[sourceIndex] = handle;
-        }
-        const state = normalizeHierarchyState(input.state, {
-            columns: input.columnModel,
-            rowMode: 'client',
-            identity: null,
-            runtime: input.runtime,
-            getBranchStatus: (key): 'present' | 'absent' =>
-                findGroup(groups, key.path) === undefined ? 'absent' : 'present',
-        });
-        if (state.mode === 'flat') throw new Error('Expected active client hierarchy state');
-        const grouped = new Set(state.columns);
-        for (const item of input.processing.sort) {
-            const column = input.columnModel.getColumnById(item.colId);
-            if (!column || column.kind !== undefined || !column.isSortable)
-                throw new Error(`Invalid hierarchy sort column "${item.colId}"`);
-        }
-        const result = invoke(input, () =>
-            createClientDataView(input.rowModel, input.columnModel, input.valueService, {
-                ...input.processing,
-                sort: input.processing.sort.filter((item) => !grouped.has(item.colId)),
-                pagination: { ...input.processing.pagination, enabled: false },
-            }),
-        );
-        const eligible = result.view.mapping === null ? null : new Set<number>(result.view.mapping);
-        const leafOrder: number[] =
-            result.view.mapping === null
-                ? sourceLeaves
-                : Array.from(result.view.mapping, (sourceIndex) => sourceLeaves[sourceIndex]);
-        const visibleChildren = new Map<number, number[]>();
-        for (const handle of leafOrder) {
-            const leaf = leaves.get(handle)!;
-            const siblings = visibleChildren.get(leaf.parent) ?? [];
-            siblings.push(handle);
-            visibleChildren.set(leaf.parent, siblings);
-            let group: GroupRecord | undefined = groups.get(leaf.parent);
-            while (group && !group.eligible) {
-                group.eligible = true;
-                group = group.parent === null ? undefined : groups.get(group.parent);
-            }
-        }
-        for (const group of groups.values()) {
-            const children = Array.from(group.children.values());
-            const sort = input.processing.sort.find(
-                (item) => item.colId === state.columns[group.level],
-            );
-            if (sort && children.length > 1) {
-                const column = Object.freeze({
-                    ...columns[group.level],
-                    cellDataType: 'auto' as const,
-                });
-                const prepared = children.map((handle) => {
-                    const group = groups.get(handle)!;
-                    return { group, data: input.rowModel.getSourceRow(group.firstSource)! };
-                });
-                prepared.sort(
-                    (left, right) =>
-                        invoke(input, () =>
-                            input.valueService.comparePreparedSortValues(
-                                column,
-                                left.group.keyValue,
-                                right.group.keyValue,
-                                left.data,
-                                right.data,
-                                left.group.firstSource,
-                                right.group.firstSource,
-                                sort.direction,
-                            ),
-                        ) || left.group.firstSource - right.group.firstSource,
-                );
-                for (let position = 0; position < prepared.length; position++)
-                    children[position] = prepared[position].group.handle;
-            }
-            const visible = children.filter((handle) => groups.get(handle)!.eligible);
-            visibleChildren.set(group.handle, [
-                ...visible,
-                ...(visibleChildren.get(group.handle) ?? []),
-            ]);
-        }
-        return prepareHierarchyStructure(
-            {
-                input,
-                state,
-                groups,
-                leaves,
-                sourceLeaves,
-                visibleChildren,
-                eligible,
-                eligibleRows: result.view.totalRowCount,
-                leafOrder,
-                nextHandle,
-                keyColumns: columns,
-                sourceRemap,
-            },
-            previous,
-            changes,
-        );
+        const payload = old && changes ? prepareClientHierarchyPayload(input, old, changes) : null;
+        if (payload)
+            return finishCandidate(payload.inventory, previous, true, { index: payload.index });
+        const structure =
+            input.runtime.mode === 'tree'
+                ? buildClientTree(input, old, changes)
+                : buildClientGrouping(input, old, sourceVersion, changes);
+        return prepareHierarchyStructure(structure, previous, changes);
     } finally {
         previous?.endPreparation();
     }
-}
-
-function prepareTreeStructure<T extends object>(
-    input: Readonly<ClientHierarchyInput<T>>,
-    previous?: ClientHierarchy<T>,
-    changes?: Readonly<ClientRowTransactionCandidate<T>>,
-): Readonly<PreparedClientHierarchy<T>> {
-    const tree = input.tree;
-    if (
-        !tree ||
-        tree.rowModel !== input.rowModel ||
-        input.runtime.mode !== 'tree' ||
-        input.state.mode !== 'tree'
-    )
-        throw new Error('Tree hierarchy requires the prepared inventory of its owned source');
-    const adapter = tree.options.treeData;
-    if (
-        adapter.getDataPath !== input.runtime.treeData.getDataPath ||
-        adapter.getChildren !== input.runtime.treeData.getChildren ||
-        adapter.getTreeKey !== input.runtime.treeData.getTreeKey
-    )
-        throw new Error('Tree hierarchy inventory belongs to a different runtime adapter');
-    const old = previous?.getBuildContext();
-    const oldTree = old?.state.mode === 'tree' ? old : undefined;
-    let nextHandle = oldTree?.nextHandle ?? 1;
-    const allocate = (): number => {
-        if (!Number.isSafeInteger(nextHandle + 1))
-            throw new RangeError('Hierarchy handle capacity exceeded');
-        return nextHandle++;
-    };
-    const groups = new Map<number, GroupRecord>();
-    groups.set(0, {
-        handle: 0,
-        parent: null,
-        segment: '',
-        label: '',
-        keyValue: null,
-        level: 0,
-        firstSource: -1,
-        path: tree.rootPath,
-        children: new Map(),
-        leaves: [],
-        eligible: false,
-    });
-    const handles = new Map<number, number>();
-    const sourceLeaves = new Array<number>(tree.sourceRows.length);
-    for (const node of tree.nodes.values()) {
-        const parentHandle = node.parentHandle === null ? 0 : handles.get(node.parentHandle);
-        if (parentHandle === undefined)
-            throw new Error('Tree inventory requires parent-first metadata');
-        const parent = groups.get(parentHandle)!;
-        const handle = oldTree?.groups.get(parentHandle)?.children.get(node.segment) ?? allocate();
-        handles.set(node.handle, handle);
-        parent.children.set(node.segment, handle);
-        groups.set(handle, {
-            handle,
-            parent: parentHandle,
-            segment: node.segment,
-            label: node.label,
-            keyValue: node.label,
-            level: parent.level + 1,
-            firstSource: node.sourceIndex ?? -1,
-            sourceIndex: node.sourceIndex,
-            path: node.path,
-            children: new Map(),
-            leaves: [],
-            eligible: false,
-        });
-        if (node.sourceIndex !== undefined) sourceLeaves[node.sourceIndex] = handle;
-    }
-    const state = normalizeHierarchyState(input.state, {
-        columns: input.columnModel,
-        rowMode: 'client',
-        identity: tree.options.identity ?? null,
-        runtime: input.runtime,
-        getBranchStatus: (key): 'present' | 'absent' =>
-            findGroup(groups, key.path) === undefined ? 'absent' : 'present',
-    });
-    if (state.mode !== 'tree') throw new Error('Expected tree hierarchy state');
-    const filtered = invoke(input, () =>
-        createClientDataView(input.rowModel, input.columnModel, input.valueService, {
-            ...input.processing,
-            sort: [],
-            pagination: { ...input.processing.pagination, enabled: false },
-        }),
-    );
-    const eligible = filtered.view.mapping === null ? null : new Set(filtered.view.mapping);
-    for (let sourceIndex = 0; sourceIndex < sourceLeaves.length; sourceIndex++) {
-        if (eligible !== null && !eligible.has(sourceIndex)) continue;
-        let group: GroupRecord | undefined = groups.get(sourceLeaves[sourceIndex]);
-        while (group && !group.eligible) {
-            group.eligible = true;
-            group = group.parent === null ? undefined : groups.get(group.parent);
-        }
-    }
-    const sortColumns = input.processing.sort.map((item) => {
-        const column = input.columnModel.getColumnById(item.colId);
-        if (!column || column.kind !== undefined || !column.isSortable)
-            throw new Error(`Invalid tree sort column "${item.colId}"`);
-        return { column, direction: item.direction };
-    });
-    const sortValues = new Map<
-        number,
-        { data: T; sourceIndex: number; values: readonly unknown[] }
-    >();
-    if (sortColumns.length)
-        for (const group of groups.values())
-            if (group.eligible && group.sourceIndex !== undefined) {
-                const data = input.rowModel.getSourceRow(group.sourceIndex)!;
-                const sourceIndex = group.sourceIndex;
-                sortValues.set(group.handle, {
-                    data,
-                    sourceIndex,
-                    values: sortColumns.map(({ column }) =>
-                        invoke(input, () =>
-                            input.valueService.prepareSortValue(column, data, sourceIndex),
-                        ),
-                    ),
-                });
-            }
-    const visibleChildren = new Map<number, readonly number[]>();
-    for (const group of groups.values()) {
-        const children = [...group.children.values()].filter(
-            (handle) => groups.get(handle)!.eligible,
-        );
-        if (sortColumns.length)
-            children.sort((leftHandle, rightHandle) => {
-                const left = sortValues.get(leftHandle);
-                const right = sortValues.get(rightHandle);
-                for (let index = 0; index < sortColumns.length; index++) {
-                    const valueA = left?.values[index];
-                    const valueB = right?.values[index];
-                    const blankA = valueA === null || valueA === undefined;
-                    const blankB = valueB === null || valueB === undefined;
-                    if (blankA || blankB) {
-                        if (blankA !== blankB) return blankA ? 1 : -1;
-                        continue;
-                    }
-                    const { column, direction } = sortColumns[index];
-                    const compared = invoke(input, () =>
-                        input.valueService.comparePreparedSortValues(
-                            column,
-                            valueA,
-                            valueB,
-                            left!.data,
-                            right!.data,
-                            left!.sourceIndex,
-                            right!.sourceIndex,
-                            direction,
-                        ),
-                    );
-                    if (compared) return compared;
-                }
-                return 0;
-            });
-        visibleChildren.set(group.handle, children);
-    }
-    const sourceRemap = new Map<number, number>();
-    if (old) {
-        const previousSources = new Map<T, number>();
-        for (let index = 0; index < old.input.rowModel.getSourceRowCount(); index++)
-            previousSources.set(old.input.rowModel.getSourceRow(index)!, index);
-        const updated = new Map(
-            changes?.updated.map((row) => [row.sourceIndex, row.previousSourceIndex]),
-        );
-        const added = new Set(changes?.added.map((row) => row.sourceIndex));
-        tree.sourceRows.forEach((data, index) => {
-            const before =
-                updated.get(index) ?? (added.has(index) ? undefined : previousSources.get(data));
-            if (before !== undefined) sourceRemap.set(index, before);
-        });
-    }
-    return prepareHierarchyStructure(
-        {
-            input,
-            state,
-            groups,
-            leaves: new Map(),
-            sourceLeaves,
-            visibleChildren,
-            eligible,
-            eligibleRows: filtered.view.totalRowCount,
-            leafOrder: [],
-            nextHandle,
-            keyColumns: [],
-            sourceRemap,
-        },
-        previous,
-        changes,
-    );
 }
 
 type IndexBranchData<T extends object> =
@@ -1064,21 +579,6 @@ function branchIndexNode<T extends object>(
     const rowId = invoke(input, () => input.identity.getRowId(sourceIndex, data));
     if (rowId === undefined) throw new Error('Tree data node requires source identity');
     return { kind: 'tree', hasData: true, sourceIndex, data, rowId };
-}
-
-interface HierarchyStructure<T extends object> {
-    readonly input: Readonly<ClientHierarchyInput<T>>;
-    readonly state: Readonly<ActiveState>;
-    readonly groups: Map<number, GroupRecord>;
-    readonly leaves: Map<number, LeafRecord<T>>;
-    readonly sourceLeaves: readonly number[];
-    readonly visibleChildren: ReadonlyMap<number, readonly number[]>;
-    readonly eligible: ReadonlySet<number> | null;
-    readonly eligibleRows: number;
-    readonly leafOrder: readonly number[];
-    readonly nextHandle: number;
-    readonly keyColumns: readonly Readonly<NormalizedColumn<T>>[];
-    readonly sourceRemap: ReadonlyMap<number, number>;
 }
 
 function prepareHierarchyStructure<T extends object>(
@@ -1381,16 +881,18 @@ function prepareExpansionView<T extends object>(
             },
             previous,
             false,
-            { stateOwner, state, index },
+            { state: { owner: stateOwner, change: state }, index },
         );
     } finally {
         previous.endPreparation();
     }
 }
 
-interface ExpansionParticipants<T extends object> {
-    readonly stateOwner: HierarchyStateModel;
-    readonly state: Readonly<PreparedHierarchyStateChange>;
+interface HierarchyParticipants<T extends object> {
+    readonly state?: Readonly<{
+        owner: HierarchyStateModel;
+        change: Readonly<PreparedHierarchyStateChange>;
+    }>;
     readonly index: Readonly<PreparedHierarchyIndexChange<T>> | null;
 }
 
@@ -1398,7 +900,7 @@ function finishCandidate<T extends object>(
     inventory: Inventory<T>,
     previous: ClientHierarchy<T> | undefined,
     commitAggregates: boolean,
-    expansion?: Readonly<ExpansionParticipants<T>>,
+    participants?: Readonly<HierarchyParticipants<T>>,
 ): Readonly<PreparedClientHierarchy<T>> {
     inventory = {
         ...inventory,
@@ -1423,9 +925,10 @@ function finishCandidate<T extends object>(
         if (inventory.input.rowModel.getDataVersion() !== inventory.sourceVersion)
             throw new Error('Client hierarchy source revision is stale');
         if (commitAggregates) inventory.aggregates.assertCanCommit();
-        if (expansion) {
-            if (expansion.index) inventory.index.assertCanCommit(expansion.index);
-            expansion.stateOwner.assertCanCommit(expansion.state);
+        if (participants) {
+            if (participants.index) inventory.index.assertCanCommit(participants.index);
+            if (participants.state)
+                participants.state.owner.assertCanCommit(participants.state.change);
         }
     };
     return Object.freeze({
@@ -1450,9 +953,10 @@ function finishCandidate<T extends object>(
         commit: (): ClientHierarchy<T> => {
             assertCanCommit();
             if (commitAggregates) inventory.aggregates.commit();
-            if (expansion) {
-                if (expansion.index) inventory.index.commitPrepared(expansion.index);
-                expansion.stateOwner.commitPrepared(expansion.state);
+            if (participants) {
+                if (participants.index) inventory.index.commitPrepared(participants.index);
+                if (participants.state)
+                    participants.state.owner.commitPrepared(participants.state.change);
                 inventory.view = inventory.index;
             }
             hierarchy.accept(previous);
@@ -1466,29 +970,7 @@ function finishCandidate<T extends object>(
         },
     });
 }
-function resolveGroupingColumns<T extends object>(
-    input: Readonly<ClientHierarchyInput<T>>,
-): readonly Readonly<NormalizedColumn<T>>[] {
-    if (
-        !input.state.columns.length ||
-        new Set(input.state.columns).size !== input.state.columns.length
-    )
-        throw new Error('Hierarchy requires unique grouping columns');
-    if (
-        input.runtime.mode !== 'group' ||
-        !sameStrings(input.state.columns, input.runtime.rowGrouping.columns)
-    )
-        throw new Error('Hierarchy runtime grouping schema does not match state');
-    return input.state.columns.map((id) => {
-        const column = input.columnModel.getColumnById(id);
-        if (!column || column.kind !== undefined)
-            throw new Error(`Unknown hierarchy data column "${id}"`);
-        return column;
-    });
-}
-function sameStrings(left: readonly string[], right: readonly string[]): boolean {
-    return left.length === right.length && left.every((value, index) => value === right[index]);
-}
+
 function retainAggregateTopology(
     next: ReadonlyMap<number, Readonly<AggregateTopologyNode>>,
     previous?: ReadonlyMap<number, Readonly<AggregateTopologyNode>>,
@@ -1523,16 +1005,7 @@ function sameQuery(left: Readonly<LegacyGridState>, right: Readonly<LegacyGridSt
         JSON.stringify(left.filters) === JSON.stringify(right.filters)
     );
 }
-function invoke<T extends object, R>(input: Readonly<ClientHierarchyInput<T>>, work: () => R): R {
-    return input.runCallback ? input.runCallback(work) : work();
-}
-function groupLabel(value: HierarchyKeyValue): string {
-    return value === null || value === undefined
-        ? ''
-        : value instanceof Date
-          ? value.toISOString()
-          : String(value);
-}
+
 function groupPath(groups: ReadonlyMap<number, GroupRecord>, handle: number): readonly string[] {
     return materializeHierarchyPath(groups.get(handle)!.path);
 }
@@ -1559,18 +1032,7 @@ function branchKey(
 ): Readonly<HierarchyBranchKey> {
     return Object.freeze({ mode: 'group', kind: 'branch', columns, path });
 }
-function findGroup(
-    groups: ReadonlyMap<number, GroupRecord>,
-    path: readonly string[],
-): number | undefined {
-    let group = groups.get(0)!;
-    for (const segment of path) {
-        const handle = group.children.get(segment);
-        if (handle === undefined) return undefined;
-        group = groups.get(handle)!;
-    }
-    return group.handle;
-}
+
 interface ExpansionTrie {
     expanded?: boolean;
     readonly children: Map<string, ExpansionTrie>;

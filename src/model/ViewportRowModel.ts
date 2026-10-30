@@ -26,7 +26,9 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
     private queryKey = JSON.stringify({ sort: [], filters: {}, quickFilter: '' });
     private version = 0;
     private mappingVersion = 0;
-    private changed = false;
+    private changeRevision = 0;
+    private observedStoreRevision = 0;
+    private acknowledgedRevision = 0;
     private destroyed = false;
     private identityGetter?: (row: T, index: number) => string;
     private providedId?: (row: T, index: number) => string;
@@ -62,6 +64,36 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
     }
     getDataVersion(): number {
         return this.version;
+    }
+    getDatasourceRevision(): number {
+        const revision = this.store.getRevision();
+        this.changeRevision += revision - this.observedStoreRevision;
+        this.observedStoreRevision = revision;
+        return this.changeRevision;
+    }
+    getPendingDatasourceRevision(): number | null {
+        if (this.destroyed) return null;
+        const revision = this.getDatasourceRevision();
+        return revision > this.acknowledgedRevision ? revision : null;
+    }
+    getDatasourceOwner(): object {
+        return this.store;
+    }
+    getDatasourceGeneration(): number {
+        return this.store.getGeneration();
+    }
+    acknowledgeDatasourceRevision(revision: number, owner: object, generation: number): boolean {
+        if (
+            this.destroyed ||
+            owner !== this.store ||
+            generation !== this.store.getGeneration() ||
+            !Number.isSafeInteger(revision) ||
+            revision < 0 ||
+            revision > this.getDatasourceRevision()
+        )
+            return false;
+        this.acknowledgedRevision = Math.max(this.acknowledgedRevision, revision);
+        return true;
     }
     getMappingVersion(): number {
         return this.mappingVersion;
@@ -182,7 +214,7 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
                 this.projection = projection;
                 this.mappingVersion++;
                 this.version++;
-                this.changed = true;
+                this.changeRevision++;
             },
         });
     }
@@ -198,7 +230,7 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
         );
         if (generation !== this.store.getGeneration()) {
             this.version++;
-            this.changed = true;
+            this.changeRevision++;
             this.onChange?.();
         }
     }
@@ -239,7 +271,7 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
             },
         });
     }
-    consumeChanges(): boolean {
+    flushPendingDatasourceChanges(): void {
         if (this.store.flush()) {
             const projection = createPaginationProjection(
                 this.store.getRowCount().count,
@@ -253,11 +285,15 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
                 this.mappingVersion++;
             this.projection = projection;
             this.version++;
-            this.changed = true;
         }
-        const changed = this.changed;
-        this.changed = false;
-        return changed;
+    }
+    consumeChanges(): boolean {
+        this.flushPendingDatasourceChanges();
+        const revision = this.getPendingDatasourceRevision();
+        return (
+            revision !== null &&
+            this.acknowledgeDatasourceRevision(revision, this.store, this.store.getGeneration())
+        );
     }
     setViewportDatasource(datasource: ViewportDatasource<T>): void {
         this.prepareRefresh(datasource).commit();
@@ -282,7 +318,7 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
         this.projection = createPaginationProjection(this.initialCount, this.projection.pagination);
         this.version++;
         this.mappingVersion++;
-        this.changed = true;
+        this.changeRevision++;
         this.onChange?.();
     }
     private assertActive(): void {

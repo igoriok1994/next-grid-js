@@ -17,6 +17,45 @@ function range(id = 'r1'): CellRangeState {
 }
 
 describe('Independent cell selection cohorts', () => {
+    test('row-factored columns match independent per-cell queries without retaining a stale cohort', () => {
+        const model = new SelectionModel(false, stable, cells);
+        const ranges = Array.from({ length: 64 }, (_, index) => ({
+            ...range(`r${index}`),
+            rows: { kind: 'ids' as const, rowIds: [`row${index}`] },
+            colIds: ['left', `c${index}`],
+            anchor: { kind: 'id' as const, rowId: `row${index}`, colId: 'left' },
+            focus: { kind: 'id' as const, rowId: `row${index}`, colId: `c${index}` },
+        }));
+        model.commitPrepared(model.prepareRanges(ranges)!);
+        const output: ReadonlySet<string>[] = [new Set(['stale'])];
+        for (const rowId of ['row0', 'row31', 'row63', 'missing', null])
+            for (const hasData of [true, false])
+                for (const excluded of [undefined, 'r31']) {
+                    model.collectCellSelectionColumns(
+                        output,
+                        rowId,
+                        4,
+                        'epoch',
+                        4,
+                        hasData,
+                        false,
+                        excluded,
+                    );
+                    for (const colId of ['left', 'c0', 'c31', 'c63', 'missing', 'stale'])
+                        assert.equal(
+                            output.some((columns) => columns.has(colId)),
+                            hasData && model.isCellSelected(rowId, 4, 'epoch', colId, excluded),
+                        );
+                    assert.ok(output.length <= 1);
+                }
+        model.commitPrepared(model.prepareRanges([])!);
+        model.collectCellSelectionColumns(output, 'row0', 0, 'epoch', 0, true, false);
+        assert.deepEqual(output, []);
+        model.destroy();
+        model.collectCellSelectionColumns(output, 'row0', 0, 'epoch', 0, true, false);
+        assert.deepEqual(output, []);
+    });
+
     test('prepares and freezes reversed identity cohorts without expanding cells', () => {
         const model = new SelectionModel(false, stable, cells);
         const input = range();
@@ -151,6 +190,26 @@ describe('Independent cell selection cohorts', () => {
         assert.equal(model.isCellSelected('loaded-id', 0, 'epoch', 'left'), true);
         assert.equal(model.isCellSelected(null, 0, 'different-epoch', 'left'), false);
         assert.ok(JSON.stringify(model.getSnapshot()).length < 500);
+        const output: ReadonlySet<string>[] = [];
+        for (const index of [0, 999_999, 1_000_000])
+            for (const epoch of ['epoch', 'new'])
+                for (const excluded of [undefined, 'direct']) {
+                    model.collectCellSelectionColumns(
+                        output,
+                        null,
+                        index,
+                        epoch,
+                        index,
+                        true,
+                        false,
+                        excluded,
+                    );
+                    for (const colId of ['left', 'right'])
+                        assert.equal(
+                            output.some((columns) => columns.has(colId)),
+                            model.isCellSelected(null, index, epoch, colId, excluded),
+                        );
+                }
         for (const intervals of [
             [{ first: -1, last: 2 }],
             [{ first: 1, last: 0 }],
