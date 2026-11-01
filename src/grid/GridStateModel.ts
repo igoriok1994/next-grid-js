@@ -20,6 +20,13 @@ import type {
 import { DEFAULT_PAGE_SIZE } from '../data/client/ClientSidePagination.ts';
 import { assertSelectionStateVersion } from '../model/SelectionModel.ts';
 import {
+    PHASE8_STATE_KEYS,
+    assertInstalledPhase8State,
+    assertSerializableState,
+    normalizeResultSelectionState,
+} from './GridStateV5.ts';
+import type { DetailState } from '../types';
+import {
     normalizeDateFilterOperand,
     normalizeDateTimeFilterOperand,
 } from '../model/BuiltInValueSemantics.ts';
@@ -33,24 +40,52 @@ const BOOLEAN_FILTER_KEYS = new Set(['type', 'operator', 'value']);
 const COMPOUND_FILTER_KEYS = new Set(['type', 'operator', 'conditions']);
 
 /** Split public input before preparation; ColumnModel is the sole column-state owner. */
-export function splitGridStateInput(input: Readonly<GridStateInput>): {
+export function splitGridStateInput(
+    input: Readonly<GridStateInput>,
+    details?: Readonly<DetailState>,
+): {
     readonly processing: Readonly<GridStatePatch>;
     readonly columns?: Readonly<ColumnState>;
     readonly selection?: Readonly<SelectionState>;
     readonly hierarchy?: Readonly<HierarchyState>;
 } {
     assertRecord(input, 'Grid state patch');
+    assertSerializableState(input);
     const allowed =
-        input.version === 4
-            ? new Set([...PATCH_KEYS, 'columns', 'selection', 'hierarchy'])
-            : input.version === 3
-              ? new Set([...PATCH_KEYS, 'columns', 'selection'])
-              : input.version === 2
-                ? new Set([...PATCH_KEYS, 'columns'])
-                : PATCH_KEYS;
+        input.version === 5
+            ? new Set([...PATCH_KEYS, 'columns', 'selection', 'hierarchy', ...PHASE8_STATE_KEYS])
+            : input.version === 4
+              ? new Set([...PATCH_KEYS, 'columns', 'selection', 'hierarchy'])
+              : input.version === 3
+                ? new Set([...PATCH_KEYS, 'columns', 'selection'])
+                : input.version === 2
+                  ? new Set([...PATCH_KEYS, 'columns'])
+                  : PATCH_KEYS;
     assertKnownKeys(input, allowed, 'Grid state patch');
-    if (input.version !== 1 && input.version !== 2 && input.version !== 3 && input.version !== 4)
-        throw new Error('Grid state version must be 1, 2, 3 or 4');
+    if (
+        input.version !== 1 &&
+        input.version !== 2 &&
+        input.version !== 3 &&
+        input.version !== 4 &&
+        input.version !== 5
+    )
+        throw new Error('Grid state version must be 1, 2, 3, 4 or 5');
+    if (input.version === 5) {
+        assertInstalledPhase8State(input, details);
+        if (input.selection?.version === 3) {
+            normalizeResultSelectionState(input.selection);
+            throw new Error('Selection v3 activation requires the WP7 pivot interaction runtime');
+        }
+        const legacy = Object.fromEntries(
+            Object.entries(input).filter(
+                ([key]) => !(PHASE8_STATE_KEYS as readonly string[]).includes(key),
+            ),
+        );
+        return splitGridStateInput({ ...legacy, version: 4 } as Extract<
+            GridStateInput,
+            { version: 4 }
+        >);
+    }
     if (input.version === 1) return { processing: input };
     if (Object.prototype.hasOwnProperty.call(input, 'columns') && input.columns === undefined) {
         throw new Error('Supplied grid column state must be complete');
@@ -62,6 +97,7 @@ export function splitGridStateInput(input: Readonly<GridStateInput>): {
     const { columns, selection, ...rest } = input;
     if (Object.prototype.hasOwnProperty.call(input, 'selection') && selection === undefined)
         throw new Error('Supplied grid selection must be complete');
+    if (selection !== undefined) assertSelectionStateVersion(selection, input.version === 3);
     if (input.version === 3) {
         if (selection !== undefined) assertSelectionStateVersion(selection, true);
         return { processing: { ...rest, version: 1 }, columns, selection };

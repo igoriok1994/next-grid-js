@@ -16,6 +16,7 @@ import type { GridFocusController } from './GridFocusController';
 import type { GridEditController } from './GridEditController';
 import type { GridSelectionController } from './GridSelectionController';
 import type { ColumnMenuController } from './ColumnMenuController';
+import type { DataRowHeightParams } from '../types/layout';
 
 /** Reused only during a synchronous frame; Grid clears borrowed source references afterward. */
 export interface GridFrameContext<T extends object> {
@@ -42,6 +43,17 @@ interface RenderServices<T extends object> {
     readonly selection: GridSelectionController | null;
     readonly menu: ColumnMenuController | null;
     readonly rowSelectionEnabled: boolean;
+    readonly getFullWidthRows?: () =>
+        | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
+        | undefined;
+    readonly getDetailRows?: () =>
+        | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
+        | undefined;
+    readonly detailEnabled?: boolean;
+    readonly getMasterRows?: () =>
+        | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
+        | undefined;
+    readonly onDetailFocusRetiring?: (displayIndex: number | null) => void;
     readonly cellSelectionEnabled: boolean;
     readonly getCheckboxColumnId: () => string | null;
     readonly getBoundFocusTarget: (position: NonNullable<FocusPosition>) => HTMLElement | null;
@@ -90,6 +102,8 @@ export class GridRenderPipeline<T extends object> {
                   }
                 : undefined,
             services.commands.getHierarchyView() !== null,
+            services.dom.bodyRowContent,
+            services.detailEnabled,
         );
         services.headers.ensureCapacity(cellCapacity);
         services.groups?.ensureCapacity(cellCapacity * (services.headerRowCount - 1));
@@ -117,6 +131,14 @@ export class GridRenderPipeline<T extends object> {
             return index >= columnRange.first && index <= columnRange.last;
         });
         const versions = services.commands.getVersions();
+        if (services.detailEnabled) {
+            const retiring = services.rows.getRetiringDetailFocus(
+                rowModel,
+                rowRange,
+                services.getDetailRows?.(),
+            );
+            if (retiring !== undefined) services.onDetailFocusRetiring?.(retiring);
+        }
         services.focus.beforeBind(
             `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
         );
@@ -128,6 +150,10 @@ export class GridRenderPipeline<T extends object> {
                 verticalScroll,
                 {
                     centerCanvasWidth: services.surfaces.getGeometry().centerCanvasWidth,
+                    rowGeometry: services.viewport.getRowGeometry(rowCount),
+                    fullWidthRows: services.getFullWidthRows?.(),
+                    detailRows: services.getDetailRows?.(),
+                    masterRows: services.getMasterRows?.(),
                 },
                 services.commands.getSelectionModel()
                     ? {

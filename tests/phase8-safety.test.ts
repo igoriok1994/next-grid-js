@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
+import { ViewportModel } from '../src/rendering/ViewportModel.ts';
+import { RowPool } from '../src/rendering/RowPool.ts';
+import type { GridOptions } from '../src/types.ts';
+import { cellPoolCapacity, rowPoolCapacity } from '../src/rendering/LayoutCapacity.ts';
+import { GridCommandPipeline } from '../src/grid/GridCommandPipeline.ts';
+import { GridStateModel } from '../src/grid/GridStateModel.ts';
+import { GridEventService } from '../src/grid/GridEventService.ts';
+import { ColumnModel } from '../src/model/ColumnModel.ts';
+import { ClientSideRowModel } from '../src/model/RowModel.ts';
+import { ValueService } from '../src/model/ValueService.ts';
+import type { RowAddress } from '../src/types.ts';
+
+test('construction and filtering prepare height rows only for the enabled layout participant', () => {
+    for (const enabled of [false, true]) {
+        const columns = new ColumnModel<{ id: string }>([{ key: 'id', isFilterable: true }]);
+        const candidates: boolean[] = [];
+        const heightRows: string[] = [];
+        const pipeline = new GridCommandPipeline({
+            columnModel: columns,
+            stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
+            rowModel: new ClientSideRowModel([{ id: 'a' }, { id: 'b' }]),
+            valueService: new ValueService<{ id: string }>(),
+            eventService: new GridEventService(),
+            hooks: {
+                prepareRowHeights: enabled,
+                resetScrollTop: (): void => {},
+                scheduleRender: (): void => {},
+                updatePresentation: (): void => {},
+                preparePresentation: (candidate): (() => void) => {
+                    candidates.push(candidate.getHeightRow !== undefined);
+                    if (candidate.getHeightRow) heightRows.push(candidate.getHeightRow(0).data.id);
+                    return (): void => {};
+                },
+            },
+        });
+        pipeline.initialize();
+        pipeline.applyStatePatch(
+            { version: 1, filters: { id: { type: 'text', operator: 'equals', value: 'b' } } },
+            'api',
+        );
+        assert.deepEqual(candidates, [enabled, enabled]);
+        assert.deepEqual(heightRows, enabled ? ['a', 'b'] : []);
+        assert.deepEqual(pipeline.getRowModel().getRow(0), { id: 'b' });
+        pipeline.destroy();
+    }
+});
+
+function options(extra: Record<string, unknown> = {}): GridOptions<{ id: string }> {
+    class Element {}
+    const container = new Element();
+    Object.defineProperty(container, 'ownerDocument', {
+        value: { defaultView: { HTMLElement: Element } },
+    });
+    return {
+        container: container as HTMLElement,
+        columnDefs: [{ key: 'id' }],
+        rowData: [{ id: 'a' }],
+        ...extra,
+    } as GridOptions<{ id: string }>;
+}
+
+test('uninstalled Phase 8 capability options never silently activate', () => {
+    for (const extra of [
+        { pivot: { pivotColumns: ['id'], measures: [] }, treeData: {} },
+        { cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }] }] },
+        { pinnedRows: { top: [{ id: 'a', data: {} }] } },
+        { pinnedTotals: { grand: 'top', placement: 'copy' } },
+        { pivotColumnLimit: 256 },
+        { minBodyHeight: 80 },
+    ])
+        assert.throws(() => normalizeGridOptions(options(extra)), /not installed/);
+});
+
+test('malformed future runtime limits reject rather than being ignored', () => {
+    for (const pivotColumnLimit of [null, 0, -1, 1.5, 4097, Infinity, NaN])
+        assert.throws(
+            () => normalizeGridOptions(options({ pivotColumnLimit })),
+            /pivotColumnLimit/,
+        );
+    for (const minBodyHeight of [null, 0, -1, Infinity, NaN])
+        assert.throws(() => normalizeGridOptions(options({ minBodyHeight })), /minBodyHeight/);
+});
+
+test('unsafe overscan and explicit null dimensions reject', () => {
+    for (const extra of [
+        { rowOverscan: Number.MAX_SAFE_INTEGER + 1 },
+        { rowOverscan: Number.MAX_SAFE_INTEGER },
+        { columnOverscan: Number.MAX_SAFE_INTEGER + 1 },
+        { rowHeight: null },
+        { rowOverscan: null },
+        { columnOverscan: null },
+        { minCenterWidth: null },
+        { rowHeightBounds: { minHeight: null } },
+        {
+            detail: {
+                isMaster: (): boolean => true,
+                renderer: (): never => {
+                    throw new Error();
+                },
+                estimatedHeight: null,
+            },
+            getRowId: (): string => 'a',
+        },
+    ])
+        assert.throws(() => normalizeGridOptions(options(extra)));
+});
+
+test('prototype layout rejects hierarchy configuration before callbacks or resources', () => {
+    let calls = 0;
+    const getHeight = (): number => {
+        calls++;
+        return 26;
+    };
+    for (const hierarchy of [
+        { rowGrouping: { colIds: ['id'] } },
+        { treeData: { mode: 'path', getDataPath: (): string[] => ['a'] } },
+    ])
+        assert.throws(
+            () =>
+                normalizeGridOptions(options({ ...hierarchy, variableRowHeights: { getHeight } })),
+            /flat client/,
+        );
+    assert.equal(calls, 0);
+});
+
+test('configured advanced bounds retain the 8px floor without restricting uniform heights', () => {
+    assert.equal(normalizeGridOptions(options({ rowHeight: 0.25 })).rowHeight, 0.25);
+    assert.throws(
+        () =>
+            normalizeGridOptions(
+                options({ variableRowHeights: {}, rowHeightBounds: { minHeight: 7 } }),
+            ),
+        /rowHeightBounds/,
+    );
+    assert.throws(
+        () => normalizeGridOptions(options({ variableRowHeights: {}, rowHeight: 7 })),
+        /rowHeightBounds/,
+    );
+});
+
+test('viewport rejects unsafe capacity arithmetic before returning an allocation request', () => {
+    assert.throws(() => new ViewportModel(26, Number.MAX_SAFE_INTEGER + 1));
+    const viewport = new ViewportModel(Number.MIN_VALUE);
+    viewport.update({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0 });
+    assert.throws(() => viewport.getRequiredRowCapacity(), /capacity/);
+});
+
+function poolHost(): { host: HTMLElement; allocations: () => number } {
+    let count = 0;
+    const doc = {
+        createElement: (): object => {
+            count++;
+            return { ownerDocument: doc, style: {}, appendChild: (): void => {} };
+        },
+        createDocumentFragment: (): object => {
+            count++;
+            return { appendChild: (): void => {} };
+        },
+    };
+    return {
+        host: { ownerDocument: doc, appendChild: (): void => {} } as unknown as HTMLElement,
+        allocations: (): number => count,
+    };
+}
+
+test('advanced pool ceilings reject before any DOM resource or pool metadata changes', () => {
+    for (const [rows, cells, content, detail] of [
+        [4097, 0, false, false],
+        [1024, 257, false, false],
+        [2049, 0, true, false],
+        [1366, 0, true, true],
+    ] as const) {
+        const pool = Reflect.construct(RowPool, [false, false, false, true]) as RowPool;
+        const { host, allocations } = poolHost();
+        assert.throws(
+            () =>
+                pool.ensureCapacity(
+                    host,
+                    rows,
+                    cells,
+                    undefined,
+                    true,
+                    content ? host : undefined,
+                    detail,
+                ),
+            /layout.*limit/i,
+        );
+        assert.equal(allocations(), 0);
+        assert.equal(pool.getRowCapacity(), 0);
+        assert.equal(pool.getCellCapacityPerRow(), 0);
+    }
+});
+
+test('advanced pool checks retained high water capacities before growing either axis', () => {
+    const pool = Reflect.construct(RowPool, [false, false, false, true]) as RowPool;
+    const { host, allocations } = poolHost();
+    pool.ensureCapacity(host, 1024, 256);
+    const before = allocations();
+    assert.throws(() => pool.ensureCapacity(host, 1, 257), /layout.*limit/i);
+    assert.throws(() => pool.ensureCapacity(host, 1025, 1), /layout.*limit/i);
+    assert.equal(allocations(), before);
+    assert.equal(pool.getRowCapacity(), 1024);
+    assert.equal(pool.getAllocatedCellCount(), 262144);
+});
+
+test('legacy pools do not acquire advanced ceilings', () => {
+    const pool = new RowPool();
+    const { host } = poolHost();
+    pool.ensureCapacity(host, 4097, 0);
+    assert.equal(pool.getRowCapacity(), 4097);
+});
+
+test('remote row spans reject before reading the datasource or renderer', () => {
+    let reads = 0;
+    const input = options({
+        rowData: undefined,
+        rowModelType: 'serverSide',
+        cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }], colIds: ['id'] }],
+    });
+    Object.defineProperty(input, 'datasource', {
+        get: (): never => {
+            reads++;
+            throw new Error('resource acquired');
+        },
+    });
+    assert.throws(() => normalizeGridOptions(input), /cellSpans.*not installed/);
+    assert.equal(reads, 0);
+});
+
+test('missing content renderer and detail identity reject without invoking callbacks', () => {
+    let calls = 0;
+    const callback = (): never => {
+        calls++;
+        throw new Error('callback invoked');
+    };
+    for (const extra of [
+        { getFullWidth: callback },
+        { detail: { isMaster: callback } },
+        { detail: { isMaster: callback, renderer: callback } },
+        { detail: { isMaster: callback, renderer: callback }, generateRowId: 'index' },
+    ])
+        assert.throws(() => normalizeGridOptions(options(extra)), /renderer|stable identity/i);
+    assert.equal(calls, 0);
+});
+
+test('allocation rejection in prepared commands preserves columns, data, versions and events', () => {
+    const columns = new ColumnModel<{ id: string }>(
+        Array.from({ length: 257 }, (_, index) => ({
+            key: 'id',
+            colId: `c${index}`,
+            isVisible: index !== 256,
+        })),
+    );
+    const pool = new RowPool(false, false, false, true);
+    const events: string[] = [];
+    let publications = 0;
+    const service = new GridEventService();
+    for (const type of ['stateChanged', 'columnStateChanged', 'modelUpdated'] as const)
+        service.addEventListener(type, () => {
+            events.push(type);
+        });
+    const pipeline = new GridCommandPipeline({
+        columnModel: columns,
+        stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
+        rowModel: new ClientSideRowModel([{ id: 'a' }]),
+        rowIdentity: { kind: 'generated', strategy: 'index' },
+        valueService: new ValueService<{ id: string }>(),
+        eventService: service,
+        hooks: {
+            resetScrollTop: (): void => {},
+            scheduleRender: (): void => {},
+            updatePresentation: (): void => {},
+            preparePresentation: (candidate): (() => void) => {
+                pool.assertCanEnsureCapacity(
+                    rowPoolCapacity(8184, 8, 0),
+                    cellPoolCapacity(candidate.layout, 100000, 0),
+                );
+                return (): void => {
+                    publications++;
+                };
+            },
+        },
+    });
+    pipeline.initialize();
+    events.length = 0;
+    const before = {
+        state: pipeline.getState(),
+        versions: pipeline.getVersions(),
+        layout: columns.getLayoutSnapshot(),
+        rows: pipeline.getRowModel(),
+        publications,
+    };
+    assert.throws(() => pipeline.setColumnVisibility('c256', true, 'api'), /layout.*limit/i);
+    assert.deepEqual(pipeline.getState(), before.state);
+    assert.deepEqual(pipeline.getVersions(), before.versions);
+    assert.equal(columns.getLayoutSnapshot(), before.layout);
+    assert.equal(pipeline.getRowModel(), before.rows);
+    assert.equal(publications, before.publications);
+    assert.deepEqual(events, []);
+    assert.throws(
+        () =>
+            pipeline.applyColumnStatePatch(
+                { version: 1, columns: [{ colId: 'pivot:orphan', width: 50 }] },
+                'stateRestore',
+            ),
+        /Unknown column/,
+    );
+    assert.deepEqual(pipeline.getState(), before.state);
+    assert.equal(columns.getLayoutSnapshot(), before.layout);
+    for (const address of [
+        { rowId: 'a', kind: 'pivotResult', key: {} },
+        { displayIndex: 0, rowId: 'a' },
+        { kind: 'pivotResult', key: {} },
+    ])
+        assert.throws(() => pipeline.resolveRowAddress(address as unknown as RowAddress));
+    assert.equal(pipeline.resolveRowAddress({ rowId: 'generated:orphan:0' }), undefined);
+    assert.deepEqual(pipeline.getVersions(), before.versions);
+    assert.deepEqual(events, []);
+    pipeline.destroy();
+});

@@ -1,4 +1,5 @@
 import type { ColumnLayoutSnapshot, ColumnPartition } from './ColumnLayout.ts';
+import { UniformRowGeometry, type RowGeometry } from '../rendering/RowGeometry.ts';
 
 export type NavigationTarget =
     | { readonly kind: 'cell'; readonly displayIndex: number; readonly colId: string }
@@ -21,6 +22,7 @@ export interface NavigationContext {
     readonly direction: 'ltr' | 'rtl';
     readonly bodyHeight: number;
     readonly rowHeight: number;
+    readonly rowGeometry?: RowGeometry;
 }
 
 const KEYS: ReadonlySet<string> = new Set([
@@ -79,8 +81,27 @@ export function navigateGrid(
     if (key === 'ArrowUp' && displayIndex === 0) return { kind: 'header', colId };
     if (key === 'ArrowUp' || key === 'ArrowDown') displayIndex += key === 'ArrowDown' ? 1 : -1;
     if (key === 'PageUp' || key === 'PageDown') {
-        const step = Math.max(1, Math.floor(context.bodyHeight / context.rowHeight) - 1);
-        displayIndex += key === 'PageDown' ? step : -step;
+        const geometry = context.rowGeometry;
+        if (geometry && !(geometry instanceof UniformRowGeometry)) {
+            const slot = geometry.slotOfDataRank(displayIndex)!;
+            const direction = key === 'PageDown' ? 1 : -1;
+            const distance = Math.max(
+                geometry.heightOf(slot),
+                context.bodyHeight - geometry.heightOf(slot),
+            );
+            const offset = Math.max(0, geometry.offsetOf(slot) + direction * distance);
+            const targetSlot = geometry.slotAt(offset);
+            const target = targetSlot === null ? lastRow : geometry.dataRankOf(targetSlot);
+            displayIndex =
+                direction > 0
+                    ? Math.max(displayIndex + 1, target)
+                    : Math.min(displayIndex - 1, target);
+        } else {
+            // Uniform pages retain the legacy whole-row step in both directions.
+            const height = geometry?.minHeight ?? context.rowHeight;
+            const step = Math.max(1, Math.floor(context.bodyHeight / height) - 1);
+            displayIndex += key === 'PageDown' ? step : -step;
+        }
     }
     return { kind: 'cell', colId, displayIndex: Math.max(0, Math.min(lastRow, displayIndex)) };
 }
@@ -136,6 +157,8 @@ function clippedIds<T extends object>(partition: Readonly<ColumnPartition<T>>): 
 }
 
 function assertContext(context: Readonly<NavigationContext>): void {
+    if (context.rowGeometry && context.rowGeometry.dataCount !== context.rowCount)
+        throw new Error('Grid navigation geometry count mismatch');
     if (
         !Number.isSafeInteger(context.rowCount) ||
         context.rowCount < 0 ||

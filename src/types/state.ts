@@ -1,6 +1,16 @@
 import type { HierarchyState } from '../data/hierarchy/HierarchyTypes';
 import type { ColumnState } from './columns';
 import type { SelectionState, SelectionStateV1 } from './interaction';
+import type { SelectionStateV3 } from './interaction';
+import type {
+    DetailState,
+    FullWidthFocusPosition,
+    PinnedTotalsOptions,
+    RegionFocusPosition,
+} from './layout';
+import type { PivotDormantColumnState, PivotResultFocusPosition, PivotState } from './pivot';
+import type { SourceRowAddress } from './rows';
+import type { DisplayNodeAddress } from '../data/hierarchy/HierarchyTypes';
 
 export type SortDirection = 'asc' | 'desc';
 
@@ -116,20 +126,59 @@ export interface GridStateV3Patch extends Omit<GridStateV2Patch, 'version'> {
     readonly selection?: Readonly<SelectionStateV1>;
 }
 
-export interface GridState extends Omit<GridStateV2, 'version'> {
+export interface GridStateV4 extends Omit<GridStateV2, 'version'> {
     readonly version: 4;
     readonly hierarchy: Readonly<HierarchyState>;
     readonly selection: Readonly<SelectionState>;
 }
 
-export interface CurrentGridStatePatch extends Omit<GridStateV2Patch, 'version'> {
+export interface GridStateV4Patch extends Omit<GridStateV2Patch, 'version'> {
     readonly version: 4;
     readonly hierarchy?: Readonly<HierarchyState>;
     readonly selection?: Readonly<SelectionState>;
 }
 
+export type GridStateFocus =
+    | FullWidthFocusPosition
+    | RegionFocusPosition
+    | PivotResultFocusPosition
+    | null;
+
+export type SourceViewFocusPosition =
+    | { readonly kind: 'header'; readonly colId: string }
+    | {
+          readonly kind: 'cell';
+          readonly row: Readonly<SourceRowAddress | DisplayNodeAddress>;
+          readonly colId: string;
+      }
+    | FullWidthFocusPosition
+    | null;
+
+export interface SuspendedGridViewState {
+    readonly columns: Readonly<ColumnState>;
+    readonly selection: Readonly<SelectionState>;
+    readonly sort: SortModel;
+    readonly focus: Readonly<SourceViewFocusPosition>;
+}
+
+export interface GridState extends Omit<GridStateV4, 'version' | 'selection'> {
+    readonly version: 5;
+    readonly selection: Readonly<SelectionState | SelectionStateV3>;
+    readonly pivot: Readonly<PivotState>;
+    readonly details: Readonly<DetailState>;
+    readonly pinnedTotals: false | Readonly<PinnedTotalsOptions>;
+    readonly focus: Readonly<GridStateFocus>;
+    readonly dormantColumns: readonly Readonly<PivotDormantColumnState>[];
+    readonly suspended: Readonly<SuspendedGridViewState> | null;
+}
+
+export interface CurrentGridStatePatch extends Partial<Omit<GridState, 'version'>> {
+    readonly version: 5;
+}
+
 export type GridStatePatch =
     | CurrentGridStatePatch
+    | GridStateV4Patch
     | GridStateV3Patch
     | GridStateV2Patch
     | LegacyGridStatePatch;

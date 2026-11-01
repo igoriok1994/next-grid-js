@@ -100,10 +100,15 @@ import { isAsyncRowModel } from '../model/AsyncRowModel';
 import { RemoteRowModel } from '../model/RemoteRowModel';
 import type { RemoteHierarchyAnchor } from '../data/remote/RemoteHierarchyStore';
 import { createGridRowModel } from './GridRowModels';
-import { RowIdentityModel } from '../model/RowIdentityModel';
+import { RowIdentityModel, getRowKeyId } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer, type RowRenderResult } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
+import { GridRowHeightController, type PreparedRowHeights } from './GridRowHeightController';
+import { cellPoolCapacity } from '../rendering/LayoutCapacity.ts';
+import { RowContentLifecycle } from '../rendering/RowContentLifecycle';
+import { GridDetailController } from './GridDetailController';
+import { DetailContentLifecycle } from '../rendering/DetailContentLifecycle';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
 import {
     getReachableLeafIds,
@@ -119,6 +124,7 @@ import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController, type SelectionFrame } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
+import { EMPTY_DETAIL_STATE } from './GridStateV5';
 
 interface GridHierarchyScrollAnchor<T extends object> {
     readonly model: RemoteRowModel<T>;
@@ -186,6 +192,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private displayedRowCount = 0;
     private destroyed = false;
     private initialized = false;
+    private rowHeightController: GridRowHeightController<T> | null = null;
+    private detailController: GridDetailController<T> | null = null;
     private framePresentationActive = false;
     private pendingCommandPresentation: {
         readonly source: GridEventSource;
@@ -204,6 +212,14 @@ export class Grid<T extends object> implements GridApi<T> {
         const normalized = normalizeGridOptions(options);
         // Long-lived input closures must not capture options containing the original dataset.
         const { rowHeight, rowSelection, cellSelection } = normalized;
+        const variableHeights = normalized.variableRowHeights;
+        const advancedRows =
+            variableHeights !== false ||
+            normalized.getFullWidth !== undefined ||
+            normalized.detail !== undefined;
+        const heightBounds = normalized.rowHeightBounds;
+        const columnOverscan = normalized.columnOverscan;
+        const detailEnabled = normalized.detail !== undefined;
         this.diagnostics = normalized.diagnostics;
         this.container = normalized.container;
         this.direction = normalized.direction;
@@ -239,7 +255,7 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.headerRowCount = groups.getDepth() + 1;
         const initialState = options.initialState
-            ? splitGridStateInput(structuredClone(options.initialState))
+            ? splitGridStateInput(options.initialState)
             : undefined;
         const configuredHierarchy = normalizeHierarchyOptions(
             normalized.hierarchy,
@@ -326,7 +342,10 @@ export class Grid<T extends object> implements GridApi<T> {
         if (identityRequired) identityModel.prepareClient();
         this.registerOptionListeners(options);
 
-        this.dom = DomBuilder.build(this.container);
+        this.dom = DomBuilder.build(
+            this.container,
+            normalized.getFullWidth !== undefined || normalized.detail !== undefined,
+        );
         this.dom.gridContainer.dir = this.direction;
         this.dom.gridContainer.classList.add('grid-separated-surfaces');
         if (selectionColumn)
@@ -371,7 +390,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.rowPool = new RowPool(
             normalized.rowSelection !== false || this.cellSelectionEnabled,
             showCheckbox,
-            hasCellRenderers,
+            hasCellRenderers || normalized.detail !== undefined,
+            advancedRows,
         );
         this.rowRenderer = new RowRenderer(
             this.rowPool,
@@ -387,6 +407,12 @@ export class Grid<T extends object> implements GridApi<T> {
                       getIdentity: (): RowIdentityModel<T> =>
                           this.commandPipeline.getIdentityModel(),
                   }
+                : undefined,
+            normalized.fullWidthRenderer
+                ? new RowContentLifecycle(normalized.fullWidthRenderer)
+                : undefined,
+            normalized.detail
+                ? new DetailContentLifecycle(normalized.detail, (): void => this.scheduleRender())
                 : undefined,
         );
         this.rowHover = new RowHoverController(this.dom.gridRoot, this.rowRenderer.getActiveRows());
@@ -418,6 +444,11 @@ export class Grid<T extends object> implements GridApi<T> {
             valueService: this.valueService,
             eventService: this.eventService,
             hooks: {
+                prepareRowHeights: advancedRows,
+                getDetailState: (): Readonly<import('../types').DetailState> =>
+                    this.destroyed
+                        ? (this.detailController?.getState() ?? EMPTY_DETAIL_STATE)
+                        : this.getDetailState(),
                 measureColumnWidths: (ids): readonly number[] =>
                     columnMeasurement.measure(
                         ids,
@@ -646,12 +677,93 @@ export class Grid<T extends object> implements GridApi<T> {
             requestFrame: (): void => this.scheduleRender(),
         });
 
+        if (normalized.detail)
+            this.detailController = new GridDetailController(normalized.detail.isMaster);
+        if (advancedRows) {
+            // Keep optional identity callbacks out of the shared constructor context.
+            const heightIdGetter = normalized.getRowId;
+            const heightIdentity = normalized.rowIdentity;
+            this.rowHeightController = new GridRowHeightController({
+                viewport: this.viewportModel,
+                rowHeight,
+                bounds: heightBounds,
+                options: variableHeights === false ? {} : variableHeights,
+                getFullWidth: normalized.getFullWidth,
+                fullWidthHeight: normalized.fullWidthHeight,
+                detailHeight: normalized.detail?.estimatedHeight ?? 200,
+                isMaster: normalized.detail
+                    ? (params): boolean => this.detailController!.isMaster(params)
+                    : undefined,
+                getDetail: normalized.detail
+                    ? (_params, key, expanded): boolean =>
+                          this.detailController!.isExpanded(String(key), expanded)
+                    : undefined,
+                getKey: heightIdGetter
+                    ? (params): string => heightIdGetter(params.data, params.sourceIndex)
+                    : heightIdentity?.kind === 'key'
+                      ? (params): string => getRowKeyId(params.data, heightIdentity.keys)
+                      : undefined,
+                getOffsets: (): Readonly<{ scrollTop: number; scrollLeft: number }> =>
+                    this.surfaceCoordinator.getNativeOffsets(),
+                writeOffsets: (left, top): void => {
+                    this.surfaceCoordinator.writeOffsets(left, top);
+                },
+            });
+        }
         this.presentation = new GridPresentationCoordinator<T>(
             {
                 container: this.container,
                 dom: this.dom,
                 direction: this.direction,
                 minCenterWidth: this.minCenterWidth,
+                validatePoolCapacity: !advancedRows
+                    ? undefined
+                    : (candidate, metrics, geometry): void => {
+                          this.rowPool.assertCanEnsureCapacity(
+                              this.viewportModel.getRequiredRowCapacityFor(
+                                  metrics.nativeHeight,
+                                  geometry,
+                              ),
+                              cellPoolCapacity(
+                                  candidate.layout,
+                                  Math.max(
+                                      0,
+                                      metrics.nativeWidth -
+                                          (metrics.nativeGutter > 0 ? 0 : metrics.overlayGuard) -
+                                          candidate.layout.start.clipWidth -
+                                          candidate.layout.end.clipWidth,
+                                  ),
+                                  columnOverscan,
+                              ),
+                              this.dom.bodyRowContent !== undefined,
+                              detailEnabled,
+                          );
+                      },
+                prepareRowGeometry: !advancedRows
+                    ? undefined
+                    : (candidate): PreparedRowHeights => {
+                          const rows = this.commandPipeline.getRowModel();
+                          return this.rowHeightController!.prepare(
+                              candidate.rowCount,
+                              (index) =>
+                                  candidate.getHeightRow?.(index) ??
+                                  ((): Readonly<
+                                      import('../types/layout').DataRowHeightParams<T>
+                                  > => {
+                                      const data = rows.getRow(index);
+                                      const sourceIndex = rows.getSourceIndex(index);
+                                      if (data === undefined || sourceIndex === undefined)
+                                          throw new Error('Missing row for height evaluation');
+                                      return Object.freeze({
+                                          kind: 'data' as const,
+                                          data,
+                                          sourceIndex,
+                                          dataVersion: rows.getDataVersion(),
+                                      });
+                                  })(),
+                              candidate.detailExpansion,
+                          );
+                      },
                 viewport: this.viewportModel,
                 surfaces: this.surfaceCoordinator,
                 footer: this.footerRenderer,
@@ -692,7 +804,11 @@ export class Grid<T extends object> implements GridApi<T> {
                 this.getBoundFocusTarget(position)
                     ? this.columnModel.getColumnById(position.colId)?.kind === 'hierarchy'
                         ? this.rowRenderer.getBoundGroupToggle(position.displayIndex)
-                        : this.rowRenderer.getBoundCheckbox(position.displayIndex, position.colId)
+                        : (this.rowRenderer.getBoundDetailToggle(
+                              position.displayIndex,
+                              position.colId,
+                          ) ??
+                          this.rowRenderer.getBoundCheckbox(position.displayIndex, position.colId))
                     : null,
             getHeaderControls: (id): readonly HTMLElement[] =>
                 this.isMenuAnchorVisible(id)
@@ -828,6 +944,9 @@ export class Grid<T extends object> implements GridApi<T> {
                 direction: this.direction,
                 bodyHeight: this.dom.bodyViewport.clientHeight,
                 rowHeight,
+                rowGeometry: this.viewportModel.getRowGeometry(
+                    this.commandPipeline.getDisplayedRowCount(),
+                ),
             }),
             getRangeContext:
                 cellSelection !== false && cellSelection.mode === 'range'
@@ -839,6 +958,7 @@ export class Grid<T extends object> implements GridApi<T> {
                           direction: this.direction,
                           bodyHeight: this.committedMetrics?.nativeHeight ?? 0,
                           rowHeight,
+                          rowGeometry: this.viewportModel.getRowGeometry(this.displayedRowCount),
                       })
                     : undefined,
             onNavigate: (target, extend): boolean =>
@@ -1077,7 +1197,25 @@ export class Grid<T extends object> implements GridApi<T> {
             getCheckboxColumnId: (): string | null => this.getCheckboxColumnId(),
             getBoundFocusTarget: (position): HTMLElement | null =>
                 this.getBoundFocusTarget(position),
+            getFullWidthRows: normalized.getFullWidth
+                ? (): ReturnType<GridRowHeightController<T>['getFullWidthRows']> | undefined =>
+                      this.rowHeightController?.getFullWidthRows()
+                : undefined,
+            getDetailRows: normalized.detail
+                ? (): ReturnType<GridRowHeightController<T>['getDetailRows']> | undefined =>
+                      this.rowHeightController?.getDetailRows()
+                : undefined,
+            detailEnabled: normalized.detail !== undefined,
+            getMasterRows: normalized.detail
+                ? (): ReturnType<GridRowHeightController<T>['getMasterRows']> | undefined =>
+                      this.rowHeightController?.getMasterRows()
+                : undefined,
+            onDetailFocusRetiring: (index): void => this.returnDetailFocus(index),
         });
+        if (normalized.detail) {
+            this.dom.gridRoot.addEventListener('click', this.onDetailClick);
+            this.dom.gridRoot.addEventListener('keydown', this.onDetailEscape);
+        }
         try {
             this.commandPipeline.initialize();
             this.renderFrame();
@@ -1096,11 +1234,78 @@ export class Grid<T extends object> implements GridApi<T> {
         const current = this.surfaceCoordinator.getNativeOffsets();
         if (current.scrollLeft === previous.scrollLeft && current.scrollTop === previous.scrollTop)
             return;
+        this.rowHeightController?.cancelAnchor();
         this.pinnedInput.cancel();
         this.columnResizeController.cancel();
         this.columnMenuController?.cancel();
         this.scheduleRender();
     }
+
+    private returnDetailFocus(index: number | null): void {
+        if (this.destroyed) return;
+        const colId = getReachableLeafIds(this.columnModel.getLayoutSnapshot())[0];
+        const button = index === null ? null : this.rowRenderer.getBoundDetailToggle(index);
+        const geometry = this.viewportModel.getRowGeometry(this.displayedRowCount);
+        const scroll = this.viewportModel.getVerticalScrollState(this.displayedRowCount);
+        const slot = index === null ? undefined : geometry.slotOfDataRank(index);
+        const top = slot === undefined ? -1 : geometry.offsetOf(slot);
+        const visible =
+            slot !== undefined &&
+            top + geometry.heightOf(slot) > scroll.logicalScrollTop &&
+            top < scroll.logicalScrollTop + this.viewportModel.getSnapshot().height;
+        this.commandPipeline.setFocusedCell(
+            index !== null && colId && button && visible
+                ? { row: { displayIndex: index }, colId }
+                : null,
+            { focusDom: false, ensureVisible: false },
+            'ui',
+        );
+        this.focusController.requestDomFocus();
+        if (button && visible)
+            this.commandPipeline.runDomFocus(() => button.focus({ preventScroll: true }));
+    }
+
+    private readonly onDetailClick = (event: MouseEvent): void => {
+        const ElementClass = this.container.ownerDocument.defaultView?.Element;
+        if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            !ElementClass ||
+            !(event.target instanceof ElementClass)
+        )
+            return;
+        const button = event.target.closest<HTMLButtonElement>('.grid-detail-toggle');
+        if (!button || button.closest('.grid-interaction-root') !== this.dom.gridRoot) return;
+        const index = Number(button.dataset.rowIndex);
+        if (this.rowRenderer.getBoundDetailToggle(index) !== button) return;
+        event.preventDefault();
+        this.changeDetailExpanded(
+            { displayIndex: index },
+            button.getAttribute('aria-expanded') !== 'true',
+            'ui',
+        );
+    };
+
+    private readonly onDetailEscape = (event: KeyboardEvent): void => {
+        if (
+            event.defaultPrevented ||
+            event.isComposing ||
+            event.key !== 'Escape' ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey
+        )
+            return;
+        const target = event.target as Node | null;
+        for (const [index, slot] of this.rowRenderer.getActiveRows()) {
+            if (!slot.detailContent?.contentHost?.contains(target)) continue;
+            event.preventDefault();
+            event.stopPropagation();
+            this.returnDetailFocus(index);
+            return;
+        }
+    };
 
     private readonly onHierarchyClick = (event: MouseEvent): void => {
         const ElementClass = this.container.ownerDocument.defaultView?.Element;
@@ -1248,6 +1453,7 @@ export class Grid<T extends object> implements GridApi<T> {
     };
 
     private resetCommandScrollTop(): void {
+        this.rowHeightController?.cancelAnchor();
         const command = this.pendingCommandPresentation;
         this.hierarchyScrollAnchor = null;
         this.dom.bodyViewport.scrollTop = 0;
@@ -1320,7 +1526,9 @@ export class Grid<T extends object> implements GridApi<T> {
                     this.captureColumnContext(hostSize);
                     reflow = this.columnModel.prepareReflow(this.calibration);
                     candidate.layout = reflow?.layout ?? candidate.layout;
-                    commit = this.preparePresentation(candidate);
+                    commit = this.commandPipeline.runValueProcessing(() =>
+                        this.preparePresentation(candidate),
+                    );
                 }
                 const dataCommit = datasourceFrame?.prepare(candidate.layout);
                 dataCommit?.commit();
@@ -1351,6 +1559,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 geometry: this.surfaceCoordinator.getGeometry(),
                 rowCount,
                 rowHeight: this.viewportModel.getRowHeight(),
+                rowGeometry: this.viewportModel.getRowGeometry(rowCount),
                 logicalTop: this.rowRenderer.getRenderedScrollTop(
                     this.viewportModel.getVerticalScrollState(rowCount),
                 ),
@@ -1498,7 +1707,10 @@ export class Grid<T extends object> implements GridApi<T> {
         const index =
             model.resolveHierarchyAnchor(anchor.token) ??
             Math.min(anchor.displayIndex, Math.max(0, rowCount - 1));
-        const logical = rowCount ? index * this.viewportModel.getRowHeight() + anchor.intraRow : 0;
+        const geometry = this.viewportModel.getRowGeometry(rowCount);
+        const logical = rowCount
+            ? geometry.offsetOf(geometry.slotOfDataRank(index)!) + anchor.intraRow
+            : 0;
         const physical = this.viewportModel.getPhysicalScrollTop(logical, rowCount);
         if (physical === snapshot.scrollTop) return snapshot;
         this.surfaceCoordinator.writeOffsets(snapshot.scrollLeft, physical);
@@ -1517,8 +1729,9 @@ export class Grid<T extends object> implements GridApi<T> {
             return;
         }
         if (!this.calibration.isMeasurable) return;
-        const height = this.viewportModel.getRowHeight();
-        const index = Math.min(rowCount - 1, Math.floor(scroll.logicalScrollTop / height));
+        const geometry = this.viewportModel.getRowGeometry(rowCount);
+        const slot = geometry.slotAt(scroll.logicalScrollTop) ?? geometry.slotCount - 1;
+        const index = geometry.dataRankOf(slot);
         const mappingVersion = model.getMappingVersion();
         const physicalTop = this.surfaceCoordinator.getNativeOffsets().scrollTop;
         const previous = this.hierarchyScrollAnchor;
@@ -1533,7 +1746,8 @@ export class Grid<T extends object> implements GridApi<T> {
                   model,
                   token,
                   displayIndex: index,
-                  intraRow: scroll.logicalScrollTop - index * height,
+                  intraRow:
+                      scroll.logicalScrollTop - geometry.offsetOf(geometry.slotOfDataRank(index)!),
                   physicalTop,
                   mappingVersion,
                   pagination: model.getPaginationState(),
@@ -1548,6 +1762,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private preparePresentation(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
+        if (this.presentation.canReuse(candidate))
+            return (): void => this.presentation.commitDataOnly(candidate);
         return this.presentation.prepare(candidate);
     }
 
@@ -1610,6 +1826,55 @@ export class Grid<T extends object> implements GridApi<T> {
 
     setRowData(rowData: readonly T[]): void {
         this.commandPipeline.setRowData(rowData);
+    }
+
+    setDetailExpanded(row: Readonly<RowAddress>, expanded: boolean): boolean {
+        return this.changeDetailExpanded(row, expanded, 'api');
+    }
+
+    private changeDetailExpanded(
+        row: Readonly<RowAddress>,
+        expanded: boolean,
+        source: GridEventSource,
+    ): boolean {
+        this.commandPipeline.assertCanMutate();
+        const details = this.detailController;
+        if (!details) return false;
+        const displayIndex = this.commandPipeline.resolveRowAddress(row);
+        return this.commandPipeline.applyDetailLayout(() => {
+            const rows = this.commandPipeline.getRowModel();
+            if (!(rows instanceof ClientSideRowModel))
+                throw new Error('Detail prototype requires client rows');
+            const identity = this.commandPipeline.getIdentityModel();
+            const sourceIndex =
+                displayIndex === undefined ? undefined : rows.getSourceIndex(displayIndex);
+            if (sourceIndex === undefined) throw new Error('Unknown detail master');
+            const data = rows.getSourceRow(sourceIndex)!;
+            const key = identity.getRowId(sourceIndex, data)!;
+            const params = Object.freeze({
+                kind: 'data' as const,
+                data,
+                sourceIndex,
+                dataVersion: rows.getDataVersion(),
+            });
+            const change = details.prepareExpansion(params, key, expanded);
+            if (!change) return null;
+            const candidate: GridPresentationCandidate<T> = {
+                state: this.stateModel.getCommittedState(),
+                layout: this.columnModel.getLayoutSnapshot(),
+                rowCount: rows.getDisplayedRowCount(),
+                totalRowCount: rows.getTotalRowCount(),
+                sourceRowCount: rows.getSourceRowCount(),
+                detailExpansion: change.expandedKeys,
+            };
+            const commit = this.preparePresentation(candidate);
+            return { change, presentation: { ...candidate, commit } };
+        }, source);
+    }
+
+    getDetailState(): Readonly<import('../types/layout').DetailState> {
+        this.assertActive();
+        return this.detailController?.getState() ?? EMPTY_DETAIL_STATE;
     }
 
     applyRowTransaction(
@@ -1963,8 +2228,10 @@ export class Grid<T extends object> implements GridApi<T> {
         )
             return null;
         const logical = this.rowRenderer.getRenderedScrollTop(verticalScroll);
-        const top = position.displayIndex * this.viewportModel.getRowHeight();
-        if (top >= logical + snapshot.height || top + this.viewportModel.getRowHeight() <= logical)
+        const geometry = this.viewportModel.getRowGeometry(this.displayedRowCount);
+        const slot = geometry.slotOfDataRank(position.displayIndex)!;
+        const top = geometry.offsetOf(slot);
+        if (top >= logical + snapshot.height || top + geometry.heightOf(slot) <= logical)
             return null;
         return target.element;
     }
@@ -2026,7 +2293,7 @@ export class Grid<T extends object> implements GridApi<T> {
             const logical = resolveRowVisibility(
                 request.displayIndex,
                 rowCount,
-                this.viewportModel.getRowHeight(),
+                this.viewportModel.getRowGeometry(rowCount),
                 currentLogical,
                 height,
                 request.alignment,
@@ -2045,6 +2312,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     setRowSource(rowSource: RowSource<T>): void {
+        if (this.rowHeightController)
+            throw new Error('Advanced-layout prototype currently requires client rowData');
         this.commandPipeline.setRowSource(rowSource);
     }
 
@@ -2181,6 +2450,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.rowHover.destroy();
         this.dom.bodyViewport.removeEventListener('scroll', this.onScroll);
         this.setHierarchyInputEnabled(false);
+        this.dom.gridRoot.removeEventListener('click', this.onDetailClick);
+        this.dom.gridRoot.removeEventListener('keydown', this.onDetailEscape);
         this.headerInteractionController.destroy();
         this.footerInteractionController.destroy();
         this.columnResizeController.destroy();
@@ -2210,6 +2481,10 @@ export class Grid<T extends object> implements GridApi<T> {
         this.surfaceCoordinator.destroy();
         this.columnModel.destroy();
         this.presentation.destroy();
+        this.rowHeightController?.destroy();
+        this.rowHeightController = null;
+        this.detailController?.destroy();
+        this.detailController = null;
         this.renderPipeline.destroy();
         this.diagnostics = undefined;
         this.columnMenuOptions = false;

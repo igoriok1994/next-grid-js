@@ -16,12 +16,22 @@ import {
 import { resolveOverlayState, type OverlayInput } from '../rendering/OverlayModel';
 import type { PinnedInputController } from './PinnedInputController';
 import type { GridPresentationCandidate } from './GridCommandContext';
+import type { PreparedRowHeights } from './GridRowHeightController';
+import type { RowGeometry } from '../rendering/RowGeometry';
 
 interface PresentationServices<T extends object> {
     readonly container: HTMLElement;
     readonly dom: GridDom;
     readonly direction: 'ltr' | 'rtl';
     readonly minCenterWidth: number;
+    readonly prepareRowGeometry?: (
+        candidate: Readonly<GridPresentationCandidate<T>>,
+    ) => PreparedRowHeights | null;
+    readonly validatePoolCapacity?: (
+        candidate: Readonly<GridPresentationCandidate<T>>,
+        metrics: Readonly<GridPresentationMetrics>,
+        geometry: RowGeometry | null,
+    ) => void;
     readonly viewport: ViewportModel;
     readonly surfaces: SurfaceCoordinator;
     readonly footer: FooterRenderer;
@@ -45,8 +55,10 @@ export class GridPresentationCoordinator<T extends object> {
         readonly scrollbarWidth: string;
         readonly overlayGuard: string;
         readonly estimated: boolean;
+        readonly calibration: Readonly<ConstructionViewportMetrics>;
     } | null = null;
     private projectionStamp: string | null = null;
+    private nativeCommitPending = false;
 
     constructor(
         private services: Readonly<PresentationServices<T>> | null,
@@ -79,7 +91,13 @@ export class GridPresentationCoordinator<T extends object> {
 
     prepare(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
         const services = this.assertActive();
-        const canvasHeight = services.viewport.getPhysicalCanvasHeight(candidate.rowCount);
+        const calibration = this.calibration;
+        const preparedHeights = services.prepareRowGeometry?.(candidate) ?? null;
+        const rowGeometry = preparedHeights?.geometry ?? null;
+        const canvasHeight = services.viewport.getPhysicalCanvasHeight(
+            candidate.rowCount,
+            rowGeometry ?? undefined,
+        );
         const geometry = resolvePinnedSurfaceGeometry({
             ...this.calibration,
             startClipWidth: candidate.layout.start.clipWidth,
@@ -98,6 +116,7 @@ export class GridPresentationCoordinator<T extends object> {
             },
             services.dom.gridContainer,
         );
+        services.validatePoolCapacity?.(candidate, metrics, rowGeometry);
         const scrollbarWidth = getComputedStyle(services.dom.bodyViewport).scrollbarWidth;
         const overlayGuard = getComputedStyle(services.dom.gridContainer).getPropertyValue(
             '--next-grid-overlay-scrollbar-guard',
@@ -105,9 +124,11 @@ export class GridPresentationCoordinator<T extends object> {
         const estimated = services.isEstimated();
         return (): void => {
             this.assertActive();
+            this.nativeCommitPending = true;
             services.cancelInteraction();
+            if (services.prepareRowGeometry) services.viewport.setRowGeometry(rowGeometry);
             this.metrics = metrics;
-            this.accepted = { candidate, scrollbarWidth, overlayGuard, estimated };
+            this.accepted = { candidate, scrollbarWidth, overlayGuard, estimated, calibration };
             this.projectionStamp = services.getProjectionStamp();
             services.setRowCount(candidate.rowCount);
             services.footer.render(
@@ -117,6 +138,7 @@ export class GridPresentationCoordinator<T extends object> {
                 services.isEstimated(),
             );
             services.surfaces.commitLayout(candidate.layout, metrics, canvasHeight);
+            preparedHeights?.commit(metrics.nativeHeight);
             services.pinnedInput.setEnabled(
                 candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0,
             );
@@ -136,14 +158,26 @@ export class GridPresentationCoordinator<T extends object> {
                     ...services.getOverlayFlags(candidate.state),
                 }),
             );
+            this.nativeCommitPending = false;
         };
     }
 
     canReuse(candidate: Readonly<GridPresentationCandidate<T>>): boolean {
         const services = this.assertActive();
         const accepted = this.accepted;
+        if (services.prepareRowGeometry || this.nativeCommitPending) return false;
         const metrics = this.metrics;
         if (!accepted || !metrics || !this.calibration.isMeasurable) return false;
+        if (
+            accepted.calibration.hostWidth !== this.calibration.hostWidth ||
+            accepted.calibration.hostHeight !== this.calibration.hostHeight ||
+            accepted.calibration.nativeWidth !== this.calibration.nativeWidth ||
+            accepted.calibration.nativeGutter !== this.calibration.nativeGutter ||
+            accepted.calibration.nativeScrollInset !== this.calibration.nativeScrollInset ||
+            accepted.calibration.horizontalGutter !== this.calibration.horizontalGutter ||
+            accepted.calibration.overlayGuard !== this.calibration.overlayGuard
+        )
+            return false;
         const previous = accepted.candidate;
         if (
             previous.layout !== candidate.layout ||
@@ -172,16 +206,19 @@ export class GridPresentationCoordinator<T extends object> {
 
     commitDataOnly(candidate: Readonly<GridPresentationCandidate<T>>): void {
         const services = this.assertActive();
+        this.nativeCommitPending = true;
         if (this.projectionStamp !== services.getProjectionStamp()) services.cancelInteraction();
         services.setRowCount(candidate.rowCount);
         services.updatePresentation(candidate.state);
         this.projectionStamp = services.getProjectionStamp();
+        this.nativeCommitPending = false;
     }
 
     destroy(): void {
         this.accepted = null;
         this.metrics = null;
         this.projectionStamp = null;
+        this.nativeCommitPending = false;
         this.services = null;
     }
 

@@ -12,6 +12,7 @@ import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
 import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
+import { phase8StateSnapshot } from '../src/grid/GridStateV5.ts';
 
 interface TestRow {
     id: number;
@@ -32,7 +33,8 @@ function createEventBase(): Omit<
         source: 'api' as const,
         state: Object.freeze({
             ...state,
-            version: 4,
+            version: 5,
+            ...phase8StateSnapshot(),
             hierarchy: Object.freeze({ mode: 'flat' }),
             columns: Object.freeze({ version: 1, columns: [] }),
             selection: Object.freeze({
@@ -60,6 +62,108 @@ function createForeignRealmContainer(): HTMLElement {
 }
 
 describe('Grid options normalization', () => {
+    test('detail prototype validates renderer options before ownership setup', () => {
+        const base = {
+            container: createForeignRealmContainer(),
+            columnDefs: [],
+            rowData: [{ id: 1, name: 'A' }],
+            getRowId: (row: TestRow): string => String(row.id),
+        };
+        const detail = {
+            isMaster: (): boolean => true,
+            renderer: (): import('../src/types/layout').MountedRowContent<TestRow> => ({
+                element: createForeignRealmContainer(),
+                destroy: (): void => {},
+            }),
+            measureHeight: false,
+        };
+        assert.equal(normalizeGridOptions({ ...base, detail }).detail?.measureHeight, false);
+        for (const patch of [
+            { measureHeight: 'false' },
+            { unknown: true },
+            { estimatedHeight: NaN },
+        ])
+            assert.throws(() =>
+                normalizeGridOptions({
+                    ...base,
+                    detail: { ...detail, ...patch },
+                } as unknown as GridOptions<TestRow>),
+            );
+    });
+    test('full-width prototype requires paired callbacks and explicit read-only client ownership', () => {
+        const base = {
+            container: createForeignRealmContainer(),
+            columnDefs: [],
+            rowData: [{ id: 1, name: 'A' }],
+        };
+        const full = {
+            getFullWidth: (): boolean => true,
+            fullWidthRenderer: (): import('../src/types/layout').MountedRowContent<TestRow> => ({
+                element: createForeignRealmContainer(),
+                destroy: (): void => {},
+            }),
+            fullWidthHeight: { estimatedHeight: 120, measureHeight: false },
+        };
+        assert.equal(normalizeGridOptions({ ...base, ...full }).fullWidthHeight, 120);
+        for (const fullWidthHeight of [null, [], { unknown: true }, { measureHeight: 'false' }])
+            assert.throws(() =>
+                normalizeGridOptions({
+                    ...base,
+                    ...full,
+                    fullWidthHeight,
+                } as unknown as GridOptions<TestRow>),
+            );
+        assert.throws(() => normalizeGridOptions({ ...base, getFullWidth: full.getFullWidth }));
+        assert.throws(() =>
+            normalizeGridOptions({ ...base, fullWidthRenderer: full.fullWidthRenderer }),
+        );
+        assert.throws(() =>
+            normalizeGridOptions({ ...base, ...full, fullWidthHeight: { measureHeight: true } }),
+        );
+        assert.throws(() =>
+            normalizeGridOptions({ ...base, ...full, fullWidthHeight: { estimatedHeight: 0 } }),
+        );
+        assert.throws(() =>
+            normalizeGridOptions({
+                ...base,
+                ...full,
+                getRowId: (row: TestRow): string => String(row.id),
+                cellSelection: { mode: 'range' as const },
+            }),
+        );
+    });
+    test('variable heights are opt-in, bounded and currently reject nonclient prototypes', () => {
+        const base = {
+            container: createForeignRealmContainer(),
+            columnDefs: [],
+            rowData: [{ id: 1, name: 'A' }],
+        };
+        assert.equal(normalizeGridOptions(base).variableRowHeights, false);
+        const options = { getHeight: (): number => 52 };
+        const accepted = normalizeGridOptions({ ...base, variableRowHeights: options });
+        assert.ok(Object.isFrozen(accepted.variableRowHeights));
+        assert.notEqual(accepted.variableRowHeights, options);
+        assert.deepEqual(accepted.rowHeightBounds, { minHeight: 8, maxHeight: 100000 });
+        for (const value of [null, true, [], { getHeight: 1 }, { other: true }])
+            assert.throws(() =>
+                normalizeGridOptions({
+                    ...base,
+                    variableRowHeights: value,
+                } as unknown as GridOptions<TestRow>),
+            );
+        for (const value of [null, [], { minHeight: 1 }, { maxHeight: 7 }, { minHeight: NaN }])
+            assert.throws(() =>
+                normalizeGridOptions({
+                    ...base,
+                    rowHeightBounds: value,
+                } as unknown as GridOptions<TestRow>),
+            );
+        assert.throws(() =>
+            normalizeGridOptions({ ...base, rowHeight: 4, variableRowHeights: {} }),
+        );
+        assert.equal(normalizeGridOptions({ ...base, rowHeight: 4 }).rowHeight, 4);
+    });
+
     test('clipboard is opt-in with frozen bounded defaults and strict untyped validation', () => {
         const base = { container: createForeignRealmContainer(), columnDefs: [] };
         assert.equal(normalizeGridOptions(base).clipboard, false);

@@ -160,7 +160,7 @@ interface BenchmarkOperation {
 }
 
 interface CommandSnapshot {
-    readonly state: Readonly<GridState>;
+    readonly state: ReturnType<GridCommandPipeline<BenchmarkRow>['getState']>;
     readonly view: Readonly<ClientDisplayView>;
     readonly versions: Readonly<GridCommandVersions>;
     readonly dataVersion: number;
@@ -773,8 +773,11 @@ function commandStatesEqual(
     epochChanged: boolean,
 ): boolean {
     if (!epochChanged) return statesEqual(actual, expected);
-    const current = actual.selection.rowIdentity;
-    const previous = expected.selection.rowIdentity;
+    const actualSelection = actual.selection;
+    const expectedSelection = expected.selection;
+    if (actualSelection.version === 3 || expectedSelection.version === 3) return false;
+    const current = actualSelection.rowIdentity;
+    const previous = expectedSelection.rowIdentity;
     if (
         current.kind !== 'generated' ||
         previous.kind !== 'generated' ||
@@ -787,7 +790,7 @@ function commandStatesEqual(
         {
             ...actual,
             selection: {
-                ...actual.selection,
+                ...actualSelection,
                 rowIdentity: { ...current, dataEpoch: previous.dataEpoch },
             },
         },

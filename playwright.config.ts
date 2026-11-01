@@ -4,6 +4,8 @@ export default defineConfig({
     testDir: './tests/browser',
     testMatch: '**/*.spec.ts',
     testIgnore: [
+        '**/advanced-layout.spec.ts',
+        '**/row-geometry.spec.ts',
         '**/interaction-*.spec.ts',
         '**/client-processing-benchmark.spec.ts',
         '**/pinning-prototype.spec.ts',

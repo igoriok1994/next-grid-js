@@ -1,5 +1,7 @@
 import type { IndexRange, VerticalScrollState, ViewportSnapshot } from '../types';
 import type { ColumnModel } from '../model/ColumnModel';
+import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
+import { rowPoolCapacity } from './LayoutCapacity.ts';
 
 const EMPTY_RANGE: IndexRange = { first: 0, last: -1 };
 const DEFAULT_MAX_PHYSICAL_HEIGHT = 16_000_000;
@@ -15,6 +17,8 @@ export class ViewportModel {
     private readonly rowOverscan: number;
     private readonly columnOverscan: number;
     private readonly maxPhysicalHeight: number;
+    private geometry: RowGeometry | null = null;
+    private indexedGeometry: RowGeometry | null = null;
 
     constructor(
         rowHeight: number,
@@ -49,19 +53,25 @@ export class ViewportModel {
     }
 
     getRowRange(rowCount: number): IndexRange {
-        if (!Number.isSafeInteger(rowCount) || rowCount < 0) {
-            throw new Error('rowCount must be a non-negative safe integer');
-        }
+        const geometry = this.getRowGeometry(rowCount);
         if (rowCount === 0 || this.snapshot.height === 0) return EMPTY_RANGE;
 
         const logicalScrollTop = this.getVerticalScrollState(rowCount).logicalScrollTop;
-        const firstVisible = Math.floor(logicalScrollTop / this.rowHeight);
+        const firstVisible = geometry.slotAt(logicalScrollTop) ?? geometry.slotCount - 1;
+        const end = logicalScrollTop + this.snapshot.height;
+        const endSlot = geometry.slotAt(end);
         const lastVisible =
-            Math.ceil((logicalScrollTop + this.snapshot.height) / this.rowHeight) - 1;
+            endSlot === null
+                ? geometry.slotCount - 1
+                : geometry.offsetOf(endSlot) === end
+                  ? endSlot - 1
+                  : endSlot;
 
         return {
-            first: Math.max(0, firstVisible - this.rowOverscan),
-            last: Math.min(rowCount - 1, lastVisible + this.rowOverscan),
+            first: geometry.dataRankOf(Math.max(0, firstVisible - this.rowOverscan)),
+            last: geometry.dataRankOf(
+                Math.min(geometry.slotCount - 1, lastVisible + this.rowOverscan),
+            ),
         };
     }
 
@@ -74,22 +84,29 @@ export class ViewportModel {
     }
 
     getRequiredRowCapacity(): number {
-        if (this.snapshot.height === 0) return 0;
-        return Math.ceil(this.snapshot.height / this.rowHeight) + this.rowOverscan * 2 + 1;
+        return this.getRequiredRowCapacityFor(this.snapshot.height, this.indexedGeometry);
+    }
+
+    getRequiredRowCapacityFor(height: number, geometry: RowGeometry | null): number {
+        return rowPoolCapacity(height, geometry?.minHeight ?? this.rowHeight, this.rowOverscan);
     }
 
     getColumnOverscan(): number {
         return this.columnOverscan;
     }
 
-    getPhysicalCanvasHeight(rowCount: number): number {
-        this.assertRowCount(rowCount);
-        return Math.min(rowCount * this.rowHeight, this.maxPhysicalHeight);
+    getPhysicalCanvasHeight(rowCount: number, geometry?: RowGeometry): number {
+        const candidate =
+            geometry ??
+            (this.indexedGeometry && this.indexedGeometry.dataCount !== rowCount
+                ? new UniformRowGeometry(rowCount, this.rowHeight)
+                : this.getRowGeometry(rowCount));
+        if (candidate.dataCount !== rowCount) throw new Error('Canvas geometry count mismatch');
+        return Math.min(candidate.totalHeight, this.maxPhysicalHeight);
     }
 
     getVerticalScrollState(rowCount: number): VerticalScrollState {
-        this.assertRowCount(rowCount);
-        const logicalHeight = rowCount * this.rowHeight;
+        const logicalHeight = this.getRowGeometry(rowCount).totalHeight;
         const physicalHeight = Math.min(logicalHeight, this.maxPhysicalHeight);
         const logicalMaxScroll = Math.max(0, logicalHeight - this.snapshot.height);
         const physicalMaxScroll = Math.max(0, physicalHeight - this.snapshot.height);
@@ -109,9 +126,8 @@ export class ViewportModel {
     }
 
     getPhysicalScrollTop(logicalScrollTop: number, rowCount: number): number {
-        this.assertRowCount(rowCount);
+        const logicalHeight = this.getRowGeometry(rowCount).totalHeight;
         if (!Number.isFinite(logicalScrollTop)) throw new Error('Logical scrollTop must be finite');
-        const logicalHeight = rowCount * this.rowHeight;
         const logicalMax = Math.max(0, logicalHeight - this.snapshot.height);
         const physicalMax = Math.max(
             0,
@@ -126,6 +142,37 @@ export class ViewportModel {
         return this.rowHeight;
     }
 
+    getRowGeometry(rowCount: number): RowGeometry {
+        if (this.indexedGeometry) {
+            if (this.indexedGeometry.dataCount !== rowCount)
+                throw new Error('Viewport geometry count mismatch');
+            return this.indexedGeometry;
+        }
+        if (!this.geometry || this.geometry.slotCount !== rowCount) {
+            this.geometry = new UniformRowGeometry(rowCount, this.rowHeight);
+        }
+        return this.geometry;
+    }
+
+    /** Internal publication seam; callers prepare immutable geometry before acceptance. */
+    setRowGeometry(geometry: RowGeometry | null): void {
+        if (
+            geometry &&
+            (!Number.isSafeInteger(geometry.slotCount) ||
+                geometry.slotCount < 0 ||
+                !Number.isSafeInteger(geometry.dataCount) ||
+                geometry.dataCount < 0 ||
+                geometry.dataCount > geometry.slotCount ||
+                !Number.isFinite(geometry.totalHeight) ||
+                geometry.totalHeight < 0 ||
+                geometry.totalHeight > Number.MAX_SAFE_INTEGER ||
+                !Number.isFinite(geometry.minHeight) ||
+                geometry.minHeight < 8)
+        )
+            throw new Error('Invalid indexed viewport geometry');
+        this.indexedGeometry = geometry;
+    }
+
     private assertMetric(value: number, name: string): void {
         if (!Number.isFinite(value) || value < 0) {
             throw new Error(`${name} must be a finite non-negative number`);
@@ -133,20 +180,8 @@ export class ViewportModel {
     }
 
     private assertOverscan(value: number, axis: string): void {
-        if (!Number.isInteger(value) || value < 0) {
+        if (!Number.isSafeInteger(value) || value < 0) {
             throw new Error(`${axis} overscan must be a non-negative integer`);
-        }
-    }
-
-    private assertRowCount(rowCount: number): void {
-        if (!Number.isSafeInteger(rowCount) || rowCount < 0) {
-            throw new Error('rowCount must be a non-negative safe integer');
-        }
-        if (
-            !Number.isFinite(rowCount * this.rowHeight) ||
-            rowCount * this.rowHeight > Number.MAX_SAFE_INTEGER
-        ) {
-            throw new Error('Logical grid height exceeds safe numeric precision');
         }
     }
 }

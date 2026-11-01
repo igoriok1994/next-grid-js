@@ -114,26 +114,29 @@ describe('Client-side column filters', () => {
         ] as const;
 
         for (const [operator, expected] of cases) {
-            const numberModel: ColumnFilterModel = operator === 'inRange'
-                ? { type: 'number', operator, value: 1, valueTo: 2 }
-                : operator === 'blank' || operator === 'notBlank'
-                  ? { type: 'number', operator }
-                  : { type: 'number', operator, value: 2 };
-            const dateModel: ColumnFilterModel = operator === 'inRange'
-                ? { type: 'date', operator, value: '2026-09-01', valueTo: '2026-09-02' }
-                : operator === 'blank' || operator === 'notBlank'
-                  ? { type: 'date', operator }
-                  : { type: 'date', operator, value: '2026-09-02' };
-            const dateTimeModel: ColumnFilterModel = operator === 'inRange'
-                ? {
-                    type: 'dateTime',
-                    operator,
-                    value: '2026-09-01T01:00:00Z',
-                    valueTo: '2026-09-02T01:00:00Z',
-                }
-                : operator === 'blank' || operator === 'notBlank'
-                  ? { type: 'dateTime', operator }
-                  : { type: 'dateTime', operator, value: '2026-09-02T01:00:00Z' };
+            const numberModel: ColumnFilterModel =
+                operator === 'inRange'
+                    ? { type: 'number', operator, value: 1, valueTo: 2 }
+                    : operator === 'blank' || operator === 'notBlank'
+                      ? { type: 'number', operator }
+                      : { type: 'number', operator, value: 2 };
+            const dateModel: ColumnFilterModel =
+                operator === 'inRange'
+                    ? { type: 'date', operator, value: '2026-09-01', valueTo: '2026-09-02' }
+                    : operator === 'blank' || operator === 'notBlank'
+                      ? { type: 'date', operator }
+                      : { type: 'date', operator, value: '2026-09-02' };
+            const dateTimeModel: ColumnFilterModel =
+                operator === 'inRange'
+                    ? {
+                          type: 'dateTime',
+                          operator,
+                          value: '2026-09-01T01:00:00Z',
+                          valueTo: '2026-09-02T01:00:00Z',
+                      }
+                    : operator === 'blank' || operator === 'notBlank'
+                      ? { type: 'dateTime', operator }
+                      : { type: 'dateTime', operator, value: '2026-09-02T01:00:00Z' };
 
             assert.deepEqual(getMapping(rows, columns, { number: numberModel }), expected);
             assert.deepEqual(getMapping(rows, columns, { date: dateModel }), expected);
@@ -145,11 +148,7 @@ describe('Client-side column filters', () => {
         interface BooleanRow {
             active: boolean | null;
         }
-        const rows: readonly BooleanRow[] = [
-            { active: false },
-            { active: true },
-            { active: null },
-        ];
+        const rows: readonly BooleanRow[] = [{ active: false }, { active: true }, { active: null }];
         const columns: readonly ColumnDef<BooleanRow>[] = [
             { key: 'active', cellDataType: 'boolean', isFilterable: true },
         ];
@@ -231,43 +230,44 @@ describe('Client-side column filters', () => {
         ]);
 
         assert.throws(
-            () => assertFilterModelCompatible(columnModel, {
-                missing: { type: 'text', operator: 'equals', value: 'x' },
-            }),
+            () =>
+                assertFilterModelCompatible(columnModel, {
+                    missing: { type: 'text', operator: 'equals', value: 'x' },
+                }),
             /Unknown filter column "missing"/,
         );
         assert.throws(
-            () => assertFilterModelCompatible(columnModel, {
-                other: { type: 'number', operator: 'equals', value: 1 },
-            }),
+            () =>
+                assertFilterModelCompatible(columnModel, {
+                    other: { type: 'number', operator: 'equals', value: 1 },
+                }),
             /Column "other" is not filterable/,
         );
         assert.throws(
-            () => assertFilterModelCompatible(columnModel, {
-                value: { type: 'number', operator: 'equals', value: 1 },
-            }),
+            () =>
+                assertFilterModelCompatible(columnModel, {
+                    value: { type: 'number', operator: 'equals', value: 1 },
+                }),
             /requires a text filter model/,
         );
         assert.throws(
-            () => getMapping(rows, [
-                { key: 'value', cellDataType: 'date', isFilterable: true },
-            ], {
-                value: {
-                    type: 'date',
-                    operator: 'inRange',
-                    value: '2026-09-03',
-                    valueTo: '2026-09-02',
-                },
-            }),
+            () =>
+                getMapping(rows, [{ key: 'value', cellDataType: 'date', isFilterable: true }], {
+                    value: {
+                        type: 'date',
+                        operator: 'inRange',
+                        value: '2026-09-03',
+                        valueTo: '2026-09-02',
+                    },
+                }),
             /lower bound must not exceed valueTo/,
         );
         for (const invalidDate of ['2025-02-29', '2025-04-31']) {
             assert.throws(
-                () => getMapping(rows, [
-                    { key: 'value', cellDataType: 'date', isFilterable: true },
-                ], {
-                    value: { type: 'date', operator: 'equals', value: invalidDate },
-                }),
+                () =>
+                    getMapping(rows, [{ key: 'value', cellDataType: 'date', isFilterable: true }], {
+                        value: { type: 'date', operator: 'equals', value: invalidDate },
+                    }),
                 /expected date/,
             );
         }
@@ -281,58 +281,66 @@ describe('Client-side column filters', () => {
             '2025-01-01T10:00:00+24:00',
         ]) {
             assert.throws(
-                () => getMapping(rows, [
-                    { key: 'value', cellDataType: 'dateTime', isFilterable: true },
-                ], {
-                    value: {
-                        type: 'dateTime',
-                        operator: 'equals',
-                        value: invalidDateTime,
-                    },
-                }),
+                () =>
+                    getMapping(
+                        rows,
+                        [{ key: 'value', cellDataType: 'dateTime', isFilterable: true }],
+                        {
+                            value: {
+                                type: 'dateTime',
+                                operator: 'equals',
+                                value: invalidDateTime,
+                            },
+                        },
+                    ),
                 /expected dateTime/,
             );
         }
-        assert.doesNotThrow(() => getMapping([{ value: new Date('2024-02-29T12:00:00Z') }], [
-            { key: 'value', cellDataType: 'date', isFilterable: true },
-        ], {
-            value: { type: 'date', operator: 'equals', value: '2024-02-29' },
-        }));
-        for (const validDateTime of [
-            '2026-09-25T10:11:12Z',
-            '2026-09-25T12:11:12+02:00',
-        ]) {
-            assert.doesNotThrow(() => getMapping([{
-                value: new Date('2026-09-25T10:11:12Z'),
-            }], [
-                { key: 'value', cellDataType: 'dateTime', isFilterable: true },
-            ], {
-                value: { type: 'dateTime', operator: 'equals', value: validDateTime },
-            }));
+        assert.doesNotThrow(() =>
+            getMapping(
+                [{ value: new Date('2024-02-29T12:00:00Z') }],
+                [{ key: 'value', cellDataType: 'date', isFilterable: true }],
+                {
+                    value: { type: 'date', operator: 'equals', value: '2024-02-29' },
+                },
+            ),
+        );
+        for (const validDateTime of ['2026-09-25T10:11:12Z', '2026-09-25T12:11:12+02:00']) {
+            assert.doesNotThrow(() =>
+                getMapping(
+                    [
+                        {
+                            value: new Date('2026-09-25T10:11:12Z'),
+                        },
+                    ],
+                    [{ key: 'value', cellDataType: 'dateTime', isFilterable: true }],
+                    {
+                        value: { type: 'dateTime', operator: 'equals', value: validDateTime },
+                    },
+                ),
+            );
         }
         assert.throws(
-            () => getMapping(rows, [
-                { key: 'value', cellDataType: 'dateTime', isFilterable: true },
-            ], {
-                value: {
-                    type: 'dateTime',
-                    operator: 'equals',
-                    value: '2026-09-02',
-                },
-            }),
+            () =>
+                getMapping(rows, [{ key: 'value', cellDataType: 'dateTime', isFilterable: true }], {
+                    value: {
+                        type: 'dateTime',
+                        operator: 'equals',
+                        value: '2026-09-02',
+                    },
+                }),
             /expected dateTime/,
         );
         assert.throws(
-            () => getMapping(rows, [
-                { key: 'value', cellDataType: 'dateTime', isFilterable: true },
-            ], {
-                value: {
-                    type: 'dateTime',
-                    operator: 'inRange',
-                    value: '2026-01-01T01:00:00+02:00',
-                    valueTo: '2025-12-31T22:30:00Z',
-                },
-            }),
+            () =>
+                getMapping(rows, [{ key: 'value', cellDataType: 'dateTime', isFilterable: true }], {
+                    value: {
+                        type: 'dateTime',
+                        operator: 'inRange',
+                        value: '2026-01-01T01:00:00+02:00',
+                        valueTo: '2025-12-31T22:30:00Z',
+                    },
+                }),
             /lower bound must not exceed valueTo/,
         );
     });
@@ -346,20 +354,18 @@ describe('Client-side column filters', () => {
         ];
 
         assert.deepEqual(
-            getMapping(
-                [{ mixed: ' \t ' }, { mixed: 2 }],
-                columns,
-                { mixed: { type: 'number', operator: 'blank' } },
-            ),
+            getMapping([{ mixed: ' \t ' }, { mixed: 2 }], columns, {
+                mixed: { type: 'number', operator: 'blank' },
+            }),
             [0],
         );
         assert.throws(
-            () => getMapping(
-                [{ mixed: 2 }, { mixed: '2' }],
-                columns,
-                { mixed: { type: 'number', operator: 'greaterThan', value: 0 } },
-            ),
-            (error: unknown) => error instanceof GridValueError &&
+            () =>
+                getMapping([{ mixed: 2 }, { mixed: '2' }], columns, {
+                    mixed: { type: 'number', operator: 'greaterThan', value: 0 },
+                }),
+            (error: unknown) =>
+                error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.sourceIndices[0] === 1,
         );
@@ -371,11 +377,7 @@ describe('Custom filter predicates', () => {
         interface PredicateRow {
             score: number;
         }
-        const rows: readonly PredicateRow[] = [
-            { score: 1 },
-            { score: 2 },
-            { score: 3 },
-        ];
+        const rows: readonly PredicateRow[] = [{ score: 1 }, { score: 2 }, { score: 3 }];
         let threshold = 2;
         const seen: FilterPredicateParams<PredicateRow>[] = [];
         const model = Object.freeze<ColumnFilterModel>({
@@ -416,33 +418,72 @@ describe('Custom filter predicates', () => {
         };
 
         assert.throws(
-            () => getMapping(rows, [{
-                key: 'score',
-                isFilterable: true,
-                filterPredicate: (): boolean => {
-                    throw new Error('predicate exploded');
-                },
-            }], model),
-            (error: unknown) => error instanceof GridValueError &&
+            () =>
+                getMapping(
+                    rows,
+                    [
+                        {
+                            key: 'score',
+                            isFilterable: true,
+                            filterPredicate: (): boolean => {
+                                throw new Error('predicate exploded');
+                            },
+                        },
+                    ],
+                    model,
+                ),
+            (error: unknown) =>
+                error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.colId === 'score' &&
                 error.sourceIndices[0] === 0 &&
                 error.message.includes('predicate exploded'),
         );
         assert.throws(
-            () => getMapping(rows, [{
-                key: 'score',
-                isFilterable: true,
-                filterPredicate: (() => 'yes') as unknown as (
-                    params: FilterPredicateParams<PredicateRow>
-                ) => boolean,
-            }], model),
+            () =>
+                getMapping(
+                    rows,
+                    [
+                        {
+                            key: 'score',
+                            isFilterable: true,
+                            filterPredicate: (() => 'yes') as unknown as (
+                                params: FilterPredicateParams<PredicateRow>,
+                            ) => boolean,
+                        },
+                    ],
+                    model,
+                ),
             /filterPredicate must return a boolean/,
         );
     });
 });
 
 describe('Client-side quick filter', () => {
+    test('does not invoke an empty column-filter predicate for every source row', () => {
+        const rows = new ClientSideRowModel([{ value: 'Alpha' }, { value: 'Beta' }]);
+        const columns = new ColumnModel([{ key: 'value', isFilterable: true }]);
+        const values = new ValueService<{ value: string }>();
+        const every = Array.prototype.every;
+        let emptyCalls = 0;
+        Reflect.set(
+            Array.prototype,
+            'every',
+            function (this: unknown[], ...args: unknown[]): boolean {
+                if (this.length === 0) emptyCalls++;
+                return Reflect.apply(every, this, args) as boolean;
+            },
+        );
+        let result: Uint32Array | null;
+        try {
+            result = createClientFilterMapping(rows, columns, values, {}, 'alpha');
+        } finally {
+            Array.prototype.every = every;
+        }
+        assert.deepEqual(Array.from(result!), [0]);
+        assert.equal(emptyCalls, 0);
+    });
+
     interface QuickRow {
         name: string;
         code: string;
@@ -479,12 +520,14 @@ describe('Client-side quick filter', () => {
     });
 
     test('evaluates columns lazily and reuses text between tokens', () => {
-        const countingRows: readonly QuickRow[] = [{
-            name: 'Alpha',
-            code: 'Beta',
-            alias: '',
-            hidden: '',
-        }];
+        const countingRows: readonly QuickRow[] = [
+            {
+                name: 'Alpha',
+                code: 'Beta',
+                alias: '',
+                hidden: '',
+            },
+        ];
         let nameCalls = 0;
         let codeCalls = 0;
         const countingColumns: readonly ColumnDef<QuickRow>[] = [
@@ -544,42 +587,69 @@ describe('Client-side quick filter', () => {
 
     test('rewraps value and text callback failures as filter errors', () => {
         assert.throws(
-            () => getMapping(rows, [{
-                key: 'name',
-                cellDataType: 'text',
-                isFilterable: true,
-                valueGetter: (): string => {
-                    throw new Error('value exploded');
-                },
-            }], {}, 'alpha'),
-            (error: unknown) => error instanceof GridValueError &&
+            () =>
+                getMapping(
+                    rows,
+                    [
+                        {
+                            key: 'name',
+                            cellDataType: 'text',
+                            isFilterable: true,
+                            valueGetter: (): string => {
+                                throw new Error('value exploded');
+                            },
+                        },
+                    ],
+                    {},
+                    'alpha',
+                ),
+            (error: unknown) =>
+                error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.sourceIndices[0] === 0 &&
                 error.message.includes('value exploded'),
         );
         assert.throws(
-            () => getMapping(rows, [{
-                key: 'name',
-                cellDataType: 'text',
-                isFilterable: true,
-                formatter: (): string => {
-                    throw new Error('format exploded');
-                },
-            }], {}, 'alpha'),
-            (error: unknown) => error instanceof GridValueError &&
+            () =>
+                getMapping(
+                    rows,
+                    [
+                        {
+                            key: 'name',
+                            cellDataType: 'text',
+                            isFilterable: true,
+                            formatter: (): string => {
+                                throw new Error('format exploded');
+                            },
+                        },
+                    ],
+                    {},
+                    'alpha',
+                ),
+            (error: unknown) =>
+                error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.message.includes('format exploded'),
         );
         assert.throws(
-            () => getMapping(rows, [{
-                key: 'name',
-                cellDataType: 'text',
-                isFilterable: true,
-                quickFilterTextGetter: (): string => {
-                    throw new Error('quick text exploded');
-                },
-            }], {}, 'alpha'),
-            (error: unknown) => error instanceof GridValueError &&
+            () =>
+                getMapping(
+                    rows,
+                    [
+                        {
+                            key: 'name',
+                            cellDataType: 'text',
+                            isFilterable: true,
+                            quickFilterTextGetter: (): string => {
+                                throw new Error('quick text exploded');
+                            },
+                        },
+                    ],
+                    {},
+                    'alpha',
+                ),
+            (error: unknown) =>
+                error instanceof GridValueError &&
                 error.operation === 'filter' &&
                 error.colId === 'name' &&
                 error.sourceIndices[0] === 0 &&
@@ -636,21 +706,39 @@ describe('Client data pipeline', () => {
 
     test('applies column filters, quick filter, and stable sort in locked order', () => {
         assert.deepEqual(
-            Array.from(runPipeline({
-                group: { type: 'text', operator: 'equals', value: 'x' },
-            }, '', []) ?? []),
+            Array.from(
+                runPipeline(
+                    {
+                        group: { type: 'text', operator: 'equals', value: 'x' },
+                    },
+                    '',
+                    [],
+                ) ?? [],
+            ),
             [0, 1, 3],
         );
         assert.deepEqual(
-            Array.from(runPipeline({
-                group: { type: 'text', operator: 'equals', value: 'x' },
-            }, 'ta', []) ?? []),
+            Array.from(
+                runPipeline(
+                    {
+                        group: { type: 'text', operator: 'equals', value: 'x' },
+                    },
+                    'ta',
+                    [],
+                ) ?? [],
+            ),
             [1, 3],
         );
         assert.deepEqual(
-            Array.from(runPipeline({
-                group: { type: 'text', operator: 'equals', value: 'x' },
-            }, 'ta', [{ colId: 'score', direction: 'desc' }]) ?? []),
+            Array.from(
+                runPipeline(
+                    {
+                        group: { type: 'text', operator: 'equals', value: 'x' },
+                    },
+                    'ta',
+                    [{ colId: 'score', direction: 'desc' }],
+                ) ?? [],
+            ),
             [3, 1],
         );
     });
@@ -682,22 +770,36 @@ describe('Client data pipeline', () => {
     });
 
     test('distinguishes identity candidates, empty mappings, and retained sorting', () => {
-        const identity = runPipeline({
-            score: { type: 'number', operator: 'greaterThanOrEqual', value: 1 },
-        }, '', []);
+        const identity = runPipeline(
+            {
+                score: { type: 'number', operator: 'greaterThanOrEqual', value: 1 },
+            },
+            '',
+            [],
+        );
         assert.deepEqual(Array.from(identity ?? []), [0, 1, 2, 3]);
         const rowModel = new ClientSideRowModel(rows);
-        assert.equal(rowModel.commitDisplayView({
-            mapping: identity,
-            totalRowCount: rows.length,
-            windowStart: 0,
-            windowLength: rows.length,
-        }, 1), false);
+        assert.equal(
+            rowModel.commitDisplayView(
+                {
+                    mapping: identity,
+                    totalRowCount: rows.length,
+                    windowStart: 0,
+                    windowLength: rows.length,
+                },
+                1,
+            ),
+            false,
+        );
         assert.equal(rowModel.isIdentityMapping(), true);
 
-        const empty = runPipeline({
-            score: { type: 'number', operator: 'greaterThan', value: 99 },
-        }, '', []);
+        const empty = runPipeline(
+            {
+                score: { type: 'number', operator: 'greaterThan', value: 99 },
+            },
+            '',
+            [],
+        );
         assert.ok(empty instanceof Uint32Array);
         assert.equal(empty.length, 0);
 

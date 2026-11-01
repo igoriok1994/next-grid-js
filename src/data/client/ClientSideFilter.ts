@@ -40,9 +40,7 @@ export function assertFilterModelCompatible<T extends object>(
 
         const modelType = getModelType(model, colId);
         if (modelType !== column.cellDataType) {
-            throw new Error(
-                `Column "${colId}" requires a ${column.cellDataType} filter model`,
-            );
+            throw new Error(`Column "${colId}" requires a ${column.cellDataType} filter model`);
         }
     }
 }
@@ -65,37 +63,40 @@ export function createClientFilterMapping<T extends object>(
     assertFilterModelCompatible(columnModel, filters);
     try {
         const compiledFilters = Object.entries(filters).map(([colId, model]) =>
-            compileColumnFilter(
-                requireColumn(columnModel, colId),
-                model,
-                valueService,
-            ),
+            compileColumnFilter(requireColumn(columnModel, colId), model, valueService),
         );
         const quickColumns = columnModel.getColumns().filter((column) => column.isFilterable);
-        const quickFilterScratch: QuickFilterScratch | null = tokens.length === 0
-            ? null
-            : {
-                textByColumn: new Array<string | undefined>(quickColumns.length),
-                rowGenerationByColumn: new Uint32Array(quickColumns.length),
-            };
+        const quickFilterScratch: QuickFilterScratch | null =
+            tokens.length === 0
+                ? null
+                : {
+                      textByColumn: new Array<string | undefined>(quickColumns.length),
+                      rowGenerationByColumn: new Uint32Array(quickColumns.length),
+                  };
         const matches = new Uint32Array(rowModel.getSourceRowCount());
         let matchCount = 0;
 
         for (let sourceIndex = 0; sourceIndex < rowModel.getSourceRowCount(); sourceIndex++) {
             const data = rowModel.getSourceRow(sourceIndex);
             if (data === undefined) continue;
-            if (!compiledFilters.every((filter) =>
-                matchesColumnFilter(filter, data, sourceIndex, valueService))) {
+            if (
+                compiledFilters.length > 0 &&
+                !compiledFilters.every((filter) =>
+                    matchesColumnFilter(filter, data, sourceIndex, valueService),
+                )
+            ) {
                 continue;
             }
-            if (!matchesQuickFilter(
-                tokens,
-                quickColumns,
-                data,
-                sourceIndex,
-                valueService,
-                quickFilterScratch,
-            )) {
+            if (
+                !matchesQuickFilter(
+                    tokens,
+                    quickColumns,
+                    data,
+                    sourceIndex,
+                    valueService,
+                    quickFilterScratch,
+                )
+            ) {
                 continue;
             }
             matches[matchCount++] = sourceIndex;
@@ -106,7 +107,10 @@ export function createClientFilterMapping<T extends object>(
     }
 }
 
-function getModelType(model: Readonly<ColumnFilterModel>, colId: string): SimpleColumnFilterModel['type'] {
+function getModelType(
+    model: Readonly<ColumnFilterModel>,
+    colId: string,
+): SimpleColumnFilterModel['type'] {
     if (model.type !== 'compound') return model.type;
     const first = model.conditions[0];
     if (!first) throw new Error(`Filter "${colId}" must contain conditions`);
@@ -177,15 +181,19 @@ function matchesColumnFilter<T extends object>(
     }
     if (filter.operator === 'and') {
         return filter.conditions.every((condition) =>
-            matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService));
+            matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService),
+        );
     }
     if (filter.operator === 'or') {
         return filter.conditions.some((condition) =>
-            matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService));
+            matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService),
+        );
     }
     const condition = filter.conditions[0];
-    return condition !== undefined &&
-        matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService);
+    return (
+        condition !== undefined &&
+        matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService)
+    );
 }
 
 function matchesSimpleFilter<T extends object>(
@@ -231,9 +239,11 @@ function matchesSimpleFilter<T extends object>(
         case 'greaterThanOrEqual':
             return comparison >= 0;
         case 'inRange':
-            return filter.valueTo !== undefined &&
+            return (
+                filter.valueTo !== undefined &&
                 comparison >= 0 &&
-                compareValues(normalized, filter.valueTo) <= 0;
+                compareValues(normalized, filter.valueTo) <= 0
+            );
         default:
             return false;
     }
@@ -273,9 +283,11 @@ function matchesQuickFilter<T extends object>(
 }
 
 function isBlankValue(value: unknown): boolean {
-    return value === null ||
+    return (
+        value === null ||
         value === undefined ||
-        (typeof value === 'string' && value.trim().length === 0);
+        (typeof value === 'string' && value.trim().length === 0)
+    );
 }
 
 function compareValues(left: NormalizedFilterValue, right: NormalizedFilterValue): number {

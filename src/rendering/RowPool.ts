@@ -1,3 +1,5 @@
+import { assertAdvancedPoolLimits, assertSafeCapacity } from './LayoutCapacity.ts';
+
 export type RowSurface = 'start' | 'center' | 'end';
 
 export interface RowFragmentContainers {
@@ -58,6 +60,17 @@ export interface RowSlot {
     ariaDisplayIndex: number;
     selection: RowSelectionSlot | null;
     hierarchy: { readonly toggle: HTMLButtonElement; readonly label: HTMLSpanElement } | null;
+    contentHost?: HTMLElement;
+    contentInner?: HTMLElement;
+    detailContent?: RowContentSlot;
+    detailToggle?: HTMLButtonElement;
+}
+
+export interface RowContentSlot {
+    element: HTMLElement;
+    displayIndex: number;
+    contentHost?: HTMLElement;
+    contentInner?: HTMLElement;
 }
 
 export class RowPool {
@@ -65,12 +78,39 @@ export class RowPool {
     private freeRows: RowSlot[] = [];
     private cellCapacity = 0;
     private hierarchyEnabled = false;
+    private contentEnabled = false;
+    private detailEnabled = false;
+    private readonly rowSelectionEnabled: boolean;
+    private readonly showCheckbox: boolean;
+    private readonly rendererContent: boolean;
+    private readonly advancedLayout: boolean;
 
     constructor(
-        private readonly rowSelectionEnabled = false,
-        private readonly showCheckbox = false,
-        private readonly rendererContent = false,
-    ) {}
+        rowSelectionEnabled = false,
+        showCheckbox = false,
+        rendererContent = false,
+        advancedLayout = false,
+    ) {
+        this.rowSelectionEnabled = rowSelectionEnabled;
+        this.showCheckbox = showCheckbox;
+        this.rendererContent = rendererContent;
+        this.advancedLayout = advancedLayout;
+    }
+
+    assertCanEnsureCapacity(rows: number, cells: number, content = false, detail = false): void {
+        assertSafeCapacity(rows);
+        assertSafeCapacity(cells);
+        const retainedRows = Math.max(rows, this.slots.length);
+        const retainedCells = Math.max(cells, this.cellCapacity);
+        assertSafeCapacity(retainedRows * retainedCells);
+        if (this.advancedLayout || content || this.contentEnabled)
+            assertAdvancedPoolLimits(
+                retainedRows,
+                retainedCells,
+                content || this.contentEnabled,
+                detail || this.detailEnabled,
+            );
+    }
 
     ensureCapacity(
         container: HTMLElement,
@@ -78,9 +118,17 @@ export class RowPool {
         requiredCellsPerRow: number,
         fragments?: RowFragmentContainers,
         hierarchy = false,
+        contentContainer?: HTMLElement,
+        detail = false,
     ): void {
-        this.assertCapacity(requiredRows, 'Row');
-        this.assertCapacity(requiredCellsPerRow, 'Cell');
+        this.assertCanEnsureCapacity(
+            requiredRows,
+            requiredCellsPerRow,
+            contentContainer !== undefined,
+            detail,
+        );
+        this.contentEnabled ||= contentContainer !== undefined;
+        this.detailEnabled ||= detail;
         if (hierarchy && !this.hierarchyEnabled) {
             this.hierarchyEnabled = true;
             for (const slot of this.slots) this.ensureHierarchy(slot);
@@ -88,6 +136,8 @@ export class RowPool {
         if (fragments) {
             for (const slot of this.slots) this.ensureFragments(slot, fragments);
         }
+        if (contentContainer)
+            for (const slot of this.slots) this.ensureContent(slot, contentContainer, detail);
 
         if (requiredCellsPerRow > this.cellCapacity) {
             for (const slot of this.slots) {
@@ -102,6 +152,7 @@ export class RowPool {
         for (let i = this.slots.length; i < requiredRows; i++) {
             const slot = this.createRowSlot(container.ownerDocument);
             if (fragments) this.ensureFragments(slot, fragments);
+            if (contentContainer) this.ensureContent(slot, contentContainer, detail);
             this.slots.push(slot);
             this.freeRows.push(slot);
             fragment.appendChild(slot.element);
@@ -134,6 +185,12 @@ export class RowPool {
         slot.ariaOwns = null;
         slot.ariaDisplayIndex = -1;
         this.resetHierarchy(slot);
+        if (slot.detailToggle) {
+            slot.detailToggle.remove();
+            slot.detailToggle.hidden = true;
+            for (const name of ['aria-controls', 'aria-expanded', 'aria-label', 'data-row-index'])
+                slot.detailToggle.removeAttribute(name);
+        }
         if (slot.selection) {
             const checkbox = slot.selection.checkbox;
             if (checkbox) {
@@ -151,6 +208,12 @@ export class RowPool {
             slot.selection.selected = null;
         }
         this.resetRowElement(slot.element);
+        if (slot.detailContent?.contentHost) slot.detailContent.contentHost.hidden = true;
+        if (slot.contentHost) {
+            slot.contentHost.hidden = true;
+            for (const attribute of ['id', 'role', 'aria-colspan', 'aria-colindex'])
+                slot.contentHost.removeAttribute(attribute);
+        }
         if (slot.fragments) {
             this.resetRowElement(slot.fragments.start);
             this.resetRowElement(slot.fragments.end);
@@ -220,6 +283,9 @@ export class RowPool {
         for (const slot of this.slots) {
             this.releaseRow(slot);
             slot.element.remove();
+            slot.contentHost?.remove();
+            slot.detailContent?.contentHost?.remove();
+            slot.detailContent = undefined;
             slot.fragments?.start.remove();
             slot.fragments?.end.remove();
             slot.fragments = null;
@@ -229,6 +295,8 @@ export class RowPool {
         this.freeRows = [];
         this.cellCapacity = 0;
         this.hierarchyEnabled = false;
+        this.contentEnabled = false;
+        this.detailEnabled = false;
     }
 
     private createRowSlot(doc: Document): RowSlot {
@@ -272,6 +340,33 @@ export class RowPool {
         if (this.hierarchyEnabled) this.ensureHierarchy(slot);
         this.addCellSlots(slot, this.cellCapacity);
         return slot;
+    }
+
+    private ensureContent(slot: RowSlot, container: HTMLElement, detail = false): void {
+        this.createContentHost(slot, container);
+        if (detail && !slot.detailContent) {
+            slot.detailContent = { element: slot.element, displayIndex: -1 };
+            this.createContentHost(slot.detailContent, container);
+            const toggle = container.ownerDocument.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'grid-detail-toggle';
+            toggle.tabIndex = -1;
+            toggle.hidden = true;
+            slot.detailToggle = toggle;
+        }
+    }
+
+    private createContentHost(slot: RowContentSlot, container: HTMLElement): void {
+        if (slot.contentHost) return;
+        const host = container.ownerDocument.createElement('div');
+        const inner = container.ownerDocument.createElement('div');
+        host.className = 'grid-row-content-shell';
+        inner.className = 'grid-row-content-inner';
+        host.hidden = true;
+        host.appendChild(inner);
+        container.appendChild(host);
+        slot.contentHost = host;
+        slot.contentInner = inner;
     }
 
     private addCellSlots(slot: RowSlot, count: number): void {
@@ -420,11 +515,5 @@ export class RowPool {
         toggle.removeAttribute('aria-label');
         label.remove();
         label.textContent = '';
-    }
-
-    private assertCapacity(value: number, name: string): void {
-        if (!Number.isInteger(value) || value < 0) {
-            throw new Error(`${name} pool capacity must be a non-negative integer`);
-        }
     }
 }

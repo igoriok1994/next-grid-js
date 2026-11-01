@@ -334,7 +334,7 @@ describe('Column commands share the atomic pipeline', () => {
             'stateChanged',
         ]);
         const state = h.pipeline.getState();
-        assert.equal(state.version, 4);
+        assert.equal(state.version, 5);
         assert.deepEqual(state.hierarchy, { mode: 'flat' });
         assert.equal(state.columns.columns[0].width, 200);
         h.trace.length = 0;

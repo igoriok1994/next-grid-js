@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ViewportModel } from '../src/rendering/ViewportModel.ts';
+import { DetailRowGeometry } from '../src/rendering/DetailRowGeometry.ts';
 import {
     resolveRowVisibility,
     resolveColumnVisibility,
@@ -10,6 +11,21 @@ import {
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 
 describe('Scaled visibility and inverse scrolling', () => {
+    test('ensure-visible addresses data rows across detail extents', () => {
+        const geometry = new DetailRowGeometry(new ViewportModel(20).getRowGeometry(3), [0], 100);
+        assert.equal(resolveRowVisibility(1, 3, geometry, 0, 40, 'start'), 120);
+        assert.equal(resolveRowVisibility(2, 3, geometry, 0, 40, 'end'), 120);
+        assert.equal(resolveRowVisibility(0, 3, geometry, 60, 40, 'nearest'), 0);
+    });
+    test('visibility consumes the same geometry instance as the viewport', () => {
+        const viewport = new ViewportModel(13.5);
+        const geometry = viewport.getRowGeometry(3);
+        assert.equal(resolveRowVisibility(2, 3, geometry, 0, 20, 'end'), 20.5);
+        assert.equal(resolveRowVisibility(1, 3, geometry, 0, 20, 'start'), 13.5);
+        assert.equal(resolveRowVisibility(3, 3, geometry, 0, 20), null);
+        assert.throws(() => resolveRowVisibility(1, 4, geometry, 0, 20), /count/);
+    });
+
     test('render compensation snaps to physical pixels without changing spacing or logical scroll', () => {
         const viewport = new ViewportModel(26);
         viewport.update({ scrollTop: 100, scrollLeft: 0, width: 900, height: 468 });

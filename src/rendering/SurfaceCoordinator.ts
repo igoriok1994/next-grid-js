@@ -30,6 +30,7 @@ export type SurfaceCoordinatorDom = Pick<
     | 'bodyViewport'
     | 'bodyContent'
     | 'bodyCenterContent'
+    | 'bodyRowContent'
     | 'bodyPinnedStart'
     | 'bodyPinnedEnd'
     | 'bodyPinnedStartContent'
@@ -199,6 +200,14 @@ export class SurfaceCoordinator {
     synchronizeOffsets(): void {
         const dom = this.assertActive();
         const { scrollLeft, scrollTop } = this.offsets;
+        if (dom.bodyRowContent) {
+            const transform = `translateX(${scrollLeft}px)`;
+            if (dom.bodyRowContent.style.transform !== transform)
+                dom.bodyRowContent.style.transform = transform;
+            const width = `${this.geometry.usableWidth}px`;
+            if (dom.bodyRowContent.style.width !== width) dom.bodyRowContent.style.width = width;
+            dom.bodyRowContent.dir = this.direction;
+        }
         const headerTransform = `translateX(${-scrollLeft}px)`;
         if (headerTransform !== this.headerTransform) {
             dom.headerContent.style.transform = headerTransform;

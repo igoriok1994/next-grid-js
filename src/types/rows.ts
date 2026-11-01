@@ -62,6 +62,17 @@ export type RowAddress =
     | { readonly displayIndex: number; readonly rowId?: never }
     | { readonly rowId: string; readonly displayIndex?: never };
 
+/** Persistent membership never uses a display rank; generated indices are epoch-local. */
+export type SourceRowAddress =
+    | { readonly rowId: string; readonly displayIndex?: never; readonly kind?: never }
+    | {
+          readonly kind: 'source';
+          readonly sourceIndex: number;
+          readonly dataEpoch: string;
+          readonly rowId?: never;
+          readonly displayIndex?: never;
+      };
+
 export type RowIdentityStrategy<T extends object> =
     | { getRowId: (row: T, sourceIndex: number) => string; rowKey?: never; generateRowId?: never }
     | { getRowId?: never; rowKey: string | readonly string[]; generateRowId?: never }

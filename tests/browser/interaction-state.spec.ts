@@ -81,7 +81,7 @@ test('v3 restore reconciles logical focus while preserving external DOM focus an
         );
     });
     const state = await page.evaluate(() => window.nextGridInteractionFixture.grid.getState());
-    expect(state.version).toBe(4);
+    expect(state.version).toBe(5);
     await page.locator('#after').focus();
     const result = await page.evaluate((saved) => {
         const f = window.nextGridInteractionFixture;
@@ -202,6 +202,7 @@ for (const generated of ['index', 'uuid'] as const) {
             };
         });
         expect(result.restored).toEqual(result.live);
+        if (result.saved.selection.version === 3) throw new Error('Expected source selection');
         expect(result.saved.selection.rowIds).toEqual([]);
         expect(result.saved.selection.ranges).toEqual([]);
         expect(result.after.rowIds).toEqual([]);

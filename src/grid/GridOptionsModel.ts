@@ -30,6 +30,7 @@ import {
     type NormalizedRemoteOptions,
 } from '../data/remote/RemoteValidation.ts';
 
+import type { RowHeightOptions, RowHeightBounds } from '../types/layout';
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
@@ -43,6 +44,12 @@ interface NormalizedGridOptionsBase<T extends object> {
     columnGroups?: readonly ColumnGroupDef[];
     columnMenu: false | Readonly<ColumnMenuOptions<T>>;
     rowHeight: number;
+    detail?: GridOptions<T>['detail'];
+    variableRowHeights: false | Readonly<RowHeightOptions<T>>;
+    rowHeightBounds: Readonly<Required<RowHeightBounds>>;
+    getFullWidth?: GridOptions<T>['getFullWidth'];
+    fullWidthRenderer?: GridOptions<T>['fullWidthRenderer'];
+    fullWidthHeight: number;
     rowOverscan: number;
     columnOverscan: number;
     direction: 'ltr' | 'rtl';
@@ -91,6 +98,7 @@ export function normalizeGridOptions<T extends object>(
     options: GridOptions<T>,
 ): NormalizedGridOptions<T> {
     assertOptionsRecord(options);
+    assertInstalledLayoutOptions(options);
     if (!isHtmlElement(options.container)) {
         throw new Error('Grid options container must be an HTMLElement');
     }
@@ -165,27 +173,177 @@ export function normalizeGridOptions<T extends object>(
     if (options.ariaLabel !== undefined && options.ariaLabelledBy !== undefined)
         throw new Error('Grid ariaLabel and ariaLabelledBy cannot both be supplied');
 
-    const rowHeight = options.rowHeight ?? DEFAULT_ROW_HEIGHT;
+    const rowHeight = options.rowHeight === undefined ? DEFAULT_ROW_HEIGHT : options.rowHeight;
     assertPositiveNumber(rowHeight, 'rowHeight');
+    const heights = options.variableRowHeights === undefined ? false : options.variableRowHeights;
+    const hasHierarchy =
+        options.rowGrouping !== undefined ||
+        options.treeData !== undefined ||
+        options.hierarchy !== undefined;
+    if (options.detail !== undefined) {
+        const detail = options.detail;
+        if (
+            !detail ||
+            typeof detail !== 'object' ||
+            Array.isArray(detail) ||
+            Object.keys(detail).some(
+                (key) =>
+                    !['isMaster', 'renderer', 'estimatedHeight', 'measureHeight'].includes(key),
+            ) ||
+            (detail.measureHeight !== undefined && typeof detail.measureHeight !== 'boolean') ||
+            typeof detail.isMaster !== 'function' ||
+            typeof detail.renderer !== 'function'
+        )
+            throw new Error('Detail requires isMaster and renderer callbacks');
+        if (
+            !hasRowData ||
+            rowModelType ||
+            hasHierarchy ||
+            !rowIdentity ||
+            (rowIdentity.kind !== 'key' && rowIdentity.kind !== 'getter') ||
+            rowSelection ||
+            cellSelection ||
+            options.defaultColDef?.isEditable ||
+            options.columnDefs.some((column) => column.isEditable)
+        )
+            throw new Error(
+                'Detail prototype currently requires read-only flat client rows with stable identity',
+            );
+        if (detail.measureHeight === true)
+            throw new Error('Measured detail is not enabled in the prototype yet');
+    }
+    if (
+        options.fullWidthHeight !== undefined &&
+        (!options.fullWidthHeight ||
+            typeof options.fullWidthHeight !== 'object' ||
+            Array.isArray(options.fullWidthHeight) ||
+            Object.keys(options.fullWidthHeight).some(
+                (key) => key !== 'estimatedHeight' && key !== 'measureHeight',
+            ) ||
+            (options.fullWidthHeight.measureHeight !== undefined &&
+                typeof options.fullWidthHeight.measureHeight !== 'boolean'))
+    )
+        throw new Error('fullWidthHeight must contain an estimate and a boolean measurement flag');
+    const fullWidth = options.getFullWidth !== undefined;
+    if (
+        fullWidth &&
+        (typeof options.getFullWidth !== 'function' ||
+            typeof options.fullWidthRenderer !== 'function')
+    )
+        throw new Error('Full-width rows require getFullWidth and fullWidthRenderer callbacks');
+    if (
+        !fullWidth &&
+        (options.fullWidthRenderer !== undefined || options.fullWidthHeight !== undefined)
+    )
+        throw new Error('Full-width renderer/height require getFullWidth');
+    if (
+        fullWidth &&
+        (!hasRowData ||
+            hasHierarchy ||
+            rowModelType ||
+            rowSelection ||
+            cellSelection ||
+            options.defaultColDef?.isEditable ||
+            options.columnDefs.some((column) => column.isEditable))
+    )
+        throw new Error(
+            'Full-width prototype currently requires read-only flat client rows without selection',
+        );
+    if (options.fullWidthHeight?.measureHeight === true)
+        throw new Error('Full-width measured height is not enabled in this prototype yet');
+    const fullWidthHeight =
+        options.fullWidthHeight?.estimatedHeight === undefined
+            ? rowHeight
+            : options.fullWidthHeight.estimatedHeight;
+    if (
+        options.rowHeightBounds !== undefined &&
+        (!options.rowHeightBounds ||
+            typeof options.rowHeightBounds !== 'object' ||
+            Array.isArray(options.rowHeightBounds) ||
+            Object.keys(options.rowHeightBounds).some(
+                (key) => key !== 'minHeight' && key !== 'maxHeight',
+            ))
+    )
+        throw new Error('rowHeightBounds must be a bounds record');
+    const bounds = Object.freeze({
+        minHeight:
+            options.rowHeightBounds?.minHeight === undefined
+                ? 8
+                : options.rowHeightBounds.minHeight,
+        maxHeight:
+            options.rowHeightBounds?.maxHeight === undefined
+                ? 100_000
+                : options.rowHeightBounds.maxHeight,
+    });
+    if (
+        !Number.isFinite(bounds.minHeight) ||
+        !Number.isFinite(bounds.maxHeight) ||
+        bounds.minHeight < 8 ||
+        bounds.maxHeight < bounds.minHeight
+    )
+        throw new Error('Invalid rowHeightBounds');
+    if (heights !== false) {
+        if (
+            !heights ||
+            typeof heights !== 'object' ||
+            Array.isArray(heights) ||
+            Object.keys(heights).some((key) => key !== 'getHeight') ||
+            (heights.getHeight !== undefined && typeof heights.getHeight !== 'function')
+        )
+            throw new Error('variableRowHeights must be false or row height options');
+        if (!hasRowData || hasHierarchy || rowModelType)
+            throw new Error('Variable-height prototype currently requires flat client rowData');
+        if (rowHeight < bounds.minHeight || rowHeight > bounds.maxHeight)
+            throw new Error('rowHeight is outside rowHeightBounds');
+    }
+    if (
+        fullWidth &&
+        (!Number.isFinite(fullWidthHeight) ||
+            fullWidthHeight < bounds.minHeight ||
+            fullWidthHeight > bounds.maxHeight ||
+            rowHeight < bounds.minHeight ||
+            rowHeight > bounds.maxHeight)
+    )
+        throw new Error('Full-width height is outside rowHeightBounds');
 
-    const rowOverscan = options.rowOverscan ?? DEFAULT_ROW_OVERSCAN;
-    const columnOverscan = options.columnOverscan ?? DEFAULT_COLUMN_OVERSCAN;
+    const rowOverscan =
+        options.rowOverscan === undefined ? DEFAULT_ROW_OVERSCAN : options.rowOverscan;
+    const columnOverscan =
+        options.columnOverscan === undefined ? DEFAULT_COLUMN_OVERSCAN : options.columnOverscan;
     assertNonNegativeInteger(rowOverscan, 'rowOverscan');
     assertNonNegativeInteger(columnOverscan, 'columnOverscan');
     const direction = options.direction ?? 'ltr';
     if (direction !== 'ltr' && direction !== 'rtl')
         throw new Error('Grid direction must be ltr or rtl');
-    const minCenterWidth = options.minCenterWidth ?? 80;
+    const minCenterWidth = options.minCenterWidth === undefined ? 80 : options.minCenterWidth;
     if (!Number.isFinite(minCenterWidth) || minCenterWidth < 0)
         throw new Error('Grid minCenterWidth must be finite and nonnegative');
 
+    if (options.detail) {
+        const height =
+            options.detail.estimatedHeight === undefined ? 200 : options.detail.estimatedHeight;
+        if (
+            !Number.isFinite(height) ||
+            height < bounds.minHeight ||
+            height > bounds.maxHeight ||
+            rowHeight < bounds.minHeight ||
+            rowHeight > bounds.maxHeight
+        )
+            throw new Error('Detail height is outside rowHeightBounds');
+    }
     const common: NormalizedGridOptionsBase<T> = {
+        detail: options.detail ? Object.freeze({ ...options.detail }) : undefined,
         container: options.container,
         columnDefs: options.columnDefs,
         defaultColDef: options.defaultColDef,
         columnGroups: options.columnGroups,
         columnMenu,
         rowHeight,
+        variableRowHeights: heights === false ? false : Object.freeze({ ...heights }),
+        rowHeightBounds: bounds,
+        getFullWidth: options.getFullWidth,
+        fullWidthRenderer: options.fullWidthRenderer,
+        fullWidthHeight,
         rowOverscan,
         columnOverscan,
         direction,
@@ -445,7 +603,32 @@ function assertPositiveNumber(value: number, name: string): void {
 }
 
 function assertNonNegativeInteger(value: number, name: string): void {
-    if (!Number.isInteger(value) || value < 0) {
+    if (!Number.isSafeInteger(value) || value < 0 || !Number.isSafeInteger(value * 2 + 1)) {
         throw new Error(`${name} must be a non-negative integer`);
+    }
+}
+
+function assertInstalledLayoutOptions(options: Record<PropertyKey, unknown>): void {
+    const limit = options.pivotColumnLimit;
+    if (
+        limit !== undefined &&
+        (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > 4096)
+    )
+        throw new Error('pivotColumnLimit must be a positive safe integer no greater than 4096');
+    const body = options.minBodyHeight;
+    if (body !== undefined && (typeof body !== 'number' || !Number.isFinite(body) || body <= 0))
+        throw new Error('minBodyHeight must be finite and positive');
+    for (const key of [
+        'pivot',
+        'pinnedTotals',
+        'cellSpans',
+        'pinnedRows',
+        'pinnedTopRows',
+        'pinnedBottomRows',
+        'pivotColumnLimit',
+        'minBodyHeight',
+    ]) {
+        if (options[key] !== undefined && options[key] !== false)
+            throw new Error(`Grid ${key} capability is not installed`);
     }
 }

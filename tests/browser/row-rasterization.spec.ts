@@ -90,7 +90,23 @@ for (const pixelRatio of [1, 1.25, 2]) {
                                 requestAnimationFrame(() => resolve()),
                             );
                     });
-                    const snapshot = async () =>
+                    const snapshot = async (): Promise<{
+                        ratio: number;
+                        scroll: import('../../src').VerticalScrollState;
+                        expectedOffset: number;
+                        rows: {
+                            index: number;
+                            offset: number;
+                            top: number;
+                            bottom: number;
+                            start: number | undefined;
+                            end: number | undefined;
+                            current: boolean;
+                        }[];
+                        viewport: { top: number; bottom: number };
+                        errors: string[];
+                        dom: { rows: number; cells: number };
+                    }> =>
                         page.evaluate(() => {
                             const p = window.rowRasterProbe!;
                             const rowCount = p.pipeline.getDisplayedRowCount();

@@ -3,6 +3,7 @@ import type {
     ExpansionOverride,
     HierarchyBranchKey,
     HierarchyState,
+    HierarchyExpansionState,
 } from './HierarchyTypes';
 import {
     HierarchyPathInterner,
@@ -42,6 +43,16 @@ interface StateCandidate {
 }
 
 const ownedSnapshots = new WeakMap<Readonly<HierarchyState>, StateRecord>();
+const ownedExpansions = new WeakSet<object>();
+
+/** Only this exact immutable owner-issued object may expose the lazy overrides getter. */
+export function materializeOwnedHierarchyExpansion(
+    value: object,
+): Readonly<HierarchyExpansionState> | null {
+    if (!ownedExpansions.has(value)) return null;
+    const expansion = value as Readonly<HierarchyExpansionState>;
+    return { defaultExpandedDepth: expansion.defaultExpandedDepth, overrides: expansion.overrides };
+}
 
 export class HierarchyStateModel {
     private readonly namespace = Symbol('hierarchy paths');
@@ -398,6 +409,7 @@ function createRecord(
             return cached;
         },
     });
+    ownedExpansions.add(expansion);
     const record = {
         namespace,
         config,

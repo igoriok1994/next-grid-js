@@ -1,6 +1,7 @@
 import type { ScrollAlignment, VerticalScrollState } from '../types.ts';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import type { PinnedSurfaceGeometry } from '../model/PinnedSurfaceGeometry.ts';
+import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
 
 /** Quantize only the shared scaled-canvas compensation, never row spacing or logical scroll. */
 export function resolveRowRenderOffset(
@@ -26,6 +27,7 @@ export interface SelectionHitContext<T extends object> {
     readonly geometry: Readonly<PinnedSurfaceGeometry>;
     readonly rowCount: number;
     readonly rowHeight: number;
+    readonly rowGeometry?: RowGeometry;
     readonly logicalTop: number;
     readonly logicalLeft: number;
     readonly bodyHeight: number;
@@ -84,11 +86,13 @@ export function hitTestSelectionCell<T extends object>(
         column = column.pinned === 'start' ? data[0] : data.at(-1)!;
         if (!column) return null;
     }
+    const rowOffset = Math.max(0, context.logicalTop + y);
     return {
-        displayIndex: Math.min(
-            context.rowCount - 1,
-            Math.max(0, Math.floor((context.logicalTop + y) / context.rowHeight)),
-        ),
+        displayIndex: context.rowGeometry
+            ? context.rowGeometry.dataRankOf(
+                  context.rowGeometry.slotAt(rowOffset) ?? context.rowGeometry.slotCount - 1,
+              )
+            : Math.min(context.rowCount - 1, Math.floor(rowOffset / context.rowHeight)),
         colId: column.colId,
     };
 }
@@ -214,7 +218,7 @@ export function alignVisibleOffset(
 export function resolveRowVisibility(
     displayIndex: number,
     rowCount: number,
-    rowHeight: number,
+    rowHeight: number | RowGeometry,
     logicalScrollTop: number,
     bodyHeight: number,
     alignment: ScrollAlignment = 'nearest',
@@ -226,18 +230,17 @@ export function resolveRowVisibility(
         throw new Error('Visibility requires a non-negative safe row count');
     assertMetric(logicalScrollTop);
     assertMetric(bodyHeight);
-    if (!Number.isFinite(rowHeight) || rowHeight <= 0)
-        throw new Error('Visibility row height must be positive and finite');
-    const extent = rowCount * rowHeight;
-    if (!Number.isFinite(extent) || extent > Number.MAX_SAFE_INTEGER)
-        throw new Error('Visibility logical height exceeds safe precision');
+    const geometry =
+        typeof rowHeight === 'number' ? new UniformRowGeometry(rowCount, rowHeight) : rowHeight;
+    if (geometry.dataCount !== rowCount) throw new Error('Visibility geometry count mismatch');
     if (displayIndex >= rowCount || bodyHeight === 0) return null;
+    const slot = geometry.slotOfDataRank(displayIndex)!;
     return alignVisibleOffset(
-        displayIndex * rowHeight,
-        rowHeight,
+        geometry.offsetOf(slot),
+        geometry.heightOf(slot),
         logicalScrollTop,
         bodyHeight,
-        extent,
+        geometry.totalHeight,
         alignment,
     );
 }

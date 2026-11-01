@@ -13,6 +13,11 @@ import {
     type RowSelectionRenderContext,
 } from './SelectionPainter.ts';
 import { resolveRowRenderOffset } from './ViewportNavigation.ts';
+import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
+import type { DataRowHeightParams } from '../types/layout';
+import type { RowContentLifecycle } from './RowContentLifecycle';
+import type { DetailContentLifecycle } from './DetailContentLifecycle';
+import { DetailRowGeometry } from './DetailRowGeometry.ts';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -24,8 +29,12 @@ export interface RowRenderResult extends RowRenderStats {
     readonly errors: readonly (GridValueError | RowIdentityError)[];
 }
 
-export interface RowSurfaceContext {
+export interface RowSurfaceContext<T extends object = object> {
     readonly centerCanvasWidth: number;
+    readonly rowGeometry?: RowGeometry;
+    readonly fullWidthRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
+    readonly detailRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
+    readonly masterRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
 }
 
 interface RowBinding<T extends object> {
@@ -56,6 +65,8 @@ export class RowRenderer<T extends object> {
     private hasBodyFocus = false;
     private rendererLifecycle: CellRendererLifecycle<T> | null;
     private selectionColumns: ReadonlySet<string>[] | null = null;
+    private rowGeometry: RowGeometry | null = null;
+    private uniformHeight: number | null;
 
     constructor(
         private readonly pool: RowPool,
@@ -66,16 +77,23 @@ export class RowRenderer<T extends object> {
         private readonly headerRowCount = 1,
         private readonly rowOwner?: HTMLElement,
         rendererContext?: CellRendererContext<T>,
+        private readonly rowContent?: RowContentLifecycle<T>,
+        private readonly detailContent?: DetailContentLifecycle<T>,
     ) {
+        this.uniformHeight = rowHeight;
         this.rendererLifecycle = rendererContext
             ? new CellRendererLifecycle(rendererContext, this.valueService)
             : null;
     }
 
     setRowHeight(height: number): void {
-        if (!Number.isSafeInteger(height) || height <= 0)
-            throw new Error('Row height must be a positive integer');
+        if (!Number.isFinite(height) || height <= 0 || height > Number.MAX_SAFE_INTEGER)
+            throw new Error(
+                'Row height must be positive, finite and within safe numeric precision',
+            );
         this.rowHeight = height;
+        this.rowGeometry = null;
+        this.uniformHeight = height;
     }
 
     getActiveRows(): ReadonlyMap<number, RowSlot> {
@@ -152,6 +170,34 @@ export class RowRenderer<T extends object> {
         return button && !button.hidden && button.isConnected ? button : null;
     }
 
+    getBoundDetailToggle(displayIndex: number, colId?: string): HTMLButtonElement | null {
+        const button = this.activeRows.get(displayIndex)?.detailToggle;
+        return button &&
+            !button.hidden &&
+            button.isConnected &&
+            (!colId || button.parentElement === this.getBoundCell(displayIndex, colId))
+            ? button
+            : null;
+    }
+
+    getRetiringDetailFocus(
+        rowModel: RenderableRowModel<T>,
+        range: Readonly<IndexRange>,
+        rows: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>> | undefined,
+    ): number | null | undefined {
+        const owner = this.detailContent?.getRetiringFocusedOwner(
+            range,
+            rows,
+            this.rowModelVersion + (this.activeRowModel === rowModel ? 0 : 1),
+        );
+        if (!owner) return undefined;
+        return owner.displayIndex >= range.first &&
+            owner.displayIndex <= range.last &&
+            rowModel.getRow(owner.displayIndex) === owner.data
+            ? owner.displayIndex
+            : null;
+    }
+
     getBoundCellInfo(displayIndex: number, colId: string): Readonly<CellSlot> | null {
         const row = this.activeRows.get(displayIndex);
         if (!row) return null;
@@ -182,7 +228,7 @@ export class RowRenderer<T extends object> {
                         (hierarchy?.getDisplayRow(displayIndex)?.availability ??
                             rowModel.getRowStatus?.(displayIndex))) &&
                 cell.layoutVersion === this.columnModel.getLayoutSnapshot().layoutVersion &&
-                row.top === displayIndex * this.rowHeight + this.getRowRenderOffset(verticalScroll),
+                row.top === this.getRowTop(displayIndex) + this.getRowRenderOffset(verticalScroll),
             )
         );
     }
@@ -233,7 +279,7 @@ export class RowRenderer<T extends object> {
         rowRange: IndexRange,
         columnRange: IndexRange,
         verticalScroll: VerticalScrollState,
-        surfaces?: Readonly<RowSurfaceContext>,
+        surfaces?: Readonly<RowSurfaceContext<T>>,
         selection?: Readonly<RowSelectionRenderContext<T>>,
         hierarchy: HierarchyView<T> | null = null,
     ): Readonly<RowRenderResult> {
@@ -243,6 +289,13 @@ export class RowRenderer<T extends object> {
         )
             throw new Error('Row surface center canvas width must be nonnegative and finite');
         const errors: (GridValueError | RowIdentityError)[] = [];
+        this.rowGeometry = surfaces?.rowGeometry ?? null;
+        // Capture the uniform facade once; pooled binding remains arithmetic.
+        this.uniformHeight = this.rowGeometry
+            ? this.rowGeometry instanceof UniformRowGeometry
+                ? this.rowGeometry.minHeight
+                : null
+            : this.rowHeight;
         this.stats.rowLayoutWrites = 0;
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
@@ -271,6 +324,7 @@ export class RowRenderer<T extends object> {
         const bindings = this.prepareBindings(columnRange, surfaces);
         const desired = new Set(bindings.map((binding) => binding.columnIndex));
         const renderOffset = this.getRowRenderOffset(verticalScroll);
+        const contentEnabled = this.rowContent !== undefined || this.detailContent !== undefined;
         for (let displayIndex = rowRange.first; displayIndex <= rowRange.last; displayIndex++) {
             let slot = this.activeRows.get(displayIndex);
             if (!slot) {
@@ -284,6 +338,103 @@ export class RowRenderer<T extends object> {
                 : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
             if (this.bindRow(slot, displayIndex, sourceIndex, renderOffset)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
+            }
+            let detailSlot: number | undefined;
+            if (contentEnabled || slot.contentHost || slot.detailContent) {
+                const detail = surfaces?.detailRows?.get(displayIndex);
+                detailSlot =
+                    this.rowGeometry instanceof DetailRowGeometry
+                        ? this.rowGeometry.detailSlotOfDataRank(displayIndex)
+                        : undefined;
+                const detailHost = slot.detailContent?.contentHost;
+                if (
+                    detail &&
+                    detailSlot !== undefined &&
+                    slot.detailContent &&
+                    detailHost &&
+                    this.detailContent
+                ) {
+                    slot.detailContent.displayIndex = displayIndex;
+                    this.detailContent.bind(
+                        slot.detailContent,
+                        detail,
+                        errors,
+                        this.rowModelVersion,
+                    );
+                    detailHost.hidden = false;
+                    const detailId = `${this.idPrefix}-detail-${displayIndex}`;
+                    if (detailHost.id !== detailId) {
+                        detailHost.id = detailId;
+                        detailHost.setAttribute('role', 'region');
+                        detailHost.setAttribute(
+                            'aria-label',
+                            `Details for row ${displayIndex + 1}`,
+                        );
+                    }
+                    const height = `${this.rowGeometry!.heightOf(detailSlot)}px`;
+                    const transform = `translateY(${this.rowGeometry!.offsetOf(detailSlot) + renderOffset}px) translateZ(0)`;
+                    if (detailHost.style.height !== height) detailHost.style.height = height;
+                    if (detailHost.style.transform !== transform)
+                        detailHost.style.transform = transform;
+                } else if (slot.detailContent)
+                    this.detailContent?.release(slot.detailContent, errors);
+                const fullWidth = bindings.length
+                    ? surfaces?.fullWidthRows?.get(displayIndex)
+                    : undefined;
+                if (fullWidth && this.rowContent && slot.contentHost) {
+                    for (const columnIndex of slot.activeCells.keys()) {
+                        this.rendererLifecycle?.dispose(slot.activeCells.get(columnIndex)!, errors);
+                        this.pool.releaseCell(slot, columnIndex);
+                    }
+                    this.rowContent.bind(slot, fullWidth, errors, this.rowModelVersion);
+                    const host = slot.contentHost;
+                    if (host.hidden) host.hidden = false;
+                    const height = `${slot.height}px`;
+                    const transform = `translateY(${slot.top}px) translateZ(0)`;
+                    if (host.style.height !== height) host.style.height = height;
+                    if (host.style.transform !== transform) host.style.transform = transform;
+                    const id = `${this.idPrefix}-fullcell-${displayIndex}`;
+                    if (host.id !== id) {
+                        host.id = id;
+                        host.setAttribute('role', 'gridcell');
+                        host.setAttribute('aria-colindex', '1');
+                    }
+                    const layout = this.columnModel.getLayoutSnapshot();
+                    const colspan = String(
+                        layout.start.columns.length +
+                            layout.center.columns.length +
+                            layout.end.columns.length,
+                    );
+                    if (host.getAttribute('aria-colspan') !== colspan)
+                        host.setAttribute('aria-colspan', colspan);
+                    if (slot.ariaOwns !== id || slot.ariaDisplayIndex !== displayIndex) {
+                        slot.element.id = `${this.idPrefix}-row-${displayIndex}`;
+                        slot.element.setAttribute('role', 'row');
+                        slot.element.setAttribute(
+                            'aria-rowindex',
+                            String(displayIndex + this.headerRowCount + 1),
+                        );
+                        slot.element.setAttribute('aria-owns', id);
+                        slot.ariaDisplayIndex = displayIndex;
+                        slot.ariaOwns = id;
+                        slot.fragments?.start.setAttribute('role', 'presentation');
+                        slot.fragments?.end.setAttribute('role', 'presentation');
+                    }
+                    if (slot.detailToggle)
+                        this.bindDetailToggle(
+                            slot,
+                            surfaces?.masterRows?.has(displayIndex) ?? false,
+                            detailSlot !== undefined,
+                            host,
+                        );
+                    continue;
+                }
+                this.rowContent?.release(slot, errors);
+                if (slot.contentHost) {
+                    if (!slot.contentHost.hidden) slot.contentHost.hidden = true;
+                    for (const attribute of ['id', 'role', 'aria-colspan', 'aria-colindex'])
+                        slot.contentHost.removeAttribute(attribute);
+                }
             }
             const data = bindings.length
                 ? hierarchy
@@ -311,6 +462,15 @@ export class RowRenderer<T extends object> {
             if (surfaces) this.bindAriaOwnership(slot, bindings);
             if (hierarchy || clearHierarchy) this.bindHierarchyRow(slot, hierarchyRow);
             if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
+            if (slot.detailToggle)
+                this.bindDetailToggle(
+                    slot,
+                    surfaces?.masterRows?.has(displayIndex) ?? false,
+                    detailSlot !== undefined,
+                    bindings.length
+                        ? slot.activeCells.get(bindings[0].columnIndex)?.element
+                        : undefined,
+                );
         }
         if (selection?.cellEnabled)
             paintRangeEdges(
@@ -319,6 +479,38 @@ export class RowRenderer<T extends object> {
             );
         this.bindRowOwnership(bindings.length ? rowRange : { first: 0, last: -1 });
         return this.createResult(errors);
+    }
+
+    private bindDetailToggle(
+        slot: RowSlot,
+        master: boolean,
+        expanded: boolean,
+        target: HTMLElement | undefined,
+    ): void {
+        const button = slot.detailToggle;
+        if (!button) return;
+        if (!master || !target) {
+            button.hidden = true;
+            button.remove();
+            button.removeAttribute('aria-controls');
+            return;
+        }
+        if (button.parentElement !== target) target.prepend(button);
+        if (button.hidden) button.hidden = false;
+        const index = String(slot.displayIndex);
+        const changed =
+            button.dataset.rowIndex !== index ||
+            button.getAttribute('aria-expanded') !== String(expanded);
+        if (!changed) return;
+        button.dataset.rowIndex = index;
+        button.setAttribute('aria-expanded', String(expanded));
+        button.setAttribute(
+            'aria-label',
+            `${expanded ? 'Collapse' : 'Expand'} details for row ${slot.displayIndex + 1}`,
+        );
+        if (expanded)
+            button.setAttribute('aria-controls', `${this.idPrefix}-detail-${slot.displayIndex}`);
+        else button.removeAttribute('aria-controls');
     }
 
     private bindRowOwnership(range: Readonly<IndexRange>): void {
@@ -358,11 +550,14 @@ export class RowRenderer<T extends object> {
     destroy(): readonly GridValueError[] {
         const errors: GridValueError[] = [];
         this.rendererLifecycle?.destroy(errors);
+        this.rowContent?.destroy(errors);
+        this.detailContent?.destroy(errors);
         for (const slot of this.activeRows.values()) {
             this.pool.releaseRow(slot);
         }
         this.activeRows.clear();
         this.activeRowModel = null;
+        this.rowGeometry = null;
         this.activeHierarchy = null;
         this.rowOwner?.removeAttribute('aria-owns');
         this.ownershipRange = null;
@@ -378,6 +573,8 @@ export class RowRenderer<T extends object> {
     ): void {
         for (const [displayIndex, slot] of this.activeRows) {
             if (displayIndex < range.first || displayIndex > range.last) {
+                this.rowContent?.release(slot, errors);
+                if (slot.detailContent) this.detailContent?.release(slot.detailContent, errors);
                 this.activeRows.delete(displayIndex);
                 if (this.rendererLifecycle)
                     for (const cell of slot.activeCells.values())
@@ -393,26 +590,31 @@ export class RowRenderer<T extends object> {
         sourceIndex: number,
         renderOffset: number,
     ): boolean {
-        const top = displayIndex * this.rowHeight + renderOffset;
-        if (
-            slot.displayIndex === displayIndex &&
-            slot.sourceIndex === sourceIndex &&
-            slot.top === top &&
-            slot.height === this.rowHeight
-        ) {
+        const geometry = this.uniformHeight === null ? this.rowGeometry : null;
+        const geometrySlot = geometry?.slotOfDataRank(displayIndex);
+        const top =
+            (geometry ? geometry.offsetOf(geometrySlot!) : displayIndex * this.uniformHeight!) +
+            renderOffset;
+        const height = this.uniformHeight ?? geometry!.heightOf(geometrySlot!);
+        const entering = slot.displayIndex === -1;
+        const displayChanged = slot.displayIndex !== displayIndex;
+        const sourceChanged = entering || slot.sourceIndex !== sourceIndex;
+        const topChanged = entering || slot.top !== top;
+        const heightChanged = slot.height !== height;
+        if (!displayChanged && !sourceChanged && !topChanged && !heightChanged) {
             return false;
         }
 
         slot.displayIndex = displayIndex;
         slot.sourceIndex = sourceIndex;
         slot.top = top;
-        slot.height = this.rowHeight;
+        slot.height = height;
         const bind = (element: HTMLElement): void => {
-            element.style.display = 'block';
-            element.style.height = `${this.rowHeight}px`;
-            element.style.transform = `translateY(${top}px) translateZ(0)`;
-            element.dataset.rowIndex = String(displayIndex);
-            element.dataset.sourceIndex = String(sourceIndex);
+            if (entering) element.style.display = 'block';
+            if (heightChanged) element.style.height = `${height}px`;
+            if (topChanged) element.style.transform = `translateY(${top}px) translateZ(0)`;
+            if (displayChanged) element.dataset.rowIndex = String(displayIndex);
+            if (sourceChanged) element.dataset.sourceIndex = String(sourceIndex);
         };
         bind(slot.element);
         if (slot.fragments) {
@@ -420,6 +622,12 @@ export class RowRenderer<T extends object> {
             bind(slot.fragments.end);
         }
         return true;
+    }
+
+    private getRowTop(displayIndex: number): number {
+        return this.uniformHeight === null
+            ? this.rowGeometry!.offsetOf(this.rowGeometry!.slotOfDataRank(displayIndex)!)
+            : displayIndex * this.uniformHeight;
     }
 
     private syncCells(

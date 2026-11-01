@@ -14,6 +14,7 @@ export interface GridDom {
     bodyViewport: HTMLElement;
     bodyContent: HTMLElement;
     bodyCenterContent: HTMLElement;
+    bodyRowContent?: HTMLElement;
     bodyPinnedStart: HTMLElement;
     bodyPinnedEnd: HTMLElement;
     bodyPinnedStartContent: HTMLElement;
@@ -26,7 +27,7 @@ export interface GridDom {
 }
 
 export class DomBuilder {
-    static build(container: HTMLElement): GridDom {
+    static build(container: HTMLElement, rowContent = false): GridDom {
         const el = (tag: string, className: string): HTMLElement => {
             const node = container.ownerDocument.createElement(tag);
             node.className = className;
@@ -69,6 +70,8 @@ export class DomBuilder {
         const bodyContent = el('div', 'grid-body-content');
         const bodyCenterContent = el('div', 'grid-body-center-content');
         bodyContent.appendChild(bodyCenterContent);
+        const bodyRowContent = rowContent ? el('div', 'grid-row-content-layer') : undefined;
+        if (bodyRowContent) bodyContent.appendChild(bodyRowContent);
         const bodyPinnedRight = el('div', 'grid-body-pinned-right');
         const bodyPinnedStartContent = el('div', 'grid-body-pinned-content');
         const bodyPinnedEndContent = el('div', 'grid-body-pinned-content');
@@ -121,6 +124,7 @@ export class DomBuilder {
             bodyViewport,
             bodyContent,
             bodyCenterContent,
+            bodyRowContent,
             bodyPinnedStart: bodyPinnedLeft,
             bodyPinnedEnd: bodyPinnedRight,
             bodyPinnedStartContent,

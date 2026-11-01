@@ -4,6 +4,7 @@ import type { FocusChange } from '../model/FocusModel';
 import type { SelectionChange } from '../model/SelectionModel';
 import type { DatasourceState } from '../data/remote/RemoteTypes';
 import type { GridStateChange } from './GridStateModel';
+import type { DataRowHeightParams } from '../types/layout';
 import type {
     CellValueChangeRecord,
     GridEventSource,
@@ -21,6 +22,8 @@ export interface GridPresentationCandidate<T extends object> {
     readonly totalRowCount: number;
     readonly sourceRowCount: number | null;
     readonly eligibleRowCount?: number | null;
+    readonly getHeightRow?: (index: number) => Readonly<DataRowHeightParams<T>>;
+    readonly detailExpansion?: ReadonlySet<string>;
 }
 
 export interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {
@@ -44,6 +47,10 @@ export interface GridMutationContext<T extends object> {
     }>;
     readonly historyReason?: HistoryChangedEvent['reason'];
     readonly datasource?: Readonly<DatasourceState>;
+    readonly detail?: Readonly<{
+        state: import('../types/layout').DetailState;
+        previousState: import('../types/layout').DetailState;
+    }>;
 }
 
 export interface GridFinishMutationContext<T extends object> extends Omit<

@@ -26,9 +26,10 @@ export class GridValueError extends Error {
         message: string,
         originalError?: unknown,
     ) {
-        const rowContext = sourceIndices.length > 0
-            ? ` at source row${sourceIndices.length === 1 ? '' : 's'} ${sourceIndices.join(', ')}`
-            : '';
+        const rowContext =
+            sourceIndices.length > 0
+                ? ` at source row${sourceIndices.length === 1 ? '' : 's'} ${sourceIndices.join(', ')}`
+                : '';
         super(`Column "${colId}" ${operation} failed${rowContext}: ${message}`);
         this.name = 'GridValueError';
         this.operation = operation;
@@ -39,16 +40,14 @@ export class GridValueError extends Error {
 }
 
 export class ValueService<T extends object> {
-    getValue(
-        column: Readonly<NormalizedColumn<T>>,
-        data: T,
-        sourceIndex: number,
-    ): unknown {
+    getValue(column: Readonly<NormalizedColumn<T>>, data: T, sourceIndex: number): unknown {
         const valueGetter = column.valueGetter;
         if (!valueGetter) {
             if (column.key === undefined) {
                 throw new GridValueError(
-                    'valueGetter', column.colId, [sourceIndex],
+                    'valueGetter',
+                    column.colId,
+                    [sourceIndex],
                     'normalized column has neither key nor valueGetter',
                 );
             }
@@ -56,8 +55,11 @@ export class ValueService<T extends object> {
                 return data[column.key];
             } catch (error) {
                 throw new GridValueError(
-                    'valueGetter', column.colId, [sourceIndex],
-                    error instanceof Error ? error.message : String(error), error,
+                    'valueGetter',
+                    column.colId,
+                    [sourceIndex],
+                    error instanceof Error ? error.message : String(error),
+                    error,
                 );
             }
         }
@@ -66,11 +68,7 @@ export class ValueService<T extends object> {
         );
     }
 
-    formatValue(
-        column: Readonly<NormalizedColumn<T>>,
-        data: T,
-        sourceIndex: number,
-    ): string {
+    formatValue(column: Readonly<NormalizedColumn<T>>, data: T, sourceIndex: number): string {
         const value = this.getValue(column, data, sourceIndex);
         return this.formatResolvedValue(column, data, sourceIndex, value);
     }
@@ -81,15 +79,13 @@ export class ValueService<T extends object> {
         sourceIndex: number,
     ): string {
         const value = this.getValue(column, data, sourceIndex);
-        this.assertCellValue(column, value, 'filter', [sourceIndex]);
+        if (column.cellDataType !== 'auto')
+            this.assertCellValue(column, value, 'filter', [sourceIndex]);
         const formattedValue = this.formatResolvedValue(column, data, sourceIndex, value);
         const quickFilterTextGetter = column.quickFilterTextGetter;
         if (!quickFilterTextGetter) return formattedValue;
-        return this.invokeTextCallback(
-            'quickFilterTextGetter',
-            column.colId,
-            [sourceIndex],
-            () => quickFilterTextGetter({
+        return this.invokeTextCallback('quickFilterTextGetter', column.colId, [sourceIndex], () =>
+            quickFilterTextGetter({
                 data,
                 colId: column.colId,
                 value,
@@ -126,11 +122,7 @@ export class ValueService<T extends object> {
         return direction === 'asc' ? ascending : -ascending;
     }
 
-    prepareSortValue(
-        column: Readonly<NormalizedColumn<T>>,
-        data: T,
-        sourceIndex: number,
-    ): unknown {
+    prepareSortValue(column: Readonly<NormalizedColumn<T>>, data: T, sourceIndex: number): unknown {
         const value = this.getValue(column, data, sourceIndex);
         this.assertCellValue(column, value, 'sort', [sourceIndex]);
         return value;
@@ -154,14 +146,10 @@ export class ValueService<T extends object> {
         }
 
         const ascending = column.comparator
-            ? this.invokeComparator(
-                column,
-                valueA,
-                valueB,
-                dataA,
-                dataB,
-                [sourceIndexA, sourceIndexB],
-            )
+            ? this.invokeComparator(column, valueA, valueB, dataA, dataB, [
+                  sourceIndexA,
+                  sourceIndexB,
+              ])
             : compareBuiltIn(column.cellDataType, valueA, valueB);
         return direction === 'asc' ? ascending : -ascending;
     }
@@ -369,8 +357,12 @@ function compareBuiltIn(cellDataType: CellDataType, valueA: unknown, valueB: unk
     }
     if (cellDataType === 'text') return compareStrings(valueA as string, valueB as string);
 
-    if (typeof valueA === 'number' && typeof valueB === 'number' &&
-        Number.isFinite(valueA) && Number.isFinite(valueB)) {
+    if (
+        typeof valueA === 'number' &&
+        typeof valueB === 'number' &&
+        Number.isFinite(valueA) &&
+        Number.isFinite(valueB)
+    ) {
         return compareNumbers(valueA, valueB);
     }
     if (typeof valueA === 'boolean' && typeof valueB === 'boolean') {
@@ -394,6 +386,7 @@ function compareStrings(valueA: string, valueB: string): number {
 
 function formatBuiltIn(cellDataType: CellDataType, value: unknown): string {
     if (value === null || value === undefined) return '';
+    if (typeof value === 'string') return value;
     if (isValidDate(value)) {
         const iso = value.toISOString();
         return cellDataType === 'date' ? iso.slice(0, 10) : iso;
@@ -426,11 +419,7 @@ function normalizeTypedFilterValue(
     if (filterType === 'date') {
         if (sourceIndices.length === 0) return normalizeDateFilterValue(value, colId);
         if (isValidDate(value)) {
-            return Date.UTC(
-                value.getUTCFullYear(),
-                value.getUTCMonth(),
-                value.getUTCDate(),
-            );
+            return Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate());
         }
     }
     if (filterType === 'dateTime') {

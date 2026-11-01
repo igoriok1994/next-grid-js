@@ -508,7 +508,7 @@ test('rejected mixed hierarchy restore keeps actual DOM, focus, state, scroll an
                             : column,
                     ),
                 },
-                selection: { ...state.selection, rowIds: ['0'] },
+                selection: { ...f.grid.getSelectionState(), rowIds: ['0'] },
             });
         } catch (caught) {
             error = String(caught);

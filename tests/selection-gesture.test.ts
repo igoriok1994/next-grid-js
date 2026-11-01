@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { resolvePinnedSurfaceGeometry } from '../src/model/PinnedSurfaceGeometry.ts';
+import { UniformRowGeometry } from '../src/rendering/RowGeometry.ts';
 import {
     GridSelectionController,
     type SelectionFrame,
@@ -47,6 +48,24 @@ function context(direction: 'ltr' | 'rtl'): Readonly<SelectionHitContext<{ value
         bottomLane: 16,
     };
 }
+
+test('fractional hit-testing uses the shared uniform facade across pinned regions and RTL', () => {
+    for (const direction of ['ltr', 'rtl'] as const)
+        for (const height of [0.5, 13.5, 26]) {
+            const legacy = { ...context(direction), rowHeight: height, logicalTop: height * 5 };
+            const shared = {
+                ...legacy,
+                rowHeight: 99,
+                rowGeometry: new UniformRowGeometry(legacy.rowCount, height),
+            };
+            for (const x of [50, 150, 350, 390])
+                for (const y of [0, height - 0.001, height, 2 * height + 0.001, 239.9])
+                    assert.deepEqual(
+                        hitTestSelectionCell(shared, { x, y }),
+                        hitTestSelectionCell(legacy, { x, y }),
+                    );
+        }
+});
 
 class GestureSurface {
     readonly listeners = new Map<string, Set<EventListener>>();

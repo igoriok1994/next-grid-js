@@ -17,15 +17,66 @@ interface ValueRow {
     label: string;
 }
 
-function createColumn(
-    cellDataType: CellDataType = 'auto',
-): Readonly<NormalizedColumn<ValueRow>> {
+function createColumn(cellDataType: CellDataType = 'auto'): Readonly<NormalizedColumn<ValueRow>> {
     return new ColumnModel<ValueRow>([
         { key: 'value', colId: 'test', cellDataType },
     ]).getColumns()[0];
 }
 
 describe('ValueService', () => {
+    test('formats primitive strings without a Date brand lookup', () => {
+        const service = new ValueService<ValueRow>();
+        const column = createColumn();
+        const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Date')!;
+        const nativeDate = Date;
+        let reads = 0;
+        Object.defineProperty(globalThis, 'Date', {
+            configurable: true,
+            get: (): DateConstructor => {
+                reads++;
+                return nativeDate;
+            },
+        });
+        let result: string;
+        try {
+            result = service.formatValue(column, { value: 'Alpha', label: '' }, 0);
+        } finally {
+            Object.defineProperty(globalThis, 'Date', descriptor);
+        }
+        assert.equal(result, 'Alpha');
+        assert.equal(reads, 0);
+    });
+
+    test('quick filter skips auto-type validation but retains typed error context', () => {
+        const service = new ValueService<ValueRow>();
+        const validate = Reflect.get(service, 'assertCellValue') as (...args: unknown[]) => void;
+        let calls = 0;
+        Reflect.set(service, 'assertCellValue', (...args: unknown[]): void => {
+            calls++;
+            Reflect.apply(validate, service, args);
+        });
+        assert.equal(
+            service.getQuickFilterText(createColumn(), { value: 'Alpha', label: '' }, 0),
+            'Alpha',
+        );
+        assert.equal(calls, 0);
+        assert.throws(
+            () =>
+                service.getQuickFilterText(
+                    createColumn('number'),
+                    { value: 'wrong', label: '' },
+                    9,
+                ),
+            (error: unknown): boolean => {
+                assert.ok(error instanceof GridValueError);
+                assert.equal(error.operation, 'filter');
+                assert.deepEqual(error.sourceIndices, [9]);
+                return true;
+            },
+        );
+        assert.equal(calls, 1);
+    });
+
     test('keyed accessor failures receive the same getter context as explicit callbacks', () => {
         const cause = new Error('key access refused');
         const data: ValueRow = {
@@ -69,15 +120,17 @@ describe('ValueService', () => {
         assert.ok(Object.isFrozen(model.getColumns()[1]));
 
         assert.throws(
-            () => new ColumnModel<ValueRow>([
-                { key: 'value', cellDataType: 'currency' as CellDataType },
-            ]),
+            () =>
+                new ColumnModel<ValueRow>([
+                    { key: 'value', cellDataType: 'currency' as CellDataType },
+                ]),
             /unsupported cellDataType/,
         );
         assert.throws(
-            () => new ColumnModel<ValueRow>([
-                { key: 'value', isSortable: 'yes' as unknown as boolean },
-            ]),
+            () =>
+                new ColumnModel<ValueRow>([
+                    { key: 'value', isSortable: 'yes' as unknown as boolean },
+                ]),
             /isSortable must be a boolean/,
         );
         for (const callbackName of [
@@ -88,10 +141,13 @@ describe('ValueService', () => {
             'editor',
         ] as const) {
             assert.throws(
-                () => new ColumnModel<ValueRow>([{
-                    key: 'value',
-                    [callbackName]: 'invalid',
-                } as unknown as ColumnDef<ValueRow>]),
+                () =>
+                    new ColumnModel<ValueRow>([
+                        {
+                            key: 'value',
+                            [callbackName]: 'invalid',
+                        } as unknown as ColumnDef<ValueRow>,
+                    ]),
                 new RegExp(`${callbackName} must be a function`),
             );
         }
@@ -133,21 +189,23 @@ describe('ValueService', () => {
             formattedValue: '#7',
         });
 
-        const defaultQuickFilterColumn = new ColumnModel<ValueRow>([{
-            key: 'value',
-            formatter: ({ value }): string => `formatted:${String(value)}`,
-        }]).getColumns()[0];
-        assert.equal(
-            service.getQuickFilterText(defaultQuickFilterColumn, row, 4),
-            'formatted:7',
-        );
+        const defaultQuickFilterColumn = new ColumnModel<ValueRow>([
+            {
+                key: 'value',
+                formatter: ({ value }): string => `formatted:${String(value)}`,
+            },
+        ]).getColumns()[0];
+        assert.equal(service.getQuickFilterText(defaultQuickFilterColumn, row, 4), 'formatted:7');
     });
 
     test('formats blanks and dates deterministically', () => {
         const service = new ValueService<ValueRow>();
         const date = new Date('2026-09-25T10:11:12.345Z');
 
-        assert.equal(service.formatValue(createColumn('date'), { value: date, label: '' }, 0), '2026-09-25');
+        assert.equal(
+            service.formatValue(createColumn('date'), { value: date, label: '' }, 0),
+            '2026-09-25',
+        );
         assert.equal(
             service.formatValue(createColumn('dateTime'), { value: date, label: '' }, 0),
             '2026-09-25T10:11:12.345Z',
@@ -166,16 +224,20 @@ describe('ValueService', () => {
         assert.ok(service.compareRows(numberColumn, row(null), row(10), 0, 1, 'desc') > 0);
         assert.equal(service.compareRows(numberColumn, row(null), row(undefined), 0, 1, 'asc'), 0);
 
-        assert.ok(service.compareRows(createColumn('boolean'), row(false), row(true), 0, 1, 'asc') < 0);
+        assert.ok(
+            service.compareRows(createColumn('boolean'), row(false), row(true), 0, 1, 'asc') < 0,
+        );
         assert.ok(service.compareRows(createColumn('text'), row('Z'), row('a'), 0, 1, 'asc') < 0);
-        assert.ok(service.compareRows(
-            createColumn('dateTime'),
-            row(new Date('2026-01-01T00:00:00Z')),
-            row(new Date('2026-01-02T00:00:00Z')),
-            0,
-            1,
-            'asc',
-        ) < 0);
+        assert.ok(
+            service.compareRows(
+                createColumn('dateTime'),
+                row(new Date('2026-01-01T00:00:00Z')),
+                row(new Date('2026-01-02T00:00:00Z')),
+                0,
+                1,
+                'asc',
+            ) < 0,
+        );
         assert.ok(service.compareRows(createColumn(), row('10'), row(2), 0, 1, 'asc') < 0);
     });
 
@@ -196,22 +258,17 @@ describe('ValueService', () => {
         const high: ValueRow = { value: 10, label: 'high' };
 
         assert.ok(service.compareRows(column, low, high, 3, 8, 'desc') > 0);
-        assert.deepEqual(calls, [{
-            valueA: 2,
-            valueB: 10,
-            dataA: low,
-            dataB: high,
-            colId: 'value',
-        }]);
+        assert.deepEqual(calls, [
+            {
+                valueA: 2,
+                valueB: 10,
+                dataA: low,
+                dataB: high,
+                colId: 'value',
+            },
+        ]);
         assert.equal(service.compareRows(column, low, low, 3, 4, 'asc'), 0);
-        assert.ok(service.compareRows(
-            column,
-            { value: null, label: '' },
-            high,
-            1,
-            8,
-            'desc',
-        ) > 0);
+        assert.ok(service.compareRows(column, { value: null, label: '' }, high, 1, 8, 'desc') > 0);
         assert.equal(calls.length, 2);
     });
 
@@ -220,14 +277,15 @@ describe('ValueService', () => {
         const numberColumn = createColumn('number');
 
         assert.throws(
-            () => service.compareRows(
-                numberColumn,
-                { value: '42', label: '' },
-                { value: 10, label: '' },
-                5,
-                9,
-                'asc',
-            ),
+            () =>
+                service.compareRows(
+                    numberColumn,
+                    { value: '42', label: '' },
+                    { value: 10, label: '' },
+                    5,
+                    9,
+                    'asc',
+                ),
             (error: unknown) =>
                 error instanceof GridValueError &&
                 error.operation === 'sort' &&
@@ -252,7 +310,9 @@ describe('ValueService', () => {
         const invalidFormatter = new ColumnModel<ValueRow>([
             {
                 key: 'value',
-                formatter: (() => 42) as unknown as (params: ValueFormatterParams<ValueRow>) => string,
+                formatter: (() => 42) as unknown as (
+                    params: ValueFormatterParams<ValueRow>,
+                ) => string,
             },
         ]).getColumns()[0];
         assert.throws(
@@ -260,20 +320,23 @@ describe('ValueService', () => {
             /formatter must return a string/,
         );
 
-        const invalidComparator = new ColumnModel<ValueRow>([{
-            key: 'value',
-            cellDataType: 'number',
-            comparator: (): number => Number.POSITIVE_INFINITY,
-        }]).getColumns()[0];
+        const invalidComparator = new ColumnModel<ValueRow>([
+            {
+                key: 'value',
+                cellDataType: 'number',
+                comparator: (): number => Number.POSITIVE_INFINITY,
+            },
+        ]).getColumns()[0];
         assert.throws(
-            () => service.compareRows(
-                invalidComparator,
-                { value: 1, label: '' },
-                { value: 2, label: '' },
-                2,
-                3,
-                'asc',
-            ),
+            () =>
+                service.compareRows(
+                    invalidComparator,
+                    { value: 1, label: '' },
+                    { value: 2, label: '' },
+                    2,
+                    3,
+                    'asc',
+                ),
             /comparator must return a finite number/,
         );
     });

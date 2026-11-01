@@ -41,6 +41,12 @@ export interface SortChangedEvent extends GridEventBase {
     readonly sort: SortModel;
 }
 
+export interface DetailChangedEvent extends GridEventBase {
+    readonly type: 'detailChanged';
+    readonly detail: Readonly<import('./layout').DetailState>;
+    readonly previousDetail: Readonly<import('./layout').DetailState>;
+}
+
 export interface FilterChangedEvent extends GridEventBase {
     readonly type: 'filterChanged';
     readonly filters: FilterModel;
@@ -167,6 +173,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    detailChanged: DetailChangedEvent;
     datasourceChanged: DatasourceChangedEvent;
     historyChanged: HistoryChangedEvent;
     editSessionChanged: EditSessionChangedEvent;

@@ -20,6 +20,14 @@ import type {
     ColumnStatePatch,
 } from './columns';
 import type { GridDiagnosticsOptions } from './diagnostics';
+import type { DetailOptions, DetailState } from './layout';
+import type {
+    RowHeightBounds,
+    RowHeightOptions,
+    DataRowHeightParams,
+    FullWidthParams,
+    MountedRowContent,
+} from './layout';
 import type {
     CellMutationOptions,
     CellMutationResult,
@@ -56,6 +64,8 @@ import type { FilterModel, GridState, GridStatePatch, PaginationState, SortModel
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
+    setDetailExpanded(row: Readonly<RowAddress>, expanded: boolean): boolean;
+    getDetailState(): Readonly<DetailState>;
     getDatasourceState(): Readonly<DatasourceState> | null;
     setRemoteDatasource(datasource: RemoteDatasource<T>): void;
     setViewportDatasource(datasource: ViewportDatasource<T>): void;
@@ -153,6 +163,12 @@ interface GridOptionsBase<T extends object> {
     direction?: 'ltr' | 'rtl';
     minCenterWidth?: number;
     rowHeight?: number;
+    detail?: Readonly<DetailOptions<T>>;
+    variableRowHeights?: false | Readonly<RowHeightOptions<T>>;
+    rowHeightBounds?: Readonly<RowHeightBounds>;
+    getFullWidth?: (params: Readonly<DataRowHeightParams<T>>) => boolean;
+    fullWidthRenderer?: (params: Readonly<FullWidthParams<T>>) => MountedRowContent<T>;
+    fullWidthHeight?: Readonly<{ estimatedHeight?: number; measureHeight?: boolean }>;
     rowOverscan?: number;
     columnOverscan?: number;
     ariaLabel?: string;

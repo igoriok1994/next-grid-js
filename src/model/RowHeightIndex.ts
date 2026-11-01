@@ -1,0 +1,255 @@
+import { UniformRowGeometry, type RowGeometry } from '../rendering/RowGeometry.ts';
+
+interface HeightNode {
+    readonly slot: number;
+    readonly value: number;
+    readonly left: HeightNode | null;
+    readonly right: HeightNode | null;
+    readonly depth: number;
+    readonly delta: number;
+    readonly count: number;
+}
+
+const depth = (node: HeightNode | null): number => node?.depth ?? 0;
+const delta = (node: HeightNode | null): number => node?.delta ?? 0;
+
+function node(
+    slot: number,
+    value: number,
+    estimate: number,
+    left: HeightNode | null,
+    right: HeightNode | null,
+): HeightNode {
+    return Object.freeze({
+        slot,
+        value,
+        left,
+        right,
+        depth: 1 + Math.max(depth(left), depth(right)),
+        delta: value - estimate + delta(left) + delta(right),
+        count: 1 + (left?.count ?? 0) + (right?.count ?? 0),
+    });
+}
+
+function rotateLeft(root: HeightNode, estimate: number): HeightNode {
+    const pivot = root.right!;
+    return node(
+        pivot.slot,
+        pivot.value,
+        estimate,
+        node(root.slot, root.value, estimate, root.left, pivot.left),
+        pivot.right,
+    );
+}
+
+function rotateRight(root: HeightNode, estimate: number): HeightNode {
+    const pivot = root.left!;
+    return node(
+        pivot.slot,
+        pivot.value,
+        estimate,
+        pivot.left,
+        node(root.slot, root.value, estimate, pivot.right, root.right),
+    );
+}
+
+function balance(root: HeightNode, estimate: number): HeightNode {
+    if (depth(root.left) - depth(root.right) > 1) {
+        const left = root.left!;
+        const prepared =
+            depth(left.right) > depth(left.left)
+                ? node(root.slot, root.value, estimate, rotateLeft(left, estimate), root.right)
+                : root;
+        return rotateRight(prepared, estimate);
+    }
+    if (depth(root.right) - depth(root.left) > 1) {
+        const right = root.right!;
+        const prepared =
+            depth(right.left) > depth(right.right)
+                ? node(root.slot, root.value, estimate, root.left, rotateRight(right, estimate))
+                : root;
+        return rotateLeft(prepared, estimate);
+    }
+    return root;
+}
+
+function update(
+    root: HeightNode | null,
+    slot: number,
+    value: number,
+    estimate: number,
+): HeightNode | null {
+    if (!root) return value === estimate ? null : node(slot, value, estimate, null, null);
+    if (slot < root.slot)
+        return balance(
+            node(
+                root.slot,
+                root.value,
+                estimate,
+                update(root.left, slot, value, estimate),
+                root.right,
+            ),
+            estimate,
+        );
+    if (slot > root.slot)
+        return balance(
+            node(
+                root.slot,
+                root.value,
+                estimate,
+                root.left,
+                update(root.right, slot, value, estimate),
+            ),
+            estimate,
+        );
+    if (value !== estimate) return node(slot, value, estimate, root.left, root.right);
+    if (!root.left) return root.right;
+    if (!root.right) return root.left;
+    let successor = root.right;
+    while (successor.left) successor = successor.left;
+    return balance(
+        node(
+            successor.slot,
+            successor.value,
+            estimate,
+            root.left,
+            update(root.right, successor.slot, estimate, estimate),
+        ),
+        estimate,
+    );
+}
+
+/** Persistent sparse AVL: default/unloaded rows allocate no per-row records. */
+export class RowHeightIndex implements RowGeometry {
+    readonly dataCount: number;
+    readonly slotCount: number;
+    readonly minHeight: number;
+    readonly totalHeight: number;
+    readonly revision: number;
+    readonly overrideCount: number;
+    private readonly uniform: UniformRowGeometry;
+    private readonly estimate: number;
+    private readonly maxHeight: number;
+    private readonly root: HeightNode | null;
+
+    constructor(
+        slotCount: number,
+        estimate: number,
+        minHeight = 8,
+        maxHeight = 100_000,
+        root: HeightNode | null = null,
+        revision = 0,
+    ) {
+        if (
+            !Number.isFinite(minHeight) ||
+            !Number.isFinite(maxHeight) ||
+            minHeight < 8 ||
+            maxHeight < minHeight ||
+            estimate < minHeight ||
+            estimate > maxHeight
+        )
+            throw new Error('Invalid row height bounds or estimate');
+        this.uniform = new UniformRowGeometry(slotCount, estimate, revision);
+        this.totalHeight = this.uniform.totalHeight + delta(root);
+        if (!Number.isFinite(this.totalHeight) || this.totalHeight > Number.MAX_SAFE_INTEGER)
+            throw new Error('Logical grid height exceeds safe numeric precision');
+        this.slotCount = slotCount;
+        this.dataCount = slotCount;
+        this.minHeight = minHeight;
+        this.maxHeight = maxHeight;
+        this.estimate = estimate;
+        this.root = root;
+        this.revision = revision;
+        this.overrideCount = root?.count ?? 0;
+        Object.freeze(this);
+    }
+
+    withHeight(slot: number, height: number): RowHeightIndex {
+        const previous = this.heightOf(slot);
+        if (!Number.isFinite(height) || height < this.minHeight || height > this.maxHeight)
+            throw new Error('Row height is outside configured bounds');
+        if (height === previous) return this;
+        return new RowHeightIndex(
+            this.slotCount,
+            this.estimate,
+            this.minHeight,
+            this.maxHeight,
+            update(this.root, slot, height, this.estimate),
+            this.revision + 1,
+        );
+    }
+
+    withRevision(revision: number): RowHeightIndex {
+        return revision === this.revision
+            ? this
+            : new RowHeightIndex(
+                  this.slotCount,
+                  this.estimate,
+                  this.minHeight,
+                  this.maxHeight,
+                  this.root,
+                  revision,
+              );
+    }
+
+    offsetOf(slot: number): number {
+        let offset = this.uniform.offsetOf(slot);
+        let current = this.root;
+        while (current) {
+            if (slot <= current.slot) current = current.left;
+            else {
+                offset += delta(current.left) + current.value - this.estimate;
+                current = current.right;
+            }
+        }
+        return offset;
+    }
+
+    heightOf(slot: number): number {
+        this.uniform.dataRankOf(slot);
+        let current = this.root;
+        while (current) {
+            if (slot === current.slot) return current.value;
+            current = slot < current.slot ? current.left : current.right;
+        }
+        return this.estimate;
+    }
+
+    slotAt(offset: number): number | null {
+        if (!Number.isFinite(offset) || offset < 0)
+            throw new Error('Geometry offset must be finite and non-negative');
+        if (offset >= this.totalHeight) return null;
+        let current = this.root;
+        let start = 0;
+        let remaining = offset;
+        while (current) {
+            const leftExtent = (current.slot - start) * this.estimate + delta(current.left);
+            if (remaining < leftExtent) current = current.left;
+            else if (remaining < leftExtent + current.value)
+                return this.resolveBoundary(current.slot, offset);
+            else {
+                remaining -= leftExtent + current.value;
+                start = current.slot + 1;
+                current = current.right;
+            }
+        }
+        return this.resolveBoundary(
+            Math.min(this.slotCount - 1, start + Math.floor(remaining / this.estimate)),
+            offset,
+        );
+    }
+
+    private resolveBoundary(slot: number, offset: number): number {
+        // Subtree-relative sums may differ by an ULP from the published absolute offset.
+        if (slot > 0 && this.offsetOf(slot) > offset) slot--;
+        else if (slot + 1 < this.slotCount && this.offsetOf(slot + 1) <= offset) slot++;
+        return slot;
+    }
+
+    dataRankOf(slot: number): number {
+        return this.uniform.dataRankOf(slot);
+    }
+    slotOfDataRank(rank: number): number | undefined {
+        return this.uniform.slotOfDataRank(rank);
+    }
+}

@@ -8,6 +8,8 @@ import type {
     NavigationTarget,
 } from '../src/model/GridNavigation.ts';
 import { GridKeyboardController } from '../src/grid/GridKeyboardController.ts';
+import { RowHeightIndex } from '../src/model/RowHeightIndex.ts';
+import { UniformRowGeometry } from '../src/rendering/RowGeometry.ts';
 
 const context: NavigationContext = {
     colIds: ['start', 'a', 'b', 'end'],
@@ -18,6 +20,42 @@ const context: NavigationContext = {
 };
 const body = { kind: 'cell', displayIndex: 5, colId: 'a' } as const;
 const header = { kind: 'header', colId: 'a' } as const;
+
+test('uniform geometry preserves legacy page-key steps for fractional viewport and row heights', () => {
+    for (const rowHeight of [0.5, 13.5, 26, 30]) {
+        const rowGeometry = new UniformRowGeometry(context.rowCount, rowHeight);
+        for (const bodyHeight of [0, rowHeight / 2, rowHeight, rowHeight * 3, rowHeight * 3.5]) {
+            const legacy = { ...context, rowHeight, bodyHeight };
+            // Geometry owns the effective height even if the legacy estimate differs.
+            const uniform = { ...legacy, rowHeight: 99, rowGeometry };
+            for (const displayIndex of [0, 5, context.rowCount - 1])
+                for (const key of ['PageUp', 'PageDown'] as const) {
+                    const position = { ...body, displayIndex };
+                    assert.deepEqual(
+                        navigateGrid(position, key, uniform),
+                        navigateGrid(position, key, legacy),
+                        `${key}: height=${rowHeight}, body=${bodyHeight}, row=${displayIndex}`,
+                    );
+                }
+        }
+    }
+});
+
+test('page navigation uses indexed pixel positions and always leaves oversized rows', () => {
+    const rowGeometry = new RowHeightIndex(5, 10).withHeight(1, 80).withHeight(3, 80);
+    const indexed = { ...context, rowCount: 5, bodyHeight: 45, rowGeometry };
+    const at = (displayIndex: number): Readonly<NavigationTarget> => ({
+        kind: 'cell',
+        colId: 'a',
+        displayIndex,
+    });
+    assert.deepEqual(navigateGrid(at(0), 'PageDown', indexed), at(1));
+    assert.deepEqual(navigateGrid(at(1), 'PageDown', indexed), at(2));
+    assert.deepEqual(navigateGrid(at(3), 'PageUp', indexed), at(1));
+    assert.deepEqual(navigateGrid(at(0), 'PageUp', indexed), at(0));
+    assert.deepEqual(navigateGrid(at(4), 'PageDown', indexed), at(4));
+    assert.throws(() => navigateGrid(at(0), 'PageDown', { ...indexed, rowCount: 6 }));
+});
 
 test('root hierarchy keys arbitrate before edit/selection while native, modified and IME keys keep their owners', () => {
     const root = new EventTarget();
@@ -47,7 +85,7 @@ test('root hierarchy keys arbitrate before edit/selection while native, modified
         onHeaderSort: (): boolean => false,
         onHeaderMenu: (): boolean => false,
     });
-    const send = (fields: object): Event => {
+    const send = (fields: object, target?: object): Event => {
         const event = Object.assign(
             new Event('keydown', { cancelable: true }),
             {
@@ -60,6 +98,7 @@ test('root hierarchy keys arbitrate before edit/selection while native, modified
             },
             fields,
         );
+        if (target) Object.defineProperty(event, 'target', { value: target });
         root.dispatchEvent(event);
         return event;
     };
@@ -68,6 +107,8 @@ test('root hierarchy keys arbitrate before edit/selection while native, modified
     send({ shiftKey: true });
     assert.deepEqual(calls.splice(0), ['control', 'selection']);
     send({ isComposing: true });
+    assert.deepEqual(calls.splice(0), []);
+    send({}, { closest: (): object => ({}) });
     assert.deepEqual(calls.splice(0), []);
     doc.activeElement = new EventTarget();
     send({});

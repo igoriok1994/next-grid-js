@@ -383,7 +383,7 @@ describe('Atomic interaction restore and reconciliation', () => {
             { row: { rowId: 'b' }, colId: 'score' },
         );
         const saved = h.pipeline.getState();
-        assert.equal(saved.version, 4);
+        assert.equal(saved.version, 5);
         h.pipeline.clearSelection();
         h.pipeline.applyStatePatch(saved, 'stateRestore');
         assert.deepEqual(h.pipeline.getSelectionState(), saved.selection);

@@ -6,7 +6,8 @@ function isBodyControl(element: HTMLElement | null): boolean {
     return Boolean(
         element &&
         (element.classList.contains('grid-row-checkbox') ||
-            element.classList.contains('grid-group-toggle')),
+            element.classList.contains('grid-group-toggle') ||
+            element.classList.contains('grid-detail-toggle')),
     );
 }
 
@@ -402,7 +403,12 @@ export class GridFocusController {
     private readonly onFocusIn = (event: FocusEvent): void => {
         const options = this.options;
         const body = this.element(event.target);
-        if (options && body && isBodyControl(body) && options.root.contains(body)) {
+        if (
+            options &&
+            body &&
+            isBodyControl(body) &&
+            body.closest('.grid-interaction-root') === options.root
+        ) {
             const colId = body.closest<HTMLElement>('.grid-cell')?.dataset.columnId;
             const index = Number(body.closest<HTMLElement>('.grid-row')?.dataset.rowIndex);
             if (colId && Number.isSafeInteger(index) && index >= 0) {

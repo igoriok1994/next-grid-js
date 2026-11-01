@@ -1,5 +1,10 @@
 import type { DisplayNodeAddress } from '../data/hierarchy/HierarchyTypes';
 import type { RowAddress } from './rows';
+import type {
+    PivotResultCellAddress,
+    PivotResultColumnAddress,
+    PivotResultRowAddress,
+} from './pivot';
 
 export interface CellAddress {
     readonly row: RowAddress;
@@ -107,3 +112,17 @@ export interface SelectionStateV2 extends Omit<SelectionStateV1, 'version' | 'ra
 }
 
 export type SelectionState = SelectionStateV1 | SelectionStateV2;
+
+/** Serialized result namespace; runtime activation requires the pivot interaction owner. */
+export interface PivotCellRangeState {
+    readonly rangeId: string;
+    readonly rows: readonly Readonly<PivotResultRowAddress>[];
+    readonly columns: readonly Readonly<PivotResultColumnAddress>[];
+    readonly anchor: Readonly<PivotResultCellAddress>;
+    readonly focus: Readonly<PivotResultCellAddress>;
+}
+
+export interface SelectionStateV3 {
+    readonly version: 3;
+    readonly ranges: readonly Readonly<PivotCellRangeState>[];
+}

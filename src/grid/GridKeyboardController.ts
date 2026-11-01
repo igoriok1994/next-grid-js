@@ -68,6 +68,8 @@ export class GridKeyboardController {
         // Keep the same IME boundary guard before dispatching native-control commands.
         if (!options || event.defaultPrevented || event.isComposing || event.keyCode === 229)
             return;
+        const owner = (event.target as Element | null)?.closest?.('.grid-interaction-root');
+        if (owner && owner !== options.root) return;
         if (
             options.onHierarchyKey &&
             event.target === options.root &&

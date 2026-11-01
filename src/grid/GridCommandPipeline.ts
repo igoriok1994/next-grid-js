@@ -82,6 +82,7 @@ import type {
     EditSessionChangeReason,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
+import { phase8StateSnapshot } from './GridStateV5.ts';
 import { DatasourceFrameCoordinator } from './DatasourceFrameCoordinator.ts';
 import {
     GridStateModel,
@@ -195,6 +196,8 @@ export interface PreparedGridEditor {
 }
 
 export interface GridCommandPipelineHooks<T extends object> {
+    readonly prepareRowHeights?: boolean;
+    readonly getDetailState?: () => Readonly<import('../types').DetailState>;
     readonly assertActive?: () => void;
     readonly onRowModelChanged?: (rowModel: OwnedRowModel<T>) => void;
     readonly onDataEpochChanged?: () => void;
@@ -477,6 +480,10 @@ export class GridCommandPipeline<T extends object> {
             columns,
             result.view.windowLength,
             result.view.totalRowCount,
+            this.rowModel,
+            undefined,
+            undefined,
+            result.view,
         );
         const initial = this.prepareInitialSelection(
             identity,
@@ -2313,10 +2320,11 @@ export class GridCommandPipeline<T extends object> {
         if (!column || !column.isVisible) throw new Error(`Unknown or hidden column "${colId}"`);
     }
 
-    getState(): Readonly<GridState> {
+    getState(): Readonly<GridState> & { readonly selection: Readonly<SelectionState> } {
         return Object.freeze({
             ...this.stateModel.getSnapshot(),
-            version: 4,
+            version: 5,
+            ...phase8StateSnapshot(this.hooks.getDetailState?.()),
             hierarchy:
                 this.publishedRemoteHierarchyState ??
                 this.hierarchyState?.getSnapshot() ??
@@ -4556,6 +4564,9 @@ export class GridCommandPipeline<T extends object> {
             result.view.windowLength,
             result.view.totalRowCount,
             nextRowModel,
+            undefined,
+            undefined,
+            result.view,
         );
         const selection = this.prepareSelectionReconcile(
             nextRowModel,
@@ -4704,6 +4715,10 @@ export class GridCommandPipeline<T extends object> {
             columns,
             count,
             result?.view.totalRowCount,
+            this.rowModel,
+            undefined,
+            undefined,
+            result?.view,
         );
         const selection = this.prepareSelectionReconcile(
             this.rowModel,
@@ -4749,7 +4764,7 @@ export class GridCommandPipeline<T extends object> {
 
     applyStatePatch(state: Readonly<GridStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
-        const input = splitGridStateInput(state);
+        const input = splitGridStateInput(state, this.hooks.getDetailState?.());
         const restoredSelection =
             input.selection === undefined
                 ? undefined
@@ -4965,6 +4980,8 @@ export class GridCommandPipeline<T extends object> {
                 undefined,
                 // A reset targets an unloaded future source, not the old hierarchy's leaf cache.
                 asyncQueryChanged ? null : undefined,
+                candidateView,
+                candidatePage,
             );
             if (
                 asyncQueryChanged &&
@@ -5310,6 +5327,30 @@ export class GridCommandPipeline<T extends object> {
         this.replaceRowModel(new ClientSideRowModel<T>([]));
     }
 
+    applyDetailLayout(
+        prepare: () => Readonly<{
+            presentation: PreparedPresentation<T>;
+            change: import('./GridDetailController').PreparedDetailChange;
+        }> | null,
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const prepared = this.runValueProcessing(prepare);
+        if (!prepared) return false;
+        const previousState = this.getState();
+        prepared.change.assertCanCommit();
+        prepared.change.commit();
+        this.finishMutation({
+            state: this.stateModel.getCommittedState(),
+            source,
+            previousState,
+            rowMutation: true,
+            presentation: prepared.presentation,
+            detail: { state: prepared.change.state, previousState: prepared.change.previousState },
+        });
+        return true;
+    }
+
     private finishMutation(context: Readonly<GridFinishMutationContext<T>>): void {
         const {
             source,
@@ -5324,6 +5365,7 @@ export class GridCommandPipeline<T extends object> {
             rowTransaction,
             cellChanges,
             historyReason,
+            detail,
         } = context;
         const committedVersion = ++this.transactionVersion;
         if (rowMutation) this.modelVersion++;
@@ -5352,6 +5394,7 @@ export class GridCommandPipeline<T extends object> {
                 rowTransaction,
                 cellChanges,
                 historyReason,
+                detail,
             });
         } catch (cause) {
             failures = [cause];
@@ -5397,6 +5440,8 @@ export class GridCommandPipeline<T extends object> {
         model = this.rowModel,
         eligibleRowCount?: number | null,
         sourceRowCount: number | null = model.getSourceRowCount(),
+        preparedView?: Readonly<ClientDisplayView>,
+        preparedPage?: Readonly<{ windowStart: number; windowLength: number }>,
     ): Readonly<PreparedPresentation<T>> {
         const candidate = Object.freeze({
             state,
@@ -5405,6 +5450,32 @@ export class GridCommandPipeline<T extends object> {
             totalRowCount: totalRowCount ?? model.getTotalRowCount(),
             sourceRowCount,
             eligibleRowCount,
+            getHeightRow:
+                this.hooks.prepareRowHeights && model instanceof ClientSideRowModel
+                    ? (
+                          index: number,
+                      ): Readonly<import('../types/layout').DataRowHeightParams<T>> => {
+                          const rank =
+                              (preparedView?.windowStart ?? preparedPage?.windowStart ?? 0) + index;
+                          const sourceIndex = preparedView
+                              ? (preparedView.mapping?.[rank] ?? rank)
+                              : preparedPage
+                                ? model.getProcessedSourceIndex(rank)
+                                : model.getSourceIndex(index);
+                          const data =
+                              sourceIndex === undefined
+                                  ? undefined
+                                  : model.getSourceRow(sourceIndex);
+                          if (data === undefined || sourceIndex === undefined)
+                              throw new Error('Missing prepared row for height evaluation');
+                          return Object.freeze({
+                              kind: 'data' as const,
+                              data,
+                              sourceIndex,
+                              dataVersion: model.getDataVersion(),
+                          });
+                      }
+                    : undefined,
         });
         const commit = this.hooks.preparePresentation
             ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
@@ -5545,6 +5616,7 @@ export class GridCommandPipeline<T extends object> {
             cellChanges,
             historyReason,
             datasource,
+            detail,
         } = context;
         const transactionVersion = committedVersion ?? ++this.transactionVersion;
         const modelVersion =
@@ -5607,6 +5679,15 @@ export class GridCommandPipeline<T extends object> {
                 }),
             );
 
+        if (detail)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'detailChanged',
+                    detail: detail.state,
+                    previousDetail: detail.previousState,
+                }),
+            );
         if (change?.sortChanged) {
             events.push(Object.freeze({ ...base, type: 'sortChanged', sort: state.sort }));
         }
@@ -5649,7 +5730,7 @@ export class GridCommandPipeline<T extends object> {
                     previousFocus: focus.previousFocus,
                 }),
             );
-        if (change || columns || changedSelection || hierarchyChanged) {
+        if (change || columns || changedSelection || hierarchyChanged || detail) {
             events.push(
                 Object.freeze({
                     ...base,
@@ -5657,8 +5738,9 @@ export class GridCommandPipeline<T extends object> {
                     previousState:
                         previousState ??
                         Object.freeze({
+                            ...state,
                             ...change!.previousState,
-                            version: 4,
+                            version: 5,
                             hierarchy: state.hierarchy,
                             columns: state.columns,
                             selection: this.getSavedSelection(),

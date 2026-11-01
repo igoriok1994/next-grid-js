@@ -3,12 +3,385 @@ import { describe, test } from 'node:test';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { ViewportModel } from '../src/rendering/ViewportModel.ts';
+import { RowHeightIndex } from '../src/model/RowHeightIndex.ts';
+import { GridRowHeightController } from '../src/grid/GridRowHeightController.ts';
+import { DetailRowGeometry } from '../src/rendering/DetailRowGeometry.ts';
+import { GridDetailController } from '../src/grid/GridDetailController.ts';
+import { DetailContentTask } from '../src/rendering/DetailContentTask.ts';
+import type { MountedRowContent } from '../src/types/layout';
 
 interface TestRow {
     id: number;
     name: string;
     notes: string;
 }
+
+test('detail task disposes ignored-abort late results without requesting a frame', async () => {
+    let resolve!: (value: MountedRowContent<object>) => void;
+    const pending = new Promise<MountedRowContent<object>>((done) => {
+        resolve = done;
+    });
+    let signal: AbortSignal | undefined;
+    let frames = 0,
+        disposed = 0;
+    const task = new DetailContentTask<object>(
+        (abort) => {
+            signal = abort;
+            return pending;
+        },
+        () => {
+            frames++;
+        },
+    );
+    task.destroy();
+    task.destroy();
+    assert.equal(signal!.aborted, true);
+    resolve({
+        element: {} as HTMLElement,
+        destroy: (): void => {
+            disposed++;
+        },
+    });
+    await pending;
+    assert.equal(disposed, 1);
+    assert.equal(frames, 0);
+    assert.equal(task.consume(), null);
+});
+
+test('detail task schedules once, exposes content once and retains cleanup ownership', async () => {
+    let frames = 0,
+        disposed = 0;
+    const content = {
+        element: {} as HTMLElement,
+        destroy: (): void => {
+            disposed++;
+        },
+    };
+    const task = new DetailContentTask<object>(
+        () => content,
+        () => {
+            frames++;
+        },
+    );
+    assert.equal(task.consume(), null);
+    await Promise.resolve();
+    assert.equal(frames, 1);
+    assert.deepEqual(task.consume(), { kind: 'ready', content });
+    assert.equal(task.consume(), null);
+    task.destroy();
+    task.destroy();
+    assert.equal(disposed, 1);
+});
+
+test('detail task contains rejected results and does not reschedule errors', async () => {
+    const error = new Error('load failed');
+    let frames = 0;
+    const task = new DetailContentTask<object>(
+        () => Promise.reject(error),
+        () => {
+            frames++;
+        },
+    );
+    await Promise.resolve();
+    assert.deepEqual(task.consume(), { kind: 'error', error });
+    assert.equal(task.consume(), null);
+    assert.equal(frames, 1);
+    task.destroy();
+});
+
+test('detail expansion candidates retain accepted state until commit and reject stale work', () => {
+    const controller = new GridDetailController<{ master: boolean }>(
+        ({ data }): boolean => data.master,
+    );
+    const params = {
+        kind: 'data' as const,
+        data: { master: true },
+        sourceIndex: 0,
+        dataVersion: 0,
+    };
+    const first = controller.prepareExpansion(params, 'first', true)!;
+    const stale = controller.prepareExpansion(params, 'second', true)!;
+    assert.deepEqual(controller.getState(), { version: 1, expanded: [] });
+    first.commit();
+    first.commit();
+    assert.deepEqual(controller.getState(), { version: 1, expanded: [{ rowId: 'first' }] });
+    assert.equal(controller.prepareExpansion(params, 'first', true), null);
+    assert.throws(() => stale.assertCanCommit(), /Stale/);
+    assert.throws(() => stale.commit(), /Stale/);
+    assert.throws(
+        () => controller.prepareExpansion({ ...params, data: { master: false } }, 'leaf', true),
+        /master/,
+    );
+    const collapse = controller.prepareExpansion(
+        { ...params, data: { master: false } },
+        'first',
+        false,
+    )!;
+    assert.equal(controller.isExpanded('first'), true);
+    assert.equal(controller.isExpanded('first', collapse.expandedKeys), false);
+    collapse.commit();
+    assert.deepEqual(controller.getState().expanded, []);
+    controller.destroy();
+    assert.throws(() => controller.prepareExpansion(params, 'first', true), /destroyed/);
+});
+
+describe('Detail layout slots', () => {
+    test('viewport ranges remain data ranks when only the detail intersects', () => {
+        const geometry = new DetailRowGeometry(new RowHeightIndex(3, 20), [0], 100);
+        const viewport = new ViewportModel(20, 0, 0, 100);
+        viewport.setRowGeometry(geometry);
+        viewport.update({ width: 100, height: 40, scrollTop: 30, scrollLeft: 0 });
+        assert.equal(viewport.getPhysicalCanvasHeight(3), 100);
+        assert.equal(viewport.getVerticalScrollState(3).logicalScrollTop, 60);
+        assert.deepEqual(viewport.getRowRange(3), { first: 0, last: 0 });
+        viewport.update({ width: 100, height: 40, scrollTop: 60, scrollLeft: 0 });
+        assert.deepEqual(viewport.getRowRange(3), { first: 1, last: 2 });
+        assert.equal(viewport.getPhysicalScrollTop(120, 3), 60);
+    });
+    test('viewport ranges remain data ranks when only the detail intersects', () => {
+        const geometry = new DetailRowGeometry(new RowHeightIndex(3, 20), [0], 100);
+        const viewport = new ViewportModel(20, 0, 0, 100);
+        viewport.setRowGeometry(geometry);
+        viewport.update({ width: 100, height: 40, scrollTop: 30, scrollLeft: 0 });
+        assert.equal(viewport.getPhysicalCanvasHeight(3), 100);
+        assert.equal(viewport.getVerticalScrollState(3).logicalScrollTop, 60);
+        assert.deepEqual(viewport.getRowRange(3), { first: 0, last: 0 });
+        viewport.update({ width: 100, height: 40, scrollTop: 60, scrollLeft: 0 });
+        assert.deepEqual(viewport.getRowRange(3), { first: 1, last: 2 });
+        assert.equal(viewport.getPhysicalScrollTop(120, 3), 60);
+    });
+    test('expanded panels add pixels and slots without becoming data records', () => {
+        const base = new RowHeightIndex(3, 20).withHeight(0, 10).withHeight(1, 30);
+        const geometry = new DetailRowGeometry(base, [0, 2], 50);
+        assert.equal(geometry.dataCount, 3);
+        assert.equal(geometry.slotCount, 5);
+        assert.equal(geometry.totalHeight, 160);
+        assert.deepEqual(
+            [0, 1, 2, 3, 4].map((slot) => geometry.offsetOf(slot)),
+            [0, 10, 60, 90, 110],
+        );
+        assert.deepEqual(
+            [0, 1, 2, 3, 4].map((slot) => geometry.heightOf(slot)),
+            [10, 50, 30, 20, 50],
+        );
+        assert.deepEqual(
+            [0, 1, 2, 3, 4].map((slot) => geometry.dataRankOf(slot)),
+            [0, 0, 1, 2, 2],
+        );
+        assert.deepEqual(
+            [0, 1, 2].map((rank) => geometry.slotOfDataRank(rank)),
+            [0, 2, 3],
+        );
+        assert.equal(geometry.detailSlotOfDataRank(0), 1);
+        assert.equal(geometry.detailSlotOfDataRank(1), undefined);
+        assert.equal(geometry.slotAt(10), 1);
+        assert.equal(geometry.slotAt(60), 2);
+        assert.equal(geometry.slotAt(159), 4);
+        assert.equal(geometry.slotAt(160), null);
+        assert.equal(base.totalHeight, 60);
+    });
+
+    test('sparse expansion of million default rows retains exact distant boundaries', () => {
+        const base = new RowHeightIndex(1_000_000, 26);
+        const geometry = new DetailRowGeometry(base, [0, 999_999], 200);
+        assert.equal(geometry.slotCount, 1_000_002);
+        assert.equal(geometry.slotOfDataRank(999_999), 1_000_000);
+        assert.equal(geometry.offsetOf(1_000_001), 26_000_200);
+        assert.equal(geometry.slotAt(26_000_399), 1_000_001);
+        assert.equal(geometry.dataRankOf(1_000_001), 999_999);
+        assert.throws(() => new DetailRowGeometry(base, [1, 1], 200));
+        assert.throws(() => new DetailRowGeometry(base, [3, 1], 200));
+        assert.throws(() => new DetailRowGeometry(base, [1_000_000], 200));
+        assert.throws(() => new DetailRowGeometry(base, [1], 0));
+    });
+});
+
+describe('Prepared height anchors', () => {
+    function harness(): {
+        controller: GridRowHeightController<{ id: number; height: number }>;
+        apply: (rows: readonly { id: number; height: number }[], fail?: boolean) => void;
+        top: () => number;
+    } {
+        const viewport = new ViewportModel(20, 0);
+        viewport.update({ width: 100, height: 20, scrollTop: 0, scrollLeft: 0 });
+        let top = 0;
+        let fail = false;
+        const controller = new GridRowHeightController<{ id: number; height: number }>({
+            viewport,
+            rowHeight: 20,
+            bounds: { minHeight: 8, maxHeight: 100000 },
+            options: { getHeight: ({ data }): number => data.height },
+            getKey: ({ data }): number => data.id,
+            getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                scrollTop: top,
+                scrollLeft: 0,
+            }),
+            writeOffsets: (_left, next): void => {
+                if (fail) {
+                    fail = false;
+                    throw new Error('native write');
+                }
+                top = next;
+            },
+        });
+        const initial = [1, 2, 3, 4].map((id) => ({ id, height: 20 }));
+        const apply = (
+            rows: readonly { id: number; height: number }[],
+            shouldFail = false,
+        ): void => {
+            const prepared = controller.prepare(rows.length, (index) => ({
+                kind: 'data',
+                data: rows[index],
+                sourceIndex: index,
+                dataVersion: 0,
+            }));
+            viewport.setRowGeometry(prepared.geometry);
+            fail = shouldFail;
+            prepared.commit(20);
+        };
+        apply(initial);
+        top = 25;
+        return { controller, apply, top: (): number => top };
+    }
+
+    test('removed anchor uses its surviving successor rather than a positional replacement', () => {
+        const { apply, top } = harness();
+        apply([
+            { id: 1, height: 20 },
+            { id: 3, height: 20 },
+            { id: 4, height: 20 },
+        ]);
+        assert.equal(top(), 20);
+    });
+
+    test('failed anchor write is rebased and retried without losing the original row', () => {
+        const { apply, top } = harness();
+        assert.throws(
+            () =>
+                apply(
+                    [
+                        { id: 1, height: 40 },
+                        { id: 2, height: 20 },
+                        { id: 3, height: 20 },
+                        { id: 4, height: 20 },
+                    ],
+                    true,
+                ),
+            /native write/,
+        );
+        assert.equal(top(), 25);
+        apply([
+            { id: 1, height: 60 },
+            { id: 2, height: 20 },
+            { id: 3, height: 20 },
+            { id: 4, height: 20 },
+        ]);
+        assert.equal(top(), 65);
+    });
+
+    test('unchanged geometry retains its revision and abandoned work cannot advance it', () => {
+        const { controller } = harness();
+        const read =
+            (height: number) =>
+            (
+                index: number,
+            ): {
+                kind: 'data';
+                data: { id: number; height: number };
+                sourceIndex: number;
+                dataVersion: number;
+            } => ({
+                kind: 'data',
+                data: { id: index + 1, height: index === 0 ? height : 20 },
+                sourceIndex: index,
+                dataVersion: 0,
+            });
+        const same = controller.prepare(4, read(20));
+        const abandoned = controller.prepare(4, read(40));
+        const stillSame = controller.prepare(4, read(20));
+        assert.equal(stillSame.geometry, same.geometry);
+        assert.equal(abandoned.geometry.revision, same.geometry.revision + 1);
+        controller.destroy();
+        assert.throws(() => controller.prepare(4, read(20)), /destroyed/);
+        abandoned.commit(20);
+    });
+});
+
+describe('Sparse row height geometry', () => {
+    test('prepares independent height candidates and exact inverse boundaries', () => {
+        const base = new RowHeightIndex(3, 20);
+        const next = base.withHeight(0, 10).withHeight(1, 30);
+        assert.equal(base.totalHeight, 60);
+        assert.equal(next.totalHeight, 60);
+        assert.deepEqual(
+            [0, 1, 2].map((slot) => next.offsetOf(slot)),
+            [0, 10, 40],
+        );
+        assert.deepEqual(
+            [0, 1, 2].map((slot) => next.heightOf(slot)),
+            [10, 30, 20],
+        );
+        assert.deepEqual(
+            [0, 9.5, 10, 39.5, 40, 59.5, 60].map((y) => next.slotAt(y)),
+            [0, 0, 1, 1, 2, 2, null],
+        );
+        assert.equal(next.withHeight(1, 30), next);
+        assert.equal(next.withHeight(1, 20).offsetOf(2), 30);
+    });
+
+    test('million defaults need only sparse overrides and reject invalid candidates', () => {
+        const base = new RowHeightIndex(1_000_000, 26);
+        const next = base.withHeight(999_999, 100);
+        assert.equal(next.totalHeight, 26_000_074);
+        assert.equal(next.slotAt(26_000_073), 999_999);
+        assert.equal(next.offsetOf(999_999), 25_999_974);
+        assert.equal(next.overrideCount, 1);
+        assert.equal(next.withHeight(999_999, 26).overrideCount, 0);
+        for (const height of [0, 7, NaN, Infinity, 100_001])
+            assert.throws(() => next.withHeight(0, height));
+        assert.throws(() => next.withHeight(1_000_000, 26));
+        assert.equal(base.overrideCount, 0);
+    });
+
+    test('many ordered updates and deletions retain offsets and inverse lookup', () => {
+        let geometry = new RowHeightIndex(400, 26);
+        const heights = Array<number>(400).fill(26);
+        for (let slot = 0; slot < 400; slot++) {
+            heights[slot] = 8 + ((slot * 17) % 91);
+            geometry = geometry.withHeight(slot, heights[slot]);
+        }
+        for (let slot = 0; slot < 400; slot += 3) {
+            heights[slot] = 26;
+            geometry = geometry.withHeight(slot, 26);
+        }
+        let offset = 0;
+        for (let slot = 0; slot < 400; slot++) {
+            assert.equal(geometry.offsetOf(slot), offset);
+            assert.equal(geometry.slotAt(offset), slot);
+            assert.equal(geometry.slotAt(offset + heights[slot] - 0.1), slot);
+            offset += heights[slot];
+        }
+        assert.equal(geometry.totalHeight, offset);
+        assert.equal(geometry.slotAt(offset), null);
+    });
+
+    test('fractional updates preserve exact boundaries and retained snapshots', () => {
+        let geometry = new RowHeightIndex(250, 26);
+        const previous = geometry;
+        for (let iteration = 0; iteration < 500; iteration++) {
+            const slot = (iteration * 137) % 250;
+            geometry = geometry.withHeight(slot, 8 + ((iteration * 73) % 500) / 10);
+        }
+        for (let slot = 0; slot < 250; slot++) {
+            const offset = geometry.offsetOf(slot);
+            assert.equal(geometry.slotAt(offset), slot, `fractional boundary ${slot}`);
+            if (slot > 0) assert.equal(geometry.slotAt(offset - 0.001), slot - 1);
+            assert.equal(geometry.slotAt(offset + 0.001), slot);
+        }
+        assert.equal(previous.totalHeight, 6500);
+        assert.equal(previous.overrideCount, 0);
+    });
+});
 
 const columns = [
     { key: 'id' as const, width: 50 },
@@ -222,6 +595,60 @@ describe('ColumnModel', () => {
 });
 
 describe('ViewportModel', () => {
+    test('indexed geometry controls range, capacity, canvas and scaled endpoints together', () => {
+        const viewport = new ViewportModel(26, 0, 0, 50);
+        const geometry = new RowHeightIndex(3, 20).withHeight(0, 10).withHeight(1, 30);
+        viewport.setRowGeometry(geometry);
+        viewport.update({ scrollTop: 0, scrollLeft: 0, width: 100, height: 20 });
+        assert.deepEqual(viewport.getRowRange(3), { first: 0, last: 1 });
+        assert.equal(viewport.getPhysicalCanvasHeight(3), 50);
+        assert.equal(viewport.getRequiredRowCapacity(), 4);
+        viewport.update({ scrollTop: 30, scrollLeft: 0, width: 100, height: 20 });
+        assert.equal(viewport.getVerticalScrollState(3).logicalScrollTop, 40);
+        assert.equal(viewport.getPhysicalScrollTop(40, 3), 30);
+        assert.deepEqual(viewport.getRowRange(3), { first: 2, last: 2 });
+        assert.throws(() => viewport.getRowGeometry(4), /count/);
+        viewport.setRowGeometry(null);
+        assert.equal(viewport.getRowGeometry(3).totalHeight, 78);
+    });
+
+    test('exposes retained uniform geometry with exact exclusive boundaries', () => {
+        const viewport = new ViewportModel(13.5, 0);
+        const geometry = viewport.getRowGeometry(3);
+        assert.equal(geometry, viewport.getRowGeometry(3));
+        assert.equal(geometry.slotCount, 3);
+        assert.equal(geometry.minHeight, 13.5);
+        assert.equal(geometry.totalHeight, 40.5);
+        assert.equal(geometry.offsetOf(2), 27);
+        assert.equal(geometry.heightOf(2), 13.5);
+        assert.equal(geometry.slotAt(13.5), 1);
+        assert.equal(geometry.slotAt(40.5), null);
+        assert.equal(geometry.slotAt(50), null);
+        assert.equal(geometry.dataRankOf(2), 2);
+        assert.equal(geometry.slotOfDataRank(2), 2);
+        assert.equal(geometry.slotOfDataRank(3), undefined);
+        assert.throws(() => geometry.offsetOf(3));
+        assert.throws(() => geometry.heightOf(-1));
+        assert.throws(() => geometry.slotAt(Number.NaN));
+        assert.throws(() => geometry.slotAt(-1));
+        const changed = viewport.getRowGeometry(4);
+        assert.notEqual(changed, geometry);
+        assert.equal(geometry.totalHeight, 40.5, 'old geometry remains unchanged');
+        assert.equal(changed.totalHeight, 54);
+    });
+
+    test('empty and million-row geometry keep arithmetic identity mappings', () => {
+        const viewport = new ViewportModel(26);
+        const empty = viewport.getRowGeometry(0);
+        assert.equal(empty.slotAt(0), null);
+        assert.equal(empty.slotOfDataRank(0), undefined);
+        const geometry = viewport.getRowGeometry(1_000_000);
+        assert.equal(geometry.offsetOf(999_999), 25_999_974);
+        assert.equal(geometry.slotAt(25_999_999), 999_999);
+        assert.throws(() => viewport.getRowGeometry(-1));
+        assert.throws(() => viewport.getRowGeometry(Number.MAX_SAFE_INTEGER));
+    });
+
     test('unscaled native and logical offsets are pixel-exact without divide/multiply drift', () => {
         const viewport = new ViewportModel(37);
         for (let height = 200; height <= 410; height++)
