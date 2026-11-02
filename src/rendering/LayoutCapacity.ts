@@ -1,5 +1,7 @@
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
 
+export class LayoutCapacityError extends Error {}
+
 export function assertSafeCapacity(value: number): void {
     if (!Number.isSafeInteger(value) || value < 0)
         throw new Error('Pool capacity must be a non-negative safe integer');
@@ -68,7 +70,7 @@ export function assertAdvancedPoolLimits(
     assertSafeCapacity(shells);
     assertSafeCapacity(pooledCells);
     if (shells > 4096 || pooledCells > 262144)
-        throw new Error(
+        throw new LayoutCapacityError(
             `Advanced layout allocation limit exceeded: ${shells}/4096 row/content shells, ${pooledCells}/262144 cell shells`,
         );
 }

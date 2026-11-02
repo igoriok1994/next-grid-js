@@ -162,6 +162,15 @@ describe('Grid options normalization', () => {
             normalizeGridOptions({ ...base, rowHeight: 4, variableRowHeights: {} }),
         );
         assert.equal(normalizeGridOptions({ ...base, rowHeight: 4 }).rowHeight, 4);
+        assert.notEqual(
+            normalizeGridOptions({
+                ...base,
+                columnDefs: [{ key: 'name' }],
+                variableRowHeights: {},
+                rowGrouping: { columns: ['name'] },
+            }).variableRowHeights,
+            false,
+        );
     });
 
     test('clipboard is opt-in with frozen bounded defaults and strict untyped validation', () => {

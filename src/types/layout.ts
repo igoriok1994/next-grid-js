@@ -8,6 +8,7 @@ import type { PivotResultCellAddress, PivotResultNode, PivotResultRowAddress } f
 import type { RowAddress, SourceRowAddress } from './rows';
 
 export type DisplayNodeOrRowAddress = DisplayNodeAddress | RowAddress;
+export type RowHeightAddress = DisplayNodeOrRowAddress | SourceRowAddress;
 
 /** Tree fillers still require a loaded-real-node check during preparation. */
 export type RealRowAddress =
@@ -110,7 +111,7 @@ export interface RealRowParams<T extends object> extends DataRowHeightParams<T> 
 }
 
 export type HeightParams<T extends object> =
-    | RealRowParams<T>
+    | (DataRowHeightParams<T> & { readonly address: Readonly<RowHeightAddress> })
     | {
           readonly kind: 'pinned';
           readonly address: Readonly<RegionRowAddress>;
@@ -135,7 +136,7 @@ export type RowHeightCallback<T extends object> = (
 ) => number | undefined;
 
 export interface RowHeightOptions<T extends object> {
-    readonly getHeight?: (params: Readonly<DataRowHeightParams<T>>) => number | undefined;
+    readonly getHeight?: RowHeightCallback<T>;
 }
 
 export interface FullWidthParams<T extends object> extends DataRowHeightParams<T> {

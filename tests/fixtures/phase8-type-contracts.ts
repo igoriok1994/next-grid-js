@@ -111,10 +111,22 @@ export function verifyAddressNamespaces(
     ];
 }
 
+export function verifyHeightSourceIsolation(
+    api: Public.GridApi<Invoice>,
+    source: Public.SourceRowAddress,
+): void {
+    api.resetRowHeights([source]);
+    if ('kind' in source && source.kind === 'source') {
+        // @ts-expect-error Height source coordinates do not widen legacy mutation addresses.
+        const legacy: Public.RowAddress = source;
+        void legacy;
+    }
+}
+
 export function verifyHeightDiscrimination(params: Public.HeightParams<Invoice>): number {
     if (params.kind === 'data') {
         const row: Invoice = params.data;
-        const address: Public.DisplayNodeOrRowAddress = params.address;
+        const address: Public.RowHeightAddress = params.address;
         void address;
         return row.amount + params.sourceIndex;
     }

@@ -1,6 +1,7 @@
 import './styles/grid.scss';
 export type {
     DisplayNodeOrRowAddress,
+    RowHeightAddress,
     RealRowAddress,
     PinnedRowRegion,
     PinnedRow,

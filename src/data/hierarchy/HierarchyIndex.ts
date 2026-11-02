@@ -10,13 +10,22 @@ import {
     sequenceEntriesFrom,
     truncateSequence,
     setSequence,
+    sequencePixels,
+    getSequenceEntry,
+    removeSequence,
     type WeightedSequence,
+    type HierarchyPixelRecord,
     type HierarchyExtent,
 } from './HierarchySequence.ts';
 import {
     DEFAULT_HIERARCHY_METADATA_LIMIT,
     validateHierarchyMetadataBudget,
 } from './HierarchyMetadata.ts';
+import type { RowGeometry } from '../../rendering/RowGeometry';
+import {
+    createHierarchyRowGeometry,
+    createHierarchyPixelSnapshot,
+} from './HierarchyRowGeometry.ts';
 
 interface InternalNodeBase {
     readonly handle: number;
@@ -45,6 +54,7 @@ export interface HierarchyIndexEntry<T extends object> {
     readonly childCount?: number;
     readonly totalHandle?: number;
     readonly childCountKind?: 'estimated' | 'known' | 'final';
+    readonly height?: number;
 }
 export interface SparseLocation {
     readonly kind: 'sparse';
@@ -54,6 +64,8 @@ export interface SparseLocation {
     readonly availability: 'idle' | 'loading' | 'error';
 }
 export interface HierarchyProjection<T extends object> {
+    readonly rowGeometry?: RowGeometry;
+    readonly rowGeometrySnapshot?: RowGeometry;
     getVersion(): number;
     isExpanded(handle: number): boolean;
     getChildCount(handle: number): number | undefined;
@@ -67,6 +79,7 @@ export interface HierarchyIndexWork {
     readonly recordsPatched: number;
     readonly sequenceNodesCopied: number;
     readonly fullMapCopies: 0;
+    readonly pixelRecordNodesCopied?: number;
 }
 export interface PreparedHierarchyIndexChange<T extends object> {
     readonly previousVersion: number;
@@ -85,6 +98,8 @@ interface NodeRecord<T extends object> {
     readonly weight: number;
     readonly extent: HierarchyExtent;
     readonly childCountKind: 'estimated' | 'known' | 'final';
+    readonly rowHeight?: number;
+    readonly pixelDelta?: number;
 }
 interface Candidate<T extends object> {
     readonly records: ReadonlyMap<number, NodeRecord<T>>;
@@ -94,6 +109,7 @@ interface Candidate<T extends object> {
     readonly metadataCount: number;
     readonly removed: ReadonlySet<number>;
     readonly ranksChanged: boolean;
+    readonly pixelRecords?: WeightedSequence | null;
 }
 
 export interface HierarchyIndexOptions {
@@ -101,6 +117,11 @@ export interface HierarchyIndexOptions {
     readonly remote?: boolean;
     readonly maxMetadataEntries?: number;
     readonly rootTotalHandle?: number;
+    readonly rowHeights?: Readonly<{
+        estimate: number;
+        minHeight: number;
+        maxHeight: number;
+    }>;
 }
 
 export interface RemoteChildrenAcceptance<T extends object> {
@@ -124,11 +145,36 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     private readonly remote: boolean;
     private rootTotalHandle?: number;
     private candidates = new WeakMap<Readonly<PreparedHierarchyIndexChange<T>>, Candidate<T>>();
+    private readonly rowHeights: HierarchyIndexOptions['rowHeights'];
+    private pixelGeometry: RowGeometry | undefined;
+    declare private pixelRecords?: WeightedSequence | null;
+    declare private pixelSnapshot?: RowGeometry;
 
     constructor(
         entries: readonly Readonly<HierarchyIndexEntry<T>>[],
         options: Readonly<HierarchyIndexOptions> = {},
     ) {
+        const heights = options.rowHeights;
+        if (
+            heights !== undefined &&
+            (!heights ||
+                !Number.isFinite(heights.estimate) ||
+                !Number.isFinite(heights.minHeight) ||
+                !Number.isFinite(heights.maxHeight) ||
+                heights.minHeight < 8 ||
+                heights.maxHeight < heights.minHeight ||
+                heights.estimate < heights.minHeight ||
+                heights.estimate > heights.maxHeight)
+        )
+            throw new Error('Invalid hierarchy row height bounds or estimate');
+        this.rowHeights =
+            heights === undefined
+                ? undefined
+                : Object.freeze({
+                      estimate: heights.estimate,
+                      minHeight: heights.minHeight,
+                      maxHeight: heights.maxHeight,
+                  });
         if (options.remote !== undefined && typeof options.remote !== 'boolean')
             throw new Error('Invalid remote hierarchy flag');
         if (options.maxMetadataEntries !== undefined && !options.remote)
@@ -158,6 +204,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 throw new Error('Hierarchy expanded state must be boolean');
             if (entry.childCount !== undefined) assertCount(entry.childCount);
             if (entry.childCountKind !== undefined) assertExtent(entry.childCountKind);
+            const rowHeight = this.readHeight(entry.height);
             this.records.set(node.handle, {
                 node,
                 expanded: entry.expanded ?? false,
@@ -167,6 +214,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 weight: 1,
                 extent: 'final',
                 childCountKind: entry.childCountKind ?? 'final',
+                ...(rowHeight === undefined ? undefined : { rowHeight }),
             });
             const siblings = children.get(node.parentHandle) ?? [];
             siblings.push(node.handle);
@@ -239,6 +287,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                         handle: record.node.handle,
                         weight: record.weight,
                         extent: record.extent,
+                        ...(record.pixelDelta === undefined
+                            ? undefined
+                            : { pixelDelta: record.pixelDelta }),
                     })),
                 ),
                 count: sorted.length ? sorted[sorted.length - 1].node.siblingIndex + 1 : 0,
@@ -259,20 +310,10 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 (!isBranch(record.node) && (count !== 0 || record.totalHandle !== undefined))
             )
                 throw new Error('Invalid hierarchy child inventory/count');
+            const preparedRecord = { ...record, children: prepared.root, childCount: count };
             this.records.set(
                 handle,
-                Object.freeze({
-                    ...record,
-                    children: prepared.root,
-                    childCount: count,
-                    ...visibleMetrics(
-                        record.expanded,
-                        prepared.root,
-                        count,
-                        record.totalHandle,
-                        record.childCountKind,
-                    ),
-                }),
+                Object.freeze(Object.assign(preparedRecord, this.metrics(preparedRecord))),
             );
         }
         const rootHandles = children.get(null);
@@ -285,17 +326,54 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             throw new Error('Hierarchy root count excludes known nodes');
         this.roots = roots.root;
         this.rootVisibleCount(this.roots, this.rootCount);
+        if (this.rowHeights) this.pixelHeight(this.roots, this.rootCount);
         this.metadataCount = this.records.size + sequenceSparseRuns(this.roots, this.rootCount);
         for (const record of this.records.values())
             this.metadataCount += sequenceSparseRuns(record.children, record.childCount);
         this.assertBudget(this.metadataCount);
+        if (this.remote && this.rowHeights)
+            this.pixelRecords = buildSequence(
+                Array.from(this.records, ([handle, record]) => ({
+                    position: handle,
+                    handle,
+                    weight: 1,
+                    geometryRecord: snapshotPixelRecord(record),
+                })).sort((a, b) => a.position - b.position),
+            );
     }
 
     getVersion(): number {
         return this.version;
     }
+    get rowGeometry(): RowGeometry | undefined {
+        if (!this.rowHeights) return undefined;
+        this.assertActive();
+        const version = this.version;
+        return (this.pixelGeometry ??= this.createRowGeometry(
+            this.roots,
+            this.rootCount,
+            undefined,
+            (): void => {
+                this.assertActive();
+                if (this.version !== version) throw new Error('Hierarchy pixel geometry is stale');
+            },
+            version,
+        ));
+    }
     getRankVersion(): number {
         return this.rankVersion;
+    }
+    get rowGeometrySnapshot(): RowGeometry | undefined {
+        if (this.pixelRecords === undefined) return undefined;
+        this.assertActive();
+        return (this.pixelSnapshot ??= createHierarchyPixelSnapshot(
+            this.roots,
+            this.rootCount,
+            this.rootTotalHandle,
+            this.rowHeights!,
+            this.version,
+            this.pixelRecords,
+        ));
     }
     getVisibleCount(): number {
         return this.rootVisibleCount(this.roots, this.rootCount);
@@ -327,6 +405,10 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     }
     getNode(handle: number): Readonly<InternalNode<T>> | undefined {
         return this.records.get(handle)?.node;
+    }
+    *getKnownNodes(): IterableIterator<Readonly<InternalNode<T>>> {
+        this.assertActive();
+        for (const record of this.records.values()) yield record.node;
     }
 
     getChildAt(
@@ -454,6 +536,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                     weight: 1,
                     extent: 'final',
                     childCountKind: 'final',
+                    ...(this.rowHeights
+                        ? { rowHeight: this.rowHeights.estimate, pixelDelta: 0 }
+                        : undefined),
                 }),
             );
         }
@@ -510,21 +595,19 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             const children = acceptance.truncate
                 ? this.truncateChildren(previous?.children ?? null, childCount, removed, work)
                 : (previous?.children ?? null);
-            const record = Object.freeze({
+            const rowHeight = this.readHeight(entry.height, previous?.rowHeight);
+            const preparedRecord = {
                 node,
                 childCount,
                 expanded,
                 children,
                 totalHandle,
                 childCountKind: entry.childCountKind ?? previous?.childCountKind ?? 'final',
-                ...visibleMetrics(
-                    expanded,
-                    children,
-                    childCount,
-                    totalHandle,
-                    entry.childCountKind ?? previous?.childCountKind ?? 'final',
-                ),
-            });
+                ...(rowHeight === undefined ? undefined : { rowHeight }),
+            };
+            const record = Object.freeze(
+                Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
+            );
             patches.set(node.handle, record);
             if (
                 record.weight !== (previous?.weight ?? 1) ||
@@ -538,19 +621,24 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                     handle: node.handle,
                     weight: record.weight,
                     extent: record.extent,
+                    ...(record.pixelDelta === undefined
+                        ? undefined
+                        : { pixelDelta: record.pixelDelta }),
                 },
                 work,
             );
         }
         let roots = this.roots;
         if (parent) {
-            const changed = Object.freeze({
+            const preparedRecord = {
                 ...parent,
                 children: siblings,
                 childCount: count,
                 childCountKind: kind,
-                ...visibleMetrics(parent.expanded, siblings, count, parent.totalHandle, kind),
-            });
+            };
+            const changed = Object.freeze(
+                Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
+            );
             roots = this.propagate(patches, changed, work);
         } else roots = siblings;
         this.stageCollapsedPruning(acceptance.pruneCollapsed ?? [], patches, removed);
@@ -632,24 +720,84 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     ): Readonly<PreparedHierarchyIndexChange<T>> | null {
         this.assertActive();
         const patches = new Map<number, NodeRecord<T>>();
+        const work = this.rowHeights ? { copied: 0 } : undefined;
+        let roots = this.roots;
         for (const handle of handles) {
-            const record = this.records.get(handle);
+            const record = patches.get(handle) ?? this.records.get(handle);
             if (!record) continue;
             const node = record.node;
             if (node.kind !== 'leaf' && !(node.kind === 'tree' && node.hasData)) continue;
             if (!Object.prototype.hasOwnProperty.call(node, 'data')) continue;
             const { data, ...structural } = node;
             void data;
-            patches.set(handle, Object.freeze({ ...record, node: Object.freeze(structural) }));
+            if (this.rowHeights && record.rowHeight !== this.rowHeights.estimate) {
+                const preparedRecord = {
+                    ...record,
+                    node: Object.freeze(structural),
+                    rowHeight: this.rowHeights.estimate,
+                };
+                const changed = Object.freeze(
+                    Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
+                );
+                roots = this.propagate(patches, changed, work!, roots);
+            } else
+                patches.set(handle, Object.freeze({ ...record, node: Object.freeze(structural) }));
         }
         return patches.size
-            ? this.createCandidate(patches, this.roots, {
-                  nodesVisited: handles.length,
+            ? this.createCandidate(patches, roots, {
+                  nodesVisited: Math.max(handles.length, patches.size),
                   recordsPatched: patches.size,
-                  sequenceNodesCopied: 0,
+                  sequenceNodesCopied: work?.copied ?? 0,
                   fullMapCopies: 0,
               })
             : null;
+    }
+
+    prepareRowHeights(
+        updates: readonly Readonly<{ handle: number; height: number }>[],
+        prepared?: Readonly<PreparedHierarchyIndexChange<T>>,
+    ): Readonly<PreparedHierarchyIndexChange<T>> | null {
+        this.assertActive();
+        if (!this.rowHeights) throw new Error('Hierarchy row heights are not configured');
+        if (prepared) this.assertCanCommit(prepared);
+        const base = prepared ? this.candidates.get(prepared)! : undefined;
+        const patches = new Map<number, NodeRecord<T>>(base?.records);
+        const seen = new Set<number>();
+        const work = { copied: 0 };
+        let roots = base ? base.roots : this.roots;
+        let changedHeight = false;
+        for (const { handle, height } of updates) {
+            if (!Number.isFinite(height)) throw new Error('Hierarchy row height must be finite');
+            if (seen.has(handle)) throw new Error('Duplicate hierarchy height handle');
+            seen.add(handle);
+            const record = base?.removed.has(handle)
+                ? undefined
+                : (patches.get(handle) ?? this.records.get(handle));
+            if (!record) throw new Error('Unknown hierarchy height node handle');
+            const rowHeight = this.readHeight(height);
+            if (rowHeight === record.rowHeight) continue;
+            changedHeight = true;
+            const preparedRecord = { ...record, rowHeight };
+            const changed = Object.freeze(
+                Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
+            );
+            roots = this.propagate(patches, changed, work, roots);
+        }
+        return changedHeight
+            ? this.createCandidate(
+                  patches,
+                  roots,
+                  {
+                      nodesVisited: Math.max(patches.size, prepared?.work.nodesVisited ?? 0),
+                      recordsPatched: patches.size,
+                      sequenceNodesCopied: work.copied + (prepared?.work.sequenceNodesCopied ?? 0),
+                      fullMapCopies: 0,
+                  },
+                  base?.rootCount ?? this.rootCount,
+                  base?.removed,
+                  base?.ranksChanged,
+              )
+            : (prepared ?? null);
     }
 
     private propagate(
@@ -667,25 +815,26 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 handle: changed.node.handle,
                 weight: changed.weight,
                 extent: changed.extent,
+                ...(changed.pixelDelta === undefined
+                    ? undefined
+                    : { pixelDelta: changed.pixelDelta }),
             };
             if (parentHandle === null) {
-                roots = setSequence(roots, entry, work);
+                if (changed.node.handle !== this.rootTotalHandle)
+                    roots = setSequence(roots, entry, work);
                 break;
             }
             const parent = patches.get(parentHandle) ?? this.records.get(parentHandle)!;
-            const children = setSequence(parent.children, entry, work);
-            if (children === parent.children) break;
-            changed = Object.freeze({
+            const isTotal = parent.totalHandle === changed.node.handle;
+            const children = isTotal ? parent.children : setSequence(parent.children, entry, work);
+            if (children === parent.children && !isTotal) break;
+            const preparedRecord = {
                 ...parent,
                 children,
-                ...visibleMetrics(
-                    parent.expanded,
-                    children,
-                    parent.childCount,
-                    parent.totalHandle,
-                    parent.childCountKind,
-                ),
-            });
+            };
+            changed = Object.freeze(
+                Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
+            );
         }
         return roots;
     }
@@ -703,17 +852,11 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         if (record.expanded === expanded) return null;
         const patches = new Map<number, NodeRecord<T>>();
         const work = { copied: 0 };
-        const changed = Object.freeze({
+        const preparedRecord = {
             ...record,
             expanded,
-            ...visibleMetrics(
-                expanded,
-                record.children,
-                record.childCount,
-                record.totalHandle,
-                record.childCountKind,
-            ),
-        });
+        };
+        const changed = Object.freeze(Object.assign(preparedRecord, this.metrics(preparedRecord)));
         const roots = this.propagate(patches, changed, work);
         return this.createCandidate(
             patches,
@@ -766,7 +909,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 const changedChild = patches.get(child.handle);
                 if (
                     changedChild &&
-                    (changedChild.weight !== child.weight || changedChild.extent !== child.extent)
+                    (changedChild.weight !== child.weight ||
+                        changedChild.extent !== child.extent ||
+                        changedChild.pixelDelta !== child.pixelDelta)
                 )
                     children = setSequence(
                         children,
@@ -775,28 +920,32 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                             handle: child.handle,
                             weight: changedChild.weight,
                             extent: changedChild.extent,
+                            ...(changedChild.pixelDelta === undefined
+                                ? undefined
+                                : { pixelDelta: changedChild.pixelDelta }),
                         },
                         work,
                     );
             }
             if (accepted.expanded === expanded && children === accepted.children) continue;
-            const changed = Object.freeze({
+            const preparedRecord = {
                 ...accepted,
                 expanded,
                 children,
-                ...visibleMetrics(
-                    expanded,
-                    children,
-                    accepted.childCount,
-                    accepted.totalHandle,
-                    accepted.childCountKind,
-                ),
-            });
+            };
+            const changed = Object.freeze(
+                Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
+            );
             patches.set(handle, changed);
         }
         for (const root of sequenceEntries(this.roots)) {
             const changed = patches.get(root.handle);
-            if (changed && (changed.weight !== root.weight || changed.extent !== root.extent))
+            if (
+                changed &&
+                (changed.weight !== root.weight ||
+                    changed.extent !== root.extent ||
+                    changed.pixelDelta !== root.pixelDelta)
+            )
                 roots = setSequence(
                     roots,
                     {
@@ -804,6 +953,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                         handle: root.handle,
                         weight: changed.weight,
                         extent: changed.extent,
+                        ...(changed.pixelDelta === undefined
+                            ? undefined
+                            : { pixelDelta: changed.pixelDelta }),
                     },
                     work,
                 );
@@ -921,6 +1073,11 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         this.rootCount = candidate.rootCount;
         this.metadataCount = candidate.metadataCount;
         this.version++;
+        this.pixelGeometry = undefined;
+        if (candidate.pixelRecords !== undefined) {
+            this.pixelRecords = candidate.pixelRecords;
+            this.pixelSnapshot = change.projection.rowGeometrySnapshot;
+        }
         if (candidate.ranksChanged) this.rankVersion++;
     }
 
@@ -933,6 +1090,11 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         this.rootTotalHandle = undefined;
         this.metadataCount = 0;
         this.candidates = new WeakMap();
+        this.pixelGeometry = undefined;
+        if (this.pixelRecords !== undefined) {
+            this.pixelRecords = undefined;
+            this.pixelSnapshot = undefined;
+        }
         this.version++;
     }
 
@@ -961,12 +1123,63 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         }
         this.assertBudget(metadataCount);
         const baseVersion = this.version;
+        let pixelRecords = this.pixelRecords;
+        const pixelWork = { copied: 0 };
+        if (pixelRecords !== undefined) {
+            for (const handle of removed)
+                pixelRecords = removeSequence(pixelRecords, handle, pixelWork);
+            for (const [handle, record] of records) {
+                const previous = getSequenceEntry(pixelRecords, handle)?.geometryRecord;
+                if (
+                    previous &&
+                    previous.rowHeight === record.rowHeight &&
+                    previous.children === record.children &&
+                    previous.childCount === record.childCount &&
+                    previous.totalHandle === record.totalHandle &&
+                    previous.node.siblingIndex === record.node.siblingIndex
+                )
+                    continue;
+                pixelRecords = setSequence(
+                    pixelRecords,
+                    {
+                        position: handle,
+                        handle,
+                        weight: 1,
+                        geometryRecord: snapshotPixelRecord(record),
+                    },
+                    pixelWork,
+                );
+            }
+        }
         const assertCurrent = (): void => {
             this.assertActive();
             if (this.version !== baseVersion)
                 throw new Error('Hierarchy candidate projection is stale');
         };
         const projection = Object.freeze({
+            ...(pixelRecords === undefined
+                ? undefined
+                : {
+                      rowGeometrySnapshot: createHierarchyPixelSnapshot(
+                          roots,
+                          rootCount,
+                          this.rootTotalHandle,
+                          this.rowHeights!,
+                          baseVersion + 1,
+                          pixelRecords,
+                      ),
+                  }),
+            ...(this.rowHeights
+                ? {
+                      rowGeometry: this.createRowGeometry(
+                          roots,
+                          rootCount,
+                          records,
+                          assertCurrent,
+                          baseVersion + 1,
+                      ),
+                  }
+                : undefined),
             getVersion: (): number => {
                 assertCurrent();
                 return baseVersion + 1;
@@ -1005,7 +1218,11 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         const change = Object.freeze({
             previousVersion: baseVersion,
             visibleCount: this.rootVisibleCount(roots, rootCount),
-            work: Object.freeze(work),
+            work: Object.freeze(
+                pixelRecords === undefined
+                    ? work
+                    : { ...work, pixelRecordNodesCopied: pixelWork.copied },
+            ),
             projection,
             metadataCount,
             ...(removed.size ? { removedHandles: Object.freeze([...removed]) } : {}),
@@ -1018,6 +1235,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             metadataCount,
             removed,
             ranksChanged,
+            ...(pixelRecords === undefined ? undefined : { pixelRecords }),
         });
         return change;
     }
@@ -1082,6 +1300,85 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         return rank + sequencePrefix(roots, record.node.siblingIndex);
     }
 
+    private readHeight(value: number | undefined, fallback?: number): number | undefined {
+        const bounds = this.rowHeights;
+        if (!bounds) {
+            if (value !== undefined) throw new Error('Hierarchy row heights are not configured');
+            return undefined;
+        }
+        const height = value === undefined ? (fallback ?? bounds.estimate) : value;
+        if (!Number.isFinite(height) || height < bounds.minHeight || height > bounds.maxHeight)
+            throw new Error('Hierarchy row height is outside configured bounds');
+        return height;
+    }
+
+    private metrics(
+        record: Pick<
+            NodeRecord<T>,
+            'expanded' | 'children' | 'childCount' | 'totalHandle' | 'childCountKind' | 'rowHeight'
+        >,
+        patches?: ReadonlyMap<number, NodeRecord<T>>,
+    ): { readonly weight: number; readonly extent: HierarchyExtent; readonly pixelDelta?: number } {
+        const result = visibleMetrics(
+            record.expanded,
+            record.children,
+            record.childCount,
+            record.totalHandle,
+            record.childCountKind,
+        );
+        const bounds = this.rowHeights;
+        if (!bounds) return result;
+        const total =
+            record.totalHandle === undefined
+                ? undefined
+                : (patches?.get(record.totalHandle) ?? this.records.get(record.totalHandle));
+        const pixelDelta =
+            record.rowHeight! -
+            bounds.estimate +
+            (record.expanded
+                ? (record.children?.pixelDeltaSum ?? 0) +
+                  (total ? total.rowHeight! - bounds.estimate : 0)
+                : 0);
+        const pixels = result.weight * bounds.estimate + pixelDelta;
+        if (!Number.isFinite(pixels) || pixels < 0 || pixels > Number.MAX_SAFE_INTEGER)
+            throw new RangeError('Hierarchy pixel height exceeds safe numeric precision');
+        return { ...result, pixelDelta };
+    }
+
+    private pixelHeight(
+        roots: WeightedSequence | null,
+        rootCount: number,
+        patches?: ReadonlyMap<number, NodeRecord<T>>,
+    ): number {
+        const total =
+            this.rootTotalHandle === undefined
+                ? undefined
+                : (patches?.get(this.rootTotalHandle) ?? this.records.get(this.rootTotalHandle));
+        const pixels =
+            sequencePixels(roots, rootCount, this.rowHeights!.estimate) + (total?.rowHeight ?? 0);
+        if (!Number.isFinite(pixels) || pixels > Number.MAX_SAFE_INTEGER)
+            throw new RangeError('Hierarchy pixel height exceeds safe numeric precision');
+        return pixels;
+    }
+
+    private createRowGeometry(
+        roots: WeightedSequence | null,
+        rootCount: number,
+        patches: ReadonlyMap<number, NodeRecord<T>> | undefined,
+        assertCurrent: () => void,
+        revision: number,
+    ): RowGeometry {
+        return createHierarchyRowGeometry(
+            roots,
+            rootCount,
+            this.rootTotalHandle,
+            this.rowHeights!,
+            revision,
+            (handle) => (patches?.get(handle) ?? this.records.get(handle))!,
+            assertCurrent,
+        );
+    }
+
     private assertActive(): void {
         if (this.destroyed) throw new Error('Cannot mutate a destroyed hierarchy index');
     }
@@ -1100,6 +1397,18 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 this.metadataLimit,
             );
     }
+}
+
+function snapshotPixelRecord(
+    record: Readonly<HierarchyPixelRecord>,
+): Readonly<HierarchyPixelRecord> {
+    return Object.freeze({
+        node: Object.freeze({ siblingIndex: record.node.siblingIndex }),
+        rowHeight: record.rowHeight,
+        children: record.children,
+        childCount: record.childCount,
+        totalHandle: record.totalHandle,
+    });
 }
 
 function isBranch<T extends object>(node: Readonly<InternalNode<T>>): boolean {

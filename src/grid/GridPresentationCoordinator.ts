@@ -125,10 +125,31 @@ export class GridPresentationCoordinator<T extends object> {
         return (): void => {
             this.assertActive();
             this.nativeCommitPending = true;
+            preparedHeights?.accept?.();
             services.cancelInteraction();
-            if (services.prepareRowGeometry) services.viewport.setRowGeometry(rowGeometry);
+            if (services.prepareRowGeometry)
+                services.viewport.setRowGeometry(
+                    preparedHeights?.getCommittedGeometry?.() ?? rowGeometry,
+                );
             this.metrics = metrics;
-            this.accepted = { candidate, scrollbarWidth, overlayGuard, estimated, calibration };
+            // Prepared callbacks/maps are transient; retain only reuse-validation metadata.
+            const retained = services.prepareRowGeometry
+                ? {
+                      state: candidate.state,
+                      layout: candidate.layout,
+                      rowCount: candidate.rowCount,
+                      totalRowCount: candidate.totalRowCount,
+                      sourceRowCount: candidate.sourceRowCount,
+                      eligibleRowCount: candidate.eligibleRowCount,
+                  }
+                : candidate;
+            this.accepted = {
+                candidate: retained,
+                scrollbarWidth,
+                overlayGuard,
+                estimated,
+                calibration,
+            };
             this.projectionStamp = services.getProjectionStamp();
             services.setRowCount(candidate.rowCount);
             services.footer.render(

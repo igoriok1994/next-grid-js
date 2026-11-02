@@ -47,9 +47,19 @@ import {
 } from './AggregationService.ts';
 
 import { createPaginationProjection } from '../client/ClientSidePagination.ts';
+import { prepareClientHierarchyRowHeights } from './ClientHierarchyRowHeights.ts';
+import { WindowedRowGeometry } from '../../rendering/WindowedRowGeometry.ts';
+import type { RowGeometry } from '../../rendering/RowGeometry';
+import type { RowHeightCallback } from '../../types/layout';
 import type { ClientRowTransactionCandidate } from '../client/ClientRowTransactions';
 
 export interface ClientHierarchyInput<T extends object> {
+    readonly rowHeights?: Readonly<{
+        estimate: number;
+        minHeight: number;
+        maxHeight: number;
+        getHeight?: RowHeightCallback<T>;
+    }>;
     readonly tree?: Readonly<PreparedTreeInventory<T>>;
     readonly rowModel: ClientSideRowModel<T>;
     readonly columnModel: ColumnModel<T>;
@@ -88,6 +98,7 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
     private destroyed = false;
     private ownsIndex: boolean;
     private ownsService: boolean;
+    private geometry: { source: RowGeometry; value: RowGeometry } | null = null;
 
     constructor(inventory: Inventory<T>, ownsService: boolean, ownsIndex: boolean) {
         this.inventory = inventory;
@@ -96,6 +107,9 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
     }
     getCounts(): Readonly<HierarchyCounts> {
         return this.context.counts;
+    }
+    isCurrent(): boolean {
+        return !this.destroyed && !this.superseded;
     }
     getSourceRow(sourceIndex: number): T | undefined {
         return this.context.input.rowModel.getSourceRow(sourceIndex);
@@ -114,6 +128,21 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
     }
     getIndex(): Readonly<HierarchyProjection<T>> {
         return this.context.view;
+    }
+    getRowGeometry(): RowGeometry | undefined {
+        const context = this.context;
+        const source = context.view.rowGeometry;
+        if (!source) return undefined;
+        if (this.geometry?.source !== source)
+            this.geometry = {
+                source,
+                value: new WindowedRowGeometry(
+                    source,
+                    context.projection.windowStart,
+                    context.projection.windowLength,
+                ),
+            };
+        return this.geometry.value;
     }
     getAggregates(): Readonly<PreparedAggregates> {
         return this.context.aggregates;
@@ -220,6 +249,10 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
 
     hasNode(value: Readonly<HierarchyNodeKey>): boolean {
         return this.nodeHandle(value) !== undefined;
+    }
+
+    getHeightHandle(value: Readonly<HierarchyNodeKey>): number | undefined {
+        return this.nodeHandle(value);
     }
 
     /** Hierarchy-owned display scalars; never invoke a leaf callback with fake data. */
@@ -330,6 +363,19 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
             return undefined;
         const node = context.view.getAt(context.projection.windowStart + index);
         if (!node || node.kind === 'sparse') return undefined;
+        return this.getHeightNode(node.handle, index, node);
+    }
+
+    /** Internal descriptor for explicit invalidation, including collapsed/off-page metadata. */
+    getHeightNode(
+        handle: number,
+        index = -1,
+        preparedNode?: ReturnType<HierarchyIndex<T>['getNode']>,
+    ): Readonly<DisplayNode<T>> | undefined {
+        this.assertReadable();
+        const context = this.context;
+        const node = preparedNode ?? context.index.getNode(handle);
+        if (!node) return undefined;
         const leaf = context.leaves.get(node.handle);
         const group = context.groups.get(node.handle);
         const totalOwner = context.totals.get(node.handle);
@@ -485,6 +531,7 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
         this.destroyed = true;
         const inventory = this.inventory!;
         this.inventory = null;
+        this.geometry = null;
         if (this.ownsIndex) inventory.index.destroy();
         if (this.ownsService) inventory.service.destroy();
     }
@@ -517,6 +564,7 @@ export function prepareClientHierarchy<T extends object>(
             processing: input.processing,
             runCallback: input.runCallback,
             tree: input.tree,
+            rowHeights: input.rowHeights,
         });
         if (input.runtime.mode !== input.state.mode)
             throw new Error('Hierarchy state does not match its runtime adapter');
@@ -533,6 +581,7 @@ export function prepareClientHierarchy<T extends object>(
             input.valueService === old.input.valueService &&
             input.runtime === old.input.runtime &&
             input.tree === old.input.tree &&
+            input.rowHeights === old.input.rowHeights &&
             (input.state === old.state ||
                 (input.state === old.input.state && Object.isFrozen(input.state))) &&
             sameQuery(input.processing, old.input.processing);
@@ -699,7 +748,7 @@ function prepareHierarchyStructure<T extends object>(
                 totalKind: 'grandTotal',
             },
         });
-    const index = new HierarchyIndex(entries);
+    const index = new HierarchyIndex(entries, { rowHeights: input.rowHeights });
     const preparedTopology = new Map<number, AggregateTopologyNode>();
     for (const group of groups.values())
         preparedTopology.set(group.handle, {
@@ -896,11 +945,29 @@ interface HierarchyParticipants<T extends object> {
     readonly index: Readonly<PreparedHierarchyIndexChange<T>> | null;
 }
 
+export function prepareClientHierarchyHeightReset<T extends object>(
+    previous: ClientHierarchy<T>,
+    handles?: ReadonlySet<number>,
+): Readonly<PreparedClientHierarchy<T>> {
+    previous.assertReady();
+    const context = previous.getBuildContext();
+    const known =
+        handles ??
+        new Set([
+            ...context.leaves.keys(),
+            ...context.groups.keys(),
+            ...context.totals.keys(),
+            ...(context.grandTotal === undefined ? [] : [context.grandTotal]),
+        ]);
+    return finishCandidate({ ...context }, previous, false, undefined, known);
+}
+
 function finishCandidate<T extends object>(
     inventory: Inventory<T>,
     previous: ClientHierarchy<T> | undefined,
     commitAggregates: boolean,
     participants?: Readonly<HierarchyParticipants<T>>,
+    heightIndices?: ReadonlySet<number>,
 ): Readonly<PreparedClientHierarchy<T>> {
     inventory = {
         ...inventory,
@@ -917,6 +984,21 @@ function finishCandidate<T extends object>(
         previous === undefined,
         inventory.index !== previous?.getIndex(),
     );
+    try {
+        const heights = prepareClientHierarchyRowHeights(
+            hierarchy,
+            inventory,
+            participants?.index,
+            heightIndices,
+        );
+        if (heights) {
+            participants = { ...participants, index: heights };
+            inventory.view = heights.projection;
+        }
+    } catch (error) {
+        hierarchy.destroy();
+        throw error;
+    }
     let consumed = false;
     const assertCanCommit = (): void => {
         if (consumed) throw new Error('Client hierarchy candidate is stale or consumed');

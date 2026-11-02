@@ -1,5 +1,10 @@
 @use './tokens';
 
+.grid-container.grid-layout-limited {
+    width: min(100%, var(--next-grid-layout-width));
+    height: min(100%, var(--next-grid-layout-height));
+}
+
 .grid-editor {
     position: absolute;
     inset: 0;

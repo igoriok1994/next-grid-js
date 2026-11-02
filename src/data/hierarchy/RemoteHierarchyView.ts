@@ -22,6 +22,8 @@ import {
     type PaginationProjection,
 } from '../client/ClientSidePagination.ts';
 import { decodeHierarchyKey, validateHierarchyNodeKey } from './HierarchyKey.ts';
+import { WindowedRowGeometry } from '../../rendering/WindowedRowGeometry.ts';
+import type { RowGeometry } from '../../rendering/RowGeometry';
 
 export interface RemoteHierarchyViewOptions<T extends object> {
     readonly model: RemoteRowModel<T>;
@@ -40,7 +42,8 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
     private readonly options: Readonly<RemoteHierarchyViewOptions<T>>;
     private readonly store: RemoteHierarchyStore<T>;
     private readonly baseIndex: Readonly<HierarchyProjection<T>>;
-    private readonly index: Readonly<HierarchyProjection<T>>;
+    private index: Readonly<HierarchyProjection<T>>;
+    declare private heightGeometry?: RowGeometry;
     private readonly mappingVersion: number;
     private readonly indexVersion: number;
     private readonly aggregateVersion: number;
@@ -95,6 +98,45 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         if (this.counts.loadedDataRows !== loadedDataRows)
             this.counts = Object.freeze({ ...this.counts, loadedDataRows });
         return this.counts;
+    }
+    /** Numeric geometry is immutable and remains readable when this data view retires. */
+    getRowGeometry(): RowGeometry | undefined {
+        if (this.heightGeometry) return this.heightGeometry;
+        this.assertCurrent();
+        const source = this.index.rowGeometrySnapshot;
+        if (!source) return undefined;
+        return (this.heightGeometry = new WindowedRowGeometry(
+            source,
+            this.pagination.windowStart,
+            this.pagination.windowLength,
+        ));
+    }
+
+    getHeightOwner(): object {
+        return this.store;
+    }
+    getHeightContext(prepared = true): string {
+        const page = this.pagination.pagination;
+        const candidate = prepared && (this.options.change || this.options.configuration);
+        return `${this.store.getGeneration()}:${this.options.model.getMappingVersion()}:${this.options.model.getDataVersion()}:${this.store.getAggregateVersion()}:${this.store.getHierarchyVersion()}:${page.enabled}:${page.page}:${page.pageSize}:${candidate ? 'prepared' : 'accepted'}`;
+    }
+    prepareHeightPatch(updates: readonly Readonly<{ handle: number; height: number }>[]): {
+        readonly geometry: RowGeometry;
+        readonly commit: () => void;
+    } {
+        this.assertCurrent();
+        const expansion =
+            this.options.change?.hierarchy ?? this.options.configuration?.hierarchyChange;
+        const patch = this.store.prepareRowHeights(updates, expansion);
+        if (expansion) this.index = expansion.projection;
+        return {
+            geometry: new WindowedRowGeometry(
+                patch.geometry,
+                this.pagination.windowStart,
+                this.pagination.windowLength,
+            ),
+            commit: patch.commit,
+        };
     }
     isCurrent(): boolean {
         try {
@@ -214,6 +256,36 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
     }
     getDisplayedRowNode(index: number): Readonly<DisplayNode<T>> | undefined {
         const row = this.getDisplayRow(index);
+        return row === undefined ? undefined : this.describeHeightNode(row, index);
+    }
+    getHeightHandle(key: Readonly<HierarchyNodeKey>): number | undefined {
+        return this.nodeHandle(key);
+    }
+    *getKnownHeightHandles(): IterableIterator<number> {
+        this.assertCurrent();
+        for (const node of this.store.getIndex().getKnownNodes()) yield node.handle;
+    }
+    getHeightNode(handle: number): Readonly<DisplayNode<T>> | undefined {
+        this.assertCurrent();
+        const node = this.store.getIndex().getNode(handle);
+        if (!node) return undefined;
+        const index = this.displayIndexOf(handle) ?? -1;
+        return this.describeHeightNode(
+            {
+                node,
+                level: node.level ?? 1,
+                expanded: node.kind === 'group' ? this.index.isExpanded(handle) : null,
+                childCount: this.index.getChildCount(handle) ?? 0,
+                expandable: node.kind === 'group',
+                availability: this.store.getNodeStatus(node),
+            },
+            index,
+        );
+    }
+    private describeHeightNode(
+        row: Readonly<HierarchyRow<T>>,
+        index: number,
+    ): Readonly<DisplayNode<T>> | undefined {
         if (!row || row.node.kind === 'sparse') return undefined;
         const node = row.node;
         const key = this.getNodeKey(node.handle)!;

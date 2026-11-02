@@ -111,7 +111,11 @@ import {
     HierarchyStateModel,
     hierarchyStatesEqual,
 } from '../data/hierarchy/HierarchyStateModel.ts';
-import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
+import {
+    ClientHierarchy,
+    prepareClientHierarchyHeightReset,
+    type ClientHierarchyInput,
+} from '../data/hierarchy/ClientHierarchy.ts';
 import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
 import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { RemoteRowModel } from '../model/RemoteRowModel.ts';
@@ -241,6 +245,7 @@ export interface VisibilityRequest {
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
+    readonly rowHeights?: ClientHierarchyInput<T>['rowHeights'];
     readonly hierarchy?: Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>;
     readonly hierarchyAdapters?: Readonly<HierarchyRuntimeAdapters<T>>;
     readonly tree?: Readonly<PreparedTreeInventory<T>>;
@@ -296,6 +301,7 @@ const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
 });
 
 export class GridCommandPipeline<T extends object> {
+    private rowHeights: ClientHierarchyInput<T>['rowHeights'];
     private hierarchyAdapters: Readonly<HierarchyRuntimeAdapters<T>> | undefined;
     private hierarchyRuntime:
         | Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>
@@ -396,6 +402,7 @@ export class GridCommandPipeline<T extends object> {
         this.valueService = options.valueService;
         this.eventService = options.eventService;
         this.hooks = options.hooks;
+        this.rowHeights = options.rowHeights;
         this.initialColumns = options.initialColumns;
         this.initialSelection = options.initialSelection;
         this.hierarchyAdapters = options.hierarchyAdapters ?? {};
@@ -537,6 +544,7 @@ export class GridCommandPipeline<T extends object> {
                           state: authored,
                           processing: state,
                           tree: this.treeInventory,
+                          rowHeights: this.rowHeights,
                       },
                       this.hierarchyState!,
                   ),
@@ -564,6 +572,12 @@ export class GridCommandPipeline<T extends object> {
                 this.rowModel,
                 view.counts.eligibleRows,
                 view.counts.sourceRows,
+                undefined,
+                undefined,
+                view.hierarchy instanceof ClientHierarchy ||
+                    view.hierarchy instanceof RemoteHierarchyView
+                    ? view.hierarchy
+                    : undefined,
             );
             initial = this.prepareHierarchySelection(
                 view.hierarchy,
@@ -2270,6 +2284,45 @@ export class GridCommandPipeline<T extends object> {
         });
     }
 
+    /** Height invalidation can address known input outside the current display projection. */
+    resolveHeightSourceAddress(
+        address: Readonly<import('../types/layout').RowHeightAddress>,
+    ): number | undefined {
+        this.assertCanMutate();
+        if (!address || typeof address !== 'object' || Array.isArray(address))
+            throw new Error('Invalid height row address');
+        if ('kind' in address && address.kind === 'source') {
+            const keys = Object.keys(address);
+            if (
+                keys.length !== 3 ||
+                keys.some((key) => !['kind', 'sourceIndex', 'dataEpoch'].includes(key)) ||
+                !Number.isSafeInteger(address.sourceIndex) ||
+                address.sourceIndex < 0 ||
+                typeof address.dataEpoch !== 'string' ||
+                !address.dataEpoch
+            )
+                throw new Error('Invalid epoch-qualified height address');
+            const identity = this.getIdentityModel();
+            if (identity.isStable())
+                throw new Error('Stable height identity requires rowId, not source coordinates');
+            if (!identity.isSourceCurrent() || address.dataEpoch !== identity.getDataEpoch())
+                throw new Error('Stale height source epoch');
+            return this.runValueProcessing(() =>
+                address.sourceIndex < this.rowModel.getSourceRowCount()
+                    ? address.sourceIndex
+                    : undefined,
+            );
+        }
+        if ('kind' in address && address.kind === 'node')
+            throw new Error('Node height address requires an active hierarchy');
+        const rank = this.resolveRowAddress(address, true);
+        if ('rowId' in address && address.rowId !== undefined)
+            return this.runValueProcessing(() =>
+                this.getIdentityModel().getSourceIndexById(address.rowId!),
+            );
+        return rank === undefined ? undefined : this.rowModel.getSourceIndex(rank);
+    }
+
     ensureRowVisible(
         address: Readonly<RowAddress>,
         alignment: ScrollAlignment = 'nearest',
@@ -2357,6 +2410,9 @@ export class GridCommandPipeline<T extends object> {
             this.rowModel,
             hierarchyCounts?.eligibleRows,
             hierarchyCounts ? hierarchyCounts.sourceRows : undefined,
+            undefined,
+            undefined,
+            this.getClientHierarchy() ?? undefined,
         );
         const focus = pending
             ? pending.focus
@@ -2581,6 +2637,60 @@ export class GridCommandPipeline<T extends object> {
 
     getClientHierarchy(): ClientHierarchy<T> | null {
         return this.hierarchy instanceof ClientHierarchy ? this.hierarchy : null;
+    }
+
+    prepareHierarchyHeightReset(
+        addresses?: readonly import('../types/layout').RowHeightAddress[],
+    ): {
+        view: ClientHierarchy<T> | RemoteHierarchyView<T>;
+        handles?: ReadonlySet<number> | true;
+        commit: () => void;
+        dispose: () => void;
+    } | null {
+        const current = this.getHierarchyView();
+        if (!(current instanceof ClientHierarchy) && !(current instanceof RemoteHierarchyView))
+            return null;
+        const handles =
+            addresses === undefined
+                ? undefined
+                : new Set(
+                      addresses.map((address) => {
+                          const key =
+                              'kind' in address && address.kind === 'node'
+                                  ? address.key
+                                  : ((): Readonly<HierarchyNodeKey> | undefined => {
+                                        const source = this.resolveHeightSourceAddress(address);
+                                        return source === undefined
+                                            ? undefined
+                                            : current.getSourceNodeKey(source);
+                                    })();
+                          const handle =
+                              key === undefined ? undefined : current.getHeightHandle(key);
+                          if (handle === undefined) throw new Error('Unknown row for height reset');
+                          return handle;
+                      }),
+                  );
+        if (current instanceof RemoteHierarchyView)
+            return {
+                view: current,
+                handles: handles ?? true,
+                commit: (): void => {},
+                dispose: (): void => {},
+            };
+        return this.runValueProcessing(() => {
+            const change = prepareClientHierarchyHeightReset(current, handles);
+            const version = this.transactionVersion;
+            return {
+                view: change.hierarchy,
+                commit: (): void => {
+                    if (this.hierarchy !== current || version !== this.transactionVersion)
+                        throw new Error('Stale height reset');
+                    change.assertCanCommit();
+                    this.hierarchy = change.commit();
+                },
+                dispose: change.dispose,
+            };
+        });
     }
     getHierarchyView(): HierarchyAddressView<T> | null {
         const current = this.hierarchy;
@@ -2913,6 +3023,7 @@ export class GridCommandPipeline<T extends object> {
                         state,
                         processing: processing?.state ?? this.stateModel.getCommittedState(),
                         tree: runtime.mode === 'tree' ? tree : undefined,
+                        rowHeights: this.rowHeights,
                     },
                     owner,
                     this.getClientHierarchy() ?? undefined,
@@ -3176,6 +3287,12 @@ export class GridCommandPipeline<T extends object> {
                 mutation?.candidate.rowModel ?? this.rowModel,
                 view.counts.eligibleRows,
                 view.counts.sourceRows,
+                undefined,
+                undefined,
+                view.hierarchy instanceof ClientHierarchy ||
+                    view.hierarchy instanceof RemoteHierarchyView
+                    ? view.hierarchy
+                    : undefined,
             );
             interaction = this.hooks.prepareHierarchyInteraction
                 ? this.runValueProcessing(() =>
@@ -4498,6 +4615,7 @@ export class GridCommandPipeline<T extends object> {
                             runtime: this.hierarchyRuntime!,
                             state,
                             processing: this.stateModel.getCommittedState(),
+                            rowHeights: this.rowHeights,
                         }),
                         rowModel,
                         identity,
@@ -4586,6 +4704,7 @@ export class GridCommandPipeline<T extends object> {
         if (stateChange) this.stateModel.commitPrepared(stateChange);
         this.replaceRowModel(nextRowModel);
         this.treeInventory = undefined;
+        this.rowHeights = undefined;
         this.commitIdentity(identity);
         if (selection) this.selectionModel!.commitPrepared(selection);
         this.retainSelectedIdentities();
@@ -5442,6 +5561,7 @@ export class GridCommandPipeline<T extends object> {
         sourceRowCount: number | null = model.getSourceRowCount(),
         preparedView?: Readonly<ClientDisplayView>,
         preparedPage?: Readonly<{ windowStart: number; windowLength: number }>,
+        heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>,
     ): Readonly<PreparedPresentation<T>> {
         const candidate = Object.freeze({
             state,
@@ -5450,6 +5570,11 @@ export class GridCommandPipeline<T extends object> {
             totalRowCount: totalRowCount ?? model.getTotalRowCount(),
             sourceRowCount,
             eligibleRowCount,
+            heightHierarchy,
+            heightSourceModel:
+                this.hooks.prepareRowHeights && !(model instanceof ClientSideRowModel)
+                    ? model
+                    : undefined,
             getHeightRow:
                 this.hooks.prepareRowHeights && model instanceof ClientSideRowModel
                     ? (

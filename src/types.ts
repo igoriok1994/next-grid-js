@@ -1,5 +1,6 @@
 export type {
     DisplayNodeOrRowAddress,
+    RowHeightAddress,
     RealRowAddress,
     PinnedRowRegion,
     PinnedRow,

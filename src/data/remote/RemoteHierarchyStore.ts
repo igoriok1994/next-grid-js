@@ -17,6 +17,7 @@ import {
     type PreparedHierarchyIndexChange,
     type SparseLocation,
     type HierarchyProjection,
+    type HierarchyIndexOptions,
 } from '../hierarchy/HierarchyIndex.ts';
 import { HierarchyPathInterner, type HierarchyPath } from '../hierarchy/HierarchyKey.ts';
 import {
@@ -61,6 +62,7 @@ import {
 } from './RemoteHierarchyValidation.ts';
 
 export interface RemoteHierarchyStoreOptions<T extends object> extends RemoteDataOptions {
+    readonly rowHeights?: HierarchyIndexOptions['rowHeights'];
     readonly datasource: RemoteDatasource<T>;
     readonly rowGroupCols: readonly string[];
     readonly getRowId?: (row: T, sourceIndex: number) => string;
@@ -103,7 +105,7 @@ interface ExpansionCandidate<T extends object> {
     readonly generation: number;
     readonly indexVersion: number;
     readonly stateVersion: number;
-    readonly index: Readonly<PreparedHierarchyIndexChange<T>> | null;
+    index: Readonly<PreparedHierarchyIndexChange<T>> | null;
     readonly state: Readonly<PreparedHierarchyStateChange> | null;
     readonly replacement?: {
         readonly paths: HierarchyPathInterner;
@@ -115,6 +117,7 @@ interface ExpansionCandidate<T extends object> {
 
 /** Sparse structural ownership is independent of the shared, evictable payload cache. */
 export class RemoteHierarchyStore<T extends object> {
+    declare private readonly rowHeights: HierarchyIndexOptions['rowHeights'];
     private datasource: RemoteDatasource<T> | null;
     private readonly config: Readonly<Required<RemoteCacheOptions>>;
     private query: ReturnType<typeof snapshotRemoteQuery>;
@@ -176,8 +179,15 @@ export class RemoteHierarchyStore<T extends object> {
             onChange,
             ownsDatasource,
             initialGeneration,
+            rowHeights,
             ...remote
         } = options;
+        if (rowHeights)
+            this.rowHeights = Object.freeze({
+                estimate: rowHeights.estimate,
+                minHeight: rowHeights.minHeight,
+                maxHeight: rowHeights.maxHeight,
+            });
         assertRemoteDatasource<T>(datasource);
         if (
             initialGeneration !== undefined &&
@@ -585,6 +595,46 @@ export class RemoteHierarchyStore<T extends object> {
             covered.size,
         );
     }
+    /** Geometry-only publication shares the structural candidate but owns no source ack/notification. */
+    prepareRowHeights(
+        updates: readonly Readonly<{ handle: number; height: number }>[],
+        expansion?: Readonly<PreparedRemoteHierarchyExpansion<T>>,
+    ): {
+        readonly geometry: import('../../rendering/RowGeometry').RowGeometry;
+        readonly commit: () => void;
+    } {
+        this.assertActive();
+        if (expansion) this.assertCanCommitExpansion(expansion);
+        const owner = expansion ? this.expansions.get(expansion)! : undefined;
+        const change = this.index.prepareRowHeights(updates, owner?.index ?? undefined);
+        const geometry = (change?.projection ?? this.index).rowGeometrySnapshot!;
+        const index = this.index;
+        const version = index.getVersion();
+        const generation = this.generation;
+        if (owner) owner.index = change;
+        let consumed = false;
+        return {
+            geometry,
+            commit: (): void => {
+                this.assertActive();
+                if (consumed) throw new Error('Hierarchy height candidate is consumed');
+                if (this.index !== index || generation !== this.generation)
+                    throw new Error('Hierarchy height candidate is stale');
+                if (owner) {
+                    // The logical command must already have published this exact combined index.
+                    if (
+                        this.expansions.has(expansion!) ||
+                        index.getVersion() !== version + (change ? 1 : 0) ||
+                        index.rowGeometrySnapshot !== geometry
+                    )
+                        throw new Error('Hierarchy expansion heights were not published');
+                } else if (change) index.commitPrepared(change);
+                else if (index.getVersion() !== version)
+                    throw new Error('Hierarchy height candidate is stale');
+                consumed = true;
+            },
+        };
+    }
     commitExpansion(change: Readonly<PreparedRemoteHierarchyExpansion<T>>): void {
         this.assertCanCommitExpansion(change);
         const candidate = this.expansions.get(change)!;
@@ -811,6 +861,7 @@ export class RemoteHierarchyStore<T extends object> {
               ]
             : [];
         return new HierarchyIndex<T>(total, {
+            rowHeights: this.rowHeights,
             remote: true,
             rootCount: count.count,
             maxMetadataEntries: this.limit,
@@ -1349,7 +1400,9 @@ export class RemoteHierarchyStore<T extends object> {
         const projection = candidate.index?.projection ?? this.index;
         const change = Object.freeze({
             visibleCount: projection.getVisibleCount(),
-            projection,
+            get projection(): Readonly<HierarchyProjection<T>> {
+                return candidate.index?.projection ?? projection;
+            },
             state:
                 candidate.replacement?.owner.getSnapshot() ??
                 candidate.state?.state ??

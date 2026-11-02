@@ -6,6 +6,8 @@ export default defineConfig({
     testIgnore: [
         '**/advanced-layout.spec.ts',
         '**/row-geometry.spec.ts',
+        '**/hierarchy-heights.spec.ts',
+        '**/source-heights.spec.ts',
         '**/interaction-*.spec.ts',
         '**/client-processing-benchmark.spec.ts',
         '**/pinning-prototype.spec.ts',

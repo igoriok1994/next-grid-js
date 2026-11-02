@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { RowHeightIndex } from '../src/model/RowHeightIndex.ts';
+
+interface HeightNode {
+    readonly slot: number;
+    readonly depth: number;
+    readonly count: number;
+    readonly left: HeightNode | null;
+    readonly right: HeightNode | null;
+}
+
+// Inspect the private structure only to verify the advertised balance/sharing bounds without timing tests.
+function treeOf(geometry: RowHeightIndex): HeightNode | null {
+    return (geometry as unknown as { readonly root: HeightNode | null }).root;
+}
+
+function checkTree(root: HeightNode | null, nodes = new Set<HeightNode>()): Set<HeightNode> {
+    if (!root) return nodes;
+    nodes.add(root);
+    const leftDepth = root.left?.depth ?? 0;
+    const rightDepth = root.right?.depth ?? 0;
+    assert.ok(Math.abs(leftDepth - rightDepth) <= 1, `unbalanced slot${root.slot}`);
+    assert.equal(root.depth, 1 + Math.max(leftDepth, rightDepth));
+    assert.equal(root.count, 1 + (root.left?.count ?? 0) + (root.right?.count ?? 0));
+    checkTree(root.left, nodes);
+    checkTree(root.right, nodes);
+    return nodes;
+}
+
+describe('RowHeightIndex', () => {
+    test('maps half-open explicit heights without changing the retained snapshot', () => {
+        const original = new RowHeightIndex(3, 20);
+        const candidate = original.withHeight(0, 10).withHeight(1, 30);
+        assert.deepEqual(
+            [0, 1, 2].map((slot) => candidate.offsetOf(slot)),
+            [0, 10, 40],
+        );
+        assert.deepEqual(
+            [0, 1, 2].map((slot) => candidate.heightOf(slot)),
+            [10, 30, 20],
+        );
+        assert.deepEqual(
+            [0, 9.5, 10, 39.5, 40, 59.5, 60].map((offset) => candidate.slotAt(offset)),
+            [0, 0, 1, 1, 2, 2, null],
+        );
+        assert.equal(candidate.totalHeight, 60);
+        assert.equal(original.overrideCount, 0);
+        assert.equal(original.offsetOf(1), 20);
+        assert.equal(candidate.withHeight(1, 30), candidate);
+    });
+
+    test('extends an estimated count with implicit defaults, preserving only existing heights', () => {
+        const original = new RowHeightIndex(3, 26).withHeight(0, 13.5).withHeight(2, 80);
+        const candidate = original.withCount(1_000_000);
+        assert.equal(candidate.slotCount, 1_000_000);
+        assert.equal(candidate.dataCount, 1_000_000);
+        assert.equal(candidate.overrideCount, 2);
+        assert.equal(candidate.revision, original.revision + 1);
+        assert.equal(candidate.heightOf(999_999), 26);
+        assert.equal(candidate.offsetOf(3), 119.5);
+        assert.equal(candidate.totalHeight, 26_000_041.5);
+        assert.equal(candidate.slotAt(candidate.totalHeight - 0.25), 999_999);
+        assert.equal(candidate.slotAt(candidate.totalHeight), null);
+        assert.equal(original.slotCount, 3);
+        assert.equal(original.totalHeight, 119.5);
+        assert.equal(candidate.withCount(1_000_000), candidate);
+        assert.equal(treeOf(candidate), treeOf(original));
+    });
+
+    test('shrinking discards suffix heights permanently without mutating prior snapshots', () => {
+        const original = new RowHeightIndex(1_000_000, 26)
+            .withHeight(0, 13.5)
+            .withHeight(2, 80)
+            .withHeight(500_000, 8)
+            .withHeight(999_999, 100);
+        const smaller = original.withCount(3);
+        assert.equal(smaller.overrideCount, 2);
+        assert.equal(smaller.totalHeight, 119.5);
+        assert.equal(smaller.slotAt(119.5), null);
+        assert.equal(smaller.slotOfDataRank(3), undefined);
+        assert.throws(() => smaller.heightOf(3), /outside/);
+        assert.equal(original.overrideCount, 4);
+        const regrown = smaller.withCount(1_000_000);
+        assert.equal(regrown.heightOf(500_000), 26);
+        assert.equal(regrown.heightOf(999_999), 26);
+        assert.equal(regrown.overrideCount, 2);
+        const empty = smaller.withCount(0);
+        assert.equal(empty.totalHeight, 0);
+        assert.equal(empty.overrideCount, 0);
+        assert.equal(empty.slotAt(0), null);
+        assert.equal(empty.slotOfDataRank(0), undefined);
+        assert.equal(empty.withCount(2).overrideCount, 0);
+    });
+
+    test('count changes preserve fractional boundaries through repeated AVL splits and updates', () => {
+        let geometry = new RowHeightIndex(64, 26);
+        const heights = Array<number>(64).fill(26);
+        let seed = 17;
+        for (let step = 0; step < 600; step++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            if (step % 3 === 0) {
+                const count = seed % 97;
+                const oldCount = heights.length;
+                heights.length = count;
+                if (count > oldCount) heights.fill(26, oldCount);
+                geometry = geometry.withCount(count);
+            } else if (heights.length) {
+                const slot = seed % heights.length;
+                const height = step % 7 === 0 ? 26 : 8 + (seed % 1024) / 4;
+                heights[slot] = height;
+                geometry = geometry.withHeight(slot, height);
+            }
+            let offset = 0;
+            for (let slot = 0; slot < heights.length; slot++) {
+                assert.equal(geometry.offsetOf(slot), offset, `step${step} slot${slot}`);
+                assert.equal(geometry.heightOf(slot), heights[slot]);
+                assert.equal(geometry.slotAt(offset), slot);
+                assert.equal(geometry.slotAt(offset + heights[slot] - 0.125), slot);
+                offset += heights[slot];
+            }
+            assert.equal(geometry.totalHeight, offset);
+            assert.equal(geometry.slotAt(offset), null);
+            assert.equal(geometry.overrideCount, heights.filter((height) => height !== 26).length);
+            checkTree(treeOf(geometry));
+        }
+    });
+
+    test('large suffix removal copies only a balanced boundary path', () => {
+        let original = new RowHeightIndex(1_000_000, 26);
+        for (let slot = 0; slot < 4096; slot++) original = original.withHeight(slot, 13.5);
+        const originalNodes = checkTree(treeOf(original));
+        assert.equal(originalNodes.size, 4096);
+        for (const count of [1, 17, 513, 2049, 3073]) {
+            const candidate = original.withCount(count);
+            const nodes = checkTree(treeOf(candidate));
+            const copied = [...nodes].filter((entry) => !originalNodes.has(entry)).length;
+            assert.ok(copied <= 3 * treeOf(original)!.depth, `copied=${copied}`);
+            assert.equal(candidate.overrideCount, count);
+            assert.equal(candidate.totalHeight, count * 13.5);
+            assert.equal(candidate.slotAt(candidate.totalHeight - 0.25), count - 1);
+        }
+        assert.equal(original.overrideCount, 4096);
+        assert.equal(treeOf(original.withCount(2_000_000)), treeOf(original));
+    });
+
+    test('rejects invalid or unsafe count changes without touching the original tree', () => {
+        const original = new RowHeightIndex(10, 26).withHeight(9, 30);
+        for (const count of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER]) {
+            assert.throws(() => original.withCount(count), /rowCount|precision/);
+        }
+        assert.equal(original.totalHeight, 264);
+        assert.equal(original.overrideCount, 1);
+        assert.equal(original.heightOf(9), 30);
+    });
+});

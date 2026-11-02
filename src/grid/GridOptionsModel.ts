@@ -291,8 +291,6 @@ export function normalizeGridOptions<T extends object>(
             (heights.getHeight !== undefined && typeof heights.getHeight !== 'function')
         )
             throw new Error('variableRowHeights must be false or row height options');
-        if (!hasRowData || hasHierarchy || rowModelType)
-            throw new Error('Variable-height prototype currently requires flat client rowData');
         if (rowHeight < bounds.minHeight || rowHeight > bounds.maxHeight)
             throw new Error('rowHeight is outside rowHeightBounds');
     }

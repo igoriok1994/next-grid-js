@@ -95,6 +95,10 @@ export class ViewportModel {
         return this.columnOverscan;
     }
 
+    getRowOverscan(): number {
+        return this.rowOverscan;
+    }
+
     getPhysicalCanvasHeight(rowCount: number, geometry?: RowGeometry): number {
         const candidate =
             geometry ??

@@ -52,7 +52,9 @@ export interface PreparedRemoteConfiguration<T extends object> extends PreparedR
 
 type Backend<T extends object> = RemoteBlockStore<T> | RemoteHierarchyStore<T>;
 type RemoteRowModelOptions<T extends object> = RemoteBlockStoreOptions<T> &
-    Pick<RemoteDataOptions, 'maxHierarchyMetadataEntries'>;
+    Pick<RemoteDataOptions, 'maxHierarchyMetadataEntries'> & {
+        readonly rowHeights?: RemoteHierarchyStoreOptions<T>['rowHeights'];
+    };
 type BackendSettings<T extends object> = Required<RemoteCacheOptions> & {
     readonly initialRowCount: Readonly<RemoteRowCount>;
 } & Pick<
@@ -75,6 +77,7 @@ export type RemoteHierarchyConfiguration = Pick<
 
 /** Shared asynchronous range strategy; local processing is never run over its cache. */
 export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
+    declare private readonly rowHeights: RemoteHierarchyStoreOptions<T>['rowHeights'];
     readonly kind: 'infinite' | 'serverSide';
     private store: Backend<T>;
     private hierarchyStore: RemoteHierarchyStore<T> | null;
@@ -113,6 +116,12 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         options: Readonly<RemoteRowModelOptions<T>>,
         hierarchy?: Readonly<RemoteHierarchyConfiguration>,
     ) {
+        if (options.rowHeights)
+            this.rowHeights = Object.freeze({
+                estimate: options.rowHeights.estimate,
+                minHeight: options.rowHeights.minHeight,
+                maxHeight: options.rowHeights.maxHeight,
+            });
         if (hierarchy && kind !== 'serverSide')
             throw new Error('Remote hierarchy requires the serverSide row strategy');
         this.hierarchyMetadataLimit = normalizeHierarchyMetadataLimit(
@@ -513,7 +522,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
             onChange,
         };
         const backend: Backend<T> = hierarchy
-            ? new RemoteHierarchyStore({ ...common, ...hierarchy })
+            ? new RemoteHierarchyStore({ ...common, ...hierarchy, rowHeights: this.rowHeights })
             : new RemoteBlockStore({ ...settings, ...common });
         try {
             if (sort.length || Object.keys(filters).length || quickFilter) backend.setQuery(query);

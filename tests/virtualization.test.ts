@@ -210,7 +210,10 @@ describe('Prepared height anchors', () => {
             viewport,
             rowHeight: 20,
             bounds: { minHeight: 8, maxHeight: 100000 },
-            options: { getHeight: ({ data }): number => data.height },
+            options: {
+                getHeight: (params): number | undefined =>
+                    params.kind === 'data' ? params.data.height : undefined,
+            },
             getKey: ({ data }): number => data.id,
             getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
                 scrollTop: top,

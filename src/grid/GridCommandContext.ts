@@ -5,6 +5,9 @@ import type { SelectionChange } from '../model/SelectionModel';
 import type { DatasourceState } from '../data/remote/RemoteTypes';
 import type { GridStateChange } from './GridStateModel';
 import type { DataRowHeightParams } from '../types/layout';
+import type { ClientHierarchy } from '../data/hierarchy/ClientHierarchy';
+import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
+import type { SourceRowModel } from '../model/RowModel';
 import type {
     CellValueChangeRecord,
     GridEventSource,
@@ -24,6 +27,14 @@ export interface GridPresentationCandidate<T extends object> {
     readonly eligibleRowCount?: number | null;
     readonly getHeightRow?: (index: number) => Readonly<DataRowHeightParams<T>>;
     readonly detailExpansion?: ReadonlySet<string>;
+    readonly heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>;
+    readonly heightHandles?: ReadonlySet<number> | true;
+    readonly heightIndices?: ReadonlySet<number>;
+    readonly heightSourceModel?: SourceRowModel<T>;
+    readonly heightDemand?: boolean;
+    readonly heightReset?: ReadonlySet<number> | true;
+    readonly heightValues?: ReadonlyMap<number, number>;
+    readonly heightRepair?: boolean;
 }
 
 export interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {

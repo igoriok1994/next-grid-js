@@ -98,6 +98,37 @@ function handleAt(store: RemoteHierarchyStore<Row>, rank: number): number {
     return node.handle;
 }
 
+test('pixel patches compose with expansion and standalone corrections do not notify data', async () => {
+    const h = harness({ rowHeights: { estimate: 26, minHeight: 8, maxHeight: 100_000 } });
+    const initial = h.store.getIndex().rowGeometrySnapshot!;
+    assert.equal(initial.totalHeight, 52);
+    h.store.setRange(0, 1);
+    groups(h.pending[0], ['north', 'south']);
+    await flush();
+    const handle = handleAt(h.store, 0);
+    const expansion = h.store.prepareExpansion(handle, true)!;
+    const prepared = h.store.prepareRowHeights([{ handle, height: 40 }], expansion);
+    assert.equal(prepared.geometry.heightOf(0), 40);
+    assert.equal(expansion.projection.rowGeometrySnapshot!.heightOf(0), 40);
+    assert.equal(h.store.getIndex().rowGeometrySnapshot!.heightOf(0), 26);
+    h.store.commitExpansion(expansion);
+    prepared.commit();
+    assert.equal(h.store.getIndex().rowGeometrySnapshot!.heightOf(0), 40);
+    const changes = h.changes();
+    const dataVersion = h.store.getDataVersion();
+    const rankVersion = h.store.getIndex().getRankVersion();
+    const point = h.store.prepareRowHeights([{ handle, height: 50 }]);
+    point.commit();
+    assert.equal(h.store.getIndex().rowGeometrySnapshot!.heightOf(0), 50);
+    assert.equal(h.changes(), changes);
+    assert.equal(h.store.getDataVersion(), dataVersion);
+    assert.equal(h.store.getIndex().getRankVersion(), rankVersion);
+    assert.throws(point.commit, /consumed/);
+    h.store.destroy();
+    assert.equal(initial.totalHeight, 52);
+    assert.equal(point.geometry.heightOf(0), 50);
+});
+
 test('aggregate revision advances only for an effective accepted snapshot, not expansion or repeated sibling values', async () => {
     const h = harness({ blockSize: 1, initialRowCount: { kind: 'known', count: 3 } });
     const revision = h.store.getAggregateVersion();

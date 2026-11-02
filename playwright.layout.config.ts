@@ -2,7 +2,12 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
     testDir: './tests/browser',
-    testMatch: ['advanced-layout.spec.ts', 'row-geometry.spec.ts'],
+    testMatch: [
+        'advanced-layout.spec.ts',
+        'row-geometry.spec.ts',
+        'hierarchy-heights.spec.ts',
+        'source-heights.spec.ts',
+    ],
     workers: 1,
     fullyParallel: false,
     timeout: 60_000,

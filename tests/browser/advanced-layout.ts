@@ -470,7 +470,10 @@ const grid = new Grid({
               },
           }
         : {}),
-    variableRowHeights: { getHeight: ({ data }): number => data.height },
+    variableRowHeights: {
+        getHeight: (params): number | undefined =>
+            params.kind === 'data' ? params.data.height : undefined,
+    },
     ...(detailEnabled
         ? {
               detail: {

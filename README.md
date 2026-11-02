@@ -110,6 +110,37 @@ Give the container an explicit width and height. The root entry loads the grid s
 
 ## Public Contracts
 
+### Variable Heights
+
+`variableRowHeights: { getHeight }` opts into indexed body geometry.
+`getHeight(params)` returns an explicit CSS-pixel height or `undefined` for
+`rowHeight`. Narrow `params.kind` before reading data: client groups/totals receive
+synthetic node descriptors, not fabricated data rows. Configured row identity takes
+precedence over a direct datasource's provider; without either, flat callbacks use
+the current display address. Bounds default to8/100,000 CSS px via `rowHeightBounds`.
+
+Current paths include owned client flat/group/path/nested trees, direct sources,
+flat infinite/serverSide/viewport sources and server-side grouping.
+Direct/async unknown positions remain
+estimated; preparation is bounded by the admitted pool and never scans a lazy
+million-row source. Scroll listeners do not evaluate heights. A failing source
+height token is held and reported once until meaningful invalidation or a successful
+`resetRowHeights()`; geometry correction does not acknowledge datasource revisions.
+Existing remote address navigation remains loaded-only.
+
+`resetRowHeights(addresses?)` includes known collapsed/off-page hierarchy nodes and
+flat client input / loaded async entries, not unloaded remote holes. It leaves
+page/filter state and data/history events unchanged. Off-page flat callbacks without
+stable identity use `{kind:'source',sourceIndex,dataEpoch}`; stale epochs reject.
+This address is height-specific and does not widen editing/transaction addresses.
+Real intrinsic-content measurements and ResizeObserver integration remain required
+in WP3/WP4, with `measureHeight: true` still rejected; numerical correction/epoch
+checks do not establish observer support. See the
+[WP2 plan](./planning/phase-8-implementation.md#wp2-variable-heights-sparse-pixels-and-anchors).
+The16m native canvas can quantize distant endpoint alignment; this is not permission
+for header/body or pinned-fragment drift. The variable-height gate does not close
+the separate WP3/WP4 content lifecycle and measurement gates.
+
 ### Grouping, Aggregation and Trees (Phase 7)
 
 The current implementation adds indexed client grouping, path/nested trees,

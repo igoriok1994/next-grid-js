@@ -216,7 +216,9 @@ export const VariableHeights: StoryObj = {
             container: host,
             rowData: rows,
             getRowId: (row) => String(row.id),
-            variableRowHeights: { getHeight: ({ data }) => data.height },
+            variableRowHeights: {
+                getHeight: (params) => (params.kind === 'data' ? params.data.height : undefined),
+            },
             columnDefs: [
                 { key: 'id', name: 'ID', width: 90, isSortable: true, pinned: 'start' },
                 {

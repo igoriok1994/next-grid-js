@@ -108,21 +108,34 @@ test('unsafe overscan and explicit null dimensions reject', () => {
         assert.throws(() => normalizeGridOptions(options(extra)));
 });
 
-test('prototype layout rejects hierarchy configuration before callbacks or resources', () => {
+test('client hierarchy height normalization invokes no callbacks and keeps deferred content guards', () => {
     let calls = 0;
     const getHeight = (): number => {
         calls++;
         return 26;
     };
     for (const hierarchy of [
-        { rowGrouping: { colIds: ['id'] } },
-        { treeData: { mode: 'path', getDataPath: (): string[] => ['a'] } },
-    ])
+        { rowGrouping: { columns: ['id'] } },
+        { treeData: { getDataPath: (): string[] => ['a'] } },
+    ]) {
+        assert.doesNotThrow(() =>
+            normalizeGridOptions(options({ ...hierarchy, variableRowHeights: { getHeight } })),
+        );
         assert.throws(
             () =>
-                normalizeGridOptions(options({ ...hierarchy, variableRowHeights: { getHeight } })),
+                normalizeGridOptions(
+                    options({
+                        ...hierarchy,
+                        variableRowHeights: { getHeight },
+                        getFullWidth: (): boolean => true,
+                        fullWidthRenderer: (): never => {
+                            throw new Error('must not mount');
+                        },
+                    }),
+                ),
             /flat client/,
         );
+    }
     assert.equal(calls, 0);
 });
 

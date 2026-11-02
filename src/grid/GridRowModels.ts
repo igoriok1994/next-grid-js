@@ -33,10 +33,18 @@ export function createGridRowModel<T extends object>(
             onChange,
         });
     const Model = options.rowMode === 'infinite' ? InfiniteRowModel<T> : ServerSideRowModel<T>;
+    const rowHeights =
+        options.variableRowHeights === false
+            ? undefined
+            : {
+                  ...options.rowHeightBounds,
+                  estimate: options.rowHeight,
+              };
     if (options.rowMode === 'serverSide' && hierarchy?.mode === 'group')
         return new ServerSideRowModel(
             {
                 ...options.remoteOptions,
+                rowHeights,
                 datasource: options.datasource,
                 getRowId,
                 onChange,
@@ -53,6 +61,7 @@ export function createGridRowModel<T extends object>(
         );
     return new Model({
         ...options.remoteOptions,
+        rowHeights,
         datasource: options.datasource,
         getRowId,
         onChange,

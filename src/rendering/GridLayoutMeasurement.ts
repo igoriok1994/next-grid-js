@@ -60,6 +60,8 @@ export function measureGridPresentation(
             if (theme !== null) root.setAttribute('data-theme', theme);
         }
         root.classList.add('grid-separated-surfaces');
+        root.classList.remove('grid-layout-limited');
+        root.classList.remove('grid-layout-limited');
         root.dataset.gridPresentationProbe = 'root';
         root.setAttribute('aria-hidden', 'true');
         Object.assign(root.style, {

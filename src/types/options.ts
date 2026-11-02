@@ -64,6 +64,7 @@ import type { FilterModel, GridState, GridStatePatch, PaginationState, SortModel
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
+    resetRowHeights(addresses?: readonly import('./layout').RowHeightAddress[]): void;
     setDetailExpanded(row: Readonly<RowAddress>, expanded: boolean): boolean;
     getDetailState(): Readonly<DetailState>;
     getDatasourceState(): Readonly<DatasourceState> | null;

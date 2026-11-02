@@ -105,7 +105,9 @@ import { RowPool } from '../rendering/RowPool';
 import { RowRenderer, type RowRenderResult } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
 import { GridRowHeightController, type PreparedRowHeights } from './GridRowHeightController';
-import { cellPoolCapacity } from '../rendering/LayoutCapacity.ts';
+import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
+import { cellPoolCapacity, LayoutCapacityError } from '../rendering/LayoutCapacity.ts';
+import { RowHeightPreparationError } from './GridSourceHeightController.ts';
 import { RowContentLifecycle } from '../rendering/RowContentLifecycle';
 import { GridDetailController } from './GridDetailController';
 import { DetailContentLifecycle } from '../rendering/DetailContentLifecycle';
@@ -133,6 +135,7 @@ interface GridHierarchyScrollAnchor<T extends object> {
     readonly intraRow: number;
     readonly physicalTop: number;
     readonly mappingVersion: number;
+    readonly geometryRevision: number;
     readonly pagination: Readonly<PaginationState>;
 }
 
@@ -193,6 +196,18 @@ export class Grid<T extends object> implements GridApi<T> {
     private destroyed = false;
     private initialized = false;
     private rowHeightController: GridRowHeightController<T> | null = null;
+    private rowHeightResetVersion = 0;
+    private layoutLimit: {
+        hostWidth: number;
+        hostHeight: number;
+        width: number;
+        height: number;
+    } | null = null;
+    private pendingHeightVisibility: {
+        request: Readonly<VisibilityRequest>;
+        model: import('../model/RowModel').SourceRowModel<T>;
+        geometry?: import('../rendering/RowGeometry').RowGeometry;
+    } | null = null;
     private detailController: GridDetailController<T> | null = null;
     private framePresentationActive = false;
     private pendingCommandPresentation: {
@@ -423,6 +438,15 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.overlayLoading,
         );
         this.commandPipeline = new GridCommandPipeline({
+            rowHeights:
+                variableHeights === false
+                    ? undefined
+                    : Object.freeze({
+                          estimate: rowHeight,
+                          minHeight: heightBounds.minHeight,
+                          maxHeight: heightBounds.maxHeight,
+                          getHeight: variableHeights.getHeight,
+                      }),
             rowModel: currentRowModel,
             hierarchy: hierarchy.mode === 'flat' ? undefined : hierarchy,
             hierarchyAdapters:
@@ -688,6 +712,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 rowHeight,
                 bounds: heightBounds,
                 options: variableHeights === false ? {} : variableHeights,
+                getContext: (): string =>
+                    `${this.commandPipeline.getRowProjectionStamp()}:${this.columnModel.getLayoutSnapshot().layoutVersion}`,
                 getFullWidth: normalized.getFullWidth,
                 fullWidthHeight: normalized.fullWidthHeight,
                 detailHeight: normalized.detail?.estimatedHeight ?? 200,
@@ -742,7 +768,39 @@ export class Grid<T extends object> implements GridApi<T> {
                 prepareRowGeometry: !advancedRows
                     ? undefined
                     : (candidate): PreparedRowHeights => {
+                          if (candidate.heightHierarchy && this.dom.bodyRowContent)
+                              throw new Error(
+                                  'Hierarchy with detail/full-width content is not enabled',
+                              );
+                          if (candidate.heightHierarchy instanceof RemoteHierarchyView)
+                              return this.rowHeightController!.prepareRemoteHierarchy(
+                                  candidate.heightHierarchy,
+                                  candidate.heightRepair,
+                                  candidate.heightHandles,
+                              );
+                          if (candidate.heightSourceModel) {
+                              return this.rowHeightController!.prepareSource(
+                                  this.getSourceHeightView(
+                                      candidate.heightSourceModel,
+                                      candidate.heightValues,
+                                  ),
+                                  candidate.rowCount,
+                                  candidate.heightDemand ?? false,
+                                  candidate.heightReset,
+                              );
+                          }
+                          if (candidate.heightHierarchy) {
+                              return this.rowHeightController!.prepareHierarchy(
+                                  candidate.heightHierarchy,
+                              );
+                          }
                           const rows = this.commandPipeline.getRowModel();
+                          if (candidate.heightRepair) {
+                              const repair = this.rowHeightController!.prepareRepair(
+                                  candidate.rowCount,
+                              );
+                              if (repair) return repair;
+                          }
                           return this.rowHeightController!.prepare(
                               candidate.rowCount,
                               (index) =>
@@ -762,6 +820,8 @@ export class Grid<T extends object> implements GridApi<T> {
                                       });
                                   })(),
                               candidate.detailExpansion,
+                              candidate.heightIndices,
+                              candidate.heightValues,
                           );
                       },
                 viewport: this.viewportModel,
@@ -790,6 +850,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.scheduleRender();
         });
         this.resizeObserver.observe(this.dom.bodyViewport);
+        if (advancedRows) this.resizeObserver.observe(this.container);
 
         this.focusController = new GridFocusController({
             root: this.dom.gridRoot,
@@ -1235,6 +1296,7 @@ export class Grid<T extends object> implements GridApi<T> {
         if (current.scrollLeft === previous.scrollLeft && current.scrollTop === previous.scrollTop)
             return;
         this.rowHeightController?.cancelAnchor();
+        this.pendingHeightVisibility = null;
         this.pinnedInput.cancel();
         this.columnResizeController.cancel();
         this.columnMenuController?.cancel();
@@ -1366,6 +1428,21 @@ export class Grid<T extends object> implements GridApi<T> {
         try {
             this.renderFrameUnsafe(time);
         } catch (error) {
+            if (this.initialized && error instanceof RowHeightPreparationError) {
+                this.cancelPresentationInteraction();
+                this.overlayRenderer.render({
+                    kind: 'error',
+                    message: 'Unable to prepare row heights',
+                });
+                if (!error.reported) {
+                    error.reported = true;
+                    this.commandPipeline.emitPresentationError(
+                        error,
+                        isAsyncRowModel(this.commandPipeline.getRowModel()) ? 'datasource' : 'api',
+                    );
+                }
+                return;
+            }
             const blocked = this.commandPipeline.isDatasourceFrameBlocked();
             const acceptedDatasource = this.commandPipeline.hasPendingDatasourcePresentation();
             const acceptedCommand = blocked ? null : this.pendingCommandPresentation;
@@ -1433,6 +1510,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const versions = this.commandPipeline.getVersions();
         const rootStyle = getComputedStyle(this.dom.gridContainer);
         return JSON.stringify([
+            this.rowHeightResetVersion,
             versions.modelVersion,
             versions.layoutVersion,
             versions.focusVersion,
@@ -1454,6 +1532,7 @@ export class Grid<T extends object> implements GridApi<T> {
 
     private resetCommandScrollTop(): void {
         this.rowHeightController?.cancelAnchor();
+        this.pendingHeightVisibility = null;
         const command = this.pendingCommandPresentation;
         this.hierarchyScrollAnchor = null;
         this.dom.bodyViewport.scrollTop = 0;
@@ -1479,7 +1558,20 @@ export class Grid<T extends object> implements GridApi<T> {
         if (repairPresentation && this.pendingCommandPresentation?.resetScrollTop)
             this.resetCommandScrollTop();
         const viewport = this.dom.bodyViewport;
-        const hostSize = { width: this.container.clientWidth, height: this.container.clientHeight };
+        const rawHostSize = {
+            width: this.container.clientWidth,
+            height: this.container.clientHeight,
+        };
+        const admittedCalibration = this.calibration;
+        let hostSize = rawHostSize;
+        if (this.layoutLimit) {
+            if (
+                this.layoutLimit.hostWidth !== rawHostSize.width ||
+                this.layoutLimit.hostHeight !== rawHostSize.height
+            )
+                this.clearLayoutLimit();
+            else hostSize = { width: this.layoutLimit.width, height: this.layoutLimit.height };
+        }
         const width = viewport.clientWidth;
         const height = viewport.clientHeight;
         const gutter = Math.max(0, viewport.offsetWidth - width);
@@ -1497,7 +1589,23 @@ export class Grid<T extends object> implements GridApi<T> {
             this.committedMetrics.nativeWidth !== width ||
             this.committedMetrics.nativeHeight !== height ||
             this.committedMetrics.nativeGutter !== gutter;
-        if (datasourceFrame || geometryChanged || repairPresentation) {
+        if (this.rowHeightController && !(rowModel instanceof ClientSideRowModel))
+            this.viewportModel.update({ ...this.captureViewport(), height });
+        const hierarchyView = this.rowHeightController
+            ? this.commandPipeline.getHierarchyView()
+            : undefined;
+        const remoteHeightView =
+            hierarchyView instanceof RemoteHierarchyView ? hierarchyView : undefined;
+        const heightSource =
+            this.rowHeightController &&
+            !remoteHeightView &&
+            !(rowModel instanceof ClientSideRowModel)
+                ? this.getSourceHeightView(rowModel)
+                : undefined;
+        const sourceHeightDemand = remoteHeightView
+            ? this.rowHeightController!.needsRemoteHierarchyDemand(remoteHeightView)
+            : heightSource && this.rowHeightController!.needsSourceDemand(heightSource, rowCount);
+        if (datasourceFrame || geometryChanged || repairPresentation || sourceHeightDemand) {
             try {
                 const hierarchyCounts =
                     datasourceFrame?.hierarchy?.getCounts() ??
@@ -1511,6 +1619,17 @@ export class Grid<T extends object> implements GridApi<T> {
                         ? hierarchyCounts.sourceRows
                         : rowModel.getSourceRowCount(),
                     eligibleRowCount: hierarchyCounts?.eligibleRows,
+                    heightHierarchy: this.rowHeightController
+                        ? (remoteHeightView ??
+                          this.commandPipeline.getClientHierarchy() ??
+                          undefined)
+                        : undefined,
+                    heightSourceModel: heightSource?.model,
+                    heightDemand: true,
+                    heightRepair:
+                        repairPresentation &&
+                        admittedCalibration.hostWidth === hostSize.width &&
+                        admittedCalibration.hostHeight === hostSize.height,
                 };
                 let commit: () => void;
                 let reflow: ReturnType<ColumnModel<T>['prepareReflow']> = null;
@@ -1536,11 +1655,46 @@ export class Grid<T extends object> implements GridApi<T> {
                 commit();
             } catch (error) {
                 datasourceFrame?.rejectPreparation();
+                if (
+                    error instanceof LayoutCapacityError &&
+                    this.committedMetrics &&
+                    !datasourceFrame &&
+                    !repairPresentation &&
+                    !this.pendingCommandPresentation
+                ) {
+                    this.layoutLimit = {
+                        hostWidth: rawHostSize.width,
+                        hostHeight: rawHostSize.height,
+                        width: Math.min(rawHostSize.width, admittedCalibration.hostWidth),
+                        height: Math.min(rawHostSize.height, admittedCalibration.hostHeight),
+                    };
+                    this.dom.gridContainer.style.setProperty(
+                        '--next-grid-layout-width',
+                        `${this.layoutLimit.width}px`,
+                    );
+                    this.dom.gridContainer.style.setProperty(
+                        '--next-grid-layout-height',
+                        `${this.layoutLimit.height}px`,
+                    );
+                    this.dom.gridContainer.classList.add('grid-layout-limited');
+                    this.captureColumnContext({
+                        width: this.layoutLimit.width,
+                        height: this.layoutLimit.height,
+                    });
+                    this.scheduleRender();
+                    this.commandPipeline.emitPresentationError(error, 'api');
+                    return;
+                }
                 throw error;
             }
         }
         this.columnResizeController.validateActive();
         this.columnReorderController.onFrame();
+        const pendingHeight = this.pendingHeightVisibility;
+        if (pendingHeight) {
+            if (pendingHeight.model === rowModel) this.ensureVisibility(pendingHeight.request);
+            else this.pendingHeightVisibility = null;
+        }
         let snapshot = this.captureViewport();
         this.viewportModel.update(
             this.calibration.isMeasurable ? snapshot : { ...snapshot, height: 0 },
@@ -1614,6 +1768,28 @@ export class Grid<T extends object> implements GridApi<T> {
             frameContext.viewport = null;
         }
         const verticalScroll = this.renderPipeline.getVerticalScroll();
+        const currentHeightHierarchy = remoteHeightView
+            ? this.commandPipeline.getHierarchyView()
+            : undefined;
+        const heightDemandPending =
+            currentHeightHierarchy instanceof RemoteHierarchyView
+                ? this.rowHeightController!.needsRemoteHierarchyDemand(currentHeightHierarchy)
+                : heightSource &&
+                  this.rowHeightController!.needsSourceDemand(heightSource, rowCount);
+        if (heightDemandPending) this.scheduleRender();
+        const settling = this.pendingHeightVisibility;
+        if (settling && settling.model === rowModel) {
+            const geometry = this.viewportModel.getRowGeometry(rowCount);
+            const status = settling.model.getRowStatus?.(settling.request.displayIndex!);
+            const loaded = status === undefined || status === 'loaded';
+            const demanded = heightDemandPending;
+            if (loaded && !demanded && settling.geometry === geometry)
+                this.pendingHeightVisibility = null;
+            else {
+                settling.geometry = geometry;
+                if (loaded && !demanded) this.scheduleRender();
+            }
+        }
         const rowRange = this.renderPipeline.getRowRange();
         const columnRange = this.renderPipeline.getColumnRange();
         if (this.hierarchyScrollAnchor || this.commandPipeline.getHierarchyView())
@@ -1693,7 +1869,8 @@ export class Grid<T extends object> implements GridApi<T> {
             model !== anchor.model ||
             !(model instanceof RemoteRowModel) ||
             !model.getHierarchyStore() ||
-            model.getMappingVersion() === anchor.mappingVersion ||
+            (model.getMappingVersion() === anchor.mappingVersion &&
+                this.viewportModel.getRowGeometry(rowCount).revision === anchor.geometryRevision) ||
             topAtStart !== anchor.physicalTop
         )
             return snapshot;
@@ -1708,8 +1885,11 @@ export class Grid<T extends object> implements GridApi<T> {
             model.resolveHierarchyAnchor(anchor.token) ??
             Math.min(anchor.displayIndex, Math.max(0, rowCount - 1));
         const geometry = this.viewportModel.getRowGeometry(rowCount);
+        const slot = rowCount ? geometry.slotOfDataRank(index)! : 0;
+        const start = rowCount ? geometry.offsetOf(slot) : 0;
+        const end = rowCount ? start + geometry.heightOf(slot) : 0;
         const logical = rowCount
-            ? geometry.offsetOf(geometry.slotOfDataRank(index)!) + anchor.intraRow
+            ? Math.min(start + anchor.intraRow, Math.max(start, end - end * (Number.EPSILON / 2)))
             : 0;
         const physical = this.viewportModel.getPhysicalScrollTop(logical, rowCount);
         if (physical === snapshot.scrollTop) return snapshot;
@@ -1738,7 +1918,8 @@ export class Grid<T extends object> implements GridApi<T> {
         const samePosition =
             previous?.model === model &&
             previous.displayIndex === index &&
-            previous.mappingVersion === mappingVersion;
+            previous.mappingVersion === mappingVersion &&
+            previous.geometryRevision === geometry.revision;
         if (samePosition && previous.physicalTop === physicalTop) return;
         const token = samePosition ? previous.token : model.captureHierarchyAnchor(index);
         this.hierarchyScrollAnchor = token
@@ -1750,6 +1931,7 @@ export class Grid<T extends object> implements GridApi<T> {
                       scroll.logicalScrollTop - geometry.offsetOf(geometry.slotOfDataRank(index)!),
                   physicalTop,
                   mappingVersion,
+                  geometryRevision: geometry.revision,
                   pagination: model.getPaginationState(),
               })
             : null;
@@ -1764,7 +1946,53 @@ export class Grid<T extends object> implements GridApi<T> {
     private preparePresentation(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
         if (this.presentation.canReuse(candidate))
             return (): void => this.presentation.commitDataOnly(candidate);
-        return this.presentation.prepare(candidate);
+        const commit = this.presentation.prepare(candidate);
+        const clearsLimit =
+            this.layoutLimit &&
+            this.calibration.hostWidth === this.container.clientWidth &&
+            this.calibration.hostHeight === this.container.clientHeight;
+        return (): void => {
+            if (clearsLimit) this.clearLayoutLimit();
+            commit();
+        };
+    }
+
+    private clearLayoutLimit(): void {
+        this.layoutLimit = null;
+        this.dom.gridContainer.classList.remove('grid-layout-limited');
+        this.dom.gridContainer.style.removeProperty('--next-grid-layout-width');
+        this.dom.gridContainer.style.removeProperty('--next-grid-layout-height');
+    }
+
+    private getSourceHeightView(
+        model: import('../model/RowModel').SourceRowModel<T>,
+        heightValues?: ReadonlyMap<number, number>,
+    ): import('./GridSourceHeightController').SourceHeightView<T> {
+        return {
+            model,
+            heightValues,
+            knownRanks: isAsyncRowModel(model)
+                ? function* (): IterableIterator<number> {
+                      for (const sourceIndex of model.getLoadedSourceIndices()) {
+                          const rank = model.getDisplayIndex(sourceIndex);
+                          if (rank !== undefined) yield rank;
+                      }
+                  }
+                : undefined,
+            read: (
+                rank,
+            ): Readonly<import('../types/layout').DataRowHeightParams<T>> | undefined => {
+                const data = model.getRow(rank);
+                const sourceIndex = model.getSourceIndex(rank);
+                if (data === undefined || sourceIndex === undefined) return undefined;
+                return Object.freeze({
+                    kind: 'data' as const,
+                    data,
+                    sourceIndex,
+                    dataVersion: model.getDataVersion(),
+                });
+            },
+        };
     }
 
     private cancelPresentationInteraction(): void {
@@ -1875,6 +2103,121 @@ export class Grid<T extends object> implements GridApi<T> {
     getDetailState(): Readonly<import('../types/layout').DetailState> {
         this.assertActive();
         return this.detailController?.getState() ?? EMPTY_DETAIL_STATE;
+    }
+
+    resetRowHeights(addresses?: readonly import('../types/layout').RowHeightAddress[]): void {
+        this.commandPipeline.assertCanMutate();
+        if (addresses !== undefined && !Array.isArray(addresses))
+            throw new Error('Height reset addresses must be an array');
+        if (!this.rowHeightController || addresses?.length === 0) return;
+        const rows = this.commandPipeline.getRowModel();
+        const hierarchy = this.commandPipeline.prepareHierarchyHeightReset(addresses);
+        let accepted = false;
+        try {
+            const heightValues = hierarchy
+                ? undefined
+                : this.prepareFlatHeightReset(rows, addresses);
+            const heightIndices =
+                heightValues === undefined ? undefined : new Set(heightValues.keys());
+            const counts = hierarchy?.view.getCounts() ?? this.commandPipeline.getHierarchyCounts();
+            const commit = this.commandPipeline.runValueProcessing(() =>
+                this.preparePresentation({
+                    state: this.stateModel.getCommittedState(),
+                    layout: this.columnModel.getLayoutSnapshot(),
+                    rowCount: counts?.pageNodes ?? rows.getDisplayedRowCount(),
+                    totalRowCount: counts?.visibleNodes ?? rows.getTotalRowCount(),
+                    sourceRowCount: counts ? counts.sourceRows : rows.getSourceRowCount(),
+                    eligibleRowCount: counts?.eligibleRows,
+                    heightHierarchy: hierarchy?.view,
+                    heightHandles: hierarchy?.handles,
+                    heightIndices,
+                    heightValues,
+                    heightSourceModel: rows instanceof ClientSideRowModel ? undefined : rows,
+                    heightDemand: true,
+                    heightReset: addresses === undefined ? true : heightIndices,
+                }),
+            );
+            hierarchy?.commit();
+            accepted = true;
+            this.rowHeightResetVersion++;
+            commit();
+        } catch (error) {
+            if (accepted) this.handlePresentationFailure(error, 'api');
+            throw error;
+        } finally {
+            if (!accepted) hierarchy?.dispose();
+            // Presentation recovery uses the existing frame/debt path; no data events or ack.
+            if (accepted) this.scheduleRender();
+        }
+    }
+
+    private prepareFlatHeightReset(
+        rows: OwnedRowModel<T>,
+        addresses?: readonly import('../types/layout').RowHeightAddress[],
+    ): ReadonlyMap<number, number> {
+        const snapshot = this.commandPipeline.runValueProcessing(() => ({
+            count: rows.getSourceRowCount(),
+            version: rows.getDataVersion(),
+            mapping: rows.getMappingVersion(),
+        }));
+        const indices =
+            addresses === undefined
+                ? rows instanceof ClientSideRowModel
+                    ? (function* (): IterableIterator<number> {
+                          for (let index = 0; index < snapshot.count; index++) yield index;
+                      })()
+                    : isAsyncRowModel(rows)
+                      ? Array.from(rows.getLoadedSourceIndices())
+                      : Array.from(this.rowHeightController!.getKnownSourceIndices(rows))
+                : new Set(
+                      addresses.map((address) => {
+                          const sourceIndex =
+                              this.commandPipeline.resolveHeightSourceAddress(address);
+                          if (sourceIndex === undefined)
+                              throw new Error('Unknown row for height reset');
+                          return sourceIndex;
+                      }),
+                  );
+        return this.commandPipeline.runValueProcessing(() => {
+            const identity = this.commandPipeline.getIdentityModel();
+            const values = this.rowHeightController!.prepareKnownReset(
+                indices,
+                (sourceIndex) => {
+                    const data = rows.getSourceRow(sourceIndex);
+                    return data === undefined
+                        ? undefined
+                        : Object.freeze({
+                              kind: 'data' as const,
+                              data,
+                              sourceIndex,
+                              dataVersion: snapshot.version,
+                          });
+                },
+                (sourceIndex) => rows.getDisplayIndex(sourceIndex),
+                (sourceIndex, rank, data) => {
+                    if (identity.isStable()) {
+                        const rowId = identity.getRowId(sourceIndex, data);
+                        if (rowId === undefined) throw new Error('Missing height reset identity');
+                        return Object.freeze({ rowId });
+                    }
+                    return rank === undefined
+                        ? Object.freeze({
+                              kind: 'source' as const,
+                              sourceIndex,
+                              dataEpoch: identity.getDataEpoch(),
+                          })
+                        : Object.freeze({ displayIndex: rank });
+                },
+            );
+            if (
+                rows !== this.commandPipeline.getRowModel() ||
+                rows.getSourceRowCount() !== snapshot.count ||
+                rows.getDataVersion() !== snapshot.version ||
+                rows.getMappingVersion() !== snapshot.mapping
+            )
+                throw new Error('Stale source height reset context');
+            return values;
+        });
     }
 
     applyRowTransaction(
@@ -2303,16 +2646,38 @@ export class Grid<T extends object> implements GridApi<T> {
                 top = this.viewportModel.getPhysicalScrollTop(logical, rowCount);
         }
         this.pinnedInput.cancel();
-        if (left === snapshot.scrollLeft && top === snapshot.scrollTop) return true;
+        if (left === snapshot.scrollLeft && top === snapshot.scrollTop) {
+            this.retainHeightVisibility(request);
+            return true;
+        }
         this.columnResizeController.cancel();
         this.columnMenuController?.cancel();
         this.surfaceCoordinator.writeOffsets(left, top);
+        this.retainHeightVisibility(request);
         this.scheduleRender();
         return true;
     }
 
+    private retainHeightVisibility(request: Readonly<VisibilityRequest>): void {
+        if (!this.rowHeightController || request.displayIndex === undefined) return;
+        const model = this.commandPipeline.getRowModel();
+        if (model instanceof ClientSideRowModel) return;
+        const status = model.getRowStatus?.(request.displayIndex);
+        const hierarchy = this.commandPipeline.getHierarchyView();
+        if (
+            (status !== undefined && status !== 'loaded') ||
+            (hierarchy instanceof RemoteHierarchyView
+                ? this.rowHeightController.needsRemoteHierarchyDemand(hierarchy)
+                : this.rowHeightController.needsSourceDemand(
+                      this.getSourceHeightView(model),
+                      this.commandPipeline.getDisplayedRowCount(),
+                  ))
+        )
+            this.pendingHeightVisibility = { request, model };
+    }
+
     setRowSource(rowSource: RowSource<T>): void {
-        if (this.rowHeightController)
+        if (this.dom.bodyRowContent)
             throw new Error('Advanced-layout prototype currently requires client rowData');
         this.commandPipeline.setRowSource(rowSource);
     }
@@ -2483,6 +2848,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.presentation.destroy();
         this.rowHeightController?.destroy();
         this.rowHeightController = null;
+        this.pendingHeightVisibility = null;
+        this.layoutLimit = null;
         this.detailController?.destroy();
         this.detailController = null;
         this.renderPipeline.destroy();

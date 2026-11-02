@@ -119,6 +119,48 @@ function update(
     );
 }
 
+function join(
+    slot: number,
+    value: number,
+    estimate: number,
+    left: HeightNode | null,
+    right: HeightNode | null,
+): HeightNode {
+    // Trimming a suffix can remove many levels; ordinary single-step rebalance is insufficient.
+    if (depth(left) > depth(right) + 1) {
+        return balance(
+            node(
+                left!.slot,
+                left!.value,
+                estimate,
+                left!.left,
+                join(slot, value, estimate, left!.right, right),
+            ),
+            estimate,
+        );
+    }
+    if (depth(right) > depth(left) + 1) {
+        return balance(
+            node(
+                right!.slot,
+                right!.value,
+                estimate,
+                join(slot, value, estimate, left, right!.left),
+                right!.right,
+            ),
+            estimate,
+        );
+    }
+    return node(slot, value, estimate, left, right);
+}
+
+function retainPrefix(root: HeightNode | null, count: number, estimate: number): HeightNode | null {
+    if (!root) return null;
+    if (root.slot >= count) return retainPrefix(root.left, count, estimate);
+    const right = retainPrefix(root.right, count, estimate);
+    return right === root.right ? root : join(root.slot, root.value, estimate, root.left, right);
+}
+
 /** Persistent sparse AVL: default/unloaded rows allocate no per-row records. */
 export class RowHeightIndex implements RowGeometry {
     readonly dataCount: number;
@@ -175,6 +217,23 @@ export class RowHeightIndex implements RowGeometry {
             this.minHeight,
             this.maxHeight,
             update(this.root, slot, height, this.estimate),
+            this.revision + 1,
+        );
+    }
+
+    /** Retains a positional prefix only; source/order invalidation belongs to the preparation owner. */
+    withCount(slotCount: number): RowHeightIndex {
+        if (!Number.isSafeInteger(slotCount) || slotCount < 0)
+            throw new Error('rowCount must be a non-negative safe integer');
+        if (slotCount === this.slotCount) return this;
+        return new RowHeightIndex(
+            slotCount,
+            this.estimate,
+            this.minHeight,
+            this.maxHeight,
+            slotCount < this.slotCount
+                ? retainPrefix(this.root, slotCount, this.estimate)
+                : this.root,
             this.revision + 1,
         );
     }
