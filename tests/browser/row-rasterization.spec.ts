@@ -134,6 +134,7 @@ for (const pixelRatio of [1, 1.25, 2]) {
                                             index,
                                             'c0',
                                             scroll,
+                                            p.model.getRowGeometry(rowCount),
                                         ),
                                     }))
                                     .sort((a, b) => a.index - b.index),

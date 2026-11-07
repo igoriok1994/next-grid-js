@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 const fullWidthStories = [
     'full-width-rows',
@@ -9,6 +9,38 @@ const fullWidthStories = [
     'full-width-infinite-source',
     'full-width-rtl',
 ] as const;
+
+for (const theme of ['light', 'dark'])
+    test(`WP3 hierarchy toggles retain measured geometry (${theme})`, async ({ page }) => {
+        await openStory(page, 'grid-advanced-layout--full-width-hierarchy', theme);
+        const content = (id: number): Locator =>
+            page.locator('.grid-row-content-shell:not([hidden])').filter({
+                has: page.getByText(`Shipment ${id}: delivery exception`, { exact: true }),
+            });
+        await expect
+            .poll(async () => (await content(1).boundingBox())?.height ?? 0)
+            .toBeGreaterThan(100);
+        for (let cycle = 0; cycle < 2; cycle++) {
+            await page.getByRole('button', { name: 'Collapse North', exact: true }).click();
+            await expect(
+                page.getByRole('button', { name: 'Expand North', exact: true }),
+            ).toBeVisible();
+            await expect(content(1)).toHaveCount(0);
+            await expect
+                .poll(async () => (await content(8).boundingBox())?.height ?? 0)
+                .toBeGreaterThan(100);
+            await expect(page.getByRole('status', { name: 'Shipment summary' })).not.toContainText(
+                'Error:',
+            );
+            await page.getByRole('button', { name: 'Expand North', exact: true }).click();
+            await expect
+                .poll(async () => (await content(1).boundingBox())?.height ?? 0)
+                .toBeGreaterThan(100);
+            await expect(page.getByRole('status', { name: 'Shipment summary' })).not.toContainText(
+                'Error:',
+            );
+        }
+    });
 
 for (const theme of ['light', 'dark']) {
     for (const story of fullWidthStories)

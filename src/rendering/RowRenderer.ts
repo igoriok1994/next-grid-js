@@ -213,13 +213,16 @@ export class RowRenderer<T extends object> {
         displayIndex: number,
         colId: string,
         verticalScroll: Readonly<VerticalScrollState>,
+        geometry: RowGeometry,
         hierarchy: HierarchyView<T> | null = null,
     ): boolean {
         const cell = this.getBoundCellInfo(displayIndex, colId);
         const row = this.activeRows.get(displayIndex);
+        // Height-only commits can retire pixels without replacing the hierarchy view.
         return (
             this.activeRowModel === rowModel &&
             this.activeHierarchy === hierarchy &&
+            this.rowGeometry === geometry &&
             Boolean(
                 cell &&
                 row &&

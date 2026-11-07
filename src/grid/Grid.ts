@@ -3061,18 +3061,19 @@ export class Grid<T extends object> implements GridApi<T> {
                 : null;
         this.viewportModel.update(snapshot);
         const verticalScroll = this.viewportModel.getVerticalScrollState(this.displayedRowCount);
+        const geometry = this.viewportModel.getRowGeometry(this.displayedRowCount);
         if (
             !this.rowRenderer.isBindingCurrent(
                 this.commandPipeline.getRowModel(),
                 position.displayIndex,
                 position.colId,
                 verticalScroll,
+                geometry,
                 this.commandPipeline.getHierarchyView(),
             )
         )
             return null;
         const logical = this.rowRenderer.getRenderedScrollTop(verticalScroll);
-        const geometry = this.viewportModel.getRowGeometry(this.displayedRowCount);
         const slot = geometry.slotOfDataRank(position.displayIndex)!;
         const top = geometry.offsetOf(slot);
         if (top >= logical + snapshot.height || top + geometry.heightOf(slot) <= logical)
