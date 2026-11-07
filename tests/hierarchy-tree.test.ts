@@ -18,6 +18,11 @@ import { ValueService } from '../src/model/ValueService.ts';
 import { normalizeHierarchyOptions } from '../src/data/hierarchy/HierarchyNormalization.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import type { HierarchyOptions, LegacyGridStatePatch, RowDataTransaction } from '../src/types.ts';
+import { GridRowHeightController } from '../src/grid/GridRowHeightController.ts';
+import { RowHeightMeasurements } from '../src/rendering/RowHeightMeasurements.ts';
+import { ViewportModel } from '../src/rendering/ViewportModel.ts';
+import type { FullWidthRowDescriptor } from '../src/grid/GridRowContentController';
+import { bindFullWidthMeasurements } from './fixtures/fullWidthMeasurements.ts';
 
 interface Row {
     id: string;
@@ -108,6 +113,102 @@ function display(hierarchy: ClientHierarchy<Row>): string[] {
 }
 
 describe('Shared client hierarchy tree projection', () => {
+    for (const mode of ['path', 'nested'] as const)
+        test(`${mode} measured real parent and child share a single height-only candidate`, () => {
+            let calls = 0;
+            const source = input(mode);
+            const view = prepareClientHierarchy({
+                ...source,
+                rowHeights: {
+                    estimate: 26,
+                    minHeight: 8,
+                    maxHeight: 100_000,
+                    fullWidthHeight: 26,
+                    getFullWidth: (): boolean => {
+                        calls++;
+                        return true;
+                    },
+                },
+            }).commit();
+            const viewport = new ViewportModel(26);
+            viewport.update({ width: 400, height: 100, scrollTop: 0, scrollLeft: 0 });
+            const measurements = new RowHeightMeasurements(8, 100_000);
+            let rows: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
+            const heights = new GridRowHeightController<Row>({
+                viewport,
+                rowHeight: 26,
+                bounds: { minHeight: 8, maxHeight: 100_000 },
+                options: {},
+                getHierarchy: (): ClientHierarchy<Row> => view,
+                getContentRows: (): typeof rows => rows,
+                getContentContext: (): string => 'accepted:1',
+                getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                    scrollTop: 0,
+                    scrollLeft: 0,
+                }),
+                writeOffsets: (): void => {},
+            });
+            try {
+                const initial = heights.prepareHierarchy(view);
+                initial.accept!();
+                viewport.setRowGeometry(initial.getCommittedGeometry!());
+                initial.commit(100);
+                const bindings = bindFullWidthMeasurements(
+                    heights.getFullWidthRows({ first: 0, last: 5 }, view),
+                    view.getRowGeometry()!,
+                    measurements,
+                    new Map([
+                        [0, 40],
+                        [1, 50],
+                    ]),
+                );
+                rows = bindings.rows;
+                const before = calls;
+                const batch = heights.prepareMeasuredHeights(measurements, bindings.inputs)!;
+                batch.assertCanCommit!();
+                batch.accept!();
+                viewport.setRowGeometry(batch.getCommittedGeometry!());
+                batch.commit(100);
+                assert.equal(view.getRowGeometry()!.heightOf(0), 40);
+                assert.equal(view.getRowGeometry()!.heightOf(1), 50);
+                assert.equal(calls, before);
+            } finally {
+                heights.destroy();
+                measurements.destroy();
+                view.destroy();
+            }
+        });
+    for (const mode of ['path', 'nested'] as const)
+        test(`${mode} full-width classification includes real parents but never fillers or totals`, () => {
+            const source = input(mode, undefined, { groupTotals: true, grandTotal: true });
+            const seen: string[] = [];
+            const candidate = prepareClientHierarchy({
+                ...source,
+                rowHeights: {
+                    estimate: 26,
+                    minHeight: 8,
+                    maxHeight: 100_000,
+                    fullWidthHeight: 120,
+                    getFullWidth: (params) => {
+                        assert.equal(params.kind, 'data');
+                        seen.push(params.data.id);
+                        return params.data.id === 'p';
+                    },
+                },
+            });
+            assert.deepEqual(
+                seen,
+                mode === 'path'
+                    ? ['p', 'high', 'low', 'other']
+                    : ['p', 'high', 'low', 'q', 'other'],
+            );
+            assert.equal(candidate.hierarchy.getRowGeometry()!.heightOf(0), 120);
+            const view = candidate.commit();
+            const handle = view.getDisplayRow(0)!.node.handle!;
+            assert.equal(view.getIndex().isFullWidth(handle), true);
+            assert.equal(view.getRowGeometry()!.heightOf(1), 26);
+            view.destroy();
+        });
     for (const mode of ['path', 'nested'] as const)
         test(`${mode} tree totals belong only to parents before and after collapse-all/expand-all`, () => {
             const initial = input(mode, undefined, { groupTotals: true, grandTotal: true });

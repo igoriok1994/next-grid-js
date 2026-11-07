@@ -50,6 +50,7 @@ interface NormalizedGridOptionsBase<T extends object> {
     getFullWidth?: GridOptions<T>['getFullWidth'];
     fullWidthRenderer?: GridOptions<T>['fullWidthRenderer'];
     fullWidthHeight: number;
+    fullWidthMeasureHeight: boolean;
     rowOverscan: number;
     columnOverscan: number;
     direction: 'ltr' | 'rtl';
@@ -238,19 +239,10 @@ export function normalizeGridOptions<T extends object>(
         throw new Error('Full-width renderer/height require getFullWidth');
     if (
         fullWidth &&
-        (!hasRowData ||
-            hasHierarchy ||
-            rowModelType ||
-            rowSelection ||
-            cellSelection ||
-            options.defaultColDef?.isEditable ||
-            options.columnDefs.some((column) => column.isEditable))
+        (!hasRowData || rowModelType) &&
+        (!rowIdentity || (rowIdentity.kind !== 'key' && rowIdentity.kind !== 'getter'))
     )
-        throw new Error(
-            'Full-width prototype currently requires read-only flat client rows without selection',
-        );
-    if (options.fullWidthHeight?.measureHeight === true)
-        throw new Error('Full-width measured height is not enabled in this prototype yet');
+        throw new Error('Full-width source rows require stable identity');
     const fullWidthHeight =
         options.fullWidthHeight?.estimatedHeight === undefined
             ? rowHeight
@@ -342,6 +334,7 @@ export function normalizeGridOptions<T extends object>(
         getFullWidth: options.getFullWidth,
         fullWidthRenderer: options.fullWidthRenderer,
         fullWidthHeight,
+        fullWidthMeasureHeight: fullWidth && options.fullWidthHeight?.measureHeight !== false,
         rowOverscan,
         columnOverscan,
         direction,

@@ -68,6 +68,8 @@ export interface HierarchyProjection<T extends object> {
     readonly rowGeometrySnapshot?: RowGeometry;
     getVersion(): number;
     isExpanded(handle: number): boolean;
+    isFullWidth(handle: number): boolean;
+    getRowHeight(handle: number): number | undefined;
     getChildCount(handle: number): number | undefined;
     getVisibleCount(): number;
     getVisibleExtent(): HierarchyExtent;
@@ -99,6 +101,7 @@ interface NodeRecord<T extends object> {
     readonly extent: HierarchyExtent;
     readonly childCountKind: 'estimated' | 'known' | 'final';
     readonly rowHeight?: number;
+    readonly fullWidth?: boolean;
     readonly pixelDelta?: number;
 }
 interface Candidate<T extends object> {
@@ -429,6 +432,12 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     isExpanded(handle: number): boolean {
         return this.records.get(handle)?.expanded ?? false;
     }
+    isFullWidth(handle: number): boolean {
+        return this.records.get(handle)?.fullWidth ?? false;
+    }
+    getRowHeight(handle: number): number | undefined {
+        return this.records.get(handle)?.rowHeight;
+    }
     getChildCount(handle: number): number | undefined {
         return this.records.get(handle)?.childCount;
     }
@@ -754,7 +763,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     }
 
     prepareRowHeights(
-        updates: readonly Readonly<{ handle: number; height: number }>[],
+        updates: readonly Readonly<{ handle: number; height: number; fullWidth?: boolean }>[],
         prepared?: Readonly<PreparedHierarchyIndexChange<T>>,
     ): Readonly<PreparedHierarchyIndexChange<T>> | null {
         this.assertActive();
@@ -766,7 +775,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         const work = { copied: 0 };
         let roots = base ? base.roots : this.roots;
         let changedHeight = false;
-        for (const { handle, height } of updates) {
+        for (const { handle, height, fullWidth } of updates) {
             if (!Number.isFinite(height)) throw new Error('Hierarchy row height must be finite');
             if (seen.has(handle)) throw new Error('Duplicate hierarchy height handle');
             seen.add(handle);
@@ -774,10 +783,26 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 ? undefined
                 : (patches.get(handle) ?? this.records.get(handle));
             if (!record) throw new Error('Unknown hierarchy height node handle');
+            if (fullWidth !== undefined && typeof fullWidth !== 'boolean')
+                throw new Error('Hierarchy full-width classification must be boolean');
+            if (
+                fullWidth &&
+                record.node.kind !== 'leaf' &&
+                !(record.node.kind === 'tree' && record.node.hasData)
+            )
+                throw new Error('Only real hierarchy rows can be full-width');
             const rowHeight = this.readHeight(height);
-            if (rowHeight === record.rowHeight) continue;
+            if (
+                rowHeight === record.rowHeight &&
+                (fullWidth === undefined || fullWidth === (record.fullWidth ?? false))
+            )
+                continue;
             changedHeight = true;
-            const preparedRecord = { ...record, rowHeight };
+            const preparedRecord = {
+                ...record,
+                rowHeight,
+                ...(fullWidth === undefined ? undefined : { fullWidth }),
+            };
             const changed = Object.freeze(
                 Object.assign(preparedRecord, this.metrics(preparedRecord, patches)),
             );
@@ -1188,6 +1213,19 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 assertCurrent();
                 if (removed.has(handle)) return false;
                 return (records.get(handle) ?? this.records.get(handle))?.expanded ?? false;
+            },
+            isFullWidth: (handle: number): boolean => {
+                assertCurrent();
+                return (
+                    !removed.has(handle) &&
+                    ((records.get(handle) ?? this.records.get(handle))?.fullWidth ?? false)
+                );
+            },
+            getRowHeight: (handle: number): number | undefined => {
+                assertCurrent();
+                return removed.has(handle)
+                    ? undefined
+                    : (records.get(handle) ?? this.records.get(handle))?.rowHeight;
             },
             getChildCount: (handle: number): number | undefined => {
                 assertCurrent();

@@ -107,7 +107,10 @@ test('v3 restore reconciles logical focus while preserving external DOM focus an
         window.nextGridInteractionFixture.grid.setColumnVisibility('c1', false),
     );
     expect(
-        await page.evaluate(() => window.nextGridInteractionFixture.grid.getFocusPosition()?.colId),
+        await page.evaluate(() => {
+            const focus = window.nextGridInteractionFixture.grid.getFocusPosition();
+            return focus && focus.kind !== 'fullWidth' ? focus.colId : null;
+        }),
     ).toBe('c2');
 });
 

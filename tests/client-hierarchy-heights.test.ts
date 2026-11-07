@@ -21,6 +21,9 @@ import { WindowedRowGeometry } from '../src/rendering/WindowedRowGeometry.ts';
 import { RowHeightIndex } from '../src/model/RowHeightIndex.ts';
 import { DetailRowGeometry } from '../src/rendering/DetailRowGeometry.ts';
 import type { HeightParams, RowHeightCallback } from '../src/types/layout';
+import { RowHeightMeasurements } from '../src/rendering/RowHeightMeasurements.ts';
+import type { FullWidthRowDescriptor } from '../src/grid/GridRowContentController';
+import { bindFullWidthMeasurements } from './fixtures/fullWidthMeasurements.ts';
 
 interface Row {
     id: string;
@@ -87,6 +90,172 @@ function branchHandle(view: ClientHierarchy<Row>, index = 0): number {
 }
 
 describe('Owned hierarchy height preparation', () => {
+    test('two measured real leaves commit through one hierarchy index without height or classifier callbacks', () => {
+        let callbacks = 0;
+        const source = input((params) => {
+            callbacks++;
+            return height(params);
+        });
+        const stateOwner = new HierarchyStateModel(source.state);
+        let view = prepareGridHierarchy(
+            {
+                ...source,
+                rowHeights: {
+                    ...source.rowHeights!,
+                    fullWidthHeight: 26,
+                    getFullWidth: (): boolean => {
+                        callbacks++;
+                        return true;
+                    },
+                },
+            },
+            stateOwner,
+        ).commit();
+        const viewport = new ViewportModel(26, 0);
+        viewport.update({ width: 400, height: 100, scrollTop: 0, scrollLeft: 0 });
+        const measurements = new RowHeightMeasurements(8, 100_000);
+        let rows: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
+        const controller = new GridRowHeightController<Row>({
+            viewport,
+            rowHeight: 26,
+            bounds: { minHeight: 8, maxHeight: 100_000 },
+            options: {},
+            getHierarchy: (): ClientHierarchy<Row> => view,
+            getFullWidth: view.getBuildContext().input.rowHeights?.getFullWidth,
+            getContentRows: (): typeof rows => rows,
+            getContentContext: (): string => 'accepted:1',
+            getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                scrollTop: 0,
+                scrollLeft: 0,
+            }),
+            writeOffsets: (): void => {},
+        });
+        try {
+            const initial = controller.prepareHierarchy(view);
+            assert.deepEqual([...(initial.fullWidth?.ranks ?? [])], [1, 2, 5]);
+            assert.equal(initial.fullWidth?.has(0), false);
+            assert.equal(initial.fullWidth?.has(1), true);
+            initial.accept!();
+            viewport.setRowGeometry(initial.getCommittedGeometry!());
+            initial.commit(100);
+            const bindings = bindFullWidthMeasurements(
+                controller.getFullWidthRows({ first: 0, last: 7 }, view),
+                view.getRowGeometry()!,
+                measurements,
+                new Map([
+                    [1, 40],
+                    [2, 50],
+                ]),
+            );
+            rows = bindings.rows;
+            const before = callbacks;
+            const candidate = controller.prepareMeasuredHeights(measurements, bindings.inputs)!;
+            assert.equal(view.getRowGeometry()!.heightOf(1), 26);
+            candidate.assertCanCommit!();
+            candidate.accept!();
+            viewport.setRowGeometry(candidate.getCommittedGeometry!());
+            candidate.commit(100);
+            assert.equal(view.getRowGeometry()!.heightOf(1), 40);
+            assert.equal(view.getRowGeometry()!.heightOf(2), 50);
+            assert.equal(callbacks, before);
+            assert.equal(view.getSourceModel().getDataVersion(), 0);
+            const handle = branchHandle(view);
+            const expand = (expanded: boolean): void => {
+                const change = prepareClientHierarchyExpansion(view, stateOwner, handle, expanded)!;
+                const nextPixels = controller.prepareHierarchy(change.hierarchy);
+                const old = view;
+                view = change.commit();
+                old.destroy();
+                nextPixels.accept!();
+                viewport.setRowGeometry(nextPixels.getCommittedGeometry!());
+                nextPixels.commit(100);
+            };
+            for (const expanded of [false, true]) {
+                expand(expanded);
+            }
+            assert.equal(view.getRowGeometry()!.heightOf(1), 40);
+            assert.equal(view.getRowGeometry()!.heightOf(2), 50);
+            expand(false);
+            const resetCalls = callbacks;
+            const reset = controller.prepareFullWidthMeasurementReset([
+                { sourceIndex: 2, rowId: 'a', sourceEpoch: 'old-epoch' },
+                { sourceIndex: 1, rowId: 'b', sourceEpoch: source.identity.getDataEpoch() },
+                { sourceIndex: 2, sourceEpoch: 'old-epoch' },
+            ]);
+            reset.assertCanCommit?.();
+            reset.accept?.();
+            viewport.setRowGeometry(reset.getCommittedGeometry!());
+            reset.commit(100);
+            assert.equal(callbacks, resetCalls);
+            expand(true);
+            assert.equal(view.getRowGeometry()!.heightOf(1), 26);
+            assert.equal(view.getRowGeometry()!.heightOf(2), 26);
+        } finally {
+            controller.destroy();
+            measurements.destroy();
+            view.destroy();
+        }
+    });
+    test('full-width classification shares prepared index records and excludes synthetic nodes', () => {
+        const seen: string[] = [];
+        let fail = false;
+        const source = input(height);
+        const options = {
+            ...source,
+            rowHeights: {
+                ...source.rowHeights!,
+                fullWidthHeight: 120,
+                getFullWidth: (
+                    params: Readonly<import('../src/types/layout').RealRowParams<Row>>,
+                ): boolean => {
+                    seen.push(params.data.id);
+                    assert.equal('kind' in params.address && params.address.kind, 'node');
+                    if (fail) throw new Error('classifier failed');
+                    return params.data.id === 'a';
+                },
+            },
+        };
+        let view = prepareClientHierarchy(options).commit();
+        assert.deepEqual(seen, ['a', 'b', 'c']);
+        const handle = view.getBuildContext().sourceLeaves[0];
+        assert.equal(view.getRowGeometry()!.heightOf(1), 120);
+        assert.equal(view.getIndex().isFullWidth(handle), true);
+        const viewport = new ViewportModel(26);
+        const controller = new GridRowHeightController<Row>({
+            viewport,
+            rowHeight: 26,
+            bounds: { minHeight: 8, maxHeight: 100_000 },
+            options: {},
+            getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                scrollTop: 0,
+                scrollLeft: 0,
+            }),
+            writeOffsets: (): void => {},
+        });
+        const contexts = controller.getFullWidthRows({ first: 0, last: 7 }, view);
+        assert.equal(contexts.size, 1);
+        assert.deepEqual(contexts.get(1)?.address, {
+            kind: 'node',
+            key: view.getDisplayedRowNode(1)!.key,
+        });
+        assert.equal(contexts.get(1)?.data.id, 'a');
+        const before = view.getRowGeometry();
+        seen.length = 0;
+        fail = true;
+        assert.throws(
+            () => prepareClientHierarchyHeightReset(view, new Set([handle])),
+            /classifier failed/,
+        );
+        assert.equal(view.getIndex().isFullWidth(handle), true);
+        assert.equal(view.getRowGeometry(), before);
+        fail = false;
+        const next = prepareClientHierarchyHeightReset(view, new Set([handle]));
+        assert.equal(next.index.isFullWidth(handle), true);
+        view = next.commit();
+        assert.equal(view.getIndex().isFullWidth(handle), true);
+        controller.destroy();
+        view.destroy();
+    });
     test('height reset validates filtered-out real source rows without adding display slots', () => {
         const seen: string[] = [];
         let invalid = false;

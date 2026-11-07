@@ -1,8 +1,11 @@
 import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
 import type { RowGeometry } from '../rendering/RowGeometry';
 import type { ViewportModel } from '../rendering/ViewportModel';
-import type { HeightParams, RowHeightOptions } from '../types/layout';
-import { GridHierarchyHeightController } from './GridHierarchyHeightController.ts';
+import type { HeightParams, RealRowParams, RowHeightOptions } from '../types/layout';
+import {
+    GridHierarchyHeightController,
+    hierarchyFullWidthKinds,
+} from './GridHierarchyHeightController.ts';
 import { RowHeightPreparationError } from './GridSourceHeightController.ts';
 import type { PreparedRowHeights } from './GridRowHeightController';
 
@@ -10,6 +13,8 @@ interface Services<T extends object> {
     readonly viewport: ViewportModel;
     readonly rowHeight: number;
     readonly options: Readonly<RowHeightOptions<T>>;
+    readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
+    readonly fullWidthHeight?: number;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;
 }
@@ -45,16 +50,17 @@ export class GridRemoteHierarchyHeightController<T extends object> {
         const services = this.services;
         if (!services) throw new Error('Cannot prepare destroyed hierarchy heights');
         const demand = this.demand(view);
+        const kinds = services.getFullWidth ? new Map<number, boolean>() : undefined;
         let patch: { readonly geometry: RowGeometry; readonly commit: () => void } | undefined;
         if (
             !repair &&
             (reset || !this.covers(this.accepted, demand)) &&
-            services.options.getHeight
+            (services.options.getHeight || services.getFullWidth)
         ) {
             if (!reset && this.failure && this.covers(this.failure.demand, demand))
                 throw this.failure.error;
             try {
-                const updates: { handle: number; height: number }[] = [];
+                const updates: { handle: number; height: number; fullWidth?: boolean }[] = [];
                 const handles = reset === true ? view.getKnownHeightHandles() : reset;
                 const positions = handles ?? ranks(demand.first, demand.last);
                 for (const rank of positions) {
@@ -74,8 +80,25 @@ export class GridRemoteHierarchyHeightController<T extends object> {
                                   dataVersion: view.getSourceModel().getDataVersion(),
                               })
                             : Object.freeze({ kind: 'synthetic', address, node });
-                    const value = services.options.getHeight(params);
-                    updates.push({ handle, height: value ?? services.rowHeight });
+                    const fullWidth =
+                        params.kind === 'data' && services.getFullWidth
+                            ? services.getFullWidth(params)
+                            : false;
+                    if (typeof fullWidth !== 'boolean')
+                        throw new Error('getFullWidth must return a boolean');
+                    kinds?.set(handle, fullWidth);
+                    if (fullWidth && (node.kind !== 'leaf' || !node.rowId))
+                        throw new Error('Full-width source rows require stable IDs');
+                    const value = fullWidth
+                        ? !reset && view.getIndex().isFullWidth(handle)
+                            ? view.getIndex().getRowHeight(handle)
+                            : services.fullWidthHeight
+                        : services.options.getHeight?.(params);
+                    updates.push({
+                        handle,
+                        height: value ?? services.rowHeight,
+                        ...(services.getFullWidth ? { fullWidth } : undefined),
+                    });
                 }
                 if (view.getHeightContext() !== demand.context || !view.isCurrent())
                     throw new Error('Stale hierarchy height preparation');
@@ -98,6 +121,7 @@ export class GridRemoteHierarchyHeightController<T extends object> {
         };
         return {
             ...prepared,
+            fullWidth: kinds ? hierarchyFullWidthKinds(view, kinds) : undefined,
             accept,
             commit: (height): void => {
                 accept();
@@ -108,6 +132,21 @@ export class GridRemoteHierarchyHeightController<T extends object> {
 
     cancelAnchor(): void {
         this.anchors.cancelAnchor();
+    }
+    prepareMeasuredValues(
+        view: RemoteHierarchyView<T>,
+        values: ReadonlyMap<number, number>,
+    ): PreparedRowHeights {
+        return this.anchors.prepareMeasuredValues(view, values);
+    }
+    adoptBoundView(view: RemoteHierarchyView<T>): void {
+        this.anchors.adoptBoundView(view);
+    }
+    prepareMeasuredHandles(
+        view: RemoteHierarchyView<T>,
+        values: ReadonlyMap<number, number>,
+    ): PreparedRowHeights {
+        return this.anchors.prepareMeasuredHandles(view, values);
     }
     destroy(): void {
         this.anchors.destroy();

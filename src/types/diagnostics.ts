@@ -43,6 +43,17 @@ export interface GridRenderDiagnostics {
     dom: GridDomDiagnostics;
     writes: GridRenderWrites;
     renderDurationMs: number;
+    rowContent?: Readonly<{
+        descriptors: number;
+        causal: number;
+        mounted: number;
+        pending: number;
+        measuredValues: number;
+        measurementEpochs: number;
+        sourceOrdinary: number;
+        sourceReserved: number;
+        ownedReserved: number;
+    }>;
 }
 
 export interface GridDiagnosticsOptions {

@@ -26,6 +26,8 @@ import {
     normalizeResultSelectionState,
 } from './GridStateV5.ts';
 import type { DetailState } from '../types';
+import type { FullWidthFocusPosition } from '../types/layout';
+import { normalizeFullWidthFocus } from '../model/FocusModel.ts';
 import {
     normalizeDateFilterOperand,
     normalizeDateTimeFilterOperand,
@@ -43,11 +45,13 @@ const COMPOUND_FILTER_KEYS = new Set(['type', 'operator', 'conditions']);
 export function splitGridStateInput(
     input: Readonly<GridStateInput>,
     details?: Readonly<DetailState>,
+    fullWidthFocus = false,
 ): {
     readonly processing: Readonly<GridStatePatch>;
     readonly columns?: Readonly<ColumnState>;
     readonly selection?: Readonly<SelectionState>;
     readonly hierarchy?: Readonly<HierarchyState>;
+    readonly focus?: Readonly<FullWidthFocusPosition> | null;
 } {
     assertRecord(input, 'Grid state patch');
     assertSerializableState(input);
@@ -71,7 +75,7 @@ export function splitGridStateInput(
     )
         throw new Error('Grid state version must be 1, 2, 3, 4 or 5');
     if (input.version === 5) {
-        assertInstalledPhase8State(input, details);
+        assertInstalledPhase8State(input, details, fullWidthFocus);
         if (input.selection?.version === 3) {
             normalizeResultSelectionState(input.selection);
             throw new Error('Selection v3 activation requires the WP7 pivot interaction runtime');
@@ -81,10 +85,19 @@ export function splitGridStateInput(
                 ([key]) => !(PHASE8_STATE_KEYS as readonly string[]).includes(key),
             ),
         );
-        return splitGridStateInput({ ...legacy, version: 4 } as Extract<
+        const result = splitGridStateInput({ ...legacy, version: 4 } as Extract<
             GridStateInput,
             { version: 4 }
         >);
+        return fullWidthFocus && Object.prototype.hasOwnProperty.call(input, 'focus')
+            ? {
+                  ...result,
+                  focus:
+                      input.focus === null
+                          ? null
+                          : normalizeFullWidthFocus(input.focus as FullWidthFocusPosition),
+              }
+            : result;
     }
     if (input.version === 1) return { processing: input };
     if (Object.prototype.hasOwnProperty.call(input, 'columns') && input.columns === undefined) {

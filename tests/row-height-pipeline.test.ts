@@ -223,7 +223,7 @@ describe('Prepared row-height geometry', () => {
         });
         const values = h.controller.prepareKnownReset([0, 2], read, resolve, fallback);
         assert.deepEqual(seen, [0, 2]);
-        assert.deepEqual([...values], [[0, 10]]);
+        assert.deepEqual([...values.heights], [[0, 10]]);
         const before = h.viewport.getRowGeometry(4);
         rows[2].height = 1;
         assert.throws(
@@ -237,8 +237,8 @@ describe('Prepared row-height geometry', () => {
                 throw new Error('duplicate callback read');
             },
             undefined,
-            new Set(values.keys()),
-            values,
+            new Set(values.heights.keys()),
+            values.heights,
         );
         assert.deepEqual(
             [0, 1, 2, 3].map((rank) => prepared.geometry.heightOf(rank)),

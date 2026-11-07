@@ -230,9 +230,12 @@ test('Tab and Shift+Tab navigate logical leaves and release at endpoints', async
     await page.keyboard.press('Tab');
     await expect
         .poll(() =>
-            page.evaluate(
-                () => (Reflect.get(window, 'editingProbe') as Probe).grid.getFocusPosition()?.colId,
-            ),
+            page.evaluate(() => {
+                const focus = (
+                    Reflect.get(window, 'editingProbe') as Probe
+                ).grid.getFocusPosition();
+                return focus?.kind === 'cell' ? focus.colId : null;
+            }),
         )
         .toBe('flag');
     await page.keyboard.press('Enter');
@@ -240,9 +243,12 @@ test('Tab and Shift+Tab navigate logical leaves and release at endpoints', async
     await page.keyboard.press('Shift+Tab');
     await expect
         .poll(() =>
-            page.evaluate(
-                () => (Reflect.get(window, 'editingProbe') as Probe).grid.getFocusPosition()?.colId,
-            ),
+            page.evaluate(() => {
+                const focus = (
+                    Reflect.get(window, 'editingProbe') as Probe
+                ).grid.getFocusPosition();
+                return focus?.kind === 'cell' ? focus.colId : null;
+            }),
         )
         .toBe('value');
 });

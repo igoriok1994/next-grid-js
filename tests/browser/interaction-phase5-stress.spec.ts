@@ -439,7 +439,8 @@ for (const lazy of [false, true])
                         const focusValid =
                             !focus ||
                             focus.kind === 'header' ||
-                            (focus.displayIndex >= 0 &&
+                            (focus.kind === 'cell' &&
+                                focus.displayIndex >= 0 &&
                                 focus.displayIndex < displayed &&
                                 rows.getRow(focus.displayIndex)?.id === focus.rowId);
                         const descendant = document

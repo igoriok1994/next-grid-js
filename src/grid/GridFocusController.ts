@@ -56,6 +56,7 @@ export class GridFocusController {
         else options.root.setAttribute('aria-label', options.ariaLabel ?? 'Data grid');
         options.root.addEventListener('focus', this.onFocus);
         options.root.addEventListener('blur', this.onBlur);
+        options.root.addEventListener('keydown', this.onContentKey);
         if (options.onBodyCellClick) options.root.addEventListener('click', this.onBodyCellClick);
         (options.ownedUiRoot ?? options.root).addEventListener('focusin', this.onFocusIn);
         (options.ownedUiRoot ?? options.root).addEventListener('focusout', this.onFocusOut);
@@ -117,6 +118,15 @@ export class GridFocusController {
         if (target?.closest('.grid-column-menu')) return false;
         if (this.ownsNavigationFocus()) {
             const position = options.getPosition();
+            if (position?.kind === 'fullWidth' && !event.shiftKey) {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') return true;
+                if (event.key === 'Enter' || event.key === 'F2') {
+                    const content = options.getBoundTarget(position);
+                    if (!content) return false;
+                    this.focusElement(content);
+                    return true;
+                }
+            }
             if (event.key === 'F2' && !event.shiftKey && position?.kind === 'cell') {
                 const control = options.getBodyControl?.(position);
                 if (!control) return false;
@@ -291,6 +301,7 @@ export class GridFocusController {
         this.clearDescendant();
         options.root.removeEventListener('focus', this.onFocus);
         options.root.removeEventListener('blur', this.onBlur);
+        options.root.removeEventListener('keydown', this.onContentKey);
         options.root.removeEventListener('click', this.onBodyCellClick);
         (options.ownedUiRoot ?? options.root).removeEventListener('focusin', this.onFocusIn);
         (options.ownedUiRoot ?? options.root).removeEventListener('focusout', this.onFocusOut);
@@ -306,6 +317,33 @@ export class GridFocusController {
         this.headerAnchor = null;
         this.pendingHeader = null;
     }
+
+    private readonly onContentKey = (event: KeyboardEvent): void => {
+        const options = this.options;
+        if (
+            !options ||
+            event.defaultPrevented ||
+            event.isComposing ||
+            event.key !== 'Escape' ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey
+        )
+            return;
+        const target = this.element(event.target);
+        const position = options.getPosition();
+        if (
+            !target ||
+            position?.kind !== 'fullWidth' ||
+            target.closest('.grid-interaction-root') !== options.root ||
+            !options.getBoundTarget(position)?.contains(target)
+        )
+            return;
+        this.requestDomFocus();
+        event.preventDefault();
+        event.stopPropagation();
+    };
 
     private readonly onBodyCellClick = (event: MouseEvent): void => {
         const options = this.options;

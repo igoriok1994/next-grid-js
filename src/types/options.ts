@@ -21,13 +21,7 @@ import type {
 } from './columns';
 import type { GridDiagnosticsOptions } from './diagnostics';
 import type { DetailOptions, DetailState } from './layout';
-import type {
-    RowHeightBounds,
-    RowHeightOptions,
-    DataRowHeightParams,
-    FullWidthParams,
-    MountedRowContent,
-} from './layout';
+import type { RowHeightBounds, RowHeightOptions, RealRowParams, FullWidthRenderer } from './layout';
 import type {
     CellMutationOptions,
     CellMutationResult,
@@ -91,6 +85,10 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     clearSelection(): void;
     getFocusPosition(): Readonly<FocusPosition>;
     setFocusedCell(cell: Readonly<CellAddress> | null, options?: Readonly<FocusOptions>): boolean;
+    setFocusedFullWidthRow(
+        row: Readonly<import('./layout').DisplayNodeOrRowAddress>,
+        options?: Readonly<FocusOptions>,
+    ): boolean;
     setFocusedHeader(colId: string, options?: Readonly<FocusOptions>): boolean;
     ensureRowVisible(row: Readonly<RowAddress>, alignment?: ScrollAlignment): boolean;
     ensureColumnVisible(colId: string, alignment?: ScrollAlignment): boolean;
@@ -167,8 +165,9 @@ interface GridOptionsBase<T extends object> {
     detail?: Readonly<DetailOptions<T>>;
     variableRowHeights?: false | Readonly<RowHeightOptions<T>>;
     rowHeightBounds?: Readonly<RowHeightBounds>;
-    getFullWidth?: (params: Readonly<DataRowHeightParams<T>>) => boolean;
-    fullWidthRenderer?: (params: Readonly<FullWidthParams<T>>) => MountedRowContent<T>;
+    getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
+    fullWidthRenderer?: FullWidthRenderer<T>;
+    /** Estimate defaults to rowHeight; intrinsic measurement defaults to true. */
     fullWidthHeight?: Readonly<{ estimatedHeight?: number; measureHeight?: boolean }>;
     rowOverscan?: number;
     columnOverscan?: number;

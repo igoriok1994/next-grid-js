@@ -50,7 +50,7 @@ import { createPaginationProjection } from '../client/ClientSidePagination.ts';
 import { prepareClientHierarchyRowHeights } from './ClientHierarchyRowHeights.ts';
 import { WindowedRowGeometry } from '../../rendering/WindowedRowGeometry.ts';
 import type { RowGeometry } from '../../rendering/RowGeometry';
-import type { RowHeightCallback } from '../../types/layout';
+import type { RealRowParams, RowHeightCallback } from '../../types/layout';
 import type { ClientRowTransactionCandidate } from '../client/ClientRowTransactions';
 
 export interface ClientHierarchyInput<T extends object> {
@@ -59,6 +59,8 @@ export interface ClientHierarchyInput<T extends object> {
         minHeight: number;
         maxHeight: number;
         getHeight?: RowHeightCallback<T>;
+        getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
+        fullWidthHeight?: number;
     }>;
     readonly tree?: Readonly<PreparedTreeInventory<T>>;
     readonly rowModel: ClientSideRowModel<T>;
@@ -77,6 +79,7 @@ export interface PreparedClientHierarchy<T extends object> {
     readonly counts: Readonly<HierarchyCounts>;
     readonly pagination: Readonly<PaginationState>;
     readonly baseRevision: number;
+    readonly filteredFullWidthSourceIndices?: ReadonlySet<number>;
     bindAuthoredState(state: Readonly<ActiveState>): void;
     assertCanCommit(): void;
     commit(): ClientHierarchy<T>;
@@ -143,6 +146,42 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
                 ),
             };
         return this.geometry.value;
+    }
+    /** Height-only publication leaves source, grouping state and data events untouched. */
+    prepareHeightPatch(updates: readonly Readonly<{ handle: number; height: number }>[]): {
+        readonly geometry: RowGeometry;
+        readonly getCommittedGeometry: () => RowGeometry;
+        readonly assertCanCommit: () => void;
+        readonly commit: () => void;
+    } {
+        this.assertReady();
+        const context = this.context;
+        const change = context.index.prepareRowHeights(updates);
+        const version = context.index.getVersion();
+        const geometry = new WindowedRowGeometry(
+            (change?.projection ?? context.index).rowGeometry!,
+            context.projection.windowStart,
+            context.projection.windowLength,
+        );
+        const assertCanCommit = (): void => {
+            this.assertReady();
+            if (
+                context !== this.context ||
+                context.sourceVersion !== context.input.rowModel.getDataVersion() ||
+                context.index.getVersion() !== version
+            )
+                throw new Error('Stale client height patch');
+            if (change) context.index.assertCanCommit(change);
+        };
+        return {
+            geometry,
+            getCommittedGeometry: (): RowGeometry => this.getRowGeometry()!,
+            assertCanCommit,
+            commit: (): void => {
+                assertCanCommit();
+                if (change) context.index.commitPrepared(change);
+            },
+        };
     }
     getAggregates(): Readonly<PreparedAggregates> {
         return this.context.aggregates;
@@ -253,6 +292,13 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
 
     getHeightHandle(value: Readonly<HierarchyNodeKey>): number | undefined {
         return this.nodeHandle(value);
+    }
+    getHeightSourceIndex(handle: number): number | undefined {
+        this.assertReadable();
+        return (
+            this.context.leaves.get(handle)?.sourceIndex ??
+            this.context.groups.get(handle)?.sourceIndex
+        );
     }
 
     /** Hierarchy-owned display scalars; never invoke a leaf callback with fake data. */
@@ -984,12 +1030,16 @@ function finishCandidate<T extends object>(
         previous === undefined,
         inventory.index !== previous?.getIndex(),
     );
+    const filteredFullWidthSources =
+        heightIndices && inventory.input.rowHeights?.getFullWidth ? new Set<number>() : undefined;
     try {
         const heights = prepareClientHierarchyRowHeights(
             hierarchy,
             inventory,
             participants?.index,
             heightIndices,
+            previous,
+            filteredFullWidthSources,
         );
         if (heights) {
             participants = { ...participants, index: heights };
@@ -1020,6 +1070,9 @@ function finishCandidate<T extends object>(
         counts: inventory.counts,
         pagination: inventory.projection.pagination,
         baseRevision: inventory.aggregates.baseRevision,
+        ...(filteredFullWidthSources?.size
+            ? { filteredFullWidthSourceIndices: filteredFullWidthSources }
+            : undefined),
         bindAuthoredState: (state: Readonly<ActiveState>): void => {
             assertCanCommit();
             // The coordinator supplies its normalized authored participant for this view.

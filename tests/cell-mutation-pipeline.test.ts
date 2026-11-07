@@ -420,6 +420,36 @@ describe('Atomic fill commands', () => {
         );
     });
 
+    test('full-width fill rejection precedes every source sample read', () => {
+        const cell = (displayIndex: number): { row: { displayIndex: number }; colId: string } => ({
+            row: { displayIndex },
+            colId: 'value',
+        });
+        let reads = 0;
+        assert.throws(
+            () =>
+                prepareFillPlan(
+                    { start: cell(0), end: cell(0) },
+                    { start: cell(0), end: cell(2) },
+                    {
+                        rowCount: 3,
+                        columns: ['value'],
+                        getDisplayIndexById: (): undefined => undefined,
+                        getSourceIndex: (index): number => {
+                            reads++;
+                            return index;
+                        },
+                        assertCellRows: (): never => {
+                            throw new Error('Full-width row has no cells');
+                        },
+                    },
+                    10,
+                ),
+            /Full-width/,
+        );
+        assert.equal(reads, 0);
+    });
+
     test('samples every raw source value before any target parser runs', () => {
         let generation = 0;
         const calls: string[] = [];

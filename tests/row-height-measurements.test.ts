@@ -97,3 +97,27 @@ test('pending diagnostics are bounded by retained metadata and do not suppress a
     assert.deepEqual(measurements.takeDiagnostics(), []);
     measurements.destroy();
 });
+
+test('the explicit causal roster stays bounded independently of its value LRU', () => {
+    const measurements = new RowHeightMeasurements(8, 100, 2);
+    measurements.setEpochCapacity(3);
+    const epoch = {};
+    let current = 26;
+    const first = measurements.mount('a', epoch, 1);
+    for (let i = 0; i < 3; i++) {
+        measurements.prepare(first, current + 2, current, 1)!.commit();
+        current += 2;
+    }
+    measurements.unmount(first);
+    for (const key of ['b', 'c']) measurements.unmount(measurements.mount(key, {}, 1));
+    assert.equal(measurements.size, 2);
+    assert.equal(measurements.epochCount, 3);
+    assert.throws(() => measurements.mount('d', {}, 1), /capacity/);
+    const remount = measurements.mount('a', epoch, 2);
+    assert.equal(measurements.prepare(remount, 50, current, 2), null);
+    measurements.invalidate('a');
+    const next = measurements.mount('a', {}, 3);
+    assert.ok(measurements.prepare(next, 50, current, 3));
+    measurements.destroy();
+    assert.equal(measurements.epochCount, 0);
+});

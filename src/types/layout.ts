@@ -107,7 +107,7 @@ export interface DataRowHeightParams<T extends object> {
 }
 
 export interface RealRowParams<T extends object> extends DataRowHeightParams<T> {
-    readonly address: Readonly<DisplayNodeOrRowAddress>;
+    readonly address: Readonly<RowHeightAddress>;
 }
 
 export type HeightParams<T extends object> =
@@ -169,7 +169,7 @@ export interface DetailOptions<T extends object> {
     readonly measureHeight?: boolean;
 }
 
-/** Final mount contracts; prototype callbacks retain their installed narrower context. */
+/** Synchronous full-width mount context; measured detail remains a separate capability. */
 export interface RowContentParams<T extends object> extends RealRowParams<T> {
     readonly displayIndex: number;
     readonly document: Document;

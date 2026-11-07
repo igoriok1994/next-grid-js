@@ -31,7 +31,11 @@ test('construction and filtering prepare height rows only for the enabled layout
                 updatePresentation: (): void => {},
                 preparePresentation: (candidate): (() => void) => {
                     candidates.push(candidate.getHeightRow !== undefined);
-                    if (candidate.getHeightRow) heightRows.push(candidate.getHeightRow(0).data.id);
+                    if (candidate.getHeightRow) {
+                        const row = candidate.getHeightRow(0);
+                        assert.ok(row);
+                        heightRows.push(row.data.id);
+                    }
                     return (): void => {};
                 },
             },
@@ -74,6 +78,164 @@ test('uninstalled Phase 8 capability options never silently activate', () => {
         assert.throws(() => normalizeGridOptions(options(extra)), /not installed/);
 });
 
+test('disabled full-width measurement and explicit false allocate no observer', () => {
+    const disabled = normalizeGridOptions(options());
+    assert.equal(Reflect.get(disabled, 'fullWidthMeasureHeight'), false);
+    const prototype = normalizeGridOptions(
+        options({
+            getFullWidth: (): boolean => true,
+            fullWidthRenderer: (): never => {
+                throw new Error('normalization must not mount');
+            },
+            fullWidthHeight: { estimatedHeight: 120, measureHeight: false },
+        }),
+    );
+    assert.equal(Reflect.get(prototype, 'fullWidthMeasureHeight'), false);
+});
+
+test('WP3 admission defaults full-width estimate to rowHeight and measurement to true', () => {
+    for (const rowHeight of [26, 13.5]) {
+        const common = {
+            rowHeight,
+            rowSelection: false,
+            cellSelection: false,
+            getFullWidth: (): boolean => true,
+            fullWidthRenderer: (): never => {
+                throw new Error('normalization must not mount');
+            },
+        };
+        const normalized = normalizeGridOptions(options(common));
+        assert.equal(normalized.fullWidthHeight, rowHeight);
+        assert.equal(normalized.fullWidthMeasureHeight, true);
+        assert.equal(
+            normalizeGridOptions(options({ ...common, fullWidthHeight: { measureHeight: false } }))
+                .fullWidthMeasureHeight,
+            false,
+        );
+    }
+});
+
+for (const [name, source] of [
+    ['grouped', { rowGrouping: { columns: ['id'] } }],
+    [
+        'path',
+        { treeData: { getDataPath: (row: { id: string }): readonly string[] => ['root', row.id] } },
+    ],
+    ['nested', { treeData: { getChildren: (): undefined => undefined } }],
+    [
+        'direct',
+        {
+            rowData: undefined,
+            rowSource: {
+                getRowCount: (): never => {
+                    throw new Error('must not read source');
+                },
+                getRow: (): never => {
+                    throw new Error('must not read source');
+                },
+            },
+        },
+    ],
+    [
+        'infinite',
+        {
+            rowData: undefined,
+            rowModelType: 'infinite',
+            datasource: {
+                getRows: (): never => {
+                    throw new Error('must not fetch');
+                },
+            },
+        },
+    ],
+    [
+        'serverSide',
+        {
+            rowData: undefined,
+            rowModelType: 'serverSide',
+            datasource: {
+                getRows: (): never => {
+                    throw new Error('must not fetch');
+                },
+            },
+        },
+    ],
+    [
+        'viewport',
+        {
+            rowData: undefined,
+            rowModelType: 'viewport',
+            viewportDatasource: {
+                connect: (): never => {
+                    throw new Error('must not connect');
+                },
+            },
+        },
+    ],
+    [
+        'server-grouped',
+        {
+            rowData: undefined,
+            rowModelType: 'serverSide',
+            rowGrouping: { columns: ['id'] },
+            datasource: {
+                getRows: (): never => {
+                    throw new Error('must not fetch');
+                },
+            },
+        },
+    ],
+] as const) {
+    test(`WP3 admission normalizes ${name} full-width rows without consumer callbacks`, () => {
+        let calls = 0;
+        const normalized = normalizeGridOptions(
+            options({
+                ...source,
+                getRowId: (row: { id: string }): string => {
+                    calls++;
+                    return row.id;
+                },
+                rowSelection: false,
+                cellSelection: false,
+                getFullWidth: (): boolean => {
+                    calls++;
+                    return true;
+                },
+                fullWidthRenderer: (): never => {
+                    calls++;
+                    throw new Error('must not mount');
+                },
+            }),
+        );
+        assert.equal(normalized.fullWidthMeasureHeight, true);
+        assert.equal(calls, 0);
+    });
+}
+
+test('WP3 non-client full-width rows require stable identity, not generated coordinates', () => {
+    for (const generateRowId of [undefined, 'index', 'uuid'])
+        assert.throws(
+            () =>
+                normalizeGridOptions(
+                    options({
+                        rowData: undefined,
+                        rowSource: {
+                            getRowCount: (): number => 100,
+                            getRow: (index: number): { id: string } => ({ id: String(index) }),
+                        },
+                        rowSelection: false,
+                        cellSelection: false,
+                        generateRowId,
+                        getFullWidth: (): boolean => true,
+                        fullWidthRenderer: (): never => {
+                            throw new Error('must not mount');
+                        },
+                    }),
+                ),
+            /stable.*identity|do not support UUID generation/i,
+        );
+});
+
 test('malformed future runtime limits reject rather than being ignored', () => {
     for (const pivotColumnLimit of [null, 0, -1, 1.5, 4097, Infinity, NaN])
         assert.throws(
@@ -108,7 +270,7 @@ test('unsafe overscan and explicit null dimensions reject', () => {
         assert.throws(() => normalizeGridOptions(options(extra)));
 });
 
-test('client hierarchy height normalization invokes no callbacks and keeps deferred content guards', () => {
+test('client hierarchy height and full-width normalization invoke no callbacks', () => {
     let calls = 0;
     const getHeight = (): number => {
         calls++;
@@ -121,19 +283,17 @@ test('client hierarchy height normalization invokes no callbacks and keeps defer
         assert.doesNotThrow(() =>
             normalizeGridOptions(options({ ...hierarchy, variableRowHeights: { getHeight } })),
         );
-        assert.throws(
-            () =>
-                normalizeGridOptions(
-                    options({
-                        ...hierarchy,
-                        variableRowHeights: { getHeight },
-                        getFullWidth: (): boolean => true,
-                        fullWidthRenderer: (): never => {
-                            throw new Error('must not mount');
-                        },
-                    }),
-                ),
-            /flat client/,
+        assert.doesNotThrow(() =>
+            normalizeGridOptions(
+                options({
+                    ...hierarchy,
+                    variableRowHeights: { getHeight },
+                    getFullWidth: (): boolean => true,
+                    fullWidthRenderer: (): never => {
+                        throw new Error('must not mount');
+                    },
+                }),
+            ),
         );
     }
     assert.equal(calls, 0);

@@ -6,7 +6,91 @@ import { DirectRowModel } from '../src/model/RowModel.ts';
 import { ViewportModel } from '../src/rendering/ViewportModel.ts';
 import type { DataRowHeightParams } from '../src/types/layout';
 
+test('measured source reserves survive ordinary LRU eviction in the same pixel owner', () => {
+    const cache = new SourceRowHeights(26, 8, 100, 2);
+    const owner = {};
+    let revision = 1;
+    let reads = 0;
+    const prepare = (first: number, last: number): ReturnType<SourceRowHeights['prepare']> =>
+        cache.prepare({
+            owner,
+            cohort: 1,
+            revision,
+            count: 100,
+            first,
+            last,
+            read: (): number => {
+                reads++;
+                return 26;
+            },
+            assertCurrent: (): void => {},
+        });
+    prepare(0, 1).commit();
+    const initial = cache.geometry;
+    const correction = cache.prepareCorrections(new Map([[0, 40]]), 2);
+    assert.equal(cache.geometry, initial);
+    correction.assertCanCommit();
+    correction.commit();
+    for (let rank = 2; rank < 12; rank += 2) prepare(rank, rank + 1).commit();
+    assert.equal(cache.geometry!.heightOf(0), 40);
+    assert.equal(cache.size, 2);
+    assert.equal(cache.reserveSize, 1);
+    const before = reads;
+    prepare(0, 1).commit();
+    assert.equal(reads, before + 1, 'only the ordinary row needs callback work on return');
+    assert.equal(cache.geometry!.heightOf(0), 40);
+    revision++;
+    prepare(0, 1).commit();
+    assert.equal(cache.geometry!.heightOf(0), 26);
+    assert.equal(cache.reserveSize, 0);
+    cache.destroy();
+});
+
 type HeightInput = DataRowHeightParams<{ id: number }> & { address: { displayIndex: number } };
+
+test('fresh source projection publishes one prepared index into its committed numeric context', () => {
+    const cache = new SourceRowHeights(26, 8, 100, 8);
+    const owner = {};
+    const base = {
+        owner,
+        cohort: 1,
+        revision: 1,
+        count: 3,
+        first: 0,
+        last: 2,
+        assertCurrent: (): void => {},
+    };
+    cache.prepare({ ...base, read: (rank): number => (rank === 1 ? 80 : 26) }).commit();
+    cache.prepareCorrections(new Map([[1, 90]])).commit();
+    const before = cache.geometry;
+    let reads = 0;
+    const page = cache.prepare({
+        ...base,
+        fresh: true,
+        read: (rank): number => {
+            reads++;
+            return rank === 2 ? 80 : 26;
+        },
+    });
+    assert.equal(cache.geometry, before);
+    assert.equal(cache.reserveSize, 1);
+    assert.deepEqual(
+        [0, 1, 2].map((rank) => page.geometry.heightOf(rank)),
+        [26, 26, 80],
+    );
+    assert.throws(() => page.commit({ cohort: -1, revision: 2 }), /context/);
+    assert.equal(cache.geometry, before);
+    page.commit({ cohort: 2, revision: 3 });
+    assert.equal(cache.hasContext(owner, 2, 3), true);
+    assert.equal(cache.geometry, page.geometry);
+    assert.equal(cache.reserveSize, 0);
+    assert.equal(reads, 3, 'publication reads no source payloads');
+    assert.throws(() => page.assertCanCommit(), /stale/i);
+    const ordinary = cache.prepare({ ...base, cohort: 2, revision: 3, read: (): number => 26 });
+    assert.throws(() => ordinary.commit({ cohort: 9, revision: 9 }), /context/);
+    ordinary.commit();
+    cache.destroy();
+});
 
 test('configured identity outranks a source provider in height callback contexts', () => {
     let providerCalls = 0;

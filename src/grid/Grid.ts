@@ -47,6 +47,7 @@ import type {
     HierarchyCounts,
     HierarchyOptions,
     RowGroupingOptions,
+    IndexRange,
 } from '../types';
 import { ColumnModel, SELECTION_COLUMN_WIDTH, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -61,6 +62,7 @@ import {
     type PreparedGridEditor,
     type VisibilityRequest,
 } from './GridCommandPipeline.ts';
+import { CellEligibilityError } from '../model/SelectionModel.ts';
 import { HeaderInteractionController } from './HeaderInteractionController.ts';
 import { FooterInteractionController } from './FooterInteractionController.ts';
 import { ColumnResizeController } from './ColumnResizeController.ts';
@@ -92,6 +94,7 @@ import {
     FLAT_HIERARCHY_STATE,
 } from '../data/hierarchy/HierarchyNormalization';
 import { prepareTreeInput } from '../data/hierarchy/TreeIngestion';
+import { hierarchyNodeKeysEqual } from '../data/hierarchy/HierarchyKey';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { resolveOverlayState } from '../rendering/OverlayModel.ts';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
@@ -104,7 +107,13 @@ import { RowIdentityModel, getRowKeyId } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer, type RowRenderResult } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
+import { RowHeightMeasurements } from '../rendering/RowHeightMeasurements';
 import { GridRowHeightController, type PreparedRowHeights } from './GridRowHeightController';
+import {
+    GridRowContentController,
+    type FullWidthRowDescriptor,
+    type ContentMetricSnapshot,
+} from './GridRowContentController.ts';
 import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { cellPoolCapacity, LayoutCapacityError } from '../rendering/LayoutCapacity.ts';
 import { RowHeightPreparationError } from './GridSourceHeightController.ts';
@@ -196,6 +205,15 @@ export class Grid<T extends object> implements GridApi<T> {
     private destroyed = false;
     private initialized = false;
     private rowHeightController: GridRowHeightController<T> | null = null;
+    private rowContentController: GridRowContentController<T> | null = null;
+    private pendingHeightPresentation = false;
+    private measurementFailureKey: string | null = null;
+    private fullWidthBinding: {
+        first: number;
+        last: number;
+        context: string;
+        projection: number;
+    } | null = null;
     private rowHeightResetVersion = 0;
     private layoutLimit: {
         hostWidth: number;
@@ -226,7 +244,12 @@ export class Grid<T extends object> implements GridApi<T> {
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
         // Long-lived input closures must not capture options containing the original dataset.
-        const { rowHeight, rowSelection, cellSelection } = normalized;
+        const {
+            rowHeight,
+            rowSelection,
+            cellSelection,
+            getFullWidth: fullWidthClassifier,
+        } = normalized;
         const variableHeights = normalized.variableRowHeights;
         const advancedRows =
             variableHeights !== false ||
@@ -270,7 +293,13 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.headerRowCount = groups.getDepth() + 1;
         const initialState = options.initialState
-            ? splitGridStateInput(options.initialState)
+            ? structuredClone(
+                  splitGridStateInput(
+                      options.initialState,
+                      undefined,
+                      normalized.getFullWidth !== undefined,
+                  ),
+              )
             : undefined;
         const configuredHierarchy = normalizeHierarchyOptions(
             normalized.hierarchy,
@@ -424,7 +453,19 @@ export class Grid<T extends object> implements GridApi<T> {
                   }
                 : undefined,
             normalized.fullWidthRenderer
-                ? new RowContentLifecycle(normalized.fullWidthRenderer)
+                ? new RowContentLifecycle(normalized.fullWidthRenderer, {
+                      api: this,
+                      attach: (slot, params, inner): void =>
+                          this.rowContentController?.attach(slot, params, inner),
+                      detach: (slot): void => this.rowContentController?.detach(slot),
+                      beforeRetire: (slot): void => {
+                          if (
+                              !this.destroyed &&
+                              slot.contentHost?.contains(this.container.ownerDocument.activeElement)
+                          )
+                              this.focusController.requestDomFocus();
+                      },
+                  })
                 : undefined,
             normalized.detail
                 ? new DetailContentLifecycle(normalized.detail, (): void => this.scheduleRender())
@@ -439,13 +480,16 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.commandPipeline = new GridCommandPipeline({
             rowHeights:
-                variableHeights === false
+                variableHeights === false && !normalized.getFullWidth
                     ? undefined
                     : Object.freeze({
                           estimate: rowHeight,
                           minHeight: heightBounds.minHeight,
                           maxHeight: heightBounds.maxHeight,
-                          getHeight: variableHeights.getHeight,
+                          getHeight:
+                              variableHeights === false ? undefined : variableHeights.getHeight,
+                          getFullWidth: normalized.getFullWidth,
+                          fullWidthHeight: normalized.fullWidthHeight,
                       }),
             rowModel: currentRowModel,
             hierarchy: hierarchy.mode === 'flat' ? undefined : hierarchy,
@@ -527,6 +571,20 @@ export class Grid<T extends object> implements GridApi<T> {
                 },
                 ensureVisible: (request): boolean => this.ensureVisibility(request),
                 canFocus: (position): boolean => this.canFocus(position),
+                getFullWidthAddress: normalized.getFullWidth
+                    ? (index): Readonly<import('../types/layout').RealRowAddress> | undefined =>
+                          this.getFullWidthFocusAddress(index)
+                    : undefined,
+                assertCellRows: normalized.getFullWidth
+                    ? (first, last): void => {
+                          if (this.rowHeightController?.hasFullWidthRows(first, last))
+                              throw new CellEligibilityError();
+                      }
+                    : undefined,
+                assertCellSource: normalized.getFullWidth
+                    ? (index, params): void =>
+                          this.assertFullWidthSourceCell(index, fullWidthClassifier!, params)
+                    : undefined,
                 focusDom: (): void => this.focusController.requestDomFocus(),
             },
             initialColumns: initialState?.columns,
@@ -704,6 +762,28 @@ export class Grid<T extends object> implements GridApi<T> {
         if (normalized.detail)
             this.detailController = new GridDetailController(normalized.detail.isMaster);
         if (advancedRows) {
+            if (normalized.getFullWidth)
+                this.rowContentController = new GridRowContentController(
+                    () => this.rowPool.getRowCapacity(),
+                    normalized.fullWidthMeasureHeight
+                        ? {
+                              root: this.dom.gridContainer,
+                              measurements: new RowHeightMeasurements(
+                                  heightBounds.minHeight,
+                                  heightBounds.maxHeight,
+                              ),
+                              getGeometry: ():
+                                  | import('../rendering/RowGeometry').RowGeometry
+                                  | null =>
+                                  this.rowHeightController?.getMeasurementGeometry(
+                                      this.displayedRowCount,
+                                  ) ?? null,
+                              getContext: (): string =>
+                                  this.commandPipeline.getRowProjectionStamp(),
+                              requestFrame: (): void => this.scheduleRender(),
+                          }
+                        : undefined,
+                );
             // Keep optional identity callbacks out of the shared constructor context.
             const heightIdGetter = normalized.getRowId;
             const heightIdentity = normalized.rowIdentity;
@@ -714,6 +794,26 @@ export class Grid<T extends object> implements GridApi<T> {
                 options: variableHeights === false ? {} : variableHeights,
                 getContext: (): string =>
                     `${this.commandPipeline.getRowProjectionStamp()}:${this.columnModel.getLayoutSnapshot().layoutVersion}`,
+                getContentContext: normalized.getFullWidth
+                    ? (): string => this.commandPipeline.getRowProjectionStamp()
+                    : undefined,
+                getContentRows: normalized.getFullWidth
+                    ? (): ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> =>
+                          this.rowContentController!.getRows()
+                    : undefined,
+                getMeasurementCapacity: normalized.getFullWidth
+                    ? (): number => this.rowContentController!.getMeasurementCapacity()
+                    : undefined,
+                getHierarchy: normalized.getFullWidth
+                    ? ():
+                          | ReturnType<GridCommandPipeline<T>['getClientHierarchy']>
+                          | RemoteHierarchyView<T> => {
+                          const view = this.commandPipeline.getHierarchyView();
+                          return view instanceof RemoteHierarchyView
+                              ? view
+                              : this.commandPipeline.getClientHierarchy();
+                      }
+                    : undefined,
                 getFullWidth: normalized.getFullWidth,
                 fullWidthHeight: normalized.fullWidthHeight,
                 detailHeight: normalized.detail?.estimatedHeight ?? 200,
@@ -742,6 +842,15 @@ export class Grid<T extends object> implements GridApi<T> {
                 dom: this.dom,
                 direction: this.direction,
                 minCenterWidth: this.minCenterWidth,
+                acceptRowGeometry: !advancedRows
+                    ? undefined
+                    : (heights, invalidation): void => {
+                          this.commandPipeline.runDatasourceCallback(() => {
+                              heights?.assertCanCommit?.();
+                              invalidation?.assertCanCommit();
+                              heights?.accept?.();
+                          });
+                      },
                 validatePoolCapacity: !advancedRows
                     ? undefined
                     : (candidate, metrics, geometry): void => {
@@ -768,10 +877,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 prepareRowGeometry: !advancedRows
                     ? undefined
                     : (candidate): PreparedRowHeights => {
-                          if (candidate.heightHierarchy && this.dom.bodyRowContent)
-                              throw new Error(
-                                  'Hierarchy with detail/full-width content is not enabled',
-                              );
+                          if (candidate.heightHierarchy && detailEnabled)
+                              throw new Error('Hierarchy with detail content is not enabled');
                           if (candidate.heightHierarchy instanceof RemoteHierarchyView)
                               return this.rowHeightController!.prepareRemoteHierarchy(
                                   candidate.heightHierarchy,
@@ -779,11 +886,21 @@ export class Grid<T extends object> implements GridApi<T> {
                                   candidate.heightHandles,
                               );
                           if (candidate.heightSourceModel) {
+                              const source = this.getSourceHeightView(
+                                  candidate.heightSourceModel,
+                                  candidate.heightValues,
+                                  candidate.fullWidthValues,
+                              );
                               return this.rowHeightController!.prepareSource(
-                                  this.getSourceHeightView(
-                                      candidate.heightSourceModel,
-                                      candidate.heightValues,
-                                  ),
+                                  candidate.heightSourceTransition
+                                      ? {
+                                            ...source,
+                                            transition: candidate.heightSourceTransition,
+                                            read:
+                                                candidate.getHeightRow ??
+                                                ((): undefined => undefined),
+                                        }
+                                      : source,
                                   candidate.rowCount,
                                   candidate.heightDemand ?? false,
                                   candidate.heightReset,
@@ -822,6 +939,10 @@ export class Grid<T extends object> implements GridApi<T> {
                               candidate.detailExpansion,
                               candidate.heightIndices,
                               candidate.heightValues,
+                              candidate.fullWidthValues,
+                              undefined,
+                              candidate.heightOwner ?? rows,
+                              candidate.heightReserveKeys,
                           );
                       },
                 viewport: this.viewportModel,
@@ -998,7 +1119,17 @@ export class Grid<T extends object> implements GridApi<T> {
         const fillEnabled = normalized.fill !== false;
         this.keyboardController = new GridKeyboardController({
             root: this.dom.gridRoot,
-            getPosition: (): Readonly<NavigationTarget> => this.commandPipeline.getFocusPosition(),
+            getPosition: (): Readonly<NavigationTarget> => {
+                const focus = this.commandPipeline.getFocusPosition();
+                if (focus?.kind !== 'fullWidth') return focus;
+                const displayIndex = this.commandPipeline.getFullWidthDisplayIndex(focus.row);
+                const colId =
+                    focus.preferredColId ??
+                    getReachableLeafIds(this.columnModel.getLayoutSnapshot())[0];
+                return displayIndex !== undefined && colId
+                    ? { kind: 'cell', displayIndex, colId }
+                    : null;
+            },
             getContext: (): Readonly<NavigationContext> => ({
                 colIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
                 rowCount: this.commandPipeline.getDisplayedRowCount(),
@@ -1023,30 +1154,41 @@ export class Grid<T extends object> implements GridApi<T> {
                       })
                     : undefined,
             onNavigate: (target, extend): boolean =>
-                extend && target?.kind === 'cell'
-                    ? this.commandPipeline.selectCellFromUi(
-                          target.displayIndex,
-                          target.colId,
-                          'extend',
-                          false,
-                          true,
-                      )
-                    : target?.kind === 'header'
-                      ? this.commandPipeline.setFocusedHeader(
+                extend && this.commandPipeline.getFocusPosition()?.kind === 'fullWidth'
+                    ? false
+                    : !extend &&
+                        target?.kind === 'cell' &&
+                        this.getFullWidthFocusAddress(target.displayIndex)
+                      ? this.commandPipeline.setFocusedFullWidthRow(
+                            { displayIndex: target.displayIndex },
+                            { focusDom: false },
+                            'ui',
                             target.colId,
-                            { focusDom: false },
-                            'ui',
                         )
-                      : this.commandPipeline.setFocusedCell(
-                            target
-                                ? {
-                                      row: { displayIndex: target.displayIndex },
-                                      colId: target.colId,
-                                  }
-                                : null,
-                            { focusDom: false },
-                            'ui',
-                        ),
+                      : extend && target?.kind === 'cell'
+                        ? this.commandPipeline.selectCellFromUi(
+                              target.displayIndex,
+                              target.colId,
+                              'extend',
+                              false,
+                              true,
+                          )
+                        : target?.kind === 'header'
+                          ? this.commandPipeline.setFocusedHeader(
+                                target.colId,
+                                { focusDom: false },
+                                'ui',
+                            )
+                          : this.commandPipeline.setFocusedCell(
+                                target
+                                    ? {
+                                          row: { displayIndex: target.displayIndex },
+                                          colId: target.colId,
+                                      }
+                                    : null,
+                                { focusDom: false },
+                                'ui',
+                            ),
             onControlKey: (event): boolean =>
                 (this.editController?.handleActiveKey(event) ?? false) ||
                 this.focusController.handleControlKey(event) ||
@@ -1061,6 +1203,17 @@ export class Grid<T extends object> implements GridApi<T> {
             onHeaderMenu: (id): boolean => this.focusController.requestHeaderMenu(id),
             onSelectionKey: (event, position): boolean => {
                 if (position?.kind !== 'cell' || event.altKey) return false;
+                if (
+                    this.commandPipeline.getFocusPosition()?.kind === 'fullWidth' &&
+                    event.key === ' ' &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    rowSelection !== false
+                )
+                    return this.commandPipeline.toggleRowSelected(
+                        { displayIndex: position.displayIndex },
+                        'ui',
+                    );
                 if (
                     event.key === ' ' &&
                     event.shiftKey &&
@@ -1259,8 +1412,8 @@ export class Grid<T extends object> implements GridApi<T> {
             getBoundFocusTarget: (position): HTMLElement | null =>
                 this.getBoundFocusTarget(position),
             getFullWidthRows: normalized.getFullWidth
-                ? (): ReturnType<GridRowHeightController<T>['getFullWidthRows']> | undefined =>
-                      this.rowHeightController?.getFullWidthRows()
+                ? (range): ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> | undefined =>
+                      this.prepareFullWidthRows(range)
                 : undefined,
             getDetailRows: normalized.detail
                 ? (): ReturnType<GridRowHeightController<T>['getDetailRows']> | undefined =>
@@ -1279,6 +1432,11 @@ export class Grid<T extends object> implements GridApi<T> {
         }
         try {
             this.commandPipeline.initialize();
+            if (initialState?.focus !== undefined)
+                this.commandPipeline.applyStatePatch(
+                    { version: 5, focus: initialState.focus },
+                    'api',
+                );
             this.renderFrame();
             this.initialized = true;
         } catch (error) {
@@ -1449,13 +1607,24 @@ export class Grid<T extends object> implements GridApi<T> {
             if (
                 this.initialized &&
                 this.framePresentationActive &&
-                (this.presentationFailure || acceptedDatasource || acceptedCommand || blocked)
+                (this.presentationFailure ||
+                    acceptedDatasource ||
+                    acceptedCommand ||
+                    blocked ||
+                    this.pendingHeightPresentation)
             ) {
-                if (this.presentationFailure || acceptedDatasource || acceptedCommand) {
+                if (
+                    this.presentationFailure ||
+                    acceptedDatasource ||
+                    acceptedCommand ||
+                    this.pendingHeightPresentation
+                ) {
                     this.handlePresentationFailure(
                         error,
                         this.presentationFailure?.source ??
-                            (acceptedDatasource ? 'datasource' : acceptedCommand!.source),
+                            (acceptedDatasource
+                                ? 'datasource'
+                                : (acceptedCommand?.source ?? 'api')),
                     );
                 } else {
                     this.cancelPresentationInteraction();
@@ -1511,6 +1680,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const rootStyle = getComputedStyle(this.dom.gridContainer);
         return JSON.stringify([
             this.rowHeightResetVersion,
+            this.rowContentController?.getSignalVersion() ?? 0,
             versions.modelVersion,
             versions.layoutVersion,
             versions.focusVersion,
@@ -1527,6 +1697,9 @@ export class Grid<T extends object> implements GridApi<T> {
             getComputedStyle(this.dom.bodyViewport).scrollbarWidth,
             rootStyle.getPropertyValue('--next-grid-overlay-scrollbar-guard'),
             rootStyle.getPropertyValue('--next-grid-header-row-height'),
+            rootStyle.font,
+            rootStyle.color,
+            rootStyle.colorScheme,
         ]);
     };
 
@@ -1575,6 +1748,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const width = viewport.clientWidth;
         const height = viewport.clientHeight;
         const gutter = Math.max(0, viewport.offsetWidth - width);
+        const contentMetrics = this.rowContentController?.readMetrics(rawHostSize, width);
         const selectionRect = this.selectionController?.isActive()
             ? viewport.getBoundingClientRect()
             : null;
@@ -1605,7 +1779,23 @@ export class Grid<T extends object> implements GridApi<T> {
         const sourceHeightDemand = remoteHeightView
             ? this.rowHeightController!.needsRemoteHierarchyDemand(remoteHeightView)
             : heightSource && this.rowHeightController!.needsSourceDemand(heightSource, rowCount);
-        if (datasourceFrame || geometryChanged || repairPresentation || sourceHeightDemand) {
+        const deferContentMetricReset =
+            sourceHeightDemand &&
+            contentMetrics &&
+            this.rowContentController!.needsMetricReset(contentMetrics);
+        const contentChange =
+            contentMetrics && !deferContentMetricReset && !datasourceFrame && !repairPresentation
+                ? this.commandPipeline.runValueProcessing(() =>
+                      this.prepareContentMeasurements(contentMetrics),
+                  )
+                : null;
+        if (
+            datasourceFrame ||
+            geometryChanged ||
+            repairPresentation ||
+            sourceHeightDemand ||
+            contentChange
+        ) {
             try {
                 const hierarchyCounts =
                     datasourceFrame?.hierarchy?.getCounts() ??
@@ -1631,7 +1821,7 @@ export class Grid<T extends object> implements GridApi<T> {
                         admittedCalibration.hostWidth === hostSize.width &&
                         admittedCalibration.hostHeight === hostSize.height,
                 };
-                let commit: () => void;
+                let commit: import('./GridCommandContext').PreparedPresentationCommit;
                 let reflow: ReturnType<ColumnModel<T>['prepareReflow']> = null;
                 if (
                     !geometryChanged &&
@@ -1646,15 +1836,49 @@ export class Grid<T extends object> implements GridApi<T> {
                     reflow = this.columnModel.prepareReflow(this.calibration);
                     candidate.layout = reflow?.layout ?? candidate.layout;
                     commit = this.commandPipeline.runValueProcessing(() =>
-                        this.preparePresentation(candidate),
+                        this.preparePresentation(candidate, contentChange?.heights),
                     );
                 }
-                const dataCommit = datasourceFrame?.prepare(candidate.layout);
+                const dataCommit = datasourceFrame?.prepare(
+                    candidate.layout,
+                    commit.fullWidth
+                        ? {
+                              ...candidate,
+                              fullWidth: commit.fullWidth,
+                              getHeightRow: (
+                                  index,
+                              ):
+                                  | Readonly<import('../types/layout').DataRowHeightParams<T>>
+                                  | undefined => {
+                                  const view = candidate.heightHierarchy;
+                                  if (!view) return heightSource?.read(index);
+                                  const node = view.getDisplayedRowNode(index);
+                                  if (
+                                      node?.kind !== 'leaf' &&
+                                      !(node?.kind === 'tree' && node.hasData)
+                                  )
+                                      return undefined;
+                                  return {
+                                      kind: 'data',
+                                      data: node.data,
+                                      sourceIndex: node.sourceIndex,
+                                      dataVersion: view.getSourceModel().getDataVersion(),
+                                  };
+                              },
+                          }
+                        : undefined,
+                );
                 dataCommit?.commit();
                 if (reflow) this.columnModel.commitPrepared(reflow);
                 commit();
+                // A new source must own its numeric demand before old content epochs reset.
+                if (deferContentMetricReset) this.scheduleRender();
             } catch (error) {
                 datasourceFrame?.rejectPreparation();
+                if (contentChange && !this.pendingHeightPresentation) {
+                    this.measurementFailureKey = contentChange.key;
+                    throw new RowHeightPreparationError(error);
+                }
                 if (
                     error instanceof LayoutCapacityError &&
                     this.committedMetrics &&
@@ -1800,6 +2024,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.presentationFailure = null;
         if (this.pendingCommandPresentation === acceptedCommand)
             this.pendingCommandPresentation = null;
+        this.pendingHeightPresentation = false;
         this.framePresentationActive = false;
         let finalizationFailures: unknown[] | undefined;
         try {
@@ -1829,6 +2054,21 @@ export class Grid<T extends object> implements GridApi<T> {
                         headerBindings: frameWrites.headerBindings,
                     },
                     renderDurationMs: performance.now() - startedAt,
+                    ...(this.rowContentController
+                        ? {
+                              rowContent: {
+                                  ...this.rowContentController.getMetadataCounts(),
+                                  sourceOrdinary:
+                                      this.rowHeightController?.getSourceHeightCounts().ordinary ??
+                                      0,
+                                  sourceReserved:
+                                      this.rowHeightController?.getSourceHeightCounts().reserved ??
+                                      0,
+                                  ownedReserved:
+                                      this.rowHeightController?.getOwnedHeightReserveCount() ?? 0,
+                              },
+                          }
+                        : undefined),
                 };
                 this.commandPipeline.runDomFocus(() => this.diagnostics?.onFrame(diagnostics));
             }
@@ -1851,6 +2091,71 @@ export class Grid<T extends object> implements GridApi<T> {
         if (finalizationFailures)
             throw new AggregateError(finalizationFailures, 'Frame finalization failed');
         this.commandPipeline.emitValueErrors(rowStats.errors);
+        for (const diagnostic of this.rowContentController?.takeDiagnostics() ?? [])
+            this.commandPipeline.emitPresentationError(new Error(diagnostic), 'api');
+    }
+
+    private prepareContentMeasurements(
+        metrics: Readonly<ContentMetricSnapshot>,
+    ): { heights: PreparedRowHeights; key: string } | null {
+        const controller = this.rowContentController;
+        const measurements = controller?.getMeasurements();
+        const heights = this.rowHeightController;
+        if (!controller || !measurements || !heights || metrics.inlineWidth === 0) return null;
+        let key: string | null = null;
+        try {
+            let pixels: PreparedRowHeights | null;
+            let invalidation: { assertCanCommit(): void; accept(): void } | undefined;
+            if (controller.needsMetricReset(metrics)) {
+                key = `metrics:${metrics.externalRevision}`;
+                if (key === this.measurementFailureKey) return null;
+                invalidation = controller.prepareMetricReset(metrics);
+                pixels = heights.prepareFullWidthMeasurementReset(controller.getMeasuredOwners());
+            } else {
+                const inputs = controller.captureMeasurements(metrics);
+                if (!inputs.length) return null;
+                key = JSON.stringify(
+                    inputs.map((input) => [
+                        input.key,
+                        input.mount.generation,
+                        input.geometryRevision,
+                        input.measured,
+                    ]),
+                );
+                if (key === this.measurementFailureKey) return null;
+                pixels = heights.prepareMeasuredHeights(measurements, inputs);
+            }
+            if (!pixels) return null;
+            let accepted = false;
+            const assertCanCommit = (): void => {
+                pixels.assertCanCommit?.();
+                invalidation?.assertCanCommit();
+            };
+            const accept = (): void => {
+                if (accepted) return;
+                assertCanCommit();
+                pixels.accept?.();
+                invalidation?.accept();
+                this.pendingHeightPresentation = true;
+                this.measurementFailureKey = null;
+                accepted = true;
+            };
+            return {
+                key: key!,
+                heights: {
+                    ...pixels,
+                    assertCanCommit,
+                    accept,
+                    commit: (height): void => {
+                        accept();
+                        pixels.commit(height);
+                    },
+                },
+            };
+        } catch (cause) {
+            this.measurementFailureKey = key;
+            throw new RowHeightPreparationError(cause);
+        }
     }
 
     private captureViewport(): ViewportSnapshot {
@@ -1943,18 +2248,22 @@ export class Grid<T extends object> implements GridApi<T> {
         return this.presentation.captureContext(hostSize);
     }
 
-    private preparePresentation(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
-        if (this.presentation.canReuse(candidate))
+    private preparePresentation(
+        candidate: Readonly<GridPresentationCandidate<T>>,
+        heights?: PreparedRowHeights,
+    ): import('./GridCommandContext').PreparedPresentationCommit {
+        if (!heights && this.presentation.canReuse(candidate))
             return (): void => this.presentation.commitDataOnly(candidate);
-        const commit = this.presentation.prepare(candidate);
+        const commit = this.presentation.prepare(candidate, heights);
         const clearsLimit =
             this.layoutLimit &&
             this.calibration.hostWidth === this.container.clientWidth &&
             this.calibration.hostHeight === this.container.clientHeight;
-        return (): void => {
+        const apply: import('./GridCommandContext').PreparedPresentationCommit = (): void => {
             if (clearsLimit) this.clearLayoutLimit();
             commit();
         };
+        return commit.fullWidth ? Object.assign(apply, { fullWidth: commit.fullWidth }) : apply;
     }
 
     private clearLayoutLimit(): void {
@@ -1967,10 +2276,12 @@ export class Grid<T extends object> implements GridApi<T> {
     private getSourceHeightView(
         model: import('../model/RowModel').SourceRowModel<T>,
         heightValues?: ReadonlyMap<number, number>,
+        fullWidthValues?: ReadonlyMap<number, boolean>,
     ): import('./GridSourceHeightController').SourceHeightView<T> {
         return {
             model,
             heightValues,
+            fullWidthValues,
             knownRanks: isAsyncRowModel(model)
                 ? function* (): IterableIterator<number> {
                       for (const sourceIndex of model.getLoadedSourceIndices()) {
@@ -1993,6 +2304,81 @@ export class Grid<T extends object> implements GridApi<T> {
                 });
             },
         };
+    }
+
+    private prepareFullWidthRows(
+        range: Readonly<IndexRange>,
+    ): ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> | undefined {
+        const controller = this.rowContentController;
+        const heights = this.rowHeightController;
+        if (!controller || !heights) return undefined;
+        const context = this.commandPipeline.getRowProjectionStamp();
+        const hierarchy = this.commandPipeline.getHierarchyView();
+        const projection = heights.getFullWidthVersion(hierarchy);
+        const previous = this.fullWidthBinding;
+        if (
+            previous?.context === context &&
+            previous.projection === projection &&
+            previous.first === range.first &&
+            previous.last === range.last
+        )
+            return controller.getRows();
+        const epoch = this.commandPipeline.getIdentityModel().getDataEpoch();
+        const descriptors: FullWidthRowDescriptor<T>[] = [];
+        for (const [displayIndex, params] of heights.getFullWidthRows(range, hierarchy)) {
+            const key = heights.getFullWidthKey(displayIndex);
+            const nodeKey =
+                'kind' in params.address && params.address.kind === 'node'
+                    ? params.address.key
+                    : undefined;
+            if (
+                nodeKey &&
+                nodeKey.kind !== 'data' &&
+                !(nodeKey.mode === 'tree' && nodeKey.kind === 'branch')
+            )
+                throw new Error('Full-width content requires a real hierarchy node');
+            const address =
+                nodeKey?.kind === 'data'
+                    ? Object.freeze({ kind: 'node' as const, key: nodeKey })
+                    : nodeKey?.mode === 'tree' && nodeKey.kind === 'branch'
+                      ? Object.freeze({
+                            kind: 'node' as const,
+                            key: Object.freeze({ ...nodeKey, kind: 'branch' as const }),
+                        })
+                      : typeof key === 'string'
+                        ? Object.freeze({ rowId: key })
+                        : Object.freeze({
+                              kind: 'source' as const,
+                              sourceIndex: params.sourceIndex,
+                              dataEpoch: epoch,
+                          });
+            const node = hierarchy?.getDisplayRow(displayIndex)?.node;
+            const rowId = this.commandPipeline.getIdentityModel().isStable()
+                ? node && (node.kind === 'leaf' || (node.kind === 'tree' && node.hasData))
+                    ? node.rowId
+                    : typeof key === 'string'
+                      ? key
+                      : undefined
+                : undefined;
+            descriptors.push({
+                key: `${epoch}:${JSON.stringify(address)}`,
+                address,
+                params: Object.freeze({
+                    ...params,
+                    address: params.address,
+                }),
+                displayIndex,
+                contentRevision: String(params.dataVersion),
+                bindingContext: context,
+                sourceEpoch: epoch,
+                rowId,
+            });
+        }
+        const prepared = controller.prepareRows(descriptors, context);
+        prepared.assertCanCommit();
+        prepared.accept();
+        this.fullWidthBinding = { first: range.first, last: range.last, context, projection };
+        return controller.getRows();
     }
 
     private cancelPresentationInteraction(): void {
@@ -2114,12 +2500,32 @@ export class Grid<T extends object> implements GridApi<T> {
         const hierarchy = this.commandPipeline.prepareHierarchyHeightReset(addresses);
         let accepted = false;
         try {
-            const heightValues = hierarchy
+            const heightReset = hierarchy
                 ? undefined
                 : this.prepareFlatHeightReset(rows, addresses);
+            const heightValues = heightReset?.heights;
             const heightIndices =
                 heightValues === undefined ? undefined : new Set(heightValues.keys());
             const counts = hierarchy?.view.getCounts() ?? this.commandPipeline.getHierarchyCounts();
+            const content = this.rowContentController;
+            const measurements = content?.getMeasurements();
+            const oldMeasurementRevision = this.commandPipeline.runDatasourceCallback(
+                () =>
+                    this.rowHeightController?.getMeasurementGeometry(
+                        counts?.pageNodes ?? rows.getDisplayedRowCount(),
+                    )?.revision,
+            );
+            const keys =
+                addresses === undefined
+                    ? undefined
+                    : content?.keysForSources(
+                          hierarchy?.sourceIndices ?? heightReset?.sourceIndices ?? new Set(),
+                      );
+            const invalidation =
+                measurements && content
+                    ? content.prepareMeasurementInvalidation(measurements, keys)
+                    : undefined;
+            let contentChange: ReturnType<GridCommandPipeline<T>['prepareFullWidthHeightReset']>;
             const commit = this.commandPipeline.runValueProcessing(() =>
                 this.preparePresentation({
                     state: this.stateModel.getCommittedState(),
@@ -2132,11 +2538,49 @@ export class Grid<T extends object> implements GridApi<T> {
                     heightHandles: hierarchy?.handles,
                     heightIndices,
                     heightValues,
+                    fullWidthValues: heightReset?.fullWidth,
+                    heightReserveKeys: heightReset?.reserveKeys,
+                    heightInvalidation: content
+                        ? {
+                              assertCanCommit: (): void => {
+                                  invalidation?.assertCanCommit();
+                                  contentChange?.assertCanCommit();
+                              },
+                              accept: (): void => {
+                                  invalidation?.accept();
+                                  const revision = this.commandPipeline.runDatasourceCallback(
+                                      () =>
+                                          this.rowHeightController?.getMeasurementGeometry(
+                                              counts?.pageNodes ?? rows.getDisplayedRowCount(),
+                                          )?.revision,
+                                  );
+                                  if (
+                                      measurements &&
+                                      oldMeasurementRevision !== undefined &&
+                                      revision !== undefined
+                                  )
+                                      measurements.rearm(oldMeasurementRevision, revision);
+                                  if (invalidation) content.rearmInvalidatedBindings(keys);
+                                  this.measurementFailureKey = null;
+                                  contentChange?.accept();
+                                  contentChange?.emit();
+                              },
+                          }
+                        : undefined,
                     heightSourceModel: rows instanceof ClientSideRowModel ? undefined : rows,
                     heightDemand: true,
                     heightReset: addresses === undefined ? true : heightIndices,
                 }),
             );
+            if (commit.fullWidth)
+                contentChange = this.commandPipeline.runValueProcessing(() =>
+                    this.commandPipeline.prepareFullWidthHeightReset(
+                        commit.fullWidth,
+                        hierarchy?.view,
+                        hierarchy?.filteredFullWidthSourceIndices,
+                    ),
+                );
+            contentChange?.assertCanCommit();
             hierarchy?.commit();
             accepted = true;
             this.rowHeightResetVersion++;
@@ -2154,7 +2598,7 @@ export class Grid<T extends object> implements GridApi<T> {
     private prepareFlatHeightReset(
         rows: OwnedRowModel<T>,
         addresses?: readonly import('../types/layout').RowHeightAddress[],
-    ): ReadonlyMap<number, number> {
+    ): import('./GridRowHeightController').PreparedHeightReset {
         const snapshot = this.commandPipeline.runValueProcessing(() => ({
             count: rows.getSourceRowCount(),
             version: rows.getDataVersion(),
@@ -2216,7 +2660,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 rows.getMappingVersion() !== snapshot.mapping
             )
                 throw new Error('Stale source height reset context');
-            return values;
+            return indices instanceof Set ? { ...values, sourceIndices: indices } : values;
         });
     }
 
@@ -2491,6 +2935,15 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private canFocus(position: NonNullable<FocusPosition>): boolean {
+        if (position.kind === 'fullWidth')
+            return (
+                this.calibration.isMeasurable &&
+                this.container.clientWidth > 0 &&
+                this.container.clientHeight > 0 &&
+                this.dom.bodyViewport.clientHeight > 0 &&
+                getReachableLeafIds(this.columnModel.getLayoutSnapshot()).length > 0 &&
+                this.commandPipeline.getFullWidthDisplayIndex(position.row) !== undefined
+            );
         return (
             this.calibration.isMeasurable &&
             this.container.clientWidth > 0 &&
@@ -2506,6 +2959,10 @@ export class Grid<T extends object> implements GridApi<T> {
     private enterNavigationFocus(): void {
         const existing = this.commandPipeline.getFocusPosition();
         if (existing && this.canFocus(existing)) {
+            if (existing.kind === 'fullWidth') {
+                this.focusController.afterBind();
+                return;
+            }
             const accepted =
                 existing.kind === 'header'
                     ? this.commandPipeline.setFocusedHeader(
@@ -2525,6 +2982,13 @@ export class Grid<T extends object> implements GridApi<T> {
         const count = this.commandPipeline.getDisplayedRowCount();
         if (count === 0 || this.dom.bodyViewport.clientHeight === 0)
             this.commandPipeline.setFocusedHeader(colId, { focusDom: false }, 'ui');
+        else if (this.getFullWidthFocusAddress(0))
+            this.commandPipeline.setFocusedFullWidthRow(
+                { displayIndex: 0 },
+                { focusDom: false },
+                'ui',
+                colId,
+            );
         else
             this.commandPipeline.setFocusedCell(
                 { row: { displayIndex: 0 }, colId },
@@ -2536,6 +3000,43 @@ export class Grid<T extends object> implements GridApi<T> {
     private getBoundFocusTarget(position: NonNullable<FocusPosition>): HTMLElement | null {
         if (!this.calibration.isMeasurable || !this.commandPipeline.isFocusProjectionCurrent())
             return null;
+        if (position.kind === 'fullWidth') {
+            const index = this.commandPipeline.getFullWidthDisplayIndex(position.row);
+            if (index === undefined) return null;
+            const descriptor = this.rowContentController?.getRows().get(index);
+            const host = this.rowRenderer.getActiveRows().get(index)?.contentHost;
+            const address = descriptor?.address;
+            const expected = position.row;
+            const addressMatches =
+                address?.kind === 'node'
+                    ? expected.kind === 'node' && hierarchyNodeKeysEqual(address.key, expected.key)
+                    : address?.kind === 'source'
+                      ? expected.kind === 'source' &&
+                        address.sourceIndex === expected.sourceIndex &&
+                        address.dataEpoch === expected.dataEpoch
+                      : address !== undefined &&
+                        expected.kind === undefined &&
+                        address.rowId === expected.rowId;
+            if (
+                !descriptor ||
+                descriptor.bindingContext !== this.commandPipeline.getRowProjectionStamp() ||
+                !addressMatches ||
+                !host ||
+                host.hidden
+            )
+                return null;
+            const snapshot = this.captureViewport();
+            this.viewportModel.update(snapshot);
+            const vertical = this.viewportModel.getVerticalScrollState(this.displayedRowCount);
+            const logical = this.rowRenderer.getRenderedScrollTop(vertical);
+            const geometry = this.viewportModel.getRowGeometry(this.displayedRowCount);
+            const slot = geometry.slotOfDataRank(index);
+            return slot !== undefined &&
+                geometry.offsetOf(slot) < logical + snapshot.height &&
+                geometry.offsetOf(slot) + geometry.heightOf(slot) > logical
+                ? host
+                : null;
+        }
         const target =
             position.kind === 'header'
                 ? this.headerRenderer.getBoundHeaderInfo(position.colId)
@@ -2577,6 +3078,79 @@ export class Grid<T extends object> implements GridApi<T> {
         if (top >= logical + snapshot.height || top + geometry.heightOf(slot) <= logical)
             return null;
         return target.element;
+    }
+
+    setFocusedFullWidthRow(
+        row: Readonly<import('../types/layout').DisplayNodeOrRowAddress>,
+        options: Readonly<FocusOptions> = {},
+    ): boolean {
+        return this.commandPipeline.setFocusedFullWidthRow(row, options);
+    }
+
+    private assertFullWidthSourceCell(
+        index: number,
+        classify: NonNullable<GridOptions<T>['getFullWidth']>,
+        prepared?: Readonly<import('../types/layout').RealRowParams<T>>,
+    ): void {
+        if (prepared) {
+            const value = classify(prepared);
+            if (typeof value !== 'boolean') throw new Error('getFullWidth must return a boolean');
+            if (value) throw new CellEligibilityError();
+            return;
+        }
+        const rows = this.commandPipeline.getRowModel();
+        const data = rows.getSourceRow(index);
+        if (data === undefined) throw new Error('Cell operand row is unavailable');
+        const identity = this.commandPipeline.getIdentityModel();
+        const rowId = identity.isStable() ? identity.getRowId(index, data) : undefined;
+        const key = this.commandPipeline.getHierarchyView()?.getSourceNodeKey(index);
+        const value = classify(
+            Object.freeze({
+                kind: 'data',
+                data,
+                sourceIndex: index,
+                dataVersion: rows.getDataVersion(),
+                address: key
+                    ? Object.freeze({ kind: 'node', key })
+                    : rowId === undefined
+                      ? Object.freeze({
+                            kind: 'source',
+                            sourceIndex: index,
+                            dataEpoch: identity.getDataEpoch(),
+                        })
+                      : Object.freeze({ rowId }),
+            }),
+        );
+        if (typeof value !== 'boolean') throw new Error('getFullWidth must return a boolean');
+        if (value) throw new CellEligibilityError();
+    }
+
+    private getFullWidthFocusAddress(
+        index: number,
+    ): Readonly<import('../types/layout').RealRowAddress> | undefined {
+        if (!this.rowContentController) return undefined;
+        const params = this.rowHeightController?.getCommandFullWidthRow(
+            index,
+            this.commandPipeline.getHierarchyView(),
+        );
+        if (!params) return undefined;
+        if ('kind' in params.address && params.address.kind === 'node') {
+            const key = params.address.key;
+            if (key.kind === 'data') return Object.freeze({ kind: 'node', key });
+            if (key.kind === 'branch' && key.mode === 'tree')
+                return Object.freeze({
+                    kind: 'node',
+                    key: Object.freeze({ ...key, kind: 'branch' as const }),
+                });
+            return undefined;
+        }
+        if ('rowId' in params.address && params.address.rowId !== undefined)
+            return Object.freeze({ rowId: params.address.rowId });
+        return Object.freeze({
+            kind: 'source',
+            sourceIndex: params.sourceIndex,
+            dataEpoch: this.commandPipeline.getIdentityModel().getDataEpoch(),
+        });
     }
 
     ensureRowVisible(row: Readonly<RowAddress>, alignment: ScrollAlignment = 'nearest'): boolean {
@@ -2677,8 +3251,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     setRowSource(rowSource: RowSource<T>): void {
-        if (this.dom.bodyRowContent)
-            throw new Error('Advanced-layout prototype currently requires client rowData');
+        if (this.detailController)
+            throw new Error('Detail prototype currently requires client rowData');
         this.commandPipeline.setRowSource(rowSource);
     }
 
@@ -2848,6 +3422,11 @@ export class Grid<T extends object> implements GridApi<T> {
         this.presentation.destroy();
         this.rowHeightController?.destroy();
         this.rowHeightController = null;
+        this.rowContentController?.destroy();
+        this.rowContentController = null;
+        this.pendingHeightPresentation = false;
+        this.measurementFailureKey = null;
+        this.fullWidthBinding = null;
         this.pendingHeightVisibility = null;
         this.layoutLimit = null;
         this.detailController?.destroy();

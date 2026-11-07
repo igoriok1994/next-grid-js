@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { RemoteHierarchyView } from '../src/data/hierarchy/RemoteHierarchyView.ts';
 import { ServerSideRowModel } from '../src/model/RemoteRowModel.ts';
 import { RowIdentityModel } from '../src/model/RowIdentityModel.ts';
+import { GridRowHeightController } from '../src/grid/GridRowHeightController.ts';
+import { ViewportModel } from '../src/rendering/ViewportModel.ts';
+import { RowHeightMeasurements } from '../src/rendering/RowHeightMeasurements.ts';
+import type { FullWidthRowDescriptor } from '../src/grid/GridRowContentController';
+import { bindFullWidthMeasurements } from './fixtures/fullWidthMeasurements.ts';
 import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import type { RemoteRowsRequest, RemoteRowsResult } from '../src/data/remote/RemoteTypes';
 import type { AggregateFormatterParams } from '../src/data/hierarchy/HierarchyTypes';
@@ -71,6 +76,7 @@ test('only final empty server root proves zero eligible leaves, with no unfilter
 function harness(
     maxBlocks = 2,
     initialCount = 2,
+    heightEnabled = false,
 ): {
     model: ServerSideRowModel<Row>;
     pending: Pending[];
@@ -97,6 +103,9 @@ function harness(
             grandTotal: true,
             valueCols: [{ colId: 'amount', aggFunc: 'sum' }],
             getRowId: (row): string => row.id,
+            ...(heightEnabled
+                ? { rowHeights: { estimate: 26, minHeight: 8, maxHeight: 100_000 } }
+                : {}),
         },
         { rowGroupCols: ['region'] },
     );
@@ -163,6 +172,263 @@ async function children(
     await flush();
     return data;
 }
+test('full-width server leaves share the index height candidate without classifying groups or fetching', async () => {
+    const h = harness(2, 2, true);
+    await root(h);
+    expand(h, 0);
+    await children(h, 1, 'north');
+    const make = (): RemoteHierarchyView<Row> =>
+        new RemoteHierarchyView({
+            model: h.model,
+            autoColumnId: 'group',
+            identity: new RowIdentityModel(h.model, null),
+        });
+    const viewport = new ViewportModel(26);
+    viewport.update({ width: 400, height: 400, scrollTop: 0, scrollLeft: 0 });
+    const seen: string[] = [];
+    let fail = false;
+    const controller = new GridRowHeightController<Row>({
+        viewport,
+        rowHeight: 26,
+        bounds: { minHeight: 8, maxHeight: 100_000 },
+        options: {},
+        fullWidthHeight: 120,
+        getFullWidth: (params): boolean => {
+            seen.push(params.data.id);
+            if (fail) throw new Error('remote classification failed');
+            return params.data.id === 'north-1';
+        },
+        getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+            scrollTop: 0,
+            scrollLeft: 0,
+        }),
+        writeOffsets: (): void => {},
+    });
+    try {
+        const requests = h.pending.length;
+        const before = make();
+        const candidate = controller.prepareRemoteHierarchy(before);
+        assert.deepEqual(seen, ['north-1', 'north-2']);
+        assert.deepEqual([...(candidate.fullWidth?.ranks ?? [])], [1]);
+        assert.equal(candidate.fullWidth?.has(1), true);
+        assert.equal(candidate.fullWidth?.has(0), false);
+        assert.equal(candidate.geometry.heightOf(1), 120);
+        assert.equal(controller.getFullWidthRows({ first: 0, last: 5 }, before).size, 0);
+        candidate.accept!();
+        const current = make();
+        const rows = controller.getFullWidthRows({ first: 0, last: 5 }, current);
+        assert.equal(rows.size, 1);
+        assert.equal(rows.get(1)?.data.id, 'north-1');
+        assert.equal(h.pending.length, requests);
+        fail = true;
+        assert.throws(
+            () => controller.prepareRemoteHierarchy(current, false, true),
+            /remote classification failed/,
+        );
+        assert.equal(controller.getFullWidthRows({ first: 0, last: 5 }, current).size, 1);
+    } finally {
+        controller.destroy();
+        h.model.destroy();
+    }
+});
+
+test('server measured batch keeps exact source revisions, anchor repair and one quota per row', async () => {
+    const h = harness(2, 2, true);
+    await root(h);
+    expand(h, 0);
+    await children(h, 1, 'north');
+    const identity = new RowIdentityModel(h.model, {
+        kind: 'getter',
+        getRowId: (row: Row): string => row.id,
+        sourceProvided: false,
+    });
+    const make = (): RemoteHierarchyView<Row> =>
+        new RemoteHierarchyView({ model: h.model, autoColumnId: 'group', identity });
+    let current = make();
+    let descriptors: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
+    let top = 0,
+        calls = 0,
+        failWrite = false;
+    const viewport = new ViewportModel(26);
+    viewport.update({ width: 400, height: 200, scrollTop: 0, scrollLeft: 0 });
+    const measurements = new RowHeightMeasurements(8, 100_000);
+    const heights = new GridRowHeightController<Row>({
+        viewport,
+        rowHeight: 26,
+        bounds: { minHeight: 8, maxHeight: 100_000 },
+        options: {},
+        getFullWidth: (): boolean => {
+            calls++;
+            return true;
+        },
+        fullWidthHeight: 26,
+        getHierarchy: (): RemoteHierarchyView<Row> => current,
+        getContentRows: (): typeof descriptors => descriptors,
+        getContentContext: (): string => 'accepted:1',
+        getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+            scrollTop: top,
+            scrollLeft: 0,
+        }),
+        writeOffsets: (_left, next): void => {
+            if (failWrite) {
+                failWrite = false;
+                throw new Error('native write');
+            }
+            top = next;
+        },
+    });
+    try {
+        const initial = heights.prepareRemoteHierarchy(current);
+        initial.accept!();
+        viewport.setRowGeometry(initial.getCommittedGeometry!());
+        initial.commit(200);
+        current = make();
+        top = 70;
+        viewport.update({ width: 400, height: 10, scrollTop: top, scrollLeft: 0 });
+        const bindings = bindFullWidthMeasurements(
+            heights.getFullWidthRows({ first: 0, last: 5 }, current),
+            current.getRowGeometry()!,
+            measurements,
+            new Map([
+                [1, 40],
+                [2, 50],
+            ]),
+        );
+        descriptors = bindings.rows;
+        const before = [
+            h.model.getDataVersion(),
+            h.model.getMappingVersion(),
+            h.model.getPendingDatasourceRevision(),
+            h.pending.length,
+            calls,
+        ];
+        const batch = heights.prepareMeasuredHeights(measurements, bindings.inputs)!;
+        batch.assertCanCommit!();
+        batch.accept!();
+        current = make();
+        viewport.setRowGeometry(batch.getCommittedGeometry!());
+        failWrite = true;
+        assert.throws(() => batch.commit(10), /native write/);
+        const repair = heights.prepareRemoteHierarchy(current, true);
+        repair.accept!();
+        viewport.setRowGeometry(repair.getCommittedGeometry!());
+        repair.commit(10);
+        assert.equal(top, 84);
+        assert.deepEqual(
+            [
+                h.model.getDataVersion(),
+                h.model.getMappingVersion(),
+                h.model.getPendingDatasourceRevision(),
+                h.pending.length,
+                calls,
+            ],
+            before,
+        );
+        for (let step = 0; step < 2; step++) {
+            const inputs = bindings.inputs.map((input) => ({
+                ...input,
+                geometryRevision: current.getRowGeometry()!.revision,
+                measured: input.measured + 10 * (step + 1),
+            }));
+            const correction = heights.prepareMeasuredHeights(measurements, inputs)!;
+            correction.accept!();
+            current = make();
+            viewport.setRowGeometry(correction.getCommittedGeometry!());
+            correction.commit(10);
+        }
+        assert.equal(
+            heights.prepareMeasuredHeights(
+                measurements,
+                bindings.inputs.map((input) => ({
+                    ...input,
+                    geometryRevision: current.getRowGeometry()!.revision,
+                    measured: 100,
+                })),
+            ),
+            null,
+        );
+        assert.equal(measurements.takeDiagnostics().length, 2);
+        heights.getFullWidthRows({ first: 0, last: 5 }, current);
+        const branch = h.model.getHierarchyStore()!.getAt(0)!;
+        if (branch.kind !== 'group') assert.fail('Expected group');
+        const collapse = h.model.prepareHierarchyExpansion(branch.handle, false)!;
+        const collapsed = new RemoteHierarchyView({
+            model: h.model,
+            identity,
+            autoColumnId: 'group',
+            change: collapse,
+        });
+        const presentation = heights.prepareRemoteHierarchy(collapsed);
+        collapse.commit();
+        presentation.accept!();
+        viewport.setRowGeometry(presentation.getCommittedGeometry!());
+        presentation.commit(10);
+        assert.equal(
+            top,
+            0,
+            'the bound post-measurement view remains the structural anchor baseline',
+        );
+        const expandAgain = h.model.prepareHierarchyExpansion(branch.handle, true)!;
+        const expanded = new RemoteHierarchyView({
+            model: h.model,
+            identity,
+            autoColumnId: 'group',
+            change: expandAgain,
+        });
+        const expandedPixels = heights.prepareRemoteHierarchy(expanded);
+        expandAgain.commit();
+        expandedPixels.accept!();
+        current = make();
+        viewport.setRowGeometry(expandedPixels.getCommittedGeometry!());
+        expandedPixels.commit(10);
+        assert.equal(current.getRowGeometry()!.heightOf(1), 60);
+        assert.equal(current.getRowGeometry()!.heightOf(2), 70);
+        heights.getFullWidthRows({ first: 0, last: 5 }, current);
+        const hide = h.model.prepareHierarchyExpansion(branch.handle, false)!;
+        const hidden = new RemoteHierarchyView({
+            model: h.model,
+            identity,
+            autoColumnId: 'group',
+            change: hide,
+        });
+        const hiddenPixels = heights.prepareRemoteHierarchy(hidden);
+        hide.commit();
+        hiddenPixels.accept!();
+        current = make();
+        viewport.setRowGeometry(hiddenPixels.getCommittedGeometry!());
+        hiddenPixels.commit(10);
+        const callsBeforeReset = calls;
+        const read = h.model.getSourceRow;
+        h.model.getSourceRow = (): never => {
+            throw new Error('Metric reset must not read source payloads');
+        };
+        try {
+            const reset = heights.prepareFullWidthMeasurementReset([
+                { sourceIndex: 999, rowId: 'north-1', sourceEpoch: 'old' },
+                { sourceIndex: 998, rowId: 'north-2', sourceEpoch: 'old' },
+            ]);
+            reset.assertCanCommit?.();
+            reset.accept?.();
+            current = make();
+            viewport.setRowGeometry(reset.getCommittedGeometry!());
+            reset.commit(10);
+            for (const id of ['north-1', 'north-2'])
+                assert.equal(
+                    current.getIndex().getRowHeight(current.getHeightHandleByRowId(id)!),
+                    26,
+                );
+            assert.equal(calls, callsBeforeReset);
+            assert.equal(h.pending.length, before[3]);
+        } finally {
+            h.model.getSourceRow = read;
+        }
+    } finally {
+        heights.destroy();
+        measurements.destroy();
+        identity.destroy();
+        h.model.destroy();
+    }
+});
 test('remote view distinguishes unknown rows, real leaves and server-only aggregates without fetching on read', async () => {
     const h = harness();
     const initial = h.view();

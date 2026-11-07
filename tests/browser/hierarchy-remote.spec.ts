@@ -527,9 +527,10 @@ test.describe('production server hierarchy', () => {
             ),
         ).toHaveText('0');
         expect(
-            await page.evaluate(
-                () => window.nextGridInteractionFixture.grid.getFocusPosition()?.colId,
-            ),
+            await page.evaluate(() => {
+                const focus = window.nextGridInteractionFixture.grid.getFocusPosition();
+                return focus && focus.kind !== 'fullWidth' ? focus.colId : null;
+            }),
         ).not.toBe('__next_grid_group__');
         expect(
             await page.evaluate(() => window.nextGridInteractionFixture.serverStats().destroys),

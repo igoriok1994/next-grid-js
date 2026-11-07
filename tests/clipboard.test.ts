@@ -38,6 +38,27 @@ function range(
 }
 
 describe('Bounded logical clipboard targets', () => {
+    test('full-width rows reject copy and expanded paste rectangles before source reads', () => {
+        let reads = 0;
+        const c = {
+            ...context(),
+            assertCellRows: (first: number, last: number): void => {
+                if (first <= 1 && last >= 1) throw new Error('Full-width row has no cells');
+            },
+            getSourceIndex: (index: number): number => {
+                reads++;
+                return index;
+            },
+        };
+        assert.throws(() => prepareClipboardTargets(c, 100), /Full-width/);
+        assert.equal(reads, 0);
+        const targets = prepareClipboardTargets(
+            { ...c, focus: { kind: 'cell', rowId: 'r0', displayIndex: 0, colId: 'b' } },
+            100,
+        )!;
+        assert.throws(() => preparePasteChanges(targets, [['A'], ['B']], c, 100), /Full-width/);
+    });
+
     test('structural rectangles remain bounded before source reads and distinguish synthetic from unavailable rows', () => {
         const key = (segment: string): Readonly<Extract<HierarchyNodeKey, { mode: 'tree' }>> => ({
             mode: 'tree' as const,

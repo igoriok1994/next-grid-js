@@ -9,6 +9,7 @@ export interface ClipboardTargetContext {
     readonly focus: Readonly<FocusPosition>;
     readonly getSourceIndex: (displayIndex: number) => number | undefined;
     readonly getDisplayIndexById: (id: string) => number | undefined;
+    readonly assertCellRows?: (first: number, last: number) => void;
     readonly hierarchy?: Readonly<{
         schemaKey: string;
         getDisplayIndex: (key: Readonly<HierarchyNodeKey>) => number | undefined;
@@ -53,6 +54,7 @@ export function prepareClipboardTargets(
             displayIndex >= context.rowCount
         )
             return;
+        context.assertCellRows?.(displayIndex, displayIndex);
         let row = members.get(displayIndex);
         if (!row) {
             row = new Set();
@@ -140,11 +142,13 @@ export function preparePasteChanges(
         displayIndex: number,
         colId: string,
         newValue: string,
-    ): Readonly<CellValueChange> =>
-        Object.freeze({
+    ): Readonly<CellValueChange> => {
+        context.assertCellRows?.(displayIndex, displayIndex);
+        return Object.freeze({
             cell: Object.freeze({ row: Object.freeze({ displayIndex }), colId }),
             newValue,
         });
+    };
     if (height === 1 && width === 1)
         return Object.freeze(
             targets.cells.map((cell) => change(cell.displayIndex, cell.colId, matrix[0][0])),

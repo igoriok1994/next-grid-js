@@ -202,6 +202,16 @@ export function prepareFocusReconciliation<T extends object>(
         view,
         page,
     } = input;
+    if (current.kind === 'fullWidth')
+        return rows === previousRows && !input.replacement && !view && !page
+            ? model.prepareReconcile({
+                  rowCount: count,
+                  colIds: reconciliationColumns(layout),
+                  previousColIds: reconciliationColumns(previousLayout),
+                  row: null,
+                  fullWidthRow: current.row,
+              })
+            : model.prepareFocus(null);
     if (current.kind === 'cell' && current.node)
         return model.prepareReconcile({
             rowCount: count,

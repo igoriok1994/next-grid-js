@@ -27,6 +27,7 @@ function harness(
         source?: RowSource<Row>;
         fail?: () => boolean;
         initial?: SelectionState;
+        fullWidth?: (row: Row) => boolean;
     } = {},
 ): {
     pipeline: GridCommandPipeline<Row>;
@@ -84,10 +85,17 @@ function harness(
         eventService: service,
         initialSelection: options.initial,
         hooks: {
+            prepareRowHeights: options.fullWidth !== undefined,
             resetScrollTop: (): void => {},
             scheduleRender: (): void => {},
             updatePresentation: (): void => {},
             canFocus: (): boolean => true,
+            getFullWidthAddress: options.fullWidth
+                ? (rank): { rowId: string } | undefined => {
+                      const row = pipeline.getRowModel().getRow(rank);
+                      return row && options.fullWidth!(row) ? { rowId: row.id } : undefined;
+                  }
+                : undefined,
             ensureVisible: (): boolean => true,
             captureColumnContext: (): ColumnLayoutContext => ({
                 availableWidth: 500,
@@ -95,11 +103,20 @@ function harness(
                 isMeasurable: true,
                 direction: 'ltr',
             }),
-            preparePresentation: (): (() => void) => {
+            preparePresentation: (candidate): (() => void) => {
                 if (options.fail?.()) throw new Error('Rejected final geometry');
-                return (): void => {
+                const commit = (): void => {
                     callbacks.presentationVersions.push(pipeline.getVersions().transactionVersion);
                 };
+                if (!options.fullWidth) return commit;
+                const ranks = new Set<number>();
+                for (let rank = 0; rank < candidate.rowCount; rank++) {
+                    const row = candidate.getHeightRow?.(rank);
+                    if (row && options.fullWidth(row.data)) ranks.add(rank);
+                }
+                return Object.assign(commit, {
+                    fullWidth: { ranks, has: (rank: number): boolean => ranks.has(rank) },
+                });
             },
         },
     });
@@ -109,6 +126,152 @@ function harness(
 }
 
 describe('Atomic interaction restore and reconciliation', () => {
+    test('full-width source replacement rejects unstable identity before reading an empty source', () => {
+        const h = harness({ generated: true, fullWidth: (): boolean => true });
+        const before = { state: h.pipeline.getState(), versions: h.pipeline.getVersions() };
+        h.events.length = 0;
+        let reads = 0;
+        assert.throws(
+            () =>
+                h.pipeline.setRowSource({
+                    getRowCount: (): number => 0,
+                    getRow: (): undefined => {
+                        reads++;
+                        return undefined;
+                    },
+                }),
+            /stable identity/,
+        );
+        assert.equal(reads, 0);
+        assert.deepEqual(h.pipeline.getState(), before.state);
+        assert.deepEqual(h.pipeline.getVersions(), before.versions);
+        assert.deepEqual(h.events, []);
+        h.pipeline.destroy();
+    });
+    test('loaded direct full-width focus survives column reflow and restores by stable ID', () => {
+        let lookup = (): void => {};
+        const h = harness({
+            fullWidth: (row): boolean => row.id === 'b',
+            source: {
+                getRowCount: (): number => data.length,
+                getRow: (index): Row | undefined => data[index],
+                getRowIndexById: (id): number | undefined => {
+                    lookup();
+                    const index = data.findIndex((row) => row.id === id);
+                    return index < 0 ? undefined : index;
+                },
+            },
+        });
+        try {
+            assert.equal(
+                h.pipeline.setFocusedFullWidthRow({ rowId: 'b' }, { focusDom: false }),
+                true,
+            );
+            const saved = h.pipeline.getState();
+            const messages: string[] = [];
+            let armed = true;
+            lookup = (): void => {
+                if (!armed) return;
+                armed = false;
+                try {
+                    h.pipeline.setColumnWidth('score', 200, 'api');
+                    messages.push('accepted');
+                } catch (cause) {
+                    messages.push(String(cause));
+                }
+            };
+            h.pipeline.setColumnWidth('id', 170, 'api');
+            assert.equal(messages.length, 1);
+            assert.match(messages[0], /Cannot mutate grid during value processing/);
+            assert.deepEqual(h.pipeline.getFocusPosition(), saved.focus);
+            h.pipeline.setFocusedHeader('score');
+            h.pipeline.applyStatePatch({ version: 5, focus: saved.focus }, 'stateRestore');
+            assert.deepEqual(h.pipeline.getFocusPosition(), saved.focus);
+        } finally {
+            h.pipeline.destroy();
+        }
+    });
+    test('v5 full-width focus restores with the future page and clears stale or ordinary targets', () => {
+        const h = harness({ fullWidth: (row): boolean => row.id === 'b' });
+        assert.equal(h.pipeline.setFocusedFullWidthRow({ rowId: 'b' }, { focusDom: false }), true);
+        const saved = h.pipeline.getState();
+        assert.deepEqual(saved.focus, {
+            kind: 'fullWidth',
+            row: { rowId: 'b' },
+            preferredColId: null,
+        });
+        h.pipeline.setFocusedHeader('score');
+        h.pipeline.applyStatePatch(
+            { version: 5, pagination: { enabled: true, page: 1, pageSize: 1 }, focus: saved.focus },
+            'api',
+        );
+        assert.deepEqual(h.pipeline.getFocusPosition(), {
+            kind: 'fullWidth',
+            row: { rowId: 'b' },
+            preferredColId: null,
+        });
+        h.pipeline.applyStatePatch(
+            {
+                version: 5,
+                focus: { kind: 'fullWidth', row: { rowId: 'missing' }, preferredColId: null },
+            },
+            'api',
+        );
+        assert.equal(h.pipeline.getFocusPosition(), null);
+        h.pipeline.applyStatePatch(
+            {
+                version: 5,
+                pagination: { enabled: false, page: 0, pageSize: 3 },
+                focus: { kind: 'fullWidth', row: { rowId: 'a' }, preferredColId: null },
+            },
+            'api',
+        );
+        assert.equal(h.pipeline.getFocusPosition(), null);
+        h.pipeline.destroy();
+    });
+
+    test('future full-width classification prunes only intersecting ranges and converts focus atomically', () => {
+        let reject = false;
+        const h = harness({
+            fullWidth: (row): boolean => row.score === 99,
+            fail: (): boolean => reject,
+        });
+        h.pipeline.setCellRange(
+            { row: { rowId: 'a' }, colId: 'id' },
+            { row: { rowId: 'b' }, colId: 'score' },
+        );
+        h.pipeline.setCellRange(
+            { row: { rowId: 'c' }, colId: 'id' },
+            { row: { rowId: 'c' }, colId: 'score' },
+            true,
+        );
+        h.pipeline.setFocusedCell({ row: { rowId: 'a' }, colId: 'score' });
+        const before = h.pipeline.getSelectionState();
+        h.events.length = 0;
+        reject = true;
+        assert.throws(
+            () => h.pipeline.setRowData([{ id: 'a', score: 99 }, data[1], data[2]]),
+            /Rejected final geometry/,
+        );
+        assert.equal(h.pipeline.getSelectionState(), before);
+        assert.deepEqual(h.events, []);
+        reject = false;
+        h.pipeline.setRowData([{ id: 'a', score: 99 }, data[1], data[2]]);
+        assert.equal(h.pipeline.getSelectionState().ranges.length, 1);
+        assert.deepEqual(h.pipeline.getSelectionState().ranges[0].rows, {
+            kind: 'ids',
+            rowIds: ['c'],
+        });
+        assert.deepEqual(h.pipeline.getFocusPosition(), {
+            kind: 'fullWidth',
+            row: { rowId: 'a' },
+            preferredColId: 'score',
+        });
+        assert.equal(h.events.filter((type) => type === 'selectionChanged').length, 1);
+        assert.equal(h.events.filter((type) => type === 'focusChanged').length, 1);
+        h.pipeline.destroy();
+    });
+
     test('direct generated-index live selection restores without lookup only in its original epoch', () => {
         let reads = 0;
         const source: RowSource<Row> = {
@@ -504,7 +667,9 @@ describe('Atomic interaction restore and reconciliation', () => {
             colId: 'score',
         });
         h.pipeline.setColumnVisibility('score', false, 'api');
-        assert.equal(h.pipeline.getFocusPosition()?.colId, 'id');
+        const focus = h.pipeline.getFocusPosition();
+        assert.ok(focus && focus.kind !== 'fullWidth');
+        assert.equal(focus.colId, 'id');
         const generated = harness({ generated: true });
         generated.pipeline.selectCellFromUi(0, 'id', 'replace', true);
         generated.pipeline.refreshRows();

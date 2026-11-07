@@ -3,7 +3,7 @@ import type { ClipboardTargetContext } from '../clipboard/ClipboardTargets.ts';
 
 type Context = Pick<
     ClipboardTargetContext,
-    'columns' | 'rowCount' | 'getDisplayIndexById' | 'getSourceIndex'
+    'columns' | 'rowCount' | 'getDisplayIndexById' | 'getSourceIndex' | 'assertCellRows'
 >;
 
 export interface FillSelection {
@@ -74,6 +74,7 @@ export function prepareFillPlan(
         throw new RangeError('Fill target must contain its source rectangle');
     if (t.bottom - t.top + 1 > maxCells / (t.right - t.left + 1))
         throw new RangeError('Fill cell limit exceeded');
+    context.assertCellRows?.(t.top, t.bottom);
     // Validate the whole target before reading sample values or invoking any setters.
     for (let row = t.top; row <= t.bottom; row++)
         if (context.getSourceIndex(row) === undefined)

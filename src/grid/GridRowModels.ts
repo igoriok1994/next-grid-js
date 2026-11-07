@@ -34,7 +34,7 @@ export function createGridRowModel<T extends object>(
         });
     const Model = options.rowMode === 'infinite' ? InfiniteRowModel<T> : ServerSideRowModel<T>;
     const rowHeights =
-        options.variableRowHeights === false
+        options.variableRowHeights === false && !options.getFullWidth
             ? undefined
             : {
                   ...options.rowHeightBounds,

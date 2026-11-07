@@ -48,7 +48,7 @@ recordings do not establish universal scroll synchronization.
 - Isolated getter/formatter failures with recoverable cell error state.
 - Logical keyboard focus, ensure-visible commands and a stable composite navigation root.
 - Opt-in single/multiple row selection, embedded or separate pinned checkboxes and identity-based cell/range cohorts.
-- Atomic interaction reconciliation and v4 grid state with legacy v1/v2/v3 patch migration.
+- Atomic interaction reconciliation and v5 grid state with legacy v1-v4 patch migration.
 - Immutable client-row add/update/remove commands with atomic processing, identity reconciliation and bounded visible-row invalidation.
 - Typed and custom cell editors, atomic value parsing/validation and explicit direct-source edit requests.
 - Aggregate asynchronous row transactions with deterministic completion and cancellation.
@@ -56,6 +56,28 @@ recordings do not establish universal scroll synchronization.
 - Optional custom cell renderers with exactly-once lifecycle cleanup before pooled ownership changes.
 - Themeable global SCSS styles based on `--next-grid-*` CSS custom properties.
 - Storybook stress scenarios plus Node and Playwright regression suites.
+
+## Full-Width Rows (Phase 8 In Progress)
+
+`getFullWidth` selects real data rows for `fullWidthRenderer`; synthetic hierarchy
+rows and unloaded source holes never reach these callbacks. Direct, infinite,
+server-side and viewport sources require stable data IDs. Callback addresses are
+canonical hierarchy nodes, stable row IDs, or client epoch-qualified source addresses
+when no valid display address exists.
+
+The height estimate defaults to `rowHeight`. Intrinsic measurement now defaults to
+`true`; set `fullWidthHeight: { measureHeight: false }` for fixed estimated extent.
+Bounds apply to the outer shell; clamped content remains internally scrollable.
+Measurement uses the grid's existing frame, bounded metadata and at most three
+accepted corrections per causal epoch. Offscreen application content is disposed.
+
+Full-width targets participate in row selection and v5 focus state, but contain no
+addressable grid cells: intersecting cell ranges/edit/clipboard/fill commands reject.
+Source-row data mutations remain separate. Measured detail, pinned regions, spans
+and pivot combinations remain guarded until their owning packages. WP3 passed its
+desktop-first functional gate on2026-11-06; exact verification and limitations are
+in the [execution record](./planning/phase-8-progress.md#wp3-final-closure-2026-11-06).
+This does not declare Phase8 complete or actual touch/screen-reader support.
 
 ## Usage
 
@@ -133,9 +155,9 @@ flat client input / loaded async entries, not unloaded remote holes. It leaves
 page/filter state and data/history events unchanged. Off-page flat callbacks without
 stable identity use `{kind:'source',sourceIndex,dataEpoch}`; stale epochs reject.
 This address is height-specific and does not widen editing/transaction addresses.
-Real intrinsic-content measurements and ResizeObserver integration remain required
-in WP3/WP4, with `measureHeight: true` still rejected; numerical correction/epoch
-checks do not establish observer support. See the
+Intrinsic measurement is installed for full-width rows through ResizeObserver and
+the shared grid frame; `detail.measureHeight: true` remains guarded for WP4.
+The WP2 numerical gate alone did not establish observer support. See the
 [WP2 plan](./planning/phase-8-implementation.md#wp2-variable-heights-sparse-pixels-and-anchors).
 The16m native canvas can quantize distant endpoint alignment; this is not permission
 for header/body or pinned-fragment drift. The variable-height gate does not close
@@ -306,29 +328,30 @@ three-engine gate.
 
 `Grid<T>` implements `GridApi<T>` for object rows. Public commands and frozen, detached snapshots do not expose model or DOM ownership. The [exported types](./src/types.ts) define the complete API.
 
-| API                                                                                    | Behavior                                                                                                           |
-| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `setRowData(rows)`                                                                     | Select client mode and reapply compatible current state to a new source.                                           |
-| `applyRowTransaction(transaction)`                                                     | Atomically add, replace or remove owned client rows by ID; return frozen ID/index metadata.                        |
-| `setRowSource(source)`                                                                 | Select direct mode and atomically clear client-only state.                                                         |
-| `refreshRows()`                                                                        | Reevaluate existing data and external callback dependencies, then invalidate rendered content.                     |
-| `getState()` / `applyState(patch)`                                                     | Read schema v4; accept v1/v2/v3/v4 patches. Omitted groups stay unchanged; supplied columns use full restore.      |
-| `getFocusPosition()` / `setFocusedCell()` / `setFocusedHeader()`                       | Logical focus, independent of pooled DOM; optional native focus and ensure-visible behavior.                       |
-| `ensureRowVisible()` / `ensureColumnVisible()` / `ensureCellVisible()`                 | Scroll through the existing sole owner without changing page, processing, focus or selection.                      |
-| `getSelectionState()` / `applySelectionState()`                                        | Read/restore a frozen live selection snapshot independently of processing/columns and DOM focus.                   |
-| `setRowSelected()` / `isRowSelected()` / `selectAllRows()`                             | Explicit identity-based row membership; bulk client scopes default to current filtered rows across pages.          |
-| `setCellRange()` / `clearCellSelection()` / `clearRowSelection()` / `clearSelection()` | Independent identity cohorts; clearing both uses one transaction.                                                  |
-| `getColumnState()` / `applyColumnState(state)`                                         | Read/restore a complete ordered ColumnState v1 snapshot; exact current ID membership is required.                  |
-| `applyColumnStatePatch(patch)` / `resetColumnState()`                                  | Patch supplied fields; order changes only with `applyOrder: true`. Reset to definition defaults.                   |
-| `setColumnWidth()` / `setColumnVisibility()` / `moveColumn()`                          | Change authored width, visibility or canonical index (including hidden columns). Width clears target flex.         |
-| `setColumnPinned(colId, pinned)`                                                       | Pin to logical start/end or unpin with null; validate final geometry atomically.                                   |
-| `setColumnFlex()` / `sizeColumnsToFit()` / `autoSizeColumns()`                         | Resolve center flex, fit eligible targets, or measure bounded sampled content explicitly.                          |
-| `getSortModel()` / `setSortModel(model)`                                               | Priority-ordered sort; an empty model restores source order after filtering.                                       |
-| `getFilterModel()` / `setFilterModel(model)`                                           | Filters keyed by `colId`; an empty model clears column filters.                                                    |
-| `setQuickFilter(text)`                                                                 | Token-AND search across participating filterable columns using column-OR matching.                                 |
-| `getPaginationState()` / `setPaginationState(state)`                                   | Zero-based pages and positive safe-integer page sizes, with page clamping after processing.                        |
-| `addEventListener()` / `removeEventListener()`                                         | Typed subscriptions; remove using the original listener reference.                                                 |
-| `destroy()`                                                                            | Idempotently release owned DOM, listeners, observers, and pending frames. Further commands and reads are rejected. |
+| API                                                                                    | Behavior                                                                                                                     |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `setRowData(rows)`                                                                     | Select client mode and reapply compatible current state to a new source.                                                     |
+| `applyRowTransaction(transaction)`                                                     | Atomically add, replace or remove owned client rows by ID; return frozen ID/index metadata.                                  |
+| `setRowSource(source)`                                                                 | Select direct mode and atomically clear client-only state.                                                                   |
+| `refreshRows()`                                                                        | Reevaluate existing data and external callback dependencies, then invalidate rendered content.                               |
+| `getState()` / `applyState(patch)`                                                     | Read schema v5; accept v1-v5 patches. Omitted groups stay unchanged; supplied columns use full restore.                      |
+| `getFocusPosition()` / `setFocusedCell()` / `setFocusedHeader()`                       | Logical focus, independent of pooled DOM; optional native focus and ensure-visible behavior.                                 |
+| `setFocusedFullWidthRow(row, options)`                                                 | Focus a loaded, real full-width row by row/node address; reject ordinary, synthetic or unavailable targets without fetching. |
+| `ensureRowVisible()` / `ensureColumnVisible()` / `ensureCellVisible()`                 | Scroll through the existing sole owner without changing page, processing, focus or selection.                                |
+| `getSelectionState()` / `applySelectionState()`                                        | Read/restore a frozen live selection snapshot independently of processing/columns and DOM focus.                             |
+| `setRowSelected()` / `isRowSelected()` / `selectAllRows()`                             | Explicit identity-based row membership; bulk client scopes default to current filtered rows across pages.                    |
+| `setCellRange()` / `clearCellSelection()` / `clearRowSelection()` / `clearSelection()` | Independent identity cohorts; clearing both uses one transaction.                                                            |
+| `getColumnState()` / `applyColumnState(state)`                                         | Read/restore a complete ordered ColumnState v1 snapshot; exact current ID membership is required.                            |
+| `applyColumnStatePatch(patch)` / `resetColumnState()`                                  | Patch supplied fields; order changes only with `applyOrder: true`. Reset to definition defaults.                             |
+| `setColumnWidth()` / `setColumnVisibility()` / `moveColumn()`                          | Change authored width, visibility or canonical index (including hidden columns). Width clears target flex.                   |
+| `setColumnPinned(colId, pinned)`                                                       | Pin to logical start/end or unpin with null; validate final geometry atomically.                                             |
+| `setColumnFlex()` / `sizeColumnsToFit()` / `autoSizeColumns()`                         | Resolve center flex, fit eligible targets, or measure bounded sampled content explicitly.                                    |
+| `getSortModel()` / `setSortModel(model)`                                               | Priority-ordered sort; an empty model restores source order after filtering.                                                 |
+| `getFilterModel()` / `setFilterModel(model)`                                           | Filters keyed by `colId`; an empty model clears column filters.                                                              |
+| `setQuickFilter(text)`                                                                 | Token-AND search across participating filterable columns using column-OR matching.                                           |
+| `getPaginationState()` / `setPaginationState(state)`                                   | Zero-based pages and positive safe-integer page sizes, with page clamping after processing.                                  |
+| `addEventListener()` / `removeEventListener()`                                         | Typed subscriptions; remove using the original listener reference.                                                           |
+| `destroy()`                                                                            | Idempotently release owned DOM, listeners, observers, and pending frames. Further commands and reads are rejected.           |
 
 The synchronous client pipeline is `source -> column filters -> quick filter -> stable sort -> page window`. Different column filters combine with AND; a compound filter declares AND or OR. Pagination keeps the full accepted mapping and changes its window rather than slicing row objects. Page and page-size changes do not rerun processing callbacks; visible cells still evaluate getters/formatters when rebound. Call `refreshRows()` after changing existing rows or external callback dependencies, or replace data with `setRowData()`.
 

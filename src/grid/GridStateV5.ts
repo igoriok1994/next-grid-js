@@ -1,5 +1,7 @@
 import type { DetailState, GridState, SelectionStateV3 } from '../types';
 import { materializeOwnedHierarchyExpansion } from '../data/hierarchy/HierarchyStateModel.ts';
+import { normalizeFullWidthFocus } from '../model/FocusModel.ts';
+import type { FullWidthFocusPosition } from '../types/layout';
 
 export const EMPTY_DETAIL_STATE: Readonly<DetailState> = Object.freeze({
     version: 1,
@@ -63,18 +65,24 @@ export function assertSerializableState(value: unknown, ancestors = new Set<obje
 
 export function phase8StateSnapshot(
     details: Readonly<DetailState> = EMPTY_DETAIL_STATE,
+    focus: Readonly<FullWidthFocusPosition> | null = null,
 ): Pick<GridState, (typeof PHASE8_STATE_KEYS)[number]> {
-    if (details === EMPTY_DETAIL_STATE) return EMPTY_PHASE8_SNAPSHOT;
+    if (details === EMPTY_DETAIL_STATE && focus === null) return EMPTY_PHASE8_SNAPSHOT;
     // DetailController is the installed expansion owner, not this state adapter.
     const copy = structuredClone(details);
     freezeState(copy);
-    return Object.freeze({ ...DISABLED_PHASE8_STATE, details: copy });
+    return Object.freeze({
+        ...DISABLED_PHASE8_STATE,
+        details: copy,
+        focus: focus === null ? null : normalizeFullWidthFocus(focus),
+    });
 }
 
 /** Reject until real prepared participants can publish these groups atomically. */
 export function assertInstalledPhase8State(
     input: Readonly<Record<string, unknown>>,
     details: Readonly<DetailState> = EMPTY_DETAIL_STATE,
+    fullWidthFocus = false,
 ): void {
     for (const key of PHASE8_STATE_KEYS) {
         if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
@@ -99,6 +107,11 @@ export function assertInstalledPhase8State(
                 throw new Error(
                     'Detail state restore requires the WP4 prepared restore participant',
                 );
+        } else if (key === 'focus' && fullWidthFocus && value !== null) {
+            const focus = record(value, ['kind', 'row', 'preferredColId']);
+            if (focus.kind !== 'fullWidth')
+                throw new Error('Only full-width advanced focus is installed');
+            normalizeFullWidthFocus(focus as unknown as FullWidthFocusPosition);
         } else if (key === 'dormantColumns') {
             if (!Array.isArray(value) || value.length !== 0)
                 throw new Error('Dormant pivot columns require the WP7 runtime');

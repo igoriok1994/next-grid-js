@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { createStoryGrid } from './lifecycle';
 import { Grid } from '../src';
+import { renderFullWidthStory } from './fullWidth';
 
 export default { title: 'Grid/Advanced Layout' } satisfies Meta;
 
@@ -153,49 +154,23 @@ export const AsyncMasterDetail: StoryObj = {
 };
 
 export const FullWidthRows: StoryObj = {
-    render: (): HTMLElement => {
-        const host = document.createElement('div');
-        host.style.cssText = 'width:960px;max-width:100%;height:540px';
-        const rows = Array.from({ length: 300 }, (_, index) => ({
-            id: index + 1,
-            product: `Shipment ${index + 1}`,
-            status: index % 7 === 0 ? 'Review' : 'Ready',
-        }));
-        createStoryGrid({
-            container: host,
-            rowData: rows,
-            getRowId: (row): string => String(row.id),
-            columnDefs: [
-                { key: 'id', width: 90, pinned: 'start', isSortable: true },
-                { key: 'product', width: 1400, isSortable: true },
-                { key: 'status', width: 130, pinned: 'end' },
-            ],
-            getFullWidth: ({ data }): boolean => data.status === 'Review',
-            fullWidthHeight: { estimatedHeight: 112, measureHeight: false },
-            fullWidthRenderer: ({ data, document }) => {
-                const element = document.createElement('section');
-                element.style.cssText =
-                    'display:flex;align-items:center;gap:20px;padding:20px;box-sizing:border-box;min-height:100%';
-                const title = document.createElement('strong');
-                title.textContent = `${data.product}: delivery exception`;
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.textContent = 'Mark reviewed';
-                button.addEventListener('click', () => {
-                    button.textContent = 'Reviewed';
-                    button.disabled = true;
-                });
-                element.append(title, button);
-                return {
-                    element,
-                    destroy: (): void => {
-                        element.replaceChildren();
-                    },
-                };
-            },
-        });
-        return host;
-    },
+    render: (): HTMLElement => renderFullWidthStory(),
+};
+
+export const FullWidthFixedHeight: StoryObj = {
+    render: (): HTMLElement => renderFullWidthStory({ fixed: true }),
+};
+export const FullWidthHierarchy: StoryObj = {
+    render: (): HTMLElement => renderFullWidthStory({ source: 'grouped' }),
+};
+export const FullWidthLazySource: StoryObj = {
+    render: (): HTMLElement => renderFullWidthStory({ source: 'direct' }),
+};
+export const FullWidthInfiniteSource: StoryObj = {
+    render: (): HTMLElement => renderFullWidthStory({ source: 'infinite' }),
+};
+export const FullWidthRtl: StoryObj = {
+    render: (): HTMLElement => renderFullWidthStory({ direction: 'rtl' }),
 };
 
 export const VariableHeights: StoryObj = {

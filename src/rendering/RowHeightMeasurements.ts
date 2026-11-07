@@ -13,7 +13,7 @@ export interface HeightMount {
 interface RecordState {
     readonly mount: HeightMount;
     readonly epoch: EpochState;
-    readonly geometryRevision: number;
+    geometryRevision: number;
     mounted: boolean;
     height?: number;
 }
@@ -27,8 +27,11 @@ export class RowHeightMeasurements {
     private readonly max: number;
     private readonly target: number;
     private readonly entries = new Map<string, RecordState>();
-    private epochs = new WeakMap<object, EpochState>();
+    private readonly epochs = new Map<object, EpochState>();
+    private readonly rowEpochs = new Map<string, object>();
+    private epochCapacity = 4096;
     private generation = 0;
+    private mutationVersion = 0;
     private destroyed = false;
     private readonly diagnostics = new Set<string>();
 
@@ -39,7 +42,8 @@ export class RowHeightMeasurements {
             min < 8 ||
             max < min ||
             !Number.isSafeInteger(target) ||
-            target < 1
+            target < 1 ||
+            target > 4096
         )
             throw new Error('Invalid measurement bounds/cache capacity');
         this.min = min;
@@ -51,13 +55,87 @@ export class RowHeightMeasurements {
         return this.entries.size;
     }
 
+    get epochCount(): number {
+        return this.epochs.size;
+    }
+
+    setEpochCapacity(capacity: number): void {
+        if (
+            !Number.isSafeInteger(capacity) ||
+            capacity < this.target ||
+            capacity > 4096 ||
+            capacity < this.epochs.size
+        )
+            throw new Error('Invalid causal measurement capacity');
+        this.epochCapacity = capacity;
+    }
+
+    isCurrent(mount: HeightMount, geometryRevision: number): boolean {
+        const entry = this.entries.get(mount.key);
+        return (
+            !this.destroyed &&
+            entry?.mount === mount &&
+            entry.mounted &&
+            entry.geometryRevision === geometryRevision
+        );
+    }
+
+    rearm(from: number, to: number): void {
+        if (from === to) return;
+        for (const entry of this.entries.values())
+            if (entry.mounted && entry.geometryRevision === from) entry.geometryRevision = to;
+        this.mutationVersion++;
+    }
+
+    invalidate(key?: string): void {
+        this.mutationVersion++;
+        if (key === undefined) {
+            this.entries.clear();
+            this.epochs.clear();
+            this.rowEpochs.clear();
+            this.diagnostics.clear();
+        } else {
+            const token = this.rowEpochs.get(key);
+            if (token) this.epochs.delete(token);
+            this.rowEpochs.delete(key);
+            this.entries.delete(key);
+            this.diagnostics.delete(key);
+        }
+    }
+
+    prepareInvalidation(keys?: ReadonlySet<string>): { assertCanCommit(): void; accept(): void } {
+        const version = this.mutationVersion;
+        if (keys && keys.size > 4096) throw new Error('Measurement invalidation capacity exceeded');
+        const selected = keys ? [...keys] : undefined;
+        let accepted = false;
+        const assertCanCommit = (): void => {
+            if (this.destroyed || version !== this.mutationVersion)
+                throw new Error('Stale measurement invalidation');
+        };
+        return {
+            assertCanCommit,
+            accept: (): void => {
+                if (accepted) return;
+                assertCanCommit();
+                if (selected) for (const key of selected) this.invalidate(key);
+                else this.invalidate();
+                accepted = true;
+            },
+        };
+    }
+
     mount(key: string, causalToken: object, geometryRevision: number): HeightMount {
         if (this.destroyed) throw new Error('Cannot mount destroyed measurements');
         let epoch = this.epochs.get(causalToken);
         if (epoch && epoch.key !== key) throw new Error('Measurement epoch belongs to another row');
         if (!epoch) {
+            const old = this.rowEpochs.get(key);
+            if (!old && this.epochs.size >= this.epochCapacity)
+                throw new Error('Causal measurement capacity exceeded');
+            if (old) this.epochs.delete(old);
             epoch = { key, commits: 0, version: 0, reported: false };
             this.epochs.set(causalToken, epoch);
+            this.rowEpochs.set(key, causalToken);
         }
         const previous = this.entries.get(key);
         if (previous && previous.epoch !== epoch && this.diagnostics.delete(key))
@@ -66,6 +144,7 @@ export class RowHeightMeasurements {
         const height = previous?.epoch === epoch ? previous.height : undefined;
         this.entries.delete(key);
         this.entries.set(key, { mount, epoch, geometryRevision, mounted: true, height });
+        this.mutationVersion++;
         this.trim();
         return mount;
     }
@@ -74,6 +153,7 @@ export class RowHeightMeasurements {
         const entry = this.entries.get(mount.key);
         if (entry?.mount !== mount) return;
         entry.mounted = false;
+        this.mutationVersion++;
         this.trim();
     }
 
@@ -115,6 +195,7 @@ export class RowHeightMeasurements {
                 this.destroyed ||
                 this.entries.get(mount.key) !== entry ||
                 !entry.mounted ||
+                entry.geometryRevision !== geometryRevision ||
                 epoch.version !== version
             )
                 throw new Error('Stale measurement correction');
@@ -128,6 +209,7 @@ export class RowHeightMeasurements {
                 epoch.version++;
                 epoch.commits++;
                 entry.height = height;
+                this.mutationVersion++;
                 this.entries.delete(mount.key);
                 this.entries.set(mount.key, entry);
             },
@@ -142,9 +224,7 @@ export class RowHeightMeasurements {
 
     destroy(): void {
         this.destroyed = true;
-        this.entries.clear();
-        this.epochs = new WeakMap();
-        this.diagnostics.clear();
+        this.invalidate();
     }
 
     private trim(): void {

@@ -18,6 +18,7 @@ import type { DataRowHeightParams } from '../types/layout';
 import type { RowContentLifecycle } from './RowContentLifecycle';
 import type { DetailContentLifecycle } from './DetailContentLifecycle';
 import { DetailRowGeometry } from './DetailRowGeometry.ts';
+import type { FullWidthRowDescriptor } from '../grid/GridRowContentController';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -32,7 +33,7 @@ export interface RowRenderResult extends RowRenderStats {
 export interface RowSurfaceContext<T extends object = object> {
     readonly centerCanvasWidth: number;
     readonly rowGeometry?: RowGeometry;
-    readonly fullWidthRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
+    readonly fullWidthRows?: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>>;
     readonly detailRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
     readonly masterRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
 }
@@ -60,6 +61,7 @@ export class RowRenderer<T extends object> {
     private activeHierarchy: HierarchyView<T> | null = null;
     private hasAsyncStatus = false;
     private rowModelVersion = 0;
+    declare private rowContentGeneration?: number;
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
     private ownershipRange: Readonly<IndexRange> | null = null;
     private hasBodyFocus = false;
@@ -245,12 +247,23 @@ export class RowRenderer<T extends object> {
         );
     }
 
-    paintFocus(position: Readonly<FocusPosition>, version: number): number {
-        const hasBodyFocus = position?.kind === 'cell';
+    paintFocus(
+        position: Readonly<FocusPosition>,
+        version: number,
+        contentTarget?: HTMLElement | null,
+    ): number {
+        const hasBodyFocus = position?.kind === 'cell' || position?.kind === 'fullWidth';
         // Released cells reset focus paint; an empty target only needs to clear prior paint once.
         if (!hasBodyFocus && !this.hasBodyFocus) return 0;
         let writes = 0;
-        for (const row of this.activeRows.values())
+        for (const row of this.activeRows.values()) {
+            const host = row.contentHost;
+            const active =
+                position?.kind === 'fullWidth' && host === contentTarget && !host?.hidden;
+            if (host && host.classList.contains('grid-focus-active') !== active) {
+                host.classList.toggle('grid-focus-active', active);
+                writes++;
+            }
             for (const cell of row.activeCells.values()) {
                 const active =
                     position?.kind === 'cell' &&
@@ -263,6 +276,7 @@ export class RowRenderer<T extends object> {
                 }
                 cell.focusVersion = version;
             }
+        }
         this.hasBodyFocus = hasBodyFocus;
         return writes;
     }
@@ -300,6 +314,8 @@ export class RowRenderer<T extends object> {
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
         const clearHierarchy = this.activeHierarchy !== null && hierarchy === null;
+        if (this.rowContent && this.activeRowModel !== rowModel)
+            this.rowContentGeneration = (this.rowContentGeneration ?? 0) + 1;
         if (this.activeRowModel !== rowModel || this.activeHierarchy !== hierarchy) {
             if (this.hasAsyncStatus && !rowModel.getRowStatus) {
                 for (const row of this.activeRows.values())
@@ -386,8 +402,10 @@ export class RowRenderer<T extends object> {
                         this.rendererLifecycle?.dispose(slot.activeCells.get(columnIndex)!, errors);
                         this.pool.releaseCell(slot, columnIndex);
                     }
-                    this.rowContent.bind(slot, fullWidth, errors, this.rowModelVersion);
+                    this.rowContent.bind(slot, fullWidth, errors, this.rowContentGeneration ?? 0);
                     const host = slot.contentHost;
+                    host.tabIndex = -1;
+                    host.setAttribute('aria-label', `Content for row ${displayIndex + 1}`);
                     if (host.hidden) host.hidden = false;
                     const height = `${slot.height}px`;
                     const transform = `translateY(${slot.top}px) translateZ(0)`;
@@ -427,12 +445,31 @@ export class RowRenderer<T extends object> {
                             detailSlot !== undefined,
                             host,
                         );
+                    if (selection)
+                        this.paintRowSelection(
+                            slot,
+                            fullWidth.params.data,
+                            dataVersion,
+                            selection,
+                            errors,
+                        );
+                    const selected = slot.selection?.selected === true;
+                    if (host.classList.contains('grid-row-selected') !== selected)
+                        host.classList.toggle('grid-row-selected', selected);
                     continue;
                 }
                 this.rowContent?.release(slot, errors);
                 if (slot.contentHost) {
                     if (!slot.contentHost.hidden) slot.contentHost.hidden = true;
-                    for (const attribute of ['id', 'role', 'aria-colspan', 'aria-colindex'])
+                    slot.contentHost.classList.remove('grid-row-selected', 'grid-focus-active');
+                    for (const attribute of [
+                        'id',
+                        'role',
+                        'aria-colspan',
+                        'aria-colindex',
+                        'tabindex',
+                        'aria-label',
+                    ])
                         slot.contentHost.removeAttribute(attribute);
                 }
             }
@@ -496,6 +533,7 @@ export class RowRenderer<T extends object> {
             return;
         }
         if (button.parentElement !== target) target.prepend(button);
+        button.tabIndex = target === slot.contentHost ? 0 : -1;
         if (button.hidden) button.hidden = false;
         const index = String(slot.displayIndex);
         const changed =

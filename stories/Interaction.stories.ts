@@ -133,7 +133,8 @@ function renderInteraction(options: Readonly<InteractionOptions> = {}): HTMLElem
         const rowCount = selection.rowIds.length;
         const rangeCount = selection.ranges.length;
         const focus = grid.getFocusPosition();
-        const columnName = focus ? (labels.get(focus.colId) ?? 'Row selection') : '';
+        const columnName =
+            focus && focus.kind !== 'fullWidth' ? (labels.get(focus.colId) ?? 'Row selection') : '';
         summary.textContent = `${rowCount} ${rowCount === 1 ? 'row' : 'rows'} selected | ${rangeCount} ${rangeCount === 1 ? 'range' : 'ranges'} | ${focus?.kind === 'cell' ? `Row ${focus.displayIndex + 1}, ${columnName}` : focus?.kind === 'header' ? columnName : 'No focus'}`;
     }
     function command(

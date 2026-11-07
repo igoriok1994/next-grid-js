@@ -11,6 +11,12 @@ interface HeightDemand {
     readonly assertCurrent: () => void;
     readonly reset?: ReadonlySet<number> | true;
     readonly additional?: Iterable<number>;
+    readonly fresh?: boolean;
+}
+
+export interface SourceHeightContext {
+    readonly cohort: number;
+    readonly revision: number;
 }
 
 /** Epoch-local sparse source pixels. Only the admitted demand batch may read rows.
@@ -26,6 +32,7 @@ export class SourceRowHeights {
     private revision = -1;
     private version = 0;
     private entries = new Map<number, number>();
+    private reserves = new Map<number, number>();
     private accepted: RowHeightIndex | null = null;
     private destroyed = false;
     private first = 0;
@@ -47,9 +54,16 @@ export class SourceRowHeights {
     get size(): number {
         return this.entries.size;
     }
+    get reserveSize(): number {
+        return this.reserves.size;
+    }
 
-    knownRanks(): IterableIterator<number> {
-        return this.entries.keys();
+    hasRank(rank: number): boolean {
+        return this.entries.has(rank) || this.reserves.has(rank);
+    }
+    *knownRanks(): IterableIterator<number> {
+        yield* this.entries.keys();
+        for (const rank of this.reserves.keys()) if (!this.entries.has(rank)) yield rank;
     }
 
     hasContext(owner: object, cohort: number, revision: number): boolean {
@@ -63,6 +77,7 @@ export class SourceRowHeights {
         this.revision = -1;
         this.accepted = null;
         this.entries.clear();
+        this.reserves.clear();
         this.first = 0;
         this.last = -1;
     }
@@ -86,7 +101,9 @@ export class SourceRowHeights {
 
     prepare(demand: HeightDemand): {
         readonly geometry: RowHeightIndex;
-        readonly commit: () => void;
+        readonly hasRank: (rank: number) => boolean;
+        readonly assertCanCommit: () => void;
+        readonly commit: (context?: Readonly<SourceHeightContext>) => void;
     } {
         if (this.destroyed) throw new Error('Cannot prepare destroyed source heights');
         const { count, first, last } = demand;
@@ -105,6 +122,7 @@ export class SourceRowHeights {
         demand.assertCurrent();
         const version = this.version;
         const reusable =
+            !demand.fresh &&
             this.owner === demand.owner &&
             this.cohort === demand.cohort &&
             this.revision === demand.revision &&
@@ -113,7 +131,9 @@ export class SourceRowHeights {
             ? this.accepted!.withCount(count)
             : new RowHeightIndex(count, this.estimate, this.min, this.max);
         const entries = reusable ? new Map(this.entries) : new Map<number, number>();
+        const reserves = reusable ? new Map(this.reserves) : new Map<number, number>();
         for (const rank of entries.keys()) if (rank >= count) entries.delete(rank);
+        for (const rank of reserves.keys()) if (rank >= count) reserves.delete(rank);
         const ranks = function* (): IterableIterator<number> {
             if (demand.additional)
                 for (const rank of demand.additional) if (rank < first || rank > last) yield rank;
@@ -128,7 +148,9 @@ export class SourceRowHeights {
                 demand.reset === true ||
                 (demand.reset && demand.reset.has(rank))
             ) {
-                const height = demand.read(rank);
+                const reset = demand.reset === true || (demand.reset && demand.reset.has(rank));
+                if (reset) reserves.delete(rank);
+                const height = reserves.get(rank) ?? demand.read(rank);
                 if (height === undefined) {
                     entries.delete(rank);
                     geometry = geometry.withHeight(rank, this.estimate);
@@ -146,22 +168,37 @@ export class SourceRowHeights {
         while (entries.size > this.capacity) {
             const oldest = entries.keys().next().value!;
             entries.delete(oldest);
-            geometry = geometry.withHeight(oldest, this.estimate);
+            if (!reserves.has(oldest)) geometry = geometry.withHeight(oldest, this.estimate);
         }
         demand.assertCurrent();
         let consumed = false;
+        const assertCanCommit = (): void => {
+            if (consumed || this.destroyed || version !== this.version)
+                throw new Error('Stale source height candidate');
+            demand.assertCurrent();
+        };
         return {
             geometry,
-            commit: (): void => {
-                if (consumed || this.destroyed || version !== this.version)
-                    throw new Error('Stale source height candidate');
-                demand.assertCurrent();
+            hasRank: (rank): boolean => entries.has(rank) || reserves.has(rank),
+            assertCanCommit,
+            commit: (context): void => {
+                if (
+                    context &&
+                    (!demand.fresh ||
+                        !Number.isSafeInteger(context.cohort) ||
+                        context.cohort < 0 ||
+                        !Number.isSafeInteger(context.revision) ||
+                        context.revision < 0)
+                )
+                    throw new Error('Invalid source height publication context');
+                assertCanCommit();
                 consumed = true;
                 this.version++;
                 this.owner = demand.owner;
-                this.cohort = demand.cohort;
-                this.revision = demand.revision;
+                this.cohort = context?.cohort ?? demand.cohort;
+                this.revision = context?.revision ?? demand.revision;
                 this.entries = entries;
+                this.reserves = reserves;
                 this.accepted = geometry;
                 this.first = first;
                 this.last = last;
@@ -169,10 +206,67 @@ export class SourceRowHeights {
         };
     }
 
+    /** Scalar reserve in this same index; ordinary demand cannot reset a quota-frozen measurement. */
+    prepareCorrections(
+        values: ReadonlyMap<number, number>,
+        capacity = 2048,
+        releaseReserves = false,
+    ): {
+        readonly geometry: RowHeightIndex;
+        readonly hasRank: (rank: number) => boolean;
+        readonly assertCanCommit: () => void;
+        readonly commit: () => void;
+    } {
+        if (
+            this.destroyed ||
+            !this.accepted ||
+            !Number.isSafeInteger(capacity) ||
+            capacity < 1 ||
+            capacity > 4096
+        )
+            throw new Error('Invalid source measurement owner/capacity');
+        const version = this.version;
+        const reserves = releaseReserves ? new Map<number, number>() : new Map(this.reserves);
+        const entries = new Map(this.entries);
+        let geometry = this.accepted;
+        for (const [rank, height] of values) {
+            if (!entries.has(rank) && !this.reserves.has(rank))
+                throw new Error('Unknown measured source row');
+            geometry = geometry.withHeight(rank, height);
+            if (!releaseReserves) reserves.set(rank, height);
+            if (entries.has(rank)) entries.set(rank, height);
+        }
+        if (reserves.size > capacity)
+            throw new Error('Source measurement reserve capacity exceeded');
+        let consumed = false;
+        const assertCanCommit = (): void => {
+            if (consumed || this.destroyed || this.version !== version)
+                throw new Error('Stale source height correction');
+        };
+        return {
+            geometry,
+            hasRank: (rank): boolean => entries.has(rank) || reserves.has(rank),
+            assertCanCommit,
+            commit: (): void => {
+                assertCanCommit();
+                consumed = true;
+                this.version++;
+                this.entries = entries;
+                this.reserves = reserves;
+                this.accepted = geometry;
+            },
+        };
+    }
+
+    getReservedRanks(): IterableIterator<number> {
+        return this.reserves.keys();
+    }
+
     destroy(): void {
         this.destroyed = true;
         this.owner = null;
         this.entries.clear();
+        this.reserves.clear();
         this.accepted = null;
     }
 }

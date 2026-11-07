@@ -149,7 +149,7 @@ export function verifyHeightDiscrimination(params: Public.HeightParams<Invoice>)
 export const fullWidthRenderer: Public.FullWidthRenderer<Invoice> = (params) => {
     const api: Public.GridApi<Invoice> = params.api;
     const generation: number = params.mountGeneration;
-    const address: Public.DisplayNodeOrRowAddress = params.address;
+    const address: Public.RowHeightAddress = params.address;
     void [api, generation, address];
     return {
         element: params.document.createElement('div'),
@@ -160,12 +160,33 @@ export const fullWidthRenderer: Public.FullWidthRenderer<Invoice> = (params) => 
     };
 };
 
+export const legacyFullWidthCallback: NonNullable<
+    Public.GridOptions<Invoice>['fullWidthRenderer']
+> = (params: Readonly<Public.FullWidthParams<Invoice>>): Public.MountedRowContent<Invoice> => ({
+    element: params.document.createElement('div'),
+    destroy: (): void => {},
+});
+
 export const detailRenderer: Public.DetailRenderer<Invoice> = async (params) => {
     const signal: AbortSignal = params.signal;
     const unregister = params.registerChild({ destroy: (): void => {} });
     void signal;
     return { element: params.document.createElement('div'), destroy: unregister };
 };
+
+export function verifyRealCallbackSourceAddress(api: Public.GridApi<Invoice>): void {
+    const address = { kind: 'source', sourceIndex: 3, dataEpoch: 'accepted:1' } as const;
+    const params: Public.RealRowParams<Invoice> = {
+        kind: 'data',
+        address,
+        data: { invoiceId: 'invoice-3', amount: 42 },
+        sourceIndex: 3,
+        dataVersion: 0,
+    };
+    // @ts-expect-error Epoch-qualified callback addresses do not widen editing operands.
+    api.setFocusedCell({ row: address, colId: 'amount' });
+    void params;
+}
 
 // @ts-expect-error Full-width factories stay synchronous; only detail may be async.
 export const asyncFullWidth: Public.FullWidthRenderer<Invoice> = async (params) => ({

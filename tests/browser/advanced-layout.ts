@@ -352,7 +352,9 @@ export async function verifyPresentationReuse(): Promise<{
     }
 }
 
-const rows = Array.from({ length: 1000 }, (_, index) => ({
+const wp3 = new URLSearchParams(location.search).has('wp3');
+if (wp3) document.querySelector<HTMLElement>('#grid')!.style.height = '200px';
+const rows = Array.from({ length: wp3 ? 8 : 1000 }, (_, index) => ({
     id: index + 1,
     height: 26 + (index % 4) * 26,
     label: (index % 2 ? 'Odd' : 'Even') + ` row ${index + 1}`,
@@ -442,8 +444,9 @@ export async function verifyDisabledLayoutWork(): Promise<{
         host.remove();
     }
 }
-type LayoutRow = (typeof rows)[number];
-const fullWidth = new URLSearchParams(location.search).has('fullWidth');
+export type LayoutRow = (typeof rows)[number];
+const fullWidth = wp3 || new URLSearchParams(location.search).has('fullWidth');
+let wp3FullWidthEnabled = true;
 const throwFullWidth = new URLSearchParams(location.search).has('throwFullWidth');
 const detailEnabled = new URLSearchParams(location.search).has('detail');
 const gatedDetail = new URLSearchParams(location.search).has('gateDetail');
@@ -459,9 +462,17 @@ let mounted = 0,
 function showLifecycle(): void {
     document.querySelector('#lifecycle')!.textContent = `${mounted}/${disposed}`;
 }
-const grid = new Grid({
+export const grid = new Grid({
     container: document.querySelector<HTMLElement>('#grid')!,
     rowData: rows,
+    ...(wp3
+        ? {
+              direction: new URLSearchParams(location.search).has('rtl')
+                  ? ('rtl' as const)
+                  : ('ltr' as const),
+              rowHeight: 13.5,
+          }
+        : {}),
     ...(paged
         ? {
               initialState: {
@@ -470,10 +481,12 @@ const grid = new Grid({
               },
           }
         : {}),
-    variableRowHeights: {
-        getHeight: (params): number | undefined =>
-            params.kind === 'data' ? params.data.height : undefined,
-    },
+    variableRowHeights: wp3
+        ? false
+        : {
+              getHeight: (params): number | undefined =>
+                  params.kind === 'data' ? params.data.height : undefined,
+          },
     ...(detailEnabled
         ? {
               detail: {
@@ -536,7 +549,7 @@ const grid = new Grid({
     ...(fullWidth
         ? {
               getFullWidth: ({ data }: DataRowHeightParams<LayoutRow>): boolean =>
-                  data.id % 7 === 0,
+                  wp3 ? wp3FullWidthEnabled && data.id === 2 : data.id % 7 === 0,
               fullWidthHeight: { estimatedHeight: 120, measureHeight: false },
               fullWidthRenderer: (
                   params: FullWidthParams<LayoutRow>,
@@ -574,6 +587,40 @@ const grid = new Grid({
     ],
     getRowId: (row): string => String(row.id),
 });
+
+export function setWp3Host(width: number, hidden = false): void {
+    const host = document.querySelector<HTMLElement>('#grid')!;
+    host.style.width = `${width}px`;
+    host.hidden = hidden;
+}
+
+export function setWp3ColumnsVisible(visible: boolean): void {
+    const current = grid.getColumnState();
+    grid.applyColumnState({
+        ...current,
+        columns: current.columns.map((column) => ({ ...column, isVisible: visible })),
+    });
+}
+
+let previousWp3Descriptors: unknown;
+export function wp3ContentSnapshot(): { size: number; same: boolean; keys: string[] } {
+    const controller = Reflect.get(grid, 'rowContentController') as
+        | import('../../src/grid/GridRowContentController').GridRowContentController<LayoutRow>
+        | undefined;
+    const descriptors = controller?.getRows();
+    const result = {
+        size: descriptors?.size ?? -1,
+        same: previousWp3Descriptors === descriptors,
+        keys: descriptors ? [...descriptors.values()].map((row) => row.key) : [],
+    };
+    previousWp3Descriptors = descriptors;
+    return result;
+}
+
+export function setWp3RowKind(fullWidth: boolean): void {
+    wp3FullWidthEnabled = fullWidth;
+    grid.resetRowHeights();
+}
 document
     .querySelector('#reverse')!
     .addEventListener('click', () => grid.setSortModel([{ colId: 'id', direction: 'desc' }]));

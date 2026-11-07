@@ -8,6 +8,7 @@ import type { DataRowHeightParams } from '../types/layout';
 import type { ClientHierarchy } from '../data/hierarchy/ClientHierarchy';
 import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
 import type { SourceRowModel } from '../model/RowModel';
+import type { SourceHeightContext } from '../model/SourceRowHeights';
 import type {
     CellValueChangeRecord,
     GridEventSource,
@@ -18,6 +19,23 @@ import type {
     ValueChangeOrigin,
 } from '../types';
 
+export interface PreparedFullWidthKinds {
+    readonly ranks: Iterable<number>;
+    readonly sourceIndices?: Iterable<number>;
+    has(displayIndex: number): boolean;
+}
+
+export interface PreparedPresentationCommit {
+    (): void;
+    readonly fullWidth?: Readonly<PreparedFullWidthKinds>;
+}
+
+/** One command-owned publication witness, never a second source or scheduler. */
+export interface SourceHeightTransition {
+    readonly kind: 'page' | 'empty';
+    getCommittedContext(): Readonly<SourceHeightContext> | null;
+}
+
 export interface GridPresentationCandidate<T extends object> {
     readonly state: Readonly<LegacyGridState>;
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
@@ -25,20 +43,26 @@ export interface GridPresentationCandidate<T extends object> {
     readonly totalRowCount: number;
     readonly sourceRowCount: number | null;
     readonly eligibleRowCount?: number | null;
-    readonly getHeightRow?: (index: number) => Readonly<DataRowHeightParams<T>>;
+    readonly getHeightRow?: (index: number) => Readonly<DataRowHeightParams<T>> | undefined;
     readonly detailExpansion?: ReadonlySet<string>;
     readonly heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>;
+    readonly heightOwner?: object;
+    readonly heightReserveKeys?: ReadonlySet<string>;
+    readonly heightInvalidation?: { assertCanCommit(): void; accept(): void };
     readonly heightHandles?: ReadonlySet<number> | true;
     readonly heightIndices?: ReadonlySet<number>;
     readonly heightSourceModel?: SourceRowModel<T>;
+    readonly heightSourceTransition?: Readonly<SourceHeightTransition>;
     readonly heightDemand?: boolean;
     readonly heightReset?: ReadonlySet<number> | true;
     readonly heightValues?: ReadonlyMap<number, number>;
+    readonly fullWidthValues?: ReadonlyMap<number, boolean>;
     readonly heightRepair?: boolean;
 }
 
 export interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {
     readonly commit?: () => void;
+    readonly fullWidth?: Readonly<PreparedFullWidthKinds>;
 }
 
 export interface GridMutationContext<T extends object> {

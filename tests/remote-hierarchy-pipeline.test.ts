@@ -1038,7 +1038,9 @@ test('column geometry with a stale remote focus projection resolves the same sur
     if (branch.kind !== 'group') assert.fail('Expected North branch');
     h.rows.prepareHierarchyExpansion(branch.handle, true)?.commit();
     assert.doesNotThrow(() => h.pipeline.setColumnWidth('amount', 240, 'api'));
-    assert.equal(h.pipeline.getFocusPosition()?.colId, '__next_grid_group__');
+    const focus = h.pipeline.getFocusPosition();
+    assert.ok(focus && focus.kind !== 'fullWidth');
+    assert.equal(focus.colId, '__next_grid_group__');
     h.pipeline.destroy();
 });
 

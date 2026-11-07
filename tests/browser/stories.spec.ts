@@ -1,6 +1,171 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+const fullWidthStories = [
+    'full-width-rows',
+    'full-width-fixed-height',
+    'full-width-hierarchy',
+    'full-width-lazy-source',
+    'full-width-infinite-source',
+    'full-width-rtl',
+] as const;
+
+for (const theme of ['light', 'dark']) {
+    for (const story of fullWidthStories)
+        test(`WP3 Storybook ${story} (${theme})`, async ({ page, request }, info) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            const index = await request.get('/index.json');
+            const catalog = (await index.json()) as { entries: Record<string, unknown> };
+            const id = `grid-advanced-layout--${story}`;
+            expect(catalog.entries[id]).toBeDefined();
+            await page.goto(`/iframe.html?id=${id}&viewMode=story&globals=theme:${theme}`);
+            const content = page.locator('.grid-row-content-shell:not([hidden])').filter({
+                has: page.getByText('Shipment 1: delivery exception', { exact: true }),
+            });
+            await expect(content).toBeVisible();
+            const documents = content.getByRole('button', { name: 'Show documents', exact: true });
+            await expect(documents).toBeVisible({ timeout: 5000 });
+            let before = 0;
+            await expect
+                .poll(async () => {
+                    before = (await content.boundingBox())?.height ?? 0;
+                    return before;
+                })
+                .toBeGreaterThan(0);
+            await documents.click();
+            await expect(
+                content.getByText('Compliance certificate', { exact: true }),
+            ).toBeVisible();
+            if (story === 'full-width-fixed-height') {
+                await expect.poll(async () => (await content.boundingBox())!.height).toBe(before);
+                expect(
+                    await content.evaluate((node) => node.scrollHeight > node.clientHeight),
+                ).toBe(true);
+            } else {
+                await expect
+                    .poll(async () => (await content.boundingBox())!.height)
+                    .toBeGreaterThan(before + 35);
+            }
+            await page.getByRole('button', { name: 'Select exception', exact: true }).click();
+            await expect(page.getByRole('status', { name: 'Shipment summary' })).toContainText(
+                '1 selected',
+            );
+            await page.getByRole('button', { name: 'Focus exception', exact: true }).click();
+            const contentId = await content.getAttribute('id');
+            if (!contentId) throw new Error('Missing full-width cell identity');
+            await expect(page.locator('.grid-interaction-root')).toHaveAttribute(
+                'aria-activedescendant',
+                contentId,
+            );
+            await page.getByRole('button', { name: 'Recalculate heights', exact: true }).click();
+            await expect(page.getByRole('status', { name: 'Shipment summary' })).not.toContainText(
+                'Error:',
+            );
+            if (story === 'full-width-rows') {
+                await page.getByRole('button', { name: 'Save view', exact: true }).click();
+                await page.getByRole('checkbox', { name: 'Compact view', exact: true }).check();
+                await page.getByRole('button', { name: 'Restore view', exact: true }).click();
+                await page.setViewportSize({ width: 375, height: 812 });
+                await expect
+                    .poll(() =>
+                        page
+                            .locator('.grid-container')
+                            .evaluate((node) => node.getBoundingClientRect().right),
+                    )
+                    .toBeLessThanOrEqual(375);
+                await page.screenshot({
+                    path: info.outputPath(`full-width-${theme}-mobile.png`),
+                    fullPage: true,
+                });
+                await page.setViewportSize({ width: 1280, height: 800 });
+                await page.getByRole('checkbox', { name: 'Compact view', exact: true }).uncheck();
+                await content.getByRole('button', { name: 'Mark reviewed', exact: true }).click();
+                await expect(
+                    page.locator('.grid-row[data-row-index="0"] [data-column-id="product"]'),
+                ).toHaveText('Shipment 1');
+            }
+            await page.getByRole('button', { name: 'Reload shipments', exact: true }).click();
+            await expect(content).toBeVisible();
+            await expect(page.getByRole('status', { name: 'Shipment summary' })).not.toContainText(
+                'Error:',
+            );
+            await page.screenshot({
+                path: info.outputPath(`${story}-${theme}.png`),
+                fullPage: true,
+            });
+            await page.goto(
+                '/iframe.html?id=grid-advanced-layout--variable-heights&viewMode=story',
+            );
+            await expect(page.locator('.grid-container')).toHaveCount(1);
+            await expect(page.locator('.grid-row-content-shell')).toHaveCount(0);
+            expect(errors).toEqual([]);
+        });
+}
+
+test('WP3 Storybook same-document navigation retires measured content', async ({ page }) => {
+    await page.addInitScript(() => {
+        const Native = window.ResizeObserver;
+        const targets = new Set<Element>();
+        window.ResizeObserver = class extends Native {
+            private readonly owned = new Set<Element>();
+            override observe(target: Element, options?: ResizeObserverOptions): void {
+                if (target.classList.contains('grid-row-content-inner')) {
+                    targets.add(target);
+                    this.owned.add(target);
+                }
+                super.observe(target, options);
+            }
+            override unobserve(target: Element): void {
+                targets.delete(target);
+                this.owned.delete(target);
+                super.unobserve(target);
+            }
+            override disconnect(): void {
+                for (const target of this.owned) targets.delete(target);
+                this.owned.clear();
+                super.disconnect();
+            }
+        };
+        Reflect.set(window, 'wp3StoryTargets', (): number => targets.size);
+    });
+    await page.goto('/?path=/story/grid-advanced-layout--full-width-rows');
+    const preview = page.frameLocator('#storybook-preview-iframe');
+    await expect(preview.locator('.next-grid-full-width-content').first()).toBeVisible();
+    const frame = page.frames().find((item) => item.url().includes('iframe.html'));
+    if (!frame) throw new Error('Missing preview frame');
+    await expect
+        .poll(() =>
+            frame.evaluate(() => (Reflect.get(window, 'wp3StoryTargets') as () => number)()),
+        )
+        .toBeGreaterThan(0);
+    await frame.evaluate(() => {
+        Reflect.set(window, 'wp3StoryMarker', 'same-document');
+        Reflect.set(
+            window,
+            'wp3OldStoryRoot',
+            document.querySelector('.next-grid-full-width-content'),
+        );
+    });
+    await page.locator('a[href*="/story/grid-advanced-layout--full-width-fixed-height"]').click();
+    await expect(preview.locator('.grid-container')).toHaveCount(1);
+    await expect
+        .poll(() =>
+            frame.evaluate(() => (Reflect.get(window, 'wp3StoryTargets') as () => number)()),
+        )
+        .toBe(0);
+    expect(
+        await frame.evaluate(() => {
+            const old = Reflect.get(window, 'wp3OldStoryRoot') as HTMLElement;
+            return {
+                marker: Reflect.get(window, 'wp3StoryMarker'),
+                connected: old.isConnected,
+                children: old.childElementCount,
+            };
+        }),
+    ).toEqual({ marker: 'same-document', connected: false, children: 0 });
+});
+
 test.describe('Storybook development watcher', () => {
     test('trace resources do not reload the preview between stories', async ({ page }) => {
         const reloads: string[] = [];

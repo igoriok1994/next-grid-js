@@ -18,6 +18,8 @@ import { normalizeHierarchyOptions } from '../src/data/hierarchy/HierarchyNormal
 import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import { prepareTreeInput } from '../src/data/hierarchy/TreeIngestion.ts';
 import type { HierarchyAddressView } from '../src/data/hierarchy/HierarchyView';
+import { hierarchyFullWidthKinds } from '../src/grid/GridHierarchyHeightController.ts';
+import type { RealRowAddress } from '../src/types/layout';
 import type { GridEventMap, GridEventType, ValueChangeParams } from '../src/types.ts';
 
 interface Row {
@@ -70,6 +72,7 @@ function harness(
         GridCommandPipelineOptions<Row>,
         'rowSelection' | 'cellSelection' | 'initialSelection' | 'rowIdentity' | 'fill'
     >,
+    fullWidth?: (row: Row) => boolean,
 ): Harness {
     const failure = {
         interaction: false,
@@ -181,7 +184,34 @@ function harness(
         hierarchy: initiallyFlat ? undefined : runtime,
         tree,
         history: {},
+        rowHeights: fullWidth
+            ? {
+                  estimate: 26,
+                  minHeight: 8,
+                  maxHeight: 100_000,
+                  fullWidthHeight: 26,
+                  getFullWidth: (params): boolean => fullWidth(params.data),
+              }
+            : undefined,
         hooks: {
+            prepareRowHeights: fullWidth !== undefined,
+            getFullWidthAddress: fullWidth
+                ? (rank): Readonly<RealRowAddress> | undefined => {
+                      const view = pipeline.getHierarchyView();
+                      const node = view?.getDisplayedRowNode(rank);
+                      if (
+                          !node ||
+                          !view?.getIndex().isFullWidth(view.getDisplayRow(rank)!.node.handle!)
+                      )
+                          return undefined;
+                      const key = node.key;
+                      return key.kind === 'data'
+                          ? { kind: 'node', key }
+                          : key.mode === 'tree' && key.kind === 'branch'
+                            ? { kind: 'node', key: { ...key, kind: 'branch' } }
+                            : undefined;
+                  }
+                : undefined,
             canFocus: (): boolean => true,
             ensureVisible: (): boolean => true,
             focusDom: (): void => {},
@@ -203,13 +233,20 @@ function harness(
                     };
                 return columns.getLayoutSnapshot().context;
             },
-            preparePresentation: (candidate) => {
+            preparePresentation: (
+                candidate,
+            ): import('../src/grid/GridCommandContext').PreparedPresentationCommit => {
                 assert.equal(candidate.rowCount, count.geometryRows);
                 if (failure.geometry) throw new Error('final geometry failed');
                 prepared.presentation = candidate;
-                return (): void => {
+                const commit = (): void => {
                     count.presentation++;
                 };
+                return fullWidth && candidate.heightHierarchy
+                    ? Object.assign(commit, {
+                          fullWidth: hierarchyFullWidthKinds(candidate.heightHierarchy),
+                      })
+                    : commit;
             },
             prepareHierarchyInteraction: (
                 hierarchy,
@@ -246,6 +283,94 @@ function harness(
 }
 
 describe('Hierarchy participants in the existing command pipeline', () => {
+    for (const tree of [false, true])
+        test(`full-width hierarchy focus, ranges and row selection commit together (tree=${tree})`, () => {
+            let target = '';
+            const id = tree ? 'child' : 'b';
+            const h = harness(
+                tree,
+                false,
+                false,
+                undefined,
+                false,
+                { rowSelection: { mode: 'multiple' }, cellSelection: { mode: 'range' } },
+                (row): boolean => row.id === target,
+            );
+            try {
+                h.pipeline.initialize();
+                h.pipeline.expandAllGroups();
+                const rank = tree ? 1 : 2;
+                h.pipeline.setCellRange(
+                    { row: { rowId: id }, colId: 'id' },
+                    { row: { rowId: id }, colId: 'amount' },
+                );
+                h.pipeline.setRowSelected({ rowId: id }, true);
+                h.pipeline.setFocusedCell({ row: { rowId: id }, colId: 'amount' });
+                target = id;
+                h.pipeline.refreshRows();
+                const node = h.pipeline.getDisplayedRowNode(rank)!;
+                const expected = {
+                    kind: 'fullWidth',
+                    row: { kind: 'node', key: node.key },
+                    preferredColId: 'amount',
+                };
+                assert.deepEqual(h.pipeline.getFocusPosition(), expected);
+                assert.equal(h.pipeline.isFocusProjectionCurrent(), true);
+                assert.equal(h.pipeline.getSelectionState().ranges.length, 0);
+                assert.deepEqual(h.pipeline.getSelectionState().rowIds, [id]);
+                h.pipeline.setColumnWidth('id', 170, 'api');
+                assert.deepEqual(h.pipeline.getFocusPosition(), expected);
+                assert.equal(h.pipeline.isFocusProjectionCurrent(), true);
+                const saved = h.pipeline.getState().focus;
+                h.pipeline.setFocusedHeader('id');
+                h.pipeline.applyStatePatch(
+                    {
+                        version: 5,
+                        pagination: { enabled: true, page: rank, pageSize: 1 },
+                        focus: saved,
+                    },
+                    'stateRestore',
+                );
+                assert.deepEqual(h.pipeline.getFocusPosition(), expected);
+                const accepted = h.pipeline.getState();
+                const versions = h.pipeline.getVersions();
+                h.failure.geometry = true;
+                assert.throws(
+                    () =>
+                        h.pipeline.applyStatePatch(
+                            {
+                                version: 5,
+                                columns: {
+                                    ...accepted.columns,
+                                    columns: accepted.columns.columns.map((column) => ({
+                                        ...column,
+                                        width: 180,
+                                    })),
+                                },
+                                focus: null,
+                            },
+                            'stateRestore',
+                        ),
+                    /geometry/,
+                );
+                assert.deepEqual(h.pipeline.getState(), accepted);
+                assert.deepEqual(h.pipeline.getVersions(), versions);
+                h.failure.geometry = false;
+                h.pipeline.applyStatePatch({ version: 5, focus: null }, 'stateRestore');
+                assert.equal(h.pipeline.getFocusPosition(), null);
+                h.pipeline.applyStatePatch({ version: 5, focus: saved }, 'stateRestore');
+                assert.deepEqual(h.pipeline.getFocusPosition(), expected);
+                target = '';
+                h.pipeline.refreshRows();
+                const focus = h.pipeline.getFocusPosition();
+                assert.ok(focus?.kind === 'cell');
+                assert.equal(focus.rowId, id);
+                assert.equal(focus.colId, 'amount');
+                assert.deepEqual(h.pipeline.getSelectionState().rowIds, [id]);
+            } finally {
+                h.pipeline.destroy();
+            }
+        });
     test('collapsing a focused data descendant moves focus into its surviving ancestor group cell', () => {
         const h = harness();
         h.pipeline.initialize();

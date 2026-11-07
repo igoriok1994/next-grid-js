@@ -97,9 +97,10 @@ for (const direction of ['ltr', 'rtl'] as const) {
         await page.keyboard.press('ArrowRight');
         await expect
             .poll(() =>
-                page.evaluate(
-                    () => window.nextGridInteractionFixture.grid.getFocusPosition()?.colId,
-                ),
+                page.evaluate(() => {
+                    const focus = window.nextGridInteractionFixture.grid.getFocusPosition();
+                    return focus && focus.kind !== 'fullWidth' ? focus.colId : null;
+                }),
             )
             .toBe(direction === 'ltr' ? 'c4' : 'c2');
         await page.keyboard.press('Home');
@@ -376,7 +377,10 @@ test('keyboard control and menu recovery use logical IDs after pin, hide and rec
     await expect(page.locator('.grid-column-menu')).toBeHidden();
     await expect(page.locator('#grid [role="grid"]')).toBeFocused();
     expect(
-        await page.evaluate(() => window.nextGridInteractionFixture.grid.getFocusPosition()?.colId),
+        await page.evaluate(() => {
+            const focus = window.nextGridInteractionFixture.grid.getFocusPosition();
+            return focus && focus.kind !== 'fullWidth' ? focus.colId : null;
+        }),
     ).toBe('c5');
     await page.evaluate(() => window.nextGridInteractionFixture.grid.setFocusedHeader('c3'));
     await page.keyboard.press('F2');

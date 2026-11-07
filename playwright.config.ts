@@ -5,6 +5,7 @@ export default defineConfig({
     testMatch: '**/*.spec.ts',
     testIgnore: [
         '**/advanced-layout.spec.ts',
+        '**/full-width.spec.ts',
         '**/row-geometry.spec.ts',
         '**/hierarchy-heights.spec.ts',
         '**/source-heights.spec.ts',

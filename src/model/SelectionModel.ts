@@ -22,6 +22,13 @@ export interface SelectionHierarchyContext {
     readonly getDisplayIndex: (key: Readonly<HierarchyNodeKey>) => number | undefined;
 }
 
+export class CellEligibilityError extends Error {
+    constructor() {
+        super('Full-width rows have no addressable cells');
+        this.name = 'CellEligibilityError';
+    }
+}
+
 export interface SelectedRowEntry {
     readonly rowId: string;
     readonly sourceIndex: number;

@@ -17,6 +17,7 @@ import type { GridEditController } from './GridEditController';
 import type { GridSelectionController } from './GridSelectionController';
 import type { ColumnMenuController } from './ColumnMenuController';
 import type { DataRowHeightParams } from '../types/layout';
+import type { FullWidthRowDescriptor } from './GridRowContentController';
 
 /** Reused only during a synchronous frame; Grid clears borrowed source references afterward. */
 export interface GridFrameContext<T extends object> {
@@ -43,9 +44,9 @@ interface RenderServices<T extends object> {
     readonly selection: GridSelectionController | null;
     readonly menu: ColumnMenuController | null;
     readonly rowSelectionEnabled: boolean;
-    readonly getFullWidthRows?: () =>
-        | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
-        | undefined;
+    readonly getFullWidthRows?: (
+        range: Readonly<IndexRange>,
+    ) => ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> | undefined;
     readonly getDetailRows?: () =>
         | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
         | undefined;
@@ -151,7 +152,7 @@ export class GridRenderPipeline<T extends object> {
                 {
                     centerCanvasWidth: services.surfaces.getGeometry().centerCanvasWidth,
                     rowGeometry: services.viewport.getRowGeometry(rowCount),
-                    fullWidthRows: services.getFullWidthRows?.(),
+                    fullWidthRows: services.getFullWidthRows?.(rowRange),
                     detailRows: services.getDetailRows?.(),
                     masterRows: services.getMasterRows?.(),
                 },
@@ -209,9 +210,9 @@ export class GridRenderPipeline<T extends object> {
         const position = services.focus.ownsNavigationFocus()
             ? services.commands.getFocusPosition()
             : null;
-        const visiblePosition =
-            position && services.getBoundFocusTarget(position) ? position : null;
-        services.rows.paintFocus(visiblePosition, versions.focusVersion);
+        const focusTarget = position ? services.getBoundFocusTarget(position) : null;
+        const visiblePosition = focusTarget ? position : null;
+        services.rows.paintFocus(visiblePosition, versions.focusVersion, focusTarget);
         services.headers.paintFocus(visiblePosition, versions.focusVersion);
         services.focus.afterBind();
         services.edit?.afterBind();

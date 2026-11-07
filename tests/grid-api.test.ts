@@ -90,7 +90,7 @@ describe('Grid options normalization', () => {
                 } as unknown as GridOptions<TestRow>),
             );
     });
-    test('full-width prototype requires paired callbacks and explicit read-only client ownership', () => {
+    test('full-width requires paired callbacks and admits measured selectable client rows', () => {
         const base = {
             container: createForeignRealmContainer(),
             columnDefs: [],
@@ -117,13 +117,15 @@ describe('Grid options normalization', () => {
         assert.throws(() =>
             normalizeGridOptions({ ...base, fullWidthRenderer: full.fullWidthRenderer }),
         );
-        assert.throws(() =>
-            normalizeGridOptions({ ...base, ...full, fullWidthHeight: { measureHeight: true } }),
+        assert.equal(
+            normalizeGridOptions({ ...base, ...full, fullWidthHeight: { measureHeight: true } })
+                .fullWidthMeasureHeight,
+            true,
         );
         assert.throws(() =>
             normalizeGridOptions({ ...base, ...full, fullWidthHeight: { estimatedHeight: 0 } }),
         );
-        assert.throws(() =>
+        assert.doesNotThrow(() =>
             normalizeGridOptions({
                 ...base,
                 ...full,

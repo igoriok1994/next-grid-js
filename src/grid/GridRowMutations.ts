@@ -198,6 +198,7 @@ export function prepareFillMutation<T extends object>(
                 .filter((column) => column.kind !== 'selection')
                 .map((column) => column.colId),
             rowCount: context.rowCount,
+            assertCellRows: context.assertCellRows,
             getDisplayIndexById: (id): number | undefined => {
                 if (!identity.hasExplicitIdentity())
                     throw new Error('Fill row ID addressing requires explicit identity');

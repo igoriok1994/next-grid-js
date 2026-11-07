@@ -7,6 +7,83 @@ import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 const cell = { kind: 'cell', rowId: 'row-3', displayIndex: 2, colId: 'b' } as const;
 
 describe('Logical focus candidates', () => {
+    test('full-width focus snapshots real addresses and a preferred column without inventing a cell', () => {
+        const model = new FocusModel();
+        const row = { kind: 'source' as const, sourceIndex: 3, dataEpoch: 'source:1' };
+        const position = { kind: 'fullWidth' as const, row, preferredColId: 'b' };
+        const change = model.prepareFocus(position);
+        assert.ok(change);
+        row.sourceIndex = 5;
+        model.commitPrepared(change);
+        assert.deepEqual(model.getCommittedFocus(), {
+            kind: 'fullWidth',
+            row: { kind: 'source', sourceIndex: 3, dataEpoch: 'source:1' },
+            preferredColId: 'b',
+        });
+        assert.equal(model.prepareFocus(structuredClone(model.getCommittedFocus())), null);
+        assert.ok(model.prepareFocus({ ...position, preferredColId: null }));
+        model.destroy();
+    });
+
+    test('full-width reconciliation retains its row while resolving the preferred column', () => {
+        const model = new FocusModel();
+        const row = { rowId: 'a' };
+        model.commitPrepared(model.prepareFocus({ kind: 'fullWidth', row, preferredColId: 'b' })!);
+        const change = model.prepareReconcile({
+            rowCount: 3,
+            colIds: ['a', 'c'],
+            previousColIds: ['a', 'b', 'c'],
+            row: null,
+            fullWidthRow: row,
+        });
+        assert.ok(change);
+        model.commitPrepared(change);
+        assert.deepEqual(model.getCommittedFocus(), {
+            kind: 'fullWidth',
+            row,
+            preferredColId: 'c',
+        });
+        const hidden = model.prepareReconcile({
+            rowCount: 3,
+            colIds: [],
+            row: null,
+            fullWidthRow: row,
+        });
+        assert.ok(hidden);
+        model.commitPrepared(hidden);
+        assert.equal(model.getCommittedFocus(), null);
+        model.destroy();
+    });
+
+    test('full-width focus rejects display-only ranks, synthetic nodes and hybrid addresses', () => {
+        const model = new FocusModel();
+        for (const row of [
+            { displayIndex: 0 },
+            { rowId: 'a', kind: 'source', sourceIndex: 0, dataEpoch: 'epoch' },
+            { kind: 'source', sourceIndex: -1, dataEpoch: 'epoch' },
+            { kind: 'source', sourceIndex: 0, dataEpoch: '' },
+            {
+                kind: 'node',
+                key: {
+                    kind: 'branch',
+                    mode: 'group',
+                    columns: ['team'],
+                    path: [encodeHierarchyKey('A')],
+                },
+            },
+        ]) {
+            assert.throws(() =>
+                model.prepareFocus({
+                    kind: 'fullWidth',
+                    row,
+                    preferredColId: null,
+                } as unknown as FocusPosition),
+            );
+        }
+        assert.equal(model.getCommittedFocus(), null);
+        model.destroy();
+    });
+
     test('structural focus snapshots keys and distinguishes node identities at the same recycled rank', () => {
         const model = new FocusModel();
         const path = [encodeHierarchyKey('A')];
@@ -226,7 +303,9 @@ describe('Logical focus candidates', () => {
         });
         assert.ok(change);
         model.commitPrepared(change);
-        assert.equal(model.getCommittedFocus()?.colId, 'c');
+        const reconciled = model.getCommittedFocus();
+        assert.ok(reconciled && reconciled.kind !== 'fullWidth');
+        assert.equal(reconciled.colId, 'c');
         const reorder = model.prepareReconcile({
             rowCount: 3,
             colIds: ['c', 'a'],

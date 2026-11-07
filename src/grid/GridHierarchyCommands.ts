@@ -114,6 +114,7 @@ export function prepareHierarchyFocusParticipant<T extends object>(
     };
     if (focus.kind === 'header')
         return inputContext.model.prepareReconcile({ ...context, row: null });
+    if (focus.kind === 'fullWidth') return inputContext.model.prepareFocus(null);
     if (!context.rowCount || !columns.length) return inputContext.model.prepareFocus(null);
     return inputContext.runValue(() => {
         const input = { identity: view.getIdentity() };

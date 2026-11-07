@@ -15,7 +15,7 @@ import {
 } from '../rendering/GridLayoutMeasurement';
 import { resolveOverlayState, type OverlayInput } from '../rendering/OverlayModel';
 import type { PinnedInputController } from './PinnedInputController';
-import type { GridPresentationCandidate } from './GridCommandContext';
+import type { GridPresentationCandidate, PreparedPresentationCommit } from './GridCommandContext';
 import type { PreparedRowHeights } from './GridRowHeightController';
 import type { RowGeometry } from '../rendering/RowGeometry';
 
@@ -27,6 +27,10 @@ interface PresentationServices<T extends object> {
     readonly prepareRowGeometry?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
     ) => PreparedRowHeights | null;
+    readonly acceptRowGeometry?: (
+        heights: PreparedRowHeights | null,
+        invalidation: GridPresentationCandidate<T>['heightInvalidation'],
+    ) => void;
     readonly validatePoolCapacity?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
         metrics: Readonly<GridPresentationMetrics>,
@@ -89,10 +93,13 @@ export class GridPresentationCoordinator<T extends object> {
         return this.calibration;
     }
 
-    prepare(candidate: Readonly<GridPresentationCandidate<T>>): () => void {
+    prepare(
+        candidate: Readonly<GridPresentationCandidate<T>>,
+        heightOverride?: PreparedRowHeights,
+    ): PreparedPresentationCommit {
         const services = this.assertActive();
         const calibration = this.calibration;
-        const preparedHeights = services.prepareRowGeometry?.(candidate) ?? null;
+        const preparedHeights = heightOverride ?? services.prepareRowGeometry?.(candidate) ?? null;
         const rowGeometry = preparedHeights?.geometry ?? null;
         const canvasHeight = services.viewport.getPhysicalCanvasHeight(
             candidate.rowCount,
@@ -122,10 +129,19 @@ export class GridPresentationCoordinator<T extends object> {
             '--next-grid-overlay-scrollbar-guard',
         );
         const estimated = services.isEstimated();
-        return (): void => {
+        preparedHeights?.assertCanCommit?.();
+        candidate.heightInvalidation?.assertCanCommit();
+        const commit: PreparedPresentationCommit = (): void => {
             this.assertActive();
+            if (services.acceptRowGeometry)
+                services.acceptRowGeometry(preparedHeights, candidate.heightInvalidation);
+            else {
+                preparedHeights?.assertCanCommit?.();
+                candidate.heightInvalidation?.assertCanCommit();
+                preparedHeights?.accept?.();
+            }
+            candidate.heightInvalidation?.accept();
             this.nativeCommitPending = true;
-            preparedHeights?.accept?.();
             services.cancelInteraction();
             if (services.prepareRowGeometry)
                 services.viewport.setRowGeometry(
@@ -181,6 +197,9 @@ export class GridPresentationCoordinator<T extends object> {
             );
             this.nativeCommitPending = false;
         };
+        return preparedHeights?.fullWidth
+            ? Object.assign(commit, { fullWidth: preparedHeights.fullWidth })
+            : commit;
     }
 
     canReuse(candidate: Readonly<GridPresentationCandidate<T>>): boolean {

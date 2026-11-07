@@ -4,6 +4,7 @@ import {
     type NavigationKey,
     type NavigationTarget,
 } from '../model/GridNavigation.ts';
+import { CellEligibilityError } from '../model/SelectionModel.ts';
 
 interface KeyboardOptions {
     readonly root: HTMLElement;
@@ -64,6 +65,15 @@ export class GridKeyboardController {
     }
 
     private readonly onKey = (event: KeyboardEvent): void => {
+        try {
+            this.handleKey(event);
+        } catch (error) {
+            if (!(error instanceof CellEligibilityError)) throw error;
+            event.preventDefault();
+        }
+    };
+
+    private handleKey(event: KeyboardEvent): void {
         const options = this.options;
         // Keep the same IME boundary guard before dispatching native-control commands.
         if (!options || event.defaultPrevented || event.isComposing || event.keyCode === 229)
@@ -137,7 +147,9 @@ export class GridKeyboardController {
                     rangeContext.colIds.includes(target.colId),
                 ),
             );
+            // Rejected range navigation must not become native text/page selection.
+            if (rangeContext && target?.kind === 'cell') handled = true;
         }
         if (handled) event.preventDefault();
-    };
+    }
 }

@@ -1,4 +1,5 @@
 import type { FocusPosition } from '../types.ts';
+import type { FullWidthFocusPosition, RealRowAddress } from '../types/layout';
 import { resolveNearestLeaf } from './GridNavigation.ts';
 import {
     snapshotHierarchyNodeKey,
@@ -25,6 +26,7 @@ export interface FocusReconciliation {
     readonly previousColIds?: readonly string[];
     // The command owner resolves identity/fallback rank before any participant commits.
     readonly row: Readonly<FocusRowProjection> | null;
+    readonly fullWidthRow?: Readonly<RealRowAddress> | null;
 }
 
 export class FocusModel {
@@ -66,6 +68,23 @@ export class FocusModel {
                 throw new Error('Focus row projection is outside the final displayed page');
         }
         if (this.focus === null) return null;
+        if (this.focus.kind === 'fullWidth') {
+            if (!context.fullWidthRow || context.colIds.length === 0)
+                return this.prepareFocus(null);
+            const preferredColId =
+                this.focus.preferredColId === null
+                    ? null
+                    : (resolveNearestLeaf(
+                          this.focus.preferredColId,
+                          context.colIds,
+                          context.previousColIds,
+                      ) ?? null);
+            return this.prepareFocus({
+                kind: 'fullWidth',
+                row: context.fullWidthRow,
+                preferredColId,
+            });
+        }
         const colId = resolveNearestLeaf(this.focus.colId, context.colIds, context.previousColIds);
         if (colId === undefined) return this.prepareFocus(null);
         if (this.focus.kind === 'cell' && this.focus.node && context.row === null)
@@ -107,6 +126,7 @@ function normalizeFocus(value: Readonly<FocusPosition>): Readonly<FocusPosition>
     if (value === null) return null;
     if (typeof value !== 'object' || Array.isArray(value))
         throw new Error('Focus must be a cell, leaf header or null');
+    if (value.kind === 'fullWidth') return normalizeFullWidthFocus(value);
     if (value.kind !== 'cell' && value.kind !== 'header') throw new Error('Invalid focus kind');
     if (typeof value.colId !== 'string' || value.colId.length === 0)
         throw new Error('Focus requires a nonempty column ID');
@@ -165,6 +185,13 @@ export function focusPositionsEqual(
     b: Readonly<FocusPosition>,
 ): boolean {
     if (a === null || b === null) return a === b;
+    if (a.kind === 'fullWidth' || b.kind === 'fullWidth')
+        return (
+            a.kind === 'fullWidth' &&
+            b.kind === 'fullWidth' &&
+            a.preferredColId === b.preferredColId &&
+            JSON.stringify(a.row) === JSON.stringify(b.row)
+        );
     if (a.kind !== b.kind || a.colId !== b.colId) return false;
     return (
         a.kind === 'header' ||
@@ -174,4 +201,56 @@ export function focusPositionsEqual(
                 ? b.node !== undefined && hierarchyNodeKeysEqual(a.node.key, b.node.key)
                 : b.node === undefined && a.rowId === b.rowId))
     );
+}
+
+export function normalizeFullWidthFocus(
+    value: Readonly<FullWidthFocusPosition>,
+): Readonly<FullWidthFocusPosition> {
+    if (
+        Object.keys(value).some((key) => !['kind', 'row', 'preferredColId'].includes(key)) ||
+        (value.preferredColId !== null &&
+            (typeof value.preferredColId !== 'string' || !value.preferredColId))
+    )
+        throw new Error('Invalid full-width focus');
+    const row = value.row;
+    if (!row || typeof row !== 'object' || Array.isArray(row))
+        throw new Error('Full-width focus requires a real row');
+    let address: Readonly<RealRowAddress>;
+    if (row.kind === 'node') {
+        if (Object.keys(row).some((key) => key !== 'kind' && key !== 'key'))
+            throw new Error('Invalid full-width node');
+        const key = snapshotHierarchyNodeKey(row.key);
+        if (key.kind !== 'data' && !(key.kind === 'branch' && key.mode === 'tree'))
+            throw new Error('Full-width focus requires a real node');
+        address =
+            key.kind === 'data'
+                ? Object.freeze({ kind: 'node', key })
+                : Object.freeze({
+                      kind: 'node',
+                      key: Object.freeze({ ...key, kind: 'branch' as const }),
+                  });
+    } else if (row.kind === 'source') {
+        if (
+            Object.keys(row).some((key) => !['kind', 'sourceIndex', 'dataEpoch'].includes(key)) ||
+            !Number.isSafeInteger(row.sourceIndex) ||
+            row.sourceIndex < 0 ||
+            typeof row.dataEpoch !== 'string' ||
+            !row.dataEpoch
+        )
+            throw new Error('Invalid full-width source address');
+        address = Object.freeze({
+            kind: 'source',
+            sourceIndex: row.sourceIndex,
+            dataEpoch: row.dataEpoch,
+        });
+    } else {
+        if (
+            Object.keys(row).some((key) => key !== 'rowId') ||
+            typeof row.rowId !== 'string' ||
+            !row.rowId
+        )
+            throw new Error('Invalid full-width row identity');
+        address = Object.freeze({ rowId: row.rowId });
+    }
+    return Object.freeze({ kind: 'fullWidth', row: address, preferredColId: value.preferredColId });
 }

@@ -85,6 +85,8 @@
 }
 
 .grid-container .grid-cell.grid-focus-active,
+.grid-container .grid-row-content-shell.grid-focus-active,
+.grid-container .grid-row-content-shell:focus-visible,
 .grid-container .grid-header-cell.grid-focus-active {
     outline: 2px solid var(--next-grid-focus-color, #1a73e8);
     outline-offset: -2px;
@@ -100,6 +102,8 @@
 
 @media (forced-colors: active) {
     .grid-container .grid-cell.grid-focus-active,
+    .grid-container .grid-row-content-shell.grid-focus-active,
+    .grid-container .grid-row-content-shell:focus-visible,
     .grid-container .grid-header-cell.grid-focus-active {
         outline-color: Highlight;
     }
@@ -586,9 +590,25 @@
     pointer-events: auto;
     background: var(--next-grid-row-bg, #ffffff);
     border-bottom: 1px solid var(--next-grid-cell-border-color, #f0f0f0);
+    &.grid-row-selected:not(.grid-cell-error) {
+        background: var(
+            --next-grid-current-row-selected-bg,
+            var(--next-grid-row-selected-bg, #eaf2fb)
+        );
+        color: var(--next-grid-row-selected-text, #1a1a1a);
+    }
+    &.grid-cell-error {
+        background: var(--next-grid-cell-error-bg, #fff1f0);
+        color: var(--next-grid-cell-error-text, #8a1f17);
+    }
     &[hidden] {
         display: none;
     }
+}
+
+.grid-row-content-inner {
+    display: flow-root;
+    min-width: 0;
 }
 
 .grid-row-checkbox,
@@ -744,6 +764,10 @@
         .grid-cell:not(.grid-cell-error, .grid-cell-data-error) {
             color: HighlightText;
         }
+    }
+    .grid-row-content-shell.grid-row-selected:not(.grid-cell-error) {
+        background: Highlight;
+        color: HighlightText;
     }
     .grid-cell.grid-cell-selected::after {
         border-color: HighlightText;

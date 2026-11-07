@@ -4,6 +4,53 @@ import type { RowGeometry } from '../rendering/RowGeometry';
 import type { HierarchyNodeKey } from '../data/hierarchy/HierarchyTypes';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import type { PreparedRowHeights } from './GridRowHeightController';
+import type { PreparedFullWidthKinds } from './GridCommandContext';
+
+/** Prepared scalar flags over the existing index; remote iteration visits known metadata only. */
+export function hierarchyFullWidthKinds<T extends object>(
+    view: ClientHierarchy<T> | RemoteHierarchyView<T>,
+    overrides?: ReadonlyMap<number, boolean>,
+): Readonly<PreparedFullWidthKinds> {
+    const index = view.getIndex();
+    const page = view.getPagination();
+    const start = page.enabled ? page.page * page.pageSize : 0;
+    const count = view.getCounts().pageNodes;
+    const has = (rank: number): boolean => {
+        if (!Number.isSafeInteger(rank) || rank < 0 || rank >= count) return false;
+        const node = index.getAt(start + rank);
+        return (
+            node !== undefined &&
+            node.kind !== 'sparse' &&
+            (overrides?.get(node.handle) ?? index.isFullWidth(node.handle))
+        );
+    };
+    return {
+        has,
+        sourceIndices: {
+            *[Symbol.iterator](): IterableIterator<number> {
+                const handles =
+                    'getKnownHeightHandles' in view
+                        ? view.getKnownHeightHandles()
+                        : view.getBuildContext().sourceLeaves;
+                for (const handle of handles) {
+                    if (!(overrides?.get(handle) ?? index.isFullWidth(handle))) continue;
+                    const source = view.getHeightSourceIndex(handle);
+                    if (source !== undefined) yield source;
+                }
+            },
+        },
+        ranks: {
+            *[Symbol.iterator](): IterableIterator<number> {
+                if ('getKnownHeightHandles' in view) {
+                    for (const handle of view.getKnownHeightHandles()) {
+                        const rank = index.getRank(handle);
+                        if (rank !== undefined && has(rank - start)) yield rank - start;
+                    }
+                } else for (let rank = 0; rank < count; rank++) if (has(rank)) yield rank;
+            },
+        },
+    };
+}
 
 interface Services {
     readonly viewport: ViewportModel;
@@ -19,6 +66,7 @@ interface Anchor {
 export class GridHierarchyHeightController<T extends object> {
     private services: Readonly<Services> | null;
     private accepted: ClientHierarchy<T> | RemoteHierarchyView<T> | null = null;
+    private acceptedOwner: object | null = null;
     private debt: { anchor: Anchor | null; fromTop: number; toTop: number } | null = null;
     private intent = 0;
 
@@ -29,6 +77,7 @@ export class GridHierarchyHeightController<T extends object> {
     prepare(
         next: ClientHierarchy<T> | RemoteHierarchyView<T>,
         numericGeometry?: RowGeometry,
+        baseline?: ClientHierarchy<T> | RemoteHierarchyView<T>,
     ): PreparedRowHeights {
         const services = this.services;
         if (!services) throw new Error('Cannot prepare destroyed hierarchy heights');
@@ -36,7 +85,7 @@ export class GridHierarchyHeightController<T extends object> {
         if (!geometry) throw new Error('Hierarchy pixel geometry is not configured');
         const captured = services.getOffsets();
         const intent = this.intent;
-        const previous = this.accepted;
+        const previous = baseline ?? this.accepted;
         let anchor: Anchor | null = null;
         let target: number | null = null;
         const page = next.getPagination();
@@ -118,6 +167,8 @@ export class GridHierarchyHeightController<T extends object> {
             if (accepted || !this.services) return;
             accepted = true;
             this.accepted = next;
+            this.acceptedOwner =
+                'getHeightOwner' in next ? next.getHeightOwner() : next.getSourceModel();
             this.debt =
                 target === null || this.intent !== intent
                     ? null
@@ -160,9 +211,70 @@ export class GridHierarchyHeightController<T extends object> {
         this.debt = null;
         this.intent++;
     }
+    /** Reacquire a remote read view after a height-only commit, preserving presentation debt. */
+    adoptBoundView(next: RemoteHierarchyView<T>): void {
+        if (
+            this.accepted &&
+            !this.accepted.isCurrent() &&
+            this.acceptedOwner === next.getHeightOwner() &&
+            next.isCurrent()
+        )
+            this.accepted = next;
+    }
+
+    prepareMeasuredValues(
+        next: ClientHierarchy<T> | RemoteHierarchyView<T>,
+        values: ReadonlyMap<number, number>,
+    ): PreparedRowHeights {
+        const handles = new Map<number, number>();
+        for (const [rank, height] of values) {
+            const row = next.getDisplayRow(rank);
+            if (!row || row.node.kind === 'sparse' || !next.getIndex().isFullWidth(row.node.handle))
+                throw new Error('Stale measured hierarchy row');
+            handles.set(row.node.handle, height);
+        }
+        return this.prepareMeasuredHandles(next, handles);
+    }
+
+    prepareMeasuredHandles(
+        next: ClientHierarchy<T> | RemoteHierarchyView<T>,
+        values: ReadonlyMap<number, number>,
+    ): PreparedRowHeights {
+        const updates = [...values].map(([handle, height]) => {
+            if (!next.getIndex().isFullWidth(handle))
+                throw new Error('Stale measured hierarchy handle');
+            return { handle, height };
+        });
+        const patch = next.prepareHeightPatch(updates);
+        const anchor = this.prepare(next, patch.geometry, next);
+        let accepted = false;
+        const assertCanCommit = (): void => {
+            if (!this.services || !next.isCurrent())
+                throw new Error('Stale measured hierarchy owner');
+            patch.assertCanCommit();
+        };
+        const accept = (): void => {
+            if (accepted) return;
+            assertCanCommit();
+            patch.commit();
+            anchor.accept?.();
+            accepted = true;
+        };
+        return {
+            ...anchor,
+            getCommittedGeometry: patch.getCommittedGeometry,
+            assertCanCommit,
+            accept,
+            commit: (height): void => {
+                accept();
+                anchor.commit(height);
+            },
+        };
+    }
     destroy(): void {
         this.cancelAnchor();
         this.accepted = null;
+        this.acceptedOwner = null;
         this.services = null;
     }
 

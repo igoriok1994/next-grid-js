@@ -597,10 +597,11 @@ export class RemoteHierarchyStore<T extends object> {
     }
     /** Geometry-only publication shares the structural candidate but owns no source ack/notification. */
     prepareRowHeights(
-        updates: readonly Readonly<{ handle: number; height: number }>[],
+        updates: readonly Readonly<{ handle: number; height: number; fullWidth?: boolean }>[],
         expansion?: Readonly<PreparedRemoteHierarchyExpansion<T>>,
     ): {
         readonly geometry: import('../../rendering/RowGeometry').RowGeometry;
+        readonly assertCanCommit: () => void;
         readonly commit: () => void;
     } {
         this.assertActive();
@@ -613,24 +614,27 @@ export class RemoteHierarchyStore<T extends object> {
         const generation = this.generation;
         if (owner) owner.index = change;
         let consumed = false;
+        const assertCanCommit = (): void => {
+            this.assertActive();
+            if (consumed || this.index !== index || generation !== this.generation)
+                throw new Error('Hierarchy height candidate is stale or consumed');
+            if (owner) {
+                if (
+                    this.expansions.has(expansion!) ||
+                    index.getVersion() !== version + (change ? 1 : 0) ||
+                    index.rowGeometrySnapshot !== geometry
+                )
+                    throw new Error('Hierarchy expansion heights were not published');
+            } else if (change) index.assertCanCommit(change);
+            else if (index.getVersion() !== version)
+                throw new Error('Hierarchy height candidate is stale');
+        };
         return {
             geometry,
+            assertCanCommit,
             commit: (): void => {
-                this.assertActive();
-                if (consumed) throw new Error('Hierarchy height candidate is consumed');
-                if (this.index !== index || generation !== this.generation)
-                    throw new Error('Hierarchy height candidate is stale');
-                if (owner) {
-                    // The logical command must already have published this exact combined index.
-                    if (
-                        this.expansions.has(expansion!) ||
-                        index.getVersion() !== version + (change ? 1 : 0) ||
-                        index.rowGeometrySnapshot !== geometry
-                    )
-                        throw new Error('Hierarchy expansion heights were not published');
-                } else if (change) index.commitPrepared(change);
-                else if (index.getVersion() !== version)
-                    throw new Error('Hierarchy height candidate is stale');
+                assertCanCommit();
+                if (!owner && change) index.commitPrepared(change);
                 consumed = true;
             },
         };

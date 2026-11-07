@@ -157,7 +157,9 @@ describe('Cell cohort command transactions', () => {
         const before = h.pipeline.getVersions();
         const counts = h.counts();
         h.eventService.addEventListener('selectionChanged', () => {
-            assert.equal(h.pipeline.getFocusPosition()?.colId, 'score');
+            const focus = h.pipeline.getFocusPosition();
+            assert.ok(focus && focus.kind !== 'fullWidth');
+            assert.equal(focus.colId, 'score');
             assert.deepEqual(h.pipeline.getSelectionState().rowIds, ['a']);
             assert.equal(h.pipeline.getSelectionState().ranges.length, 1);
         });

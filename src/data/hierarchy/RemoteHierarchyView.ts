@@ -120,8 +120,12 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         const candidate = prepared && (this.options.change || this.options.configuration);
         return `${this.store.getGeneration()}:${this.options.model.getMappingVersion()}:${this.options.model.getDataVersion()}:${this.store.getAggregateVersion()}:${this.store.getHierarchyVersion()}:${page.enabled}:${page.page}:${page.pageSize}:${candidate ? 'prepared' : 'accepted'}`;
     }
-    prepareHeightPatch(updates: readonly Readonly<{ handle: number; height: number }>[]): {
+    prepareHeightPatch(
+        updates: readonly Readonly<{ handle: number; height: number; fullWidth?: boolean }>[],
+    ): {
         readonly geometry: RowGeometry;
+        readonly assertCanCommit: () => void;
+        readonly getCommittedGeometry: () => RowGeometry;
         readonly commit: () => void;
     } {
         this.assertCurrent();
@@ -129,13 +133,16 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
             this.options.change?.hierarchy ?? this.options.configuration?.hierarchyChange;
         const patch = this.store.prepareRowHeights(updates, expansion);
         if (expansion) this.index = expansion.projection;
+        const geometry = new WindowedRowGeometry(
+            patch.geometry,
+            this.pagination.windowStart,
+            this.pagination.windowLength,
+        );
         return {
-            geometry: new WindowedRowGeometry(
-                patch.geometry,
-                this.pagination.windowStart,
-                this.pagination.windowLength,
-            ),
+            geometry,
+            getCommittedGeometry: (): RowGeometry => geometry,
             commit: patch.commit,
+            assertCanCommit: patch.assertCanCommit,
         };
     }
     isCurrent(): boolean {
@@ -260,6 +267,17 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
     }
     getHeightHandle(key: Readonly<HierarchyNodeKey>): number | undefined {
         return this.nodeHandle(key);
+    }
+    getHeightHandleByRowId(rowId: string): number | undefined {
+        this.assertCurrent();
+        return this.store.getNodeByRowId(rowId)?.handle;
+    }
+    getHeightSourceIndex(handle: number): number | undefined {
+        this.assertCurrent();
+        const node = this.store.getIndex().getNode(handle);
+        return node?.kind === 'leaf' || (node?.kind === 'tree' && node.hasData)
+            ? node.sourceIndex
+            : undefined;
     }
     *getKnownHeightHandles(): IterableIterator<number> {
         this.assertCurrent();

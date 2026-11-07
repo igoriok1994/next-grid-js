@@ -4,6 +4,7 @@ export default defineConfig({
     testDir: './tests/browser',
     testMatch: [
         'advanced-layout.spec.ts',
+        'full-width.spec.ts',
         'row-geometry.spec.ts',
         'hierarchy-heights.spec.ts',
         'source-heights.spec.ts',

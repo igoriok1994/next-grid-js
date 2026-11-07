@@ -62,6 +62,81 @@ body.sb-main-centered #storybook-root {
     padding: 0 0 12px;
 }
 
+.next-grid-full-width-story {
+    --next-grid-showcase-amber: light-dark(#8b5700, #f1c36c);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    width: min(1100px, 100%);
+    height: min(720px, calc(100vh - 48px));
+    &.is-compact {
+        width: min(480px, 100%);
+    }
+    .next-grid-full-width-host {
+        min-width: 0;
+        min-height: 0;
+    }
+    > .next-grid-story-status {
+        padding-top: 10px;
+        font:
+            12px/1.4 system-ui,
+            sans-serif;
+    }
+}
+
+.next-grid-full-width-content {
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 12px 16px;
+    font:
+        13px/1.5 system-ui,
+        sans-serif;
+    overflow-wrap: anywhere;
+    .next-grid-full-width-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 16px;
+        strong {
+            font-size: 14px;
+            font-weight: 600;
+        }
+    }
+    p {
+        margin: 8px 0 12px;
+    }
+    ul {
+        margin: 0 0 12px;
+        padding-inline-start: 20px;
+    }
+    ul[hidden] {
+        display: none;
+    }
+    li {
+        padding-block: 3px;
+    }
+    .next-grid-full-width-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    button {
+        min-height: 30px;
+        padding: 4px 10px;
+        border: 1px solid var(--next-grid-border-color, ButtonBorder);
+        border-radius: 4px;
+        background: var(--next-grid-control-bg, Canvas);
+        color: var(--next-grid-text-primary, CanvasText);
+        font: inherit;
+        cursor: pointer;
+        &:hover {
+            border-color: var(--next-grid-focus-color, Highlight);
+        }
+        &:focus-visible {
+            outline: 2px solid var(--next-grid-focus-color, Highlight);
+            outline-offset: 1px;
+        }
+    }
+}
+
 .next-grid-remote-story {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto auto auto;
