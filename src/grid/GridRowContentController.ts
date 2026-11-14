@@ -1,6 +1,6 @@
 import type { RealRowAddress, RealRowParams, RowContentParams } from '../types/layout';
 import type { HeightMount, RowHeightMeasurements } from '../rendering/RowHeightMeasurements';
-import type { RowSlot } from '../rendering/RowPool';
+import type { RowContentSlot } from '../rendering/RowPool';
 import type { RowGeometry } from '../rendering/RowGeometry';
 
 export interface ContentMetricSnapshot {
@@ -17,7 +17,7 @@ interface MeasurementServices {
     readonly requestFrame: () => void;
 }
 interface ContentBinding<T extends object> {
-    readonly slot: RowSlot;
+    readonly slot: RowContentSlot;
     readonly inner: HTMLElement;
     readonly row: Readonly<FullWidthRowDescriptor<T>>;
     readonly generation: number;
@@ -77,7 +77,7 @@ export class GridRowContentController<T extends object> {
     private pressurePending = false;
     private causalVersion = 0;
     private measurement: Readonly<MeasurementServices> | null;
-    private readonly bindings = new Map<RowSlot, ContentBinding<T>>();
+    private readonly bindings = new Map<RowContentSlot, ContentBinding<T>>();
     private readonly targets = new Map<Element, ContentBinding<T>>();
     private readonly pending = new Set<ContentBinding<T>>();
     private observer: ResizeObserver | null = null;
@@ -106,7 +106,7 @@ export class GridRowContentController<T extends object> {
         return this.signalVersion + this.fontVersion;
     }
 
-    attach(slot: RowSlot, params: Readonly<RowContentParams<T>>, inner: HTMLElement): void {
+    attach(slot: RowContentSlot, params: Readonly<RowContentParams<T>>, inner: HTMLElement): void {
         if (!this.measurement) return;
         const row = this.rows.get(params.displayIndex);
         if (
@@ -134,7 +134,7 @@ export class GridRowContentController<T extends object> {
         this.measurement.requestFrame();
     }
 
-    detach(slot: RowSlot): void {
+    detach(slot: RowContentSlot): void {
         const binding = this.bindings.get(slot);
         if (!binding) return;
         this.bindings.delete(slot);
@@ -429,12 +429,15 @@ export class GridRowContentController<T extends object> {
         };
     }
 
-    takeDiagnostics(): readonly string[] {
+    takeDiagnostics(kind: 'full-width' | 'detail' = 'full-width'): readonly string[] {
         const result =
             this.measurement?.measurements
                 .takeDiagnostics()
-                .map((key) => `Full-width height correction limit reached: ${key}`) ?? [];
-        if (this.pressurePending) result.push('full-width-metadata-pressure');
+                .map(
+                    (key) =>
+                        `${kind === 'detail' ? 'Detail' : 'Full-width'} height correction limit reached: ${key}`,
+                ) ?? [];
+        if (this.pressurePending) result.push(`${kind}-metadata-pressure`);
         this.pressurePending = false;
         return result;
     }

@@ -1,10 +1,60 @@
-import type { PinnedRow, PinnedRowRegion, RowHeightBounds } from '../types/layout';
+import type {
+    PinnedRow,
+    PinnedRowRegion,
+    RegionRowAddress,
+    RowHeightBounds,
+} from '../types/layout';
 import { RowHeightIndex } from './RowHeightIndex.ts';
+
+export function snapshotPinnedRowAddress(value: unknown): Readonly<RegionRowAddress> {
+    const fail = (): never => {
+        throw new Error('Invalid pinned row address');
+    };
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return fail();
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return fail();
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const keys = Reflect.ownKeys(descriptors);
+    if (
+        keys.length !== 3 ||
+        keys.some(
+            (key) =>
+                typeof key !== 'string' ||
+                !['kind', 'region', 'id'].includes(key) ||
+                !('value' in descriptors[key]) ||
+                !descriptors[key].enumerable,
+        )
+    )
+        return fail();
+    const kind: unknown = descriptors.kind?.value;
+    const region: unknown = descriptors.region?.value;
+    const id: unknown = descriptors.id?.value;
+    if (
+        kind !== 'pinned' ||
+        (region !== 'top' && region !== 'bottom') ||
+        typeof id !== 'string' ||
+        !id
+    )
+        return fail();
+    return Object.freeze({ kind, region, id });
+}
+
+export function pinnedRowAddressKey(value: Readonly<RegionRowAddress>): string {
+    const row = snapshotPinnedRowAddress(value);
+    return JSON.stringify([row.kind, row.region, row.id]);
+}
 
 interface RegionState<T extends object> {
     readonly rows: readonly Readonly<PinnedRow<T>>[];
     readonly geometry: RowHeightIndex;
+    readonly dataVersion: number;
 }
+
+type HeightGetter<T extends object> = (
+    row: Readonly<PinnedRow<T>>,
+    region: PinnedRowRegion,
+    index: number,
+) => number | undefined;
 
 export interface PreparedPinnedRows<T extends object> {
     readonly top: Readonly<RegionState<T>>;
@@ -45,27 +95,58 @@ export class PinnedRowModel<T extends object> {
         return this.revision;
     }
 
+    getDataVersion(region: PinnedRowRegion): number {
+        return this.getRegion(region).dataVersion;
+    }
+
+    prepareSnapshot(
+        top: readonly Readonly<PinnedRow<T>>[],
+        bottom: readonly Readonly<PinnedRow<T>>[],
+        getHeight?: HeightGetter<T>,
+    ): PreparedPinnedRows<T> | null {
+        const previous = this.assertActive();
+        const revision = this.revision;
+        const topRows = this.snapshotRows('top', top);
+        const bottomRows = this.snapshotRows('bottom', bottom);
+        const next = {
+            top: this.prepareRegion('top', topRows, previous.top, getHeight),
+            bottom: this.prepareRegion('bottom', bottomRows, previous.bottom, getHeight),
+        };
+        if (this.revision !== revision || !this.regions)
+            throw new Error('Pinned row preparation was invalidated');
+        return next.top === previous.top && next.bottom === previous.bottom
+            ? null
+            : this.prepare(next, revision);
+    }
+
     prepareSet(
         region: PinnedRowRegion,
         input: readonly Readonly<PinnedRow<T>>[],
-        getHeight?: (
-            row: Readonly<PinnedRow<T>>,
-            region: PinnedRowRegion,
-            index: number,
-        ) => number | undefined,
+        getHeight?: HeightGetter<T>,
     ): PreparedPinnedRows<T> | null {
         const previous = this.getRegion(region);
+        const revision = this.revision;
+        const next = this.prepareRegion(
+            region,
+            this.snapshotRows(region, input),
+            previous,
+            getHeight,
+        );
+        if (this.revision !== revision || !this.regions)
+            throw new Error('Pinned row preparation was invalidated');
+        return next === previous
+            ? null
+            : this.prepare({ ...this.assertActive(), [region]: next }, revision);
+    }
+
+    private snapshotRows(
+        region: PinnedRowRegion,
+        input: readonly Readonly<PinnedRow<T>>[],
+    ): readonly Readonly<PinnedRow<T>>[] {
         if (!Array.isArray(input) || input.length > 100)
             throw new Error('Pinned rows must be an array of at most 100 records per region');
         const ids = new Set<string>();
         const rows: Readonly<PinnedRow<T>>[] = [];
-        let geometry = new RowHeightIndex(
-            input.length,
-            this.rowHeight,
-            this.minHeight,
-            this.maxHeight,
-        );
-        let changed = input.length !== previous.rows.length;
         for (let index = 0; index < input.length; index++) {
             const value = input[index];
             if (
@@ -84,31 +165,52 @@ export class PinnedRowModel<T extends object> {
             ids.add(id);
             const row = Object.freeze({ id, data });
             rows.push(row);
-            const height = getHeight?.(row, region, index) ?? this.rowHeight;
-            geometry = geometry.withHeight(index, height);
-            if (
-                !changed &&
-                (previous.rows[index].id !== id ||
-                    previous.rows[index].data !== data ||
-                    previous.geometry.heightOf(index) !== height)
-            )
-                changed = true;
         }
-        if (!changed) return null;
-        const next = Object.freeze({ rows: Object.freeze(rows), geometry });
-        return this.prepare({ ...this.assertActive(), [region]: next });
+        return Object.freeze(rows);
+    }
+
+    private prepareRegion(
+        region: PinnedRowRegion,
+        rows: readonly Readonly<PinnedRow<T>>[],
+        previous: Readonly<RegionState<T>>,
+        getHeight?: HeightGetter<T>,
+    ): Readonly<RegionState<T>> {
+        let geometry = new RowHeightIndex(
+            rows.length,
+            this.rowHeight,
+            this.minHeight,
+            this.maxHeight,
+        );
+        let dataChanged = rows.length !== previous.rows.length;
+        let heightChanged = dataChanged;
+        for (let index = 0; index < rows.length; index++) {
+            if (
+                !dataChanged &&
+                (previous.rows[index].id !== rows[index].id ||
+                    previous.rows[index].data !== rows[index].data)
+            )
+                dataChanged = true;
+            const height = getHeight?.(rows[index], region, index) ?? this.rowHeight;
+            geometry = geometry.withHeight(index, height);
+            if (!heightChanged && previous.geometry.heightOf(index) !== height)
+                heightChanged = true;
+        }
+        if (!dataChanged && !heightChanged) return previous;
+        return Object.freeze({
+            rows: dataChanged ? rows : previous.rows,
+            geometry: heightChanged ? geometry : previous.geometry,
+            dataVersion: previous.dataVersion + (dataChanged ? 1 : 0),
+        });
     }
 
     prepareClear(): PreparedPinnedRows<T> | null {
-        const current = this.assertActive();
-        if (!current.top.rows.length && !current.bottom.rows.length) return null;
-        return this.prepare({ top: this.empty(), bottom: this.empty() });
+        return this.prepareSnapshot([], []);
     }
 
     private prepare(
         regions: Record<PinnedRowRegion, Readonly<RegionState<T>>>,
+        revision: number,
     ): PreparedPinnedRows<T> {
-        const revision = this.revision;
         let committed = false;
         const assertCanCommit = (): void => {
             if (!this.regions) throw new Error('Retired pinned row candidate');
@@ -132,6 +234,7 @@ export class PinnedRowModel<T extends object> {
         return Object.freeze({
             rows: Object.freeze([]),
             geometry: new RowHeightIndex(0, this.rowHeight, this.minHeight, this.maxHeight),
+            dataVersion: 0,
         });
     }
 
@@ -159,6 +262,7 @@ interface PinnedBudgetInput {
     readonly bottomHeight: number;
     readonly minBodyHeight: number;
     readonly recoveryHeight: number;
+    readonly recoveryAvailable?: boolean;
     readonly measurable: boolean;
     readonly intent: 'command' | 'external';
     readonly previousTotal?: number;
@@ -190,6 +294,7 @@ export function resolvePinnedRowBudget(
         throw new Error('minBodyHeight must be positive and finite');
     if (
         typeof input.measurable !== 'boolean' ||
+        (input.recoveryAvailable !== undefined && typeof input.recoveryAvailable !== 'boolean') ||
         (input.intent !== 'command' && input.intent !== 'external')
     )
         throw new Error('Pinned row budget requires measurement and intent');
@@ -230,7 +335,7 @@ export function resolvePinnedRowBudget(
         bottomClip: clips - topClip,
         bodyHeight,
         recoveryHeight,
-        recoveryVisible: recoveryHeight > 0,
+        recoveryVisible: input.availableLane > 0 && (input.recoveryAvailable ?? recoveryHeight > 0),
         pinBudgetExceeded: true,
     });
 }

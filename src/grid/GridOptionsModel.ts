@@ -31,6 +31,8 @@ import {
 } from '../data/remote/RemoteValidation.ts';
 
 import type { RowHeightOptions, RowHeightBounds } from '../types/layout';
+import { PinnedRowModel } from '../model/PinnedRowModel.ts';
+import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
@@ -55,6 +57,9 @@ interface NormalizedGridOptionsBase<T extends object> {
     columnOverscan: number;
     direction: 'ltr' | 'rtl';
     minCenterWidth: number;
+    minBodyHeight: number;
+    pinnedRows?: GridOptions<T>['pinnedRows'];
+    pinnedTotals: false | Readonly<import('../types/layout').PinnedTotalsOptions>;
     getRowId?: RowIdGetter<T>;
     rowIdentity: Readonly<NormalizedRowIdentity<T>> | null;
     rowSelection: false | Readonly<RowSelectionOptions>;
@@ -177,10 +182,6 @@ export function normalizeGridOptions<T extends object>(
     const rowHeight = options.rowHeight === undefined ? DEFAULT_ROW_HEIGHT : options.rowHeight;
     assertPositiveNumber(rowHeight, 'rowHeight');
     const heights = options.variableRowHeights === undefined ? false : options.variableRowHeights;
-    const hasHierarchy =
-        options.rowGrouping !== undefined ||
-        options.treeData !== undefined ||
-        options.hierarchy !== undefined;
     if (options.detail !== undefined) {
         const detail = options.detail;
         if (
@@ -197,21 +198,10 @@ export function normalizeGridOptions<T extends object>(
         )
             throw new Error('Detail requires isMaster and renderer callbacks');
         if (
-            !hasRowData ||
-            rowModelType ||
-            hasHierarchy ||
-            !rowIdentity ||
-            (rowIdentity.kind !== 'key' && rowIdentity.kind !== 'getter') ||
-            rowSelection ||
-            cellSelection ||
-            options.defaultColDef?.isEditable ||
-            options.columnDefs.some((column) => column.isEditable)
+            (!hasRowData || rowModelType) &&
+            (!rowIdentity || (rowIdentity.kind !== 'key' && rowIdentity.kind !== 'getter'))
         )
-            throw new Error(
-                'Detail prototype currently requires read-only flat client rows with stable identity',
-            );
-        if (detail.measureHeight === true)
-            throw new Error('Measured detail is not enabled in the prototype yet');
+            throw new Error('Detail source rows require stable identity');
     }
     if (
         options.fullWidthHeight !== undefined &&
@@ -321,8 +311,51 @@ export function normalizeGridOptions<T extends object>(
         )
             throw new Error('Detail height is outside rowHeightBounds');
     }
+    let pinnedRows: GridOptions<T>['pinnedRows'];
+    if (options.pinnedRows !== undefined) {
+        const value = options.pinnedRows;
+        if (
+            !value ||
+            typeof value !== 'object' ||
+            Array.isArray(value) ||
+            (Object.getPrototypeOf(value) !== Object.prototype &&
+                Object.getPrototypeOf(value) !== null) ||
+            Reflect.ownKeys(value).some(
+                (key) =>
+                    typeof key !== 'string' ||
+                    !['top', 'bottom'].includes(key) ||
+                    !('value' in Object.getOwnPropertyDescriptor(value, key)!),
+            )
+        )
+            throw new Error('pinnedRows must contain only top/bottom supplied collections');
+        const model = new PinnedRowModel<T>(rowHeight, bounds);
+        try {
+            const prepared = model.prepareSnapshot(
+                value.top === undefined ? [] : value.top,
+                value.bottom === undefined ? [] : value.bottom,
+            );
+            pinnedRows = Object.freeze({
+                top: prepared?.top.rows ?? model.getRows('top'),
+                bottom: prepared?.bottom.rows ?? model.getRows('bottom'),
+            });
+        } finally {
+            model.destroy();
+        }
+    }
     const common: NormalizedGridOptionsBase<T> = {
-        detail: options.detail ? Object.freeze({ ...options.detail }) : undefined,
+        pinnedRows,
+        pinnedTotals:
+            options.pinnedTotals === undefined
+                ? false
+                : normalizePinnedTotals(options.pinnedTotals),
+        minBodyHeight: options.minBodyHeight ?? 80,
+        detail: options.detail
+            ? Object.freeze({
+                  ...options.detail,
+                  estimatedHeight: options.detail.estimatedHeight ?? 200,
+                  measureHeight: options.detail.measureHeight !== false,
+              })
+            : undefined,
         container: options.container,
         columnDefs: options.columnDefs,
         defaultColDef: options.defaultColDef,
@@ -611,13 +644,10 @@ function assertInstalledLayoutOptions(options: Record<PropertyKey, unknown>): vo
         throw new Error('minBodyHeight must be finite and positive');
     for (const key of [
         'pivot',
-        'pinnedTotals',
         'cellSpans',
-        'pinnedRows',
         'pinnedTopRows',
         'pinnedBottomRows',
         'pivotColumnLimit',
-        'minBodyHeight',
     ]) {
         if (options[key] !== undefined && options[key] !== false)
             throw new Error(`Grid ${key} capability is not installed`);

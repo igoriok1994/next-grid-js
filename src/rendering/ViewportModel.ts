@@ -52,11 +52,10 @@ export class ViewportModel {
         return this.snapshot;
     }
 
-    getRowRange(rowCount: number): IndexRange {
-        const geometry = this.getRowGeometry(rowCount);
+    getRowRange(rowCount: number, geometry = this.getRowGeometry(rowCount)): IndexRange {
         if (rowCount === 0 || this.snapshot.height === 0) return EMPTY_RANGE;
 
-        const logicalScrollTop = this.getVerticalScrollState(rowCount).logicalScrollTop;
+        const logicalScrollTop = this.getVerticalScrollState(rowCount, geometry).logicalScrollTop;
         const firstVisible = geometry.slotAt(logicalScrollTop) ?? geometry.slotCount - 1;
         const end = logicalScrollTop + this.snapshot.height;
         const endSlot = geometry.slotAt(end);
@@ -109,8 +108,11 @@ export class ViewportModel {
         return Math.min(candidate.totalHeight, this.maxPhysicalHeight);
     }
 
-    getVerticalScrollState(rowCount: number): VerticalScrollState {
-        const logicalHeight = this.getRowGeometry(rowCount).totalHeight;
+    getVerticalScrollState(
+        rowCount: number,
+        geometry = this.getRowGeometry(rowCount),
+    ): VerticalScrollState {
+        const logicalHeight = geometry.totalHeight;
         const physicalHeight = Math.min(logicalHeight, this.maxPhysicalHeight);
         const logicalMaxScroll = Math.max(0, logicalHeight - this.snapshot.height);
         const physicalMaxScroll = Math.max(0, physicalHeight - this.snapshot.height);

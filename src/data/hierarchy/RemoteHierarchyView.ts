@@ -8,7 +8,7 @@ import type {
     DisplayNode,
     AggregateValue,
 } from './HierarchyTypes';
-import type { HierarchyProjection } from './HierarchyIndex';
+import type { HierarchyProjection, InternalNode } from './HierarchyIndex';
 import type { RowIdentityModel } from '../../model/RowIdentityModel';
 import type { PaginationState } from '../../types';
 import type {
@@ -24,8 +24,22 @@ import {
 import { decodeHierarchyKey, validateHierarchyNodeKey } from './HierarchyKey.ts';
 import { WindowedRowGeometry } from '../../rendering/WindowedRowGeometry.ts';
 import type { RowGeometry } from '../../rendering/RowGeometry';
+import type { PinnedTotalsOptions, PinnedRowRegion } from '../../types/layout';
+import {
+    preparePinnedTotals,
+    excludePinnedTotals,
+    normalizePinnedTotals,
+    type PinnedTotalsProjection,
+    type PinnedTotalRow,
+} from './PinnedTotalsProjection.ts';
+import {
+    PinnedTotalsRanks,
+    PinnedTotalsRowGeometry,
+} from '../../rendering/PinnedTotalsRowGeometry.ts';
 
 export interface RemoteHierarchyViewOptions<T extends object> {
+    readonly pinnedTotals?: false | Readonly<PinnedTotalsOptions>;
+    readonly pinnedSuppliedCounts?: Readonly<Record<PinnedRowRegion, number>>;
     readonly model: RemoteRowModel<T>;
     readonly autoColumnId: string;
     /** Required for structural/data-address reads; rendering alone needs no identity callback. */
@@ -43,6 +57,8 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
     private readonly store: RemoteHierarchyStore<T>;
     private readonly baseIndex: Readonly<HierarchyProjection<T>>;
     private index: Readonly<HierarchyProjection<T>>;
+    declare private unprojectedIndex?: Readonly<HierarchyProjection<T>>;
+    declare private pinnedTotals?: Readonly<PinnedTotalsProjection<T>>;
     declare private heightGeometry?: RowGeometry;
     private readonly mappingVersion: number;
     private readonly indexVersion: number;
@@ -75,6 +91,31 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         this.aggregateVersion = store.getAggregateVersion();
         this.stateVersion = store.getHierarchyVersion();
         this.generation = store.getGeneration();
+        if (options.pinnedTotals) {
+            this.unprojectedIndex = this.index;
+            this.pinnedTotals = preparePinnedTotals({
+                source: this.index,
+                options: options.pinnedTotals,
+                suppliedCounts: options.pinnedSuppliedCounts,
+                readTotal: (entry) => {
+                    const node = this.describeHeightNode(
+                        {
+                            node: entry.node,
+                            level: entry.node.level ?? 1,
+                            expanded: null,
+                            childCount: 0,
+                            expandable: false,
+                            availability: 'loaded',
+                        },
+                        -1,
+                    );
+                    return node?.kind === 'aggregate'
+                        ? { node, complete: store.isAggregateComplete(entry.node.parentHandle) }
+                        : undefined;
+                },
+            });
+            this.index = excludePinnedTotals(this.index, this.pinnedTotals.excludedRanks);
+        }
         const count = store.getRowCount(this.index);
         this.pagination = createPaginationProjection(
             count.count,
@@ -132,9 +173,21 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         const expansion =
             this.options.change?.hierarchy ?? this.options.configuration?.hierarchyChange;
         const patch = this.store.prepareRowHeights(updates, expansion);
-        if (expansion) this.index = expansion.projection;
+        if (expansion) {
+            if (this.pinnedTotals) this.unprojectedIndex = expansion.projection;
+            this.index = excludePinnedTotals(
+                expansion.projection,
+                this.pinnedTotals?.excludedRanks ?? [],
+            );
+        }
+        const projected = this.pinnedTotals?.excludedRanks.length
+            ? new PinnedTotalsRowGeometry(
+                  patch.geometry,
+                  new PinnedTotalsRanks(patch.geometry.dataCount, this.pinnedTotals.excludedRanks),
+              )
+            : patch.geometry;
         const geometry = new WindowedRowGeometry(
-            patch.geometry,
+            projected,
             this.pagination.windowStart,
             this.pagination.windowLength,
         );
@@ -165,6 +218,29 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
     getIndex(): Readonly<HierarchyProjection<T>> {
         this.assertCurrent();
         return this.index;
+    }
+    getUnprojectedIndex(): Readonly<HierarchyProjection<T>> {
+        this.assertCurrent();
+        return this.unprojectedIndex ?? this.index;
+    }
+    getPinnedTotals(): Readonly<PinnedTotalsProjection<T>> | undefined {
+        this.assertCurrent();
+        return this.pinnedTotals;
+    }
+    withPinnedTotals(
+        options: false | Readonly<PinnedTotalsOptions>,
+        suppliedCounts?: Readonly<Record<PinnedRowRegion, number>>,
+    ): RemoteHierarchyView<T> {
+        this.assertCurrent();
+        return new RemoteHierarchyView({
+            ...this.options,
+            pinnedTotals: normalizePinnedTotals(options),
+            pinnedSuppliedCounts:
+                suppliedCounts === undefined
+                    ? this.options.pinnedSuppliedCounts
+                    : Object.freeze({ ...suppliedCounts }),
+            pagination: this.getPagination(),
+        });
     }
     getPagination(): Readonly<PaginationState> {
         this.assertCurrent();
@@ -440,6 +516,25 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         const row = this.getDisplayRow(index);
         if (!row || row.availability !== 'loaded' || row.node.kind === 'sparse') return undefined;
         const node = row.node;
+        return this.resolveSyntheticCellValue(node, colId, raw);
+    }
+
+    getPinnedTotalCellValue(
+        row: Readonly<PinnedTotalRow<T>>,
+        colId: string,
+        raw: boolean,
+    ): unknown {
+        this.assertCurrent();
+        const node = this.store.getIndex().getNode(row.handle);
+        if (node?.kind !== 'aggregate') throw new Error('Pinned total owner is unavailable');
+        return this.resolveSyntheticCellValue(node, colId, raw);
+    }
+
+    private resolveSyntheticCellValue(
+        node: Readonly<InternalNode<T>>,
+        colId: string,
+        raw: boolean,
+    ): unknown {
         const owner = node.kind === 'aggregate' ? node.parentHandle : node.handle;
         const group = owner === null ? undefined : this.store.getIndex().getNode(owner);
         if (colId === this.options.autoColumnId) {

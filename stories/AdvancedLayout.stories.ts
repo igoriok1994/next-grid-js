@@ -2,12 +2,19 @@ import type { Meta, StoryObj } from '@storybook/html-vite';
 import { createStoryGrid } from './lifecycle';
 import { Grid } from '../src';
 import { renderFullWidthStory } from './fullWidth';
+import { renderPinnedRows } from './pinnedRows';
 
 export default { title: 'Grid/Advanced Layout' } satisfies Meta;
+
+export const PinnedRowsAndRecovery: StoryObj = { render: () => renderPinnedRows(false) };
+export const PinnedTotals: StoryObj = { render: () => renderPinnedRows(true) };
 
 export const NestedDetailGrid: StoryObj = {
     render: (): HTMLElement => {
         const wrapper = document.createElement('div');
+        wrapper.className = 'next-grid-story';
+        const tools = document.createElement('div');
+        tools.className = 'next-grid-story-toolbar';
         const expand = document.createElement('button');
         expand.type = 'button';
         expand.textContent = 'Expand shipment 1';
@@ -15,8 +22,9 @@ export const NestedDetailGrid: StoryObj = {
         collapse.type = 'button';
         collapse.textContent = 'Collapse';
         const host = document.createElement('div');
-        host.style.cssText = 'width:960px;max-width:100%;height:540px;margin-top:12px';
-        wrapper.append(expand, collapse, host);
+        host.style.cssText = 'width:100%;height:100%;min-height:0';
+        tools.append(expand, collapse);
+        wrapper.append(tools, host);
         const rows = Array.from({ length: 100 }, (_, index) => ({
             id: index + 1,
             shipment: `Shipment ${index + 1}`,
@@ -25,6 +33,8 @@ export const NestedDetailGrid: StoryObj = {
             container: host,
             rowData: rows,
             getRowId: (row): string => String(row.id),
+            rowSelection: { mode: 'multiple', showCheckbox: true, checkboxColId: 'shipment' },
+            cellSelection: { mode: 'range' },
             columnDefs: [
                 { key: 'id', width: 90, pinned: 'start' },
                 { key: 'shipment', width: 700 },
@@ -32,7 +42,6 @@ export const NestedDetailGrid: StoryObj = {
             detail: {
                 isMaster: (): boolean => true,
                 estimatedHeight: 220,
-                measureHeight: false,
                 renderer: ({ document, data, registerChild }) => {
                     const element = document.createElement('div');
                     element.style.cssText =
@@ -65,10 +74,11 @@ export const NestedDetailGrid: StoryObj = {
 export const AsyncMasterDetail: StoryObj = {
     render: (): HTMLElement => {
         const wrapper = document.createElement('div');
+        wrapper.className = 'next-grid-story';
         const tools = document.createElement('div');
-        tools.style.cssText = 'display:flex;gap:8px;margin-bottom:12px';
+        tools.className = 'next-grid-story-toolbar';
         const host = document.createElement('div');
-        host.style.cssText = 'width:960px;max-width:100%;height:540px';
+        host.style.cssText = 'width:100%;height:100%;min-height:0';
         wrapper.append(tools, host);
         const rows = Array.from({ length: 500 }, (_, index) => ({
             id: index + 1,
@@ -81,13 +91,12 @@ export const AsyncMasterDetail: StoryObj = {
             getRowId: (row): string => String(row.id),
             columnDefs: [
                 { key: 'id', width: 90, pinned: 'start', isSortable: true },
-                { key: 'product', width: 620, isSortable: true },
+                { key: 'product', width: 620, isSortable: true, isEditable: true },
                 { key: 'region', width: 160, pinned: 'end' },
             ],
             detail: {
                 isMaster: (): boolean => true,
                 estimatedHeight: 180,
-                measureHeight: false,
                 renderer: async ({
                     data,
                     document,
@@ -109,19 +118,44 @@ export const AsyncMasterDetail: StoryObj = {
                         signal.addEventListener('abort', abort, { once: true });
                     });
                     const element = document.createElement('section');
-                    element.style.cssText = 'padding:20px';
+                    element.className = 'next-grid-full-width-content';
                     const heading = document.createElement('strong');
                     heading.textContent = `${data.product}: shipment items`;
                     const list = document.createElement('ul');
+                    const more = document.createElement('button');
+                    more.type = 'button';
+                    more.textContent = 'Show tracking events';
+                    const tracking = document.createElement('ol');
+                    tracking.hidden = true;
+                    for (const entry of [
+                        'Manifest received',
+                        'Package inspected',
+                        'Dispatch assigned',
+                        'Delivery scheduled',
+                    ]) {
+                        const item = document.createElement('li');
+                        item.textContent = entry;
+                        tracking.append(item);
+                    }
+                    const toggle = (): void => {
+                        tracking.hidden = !tracking.hidden;
+                        more.textContent = tracking.hidden
+                            ? 'Show tracking events'
+                            : 'Hide tracking events';
+                        more.setAttribute('aria-expanded', String(!tracking.hidden));
+                    };
+                    more.setAttribute('aria-expanded', 'false');
+                    more.addEventListener('click', toggle);
                     for (const item of ['Packaging', 'Customs documents', 'Delivery receipt']) {
                         const li = document.createElement('li');
                         li.textContent = item;
                         list.append(li);
                     }
-                    element.append(heading, list);
+                    element.append(heading, list, more, tracking);
                     return {
                         element,
                         destroy: (): void => {
+                            more.removeEventListener('click', toggle);
                             element.replaceChildren();
                         },
                     };

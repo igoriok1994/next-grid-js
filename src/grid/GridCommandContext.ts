@@ -7,8 +7,13 @@ import type { GridStateChange } from './GridStateModel';
 import type { DataRowHeightParams } from '../types/layout';
 import type { ClientHierarchy } from '../data/hierarchy/ClientHierarchy';
 import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
-import type { SourceRowModel } from '../model/RowModel';
+import type { SourceRowModel, OwnedRowModel } from '../model/RowModel';
 import type { SourceHeightContext } from '../model/SourceRowHeights';
+import type { RowIdentityModel } from '../model/RowIdentityModel';
+import type { PreparedDetailChange } from './GridDetailController';
+import type { DetailState } from '../types/layout';
+import type { PreparedPinnedRowsCommit } from './GridPinnedRowsController';
+import type { PinnedRowBudget } from '../model/PinnedRowModel';
 import type {
     CellValueChangeRecord,
     GridEventSource,
@@ -25,9 +30,12 @@ export interface PreparedFullWidthKinds {
     has(displayIndex: number): boolean;
 }
 
-export interface PreparedPresentationCommit {
+export interface PreparedPresentationCommit<T extends object = object> {
     (): void;
     readonly fullWidth?: Readonly<PreparedFullWidthKinds>;
+    readonly detailChange?: PreparedDetailChange | null;
+    readonly pinnedRows?: PreparedPinnedRowsCommit<T>;
+    readonly pinnedBudget?: Readonly<PinnedRowBudget>;
 }
 
 /** One command-owned publication witness, never a second source or scheduler. */
@@ -37,6 +45,9 @@ export interface SourceHeightTransition {
 }
 
 export interface GridPresentationCandidate<T extends object> {
+    readonly pinnedRows?: PreparedPinnedRowsCommit<T>;
+    readonly pinnedRowsIntent?: 'command' | 'external';
+    readonly retainPinnedHeights?: boolean;
     readonly state: Readonly<LegacyGridState>;
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
     readonly rowCount: number;
@@ -44,7 +55,10 @@ export interface GridPresentationCandidate<T extends object> {
     readonly sourceRowCount: number | null;
     readonly eligibleRowCount?: number | null;
     readonly getHeightRow?: (index: number) => Readonly<DataRowHeightParams<T>> | undefined;
-    readonly detailExpansion?: ReadonlySet<string>;
+    readonly detailState?: Readonly<DetailState>;
+    readonly detailChange?: PreparedDetailChange;
+    readonly heightIdentity?: RowIdentityModel<T>;
+    readonly heightRows?: OwnedRowModel<T>;
     readonly heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>;
     readonly heightOwner?: object;
     readonly heightReserveKeys?: ReadonlySet<string>;
@@ -54,6 +68,8 @@ export interface GridPresentationCandidate<T extends object> {
     readonly heightSourceModel?: SourceRowModel<T>;
     readonly heightSourceTransition?: Readonly<SourceHeightTransition>;
     readonly heightDemand?: boolean;
+    readonly heightDetailDemand?: boolean;
+    readonly detailHeightReset?: true | ReadonlySet<string>;
     readonly heightReset?: ReadonlySet<number> | true;
     readonly heightValues?: ReadonlyMap<number, number>;
     readonly fullWidthValues?: ReadonlyMap<number, boolean>;
@@ -61,8 +77,10 @@ export interface GridPresentationCandidate<T extends object> {
 }
 
 export interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {
+    readonly pinnedBudget?: Readonly<PinnedRowBudget>;
     readonly commit?: () => void;
     readonly fullWidth?: Readonly<PreparedFullWidthKinds>;
+    readonly preparedDetail?: PreparedDetailChange | null;
 }
 
 export interface GridMutationContext<T extends object> {

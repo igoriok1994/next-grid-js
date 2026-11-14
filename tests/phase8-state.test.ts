@@ -220,7 +220,7 @@ test('invalid v5 state retains accepted snapshot, revisions and events', () => {
             {
                 focus: {
                     kind: 'region',
-                    row: { kind: 'pinned', region: 'top', id: 'a' },
+                    row: { kind: 'pinned', region: 'invalid', id: 'a' },
                     colId: 'id',
                 },
             },

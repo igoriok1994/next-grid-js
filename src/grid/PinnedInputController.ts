@@ -3,6 +3,7 @@ import { PinnedKineticScroll, type KineticPosition } from './PinnedKineticScroll
 export interface PinnedInputControllerOptions {
     readonly surfaces: readonly HTMLElement[];
     readonly document: Document;
+    readonly interactionRoot?: HTMLElement;
     readonly rowHeight: number;
     readonly getPosition: () => KineticPosition;
     readonly getBounds: () => Readonly<{
@@ -21,7 +22,23 @@ export class PinnedInputController {
     private touch: { id: number; x: number; y: number } | null = null;
     private destroyed = false;
     private enabled = false;
-    constructor(private readonly options: PinnedInputControllerOptions) {}
+    private surfaces: readonly HTMLElement[];
+    private readonly options: PinnedInputControllerOptions;
+    constructor(options: PinnedInputControllerOptions) {
+        this.options = options;
+        this.surfaces = options.surfaces;
+    }
+    setSurfaces(surfaces: readonly HTMLElement[]): void {
+        if (
+            surfaces.length === this.surfaces.length &&
+            surfaces.every((node, index) => node === this.surfaces[index])
+        )
+            return;
+        const enabled = this.enabled;
+        this.setEnabled(false);
+        this.surfaces = Object.freeze([...surfaces]);
+        this.setEnabled(enabled);
+    }
     setEnabled(enabled: boolean): void {
         if (this.destroyed || enabled === this.enabled) return;
         this.cancel();
@@ -31,7 +48,7 @@ export class PinnedInputController {
             options.document.removeEventListener('touchstart', this.cancel, true);
             options.document.removeEventListener('touchcancel', this.cancel, true);
             options.document.removeEventListener('wheel', this.cancel, true);
-            for (const node of options.surfaces) {
+            for (const node of this.surfaces) {
                 node.removeEventListener('wheel', this.onWheel);
                 node.removeEventListener('touchstart', this.onStart);
                 node.removeEventListener('touchmove', this.onMove);
@@ -48,7 +65,7 @@ export class PinnedInputController {
             capture: true,
         });
         options.document.addEventListener('wheel', this.cancel, { passive: true, capture: true });
-        for (const node of options.surfaces) {
+        for (const node of this.surfaces) {
             node.addEventListener('wheel', this.onWheel, { passive: false });
             node.addEventListener('touchstart', this.onStart, { passive: true });
             node.addEventListener('touchmove', this.onMove, { passive: false });
@@ -75,6 +92,7 @@ export class PinnedInputController {
         this.setEnabled(false);
         this.destroyed = true;
         this.cancel();
+        this.surfaces = [];
     }
     private move(dx: number, dy: number): boolean {
         if (this.destroyed || !Number.isFinite(dx) || !Number.isFinite(dy)) return false;
@@ -87,8 +105,19 @@ export class PinnedInputController {
         const after = this.options.getPosition();
         return before.x !== after.x || before.y !== after.y;
     }
+    private ownsEvent(event: Event): boolean {
+        const root = this.options.interactionRoot;
+        const ElementClass = this.options.document.defaultView?.Element;
+        const target = event.target;
+        if (!root || !ElementClass || !(target instanceof ElementClass)) return true;
+        return (
+            target.closest('.grid-interaction-root') === root &&
+            !target.closest('input, textarea, select, [contenteditable="true"]')
+        );
+    }
     private readonly onWheel = (event: WheelEvent): void => {
         this.cancel();
+        if (event.defaultPrevented || !this.ownsEvent(event)) return;
         if (event.ctrlKey || event.metaKey) return;
         const bounds = this.options.getBounds();
         const factor =
@@ -105,12 +134,14 @@ export class PinnedInputController {
     };
     private readonly onStart = (event: TouchEvent): void => {
         this.cancel();
+        if (!this.ownsEvent(event)) return;
         if (event.touches.length !== 1) return;
         const point = event.touches[0];
         this.touch = { id: point.identifier, x: point.clientX, y: point.clientY };
         this.kinetic.begin(performance.now(), this.options.getPosition());
     };
     private readonly onMove = (event: TouchEvent): void => {
+        if (!this.ownsEvent(event)) return;
         if (event.touches.length !== 1) {
             this.cancel();
             return;

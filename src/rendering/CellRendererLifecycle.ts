@@ -3,7 +3,10 @@ import type {
     CellRendererParams,
     CellRendererInstance,
     GridErrorOperation,
+    PinnedCellRendererParams,
+    RegionRowAddress,
 } from '../types';
+import { snapshotPinnedRowAddress, pinnedRowAddressKey } from '../model/PinnedRowModel.ts';
 import type { NormalizedColumn } from '../model/ColumnModel';
 import type { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel';
 import { GridValueError, type ValueService } from '../model/ValueService.ts';
@@ -12,30 +15,41 @@ import type { CellSlot } from './RowPool';
 export interface CellRendererContext<T extends object> {
     readonly api: GridApi<T>;
     readonly getIdentity: () => RowIdentityModel<T>;
+    readonly ownership?: RendererOwnership;
 }
-interface RendererEntry<T extends object> {
-    readonly instance: CellRendererInstance<T>;
-    readonly destroy: CellRendererInstance<T>['destroy'];
-    readonly mount?: CellRendererInstance<T>['mount'];
-    readonly update?: CellRendererInstance<T>['update'];
+export interface RendererOwnership {
+    readonly instances: WeakSet<object>;
+    readonly roots: WeakSet<HTMLElement>;
+}
+interface RendererOwner {
+    readonly key: string;
+    readonly sourceIndex?: number;
+    readonly address?: Readonly<RegionRowAddress>;
+}
+interface RendererEntry {
+    readonly instance: object;
+    readonly destroy: () => void;
+    readonly update?: (params: unknown) => boolean;
     readonly element: HTMLElement;
-    readonly rowId: string;
-    readonly dataEpoch: string;
     readonly colId: string;
-    sourceIndex: number;
+    owner: RendererOwner;
 }
 type RendererOperation = Extract<GridErrorOperation, `renderer${string}`>;
 
 /** Owns custom instances and roots; borrows values/API, never pool slots or scheduling. */
 export class CellRendererLifecycle<T extends object> {
-    private readonly renderers = new Map<CellSlot, RendererEntry<T>>();
-    private readonly rendererInstances = new WeakSet<object>();
-    private readonly rendererRoots = new WeakSet<HTMLElement>();
+    private readonly renderers = new Map<CellSlot, RendererEntry>();
+    private readonly rendererInstances: WeakSet<object>;
+    private readonly rendererRoots: WeakSet<HTMLElement>;
+    private context: CellRendererContext<T> | null;
+    private values: ValueService<T> | null;
 
-    constructor(
-        private context: CellRendererContext<T> | null,
-        private values: ValueService<T> | null,
-    ) {}
+    constructor(context: CellRendererContext<T> | null, values: ValueService<T> | null) {
+        this.context = context;
+        this.values = values;
+        this.rendererInstances = context?.ownership?.instances ?? new WeakSet<object>();
+        this.rendererRoots = context?.ownership?.roots ?? new WeakSet<HTMLElement>();
+    }
 
     getDataEpoch(): string {
         return this.assertContext().getIdentity().getDataEpoch();
@@ -57,14 +71,8 @@ export class CellRendererLifecycle<T extends object> {
             return id;
         });
         const dataEpoch = identity.getDataEpoch();
-        const previous = this.renderers!.get(cell);
-        if (
-            previous &&
-            (previous.rowId !== rowId ||
-                previous.dataEpoch !== dataEpoch ||
-                previous.colId !== column.colId)
-        )
-            this.dispose(cell, errors);
+        const owner = { key: JSON.stringify(['body', dataEpoch, rowId]), sourceIndex };
+        this.releaseDifferentOwner(cell, column.colId, owner, errors);
         const value = this.values!.getValue(column, data, sourceIndex);
         const params: Readonly<CellRendererParams<T>> = Object.freeze({
             data,
@@ -78,36 +86,84 @@ export class CellRendererLifecycle<T extends object> {
             document: cell.element.ownerDocument,
             api: context.api,
         });
+        this.bindPrepared(cell, column, params, owner, () => column.cellRenderer!(params), errors);
+    }
+
+    bindPinned(
+        cell: CellSlot,
+        column: Readonly<NormalizedColumn<T>>,
+        data: T,
+        address: Readonly<RegionRowAddress>,
+        errors: (GridValueError | RowIdentityError)[],
+    ): void {
+        const context = this.assertContext();
+        const canonical = snapshotPinnedRowAddress(address);
+        const owner = { key: pinnedRowAddressKey(canonical), address: canonical };
+        this.releaseDifferentOwner(cell, column.colId, owner, errors);
+        const resolved = this.values!.resolvePinnedCell(column, data, canonical);
+        const params: Readonly<PinnedCellRendererParams<T>> = Object.freeze({
+            data,
+            colId: column.colId,
+            ...resolved,
+            address: canonical,
+            document: cell.element.ownerDocument,
+            api: context.api,
+        });
+        this.bindPrepared(
+            cell,
+            column,
+            params,
+            owner,
+            () => column.pinnedCellRenderer!(params),
+            errors,
+        );
+    }
+
+    private releaseDifferentOwner(
+        cell: CellSlot,
+        colId: string,
+        owner: RendererOwner,
+        errors: (GridValueError | RowIdentityError)[],
+    ): void {
+        const previous = this.renderers.get(cell);
+        if (previous && (previous.owner.key !== owner.key || previous.colId !== colId))
+            this.dispose(cell, errors);
+    }
+
+    private bindPrepared<P extends { readonly document: Document }>(
+        cell: CellSlot,
+        column: Readonly<NormalizedColumn<T>>,
+        params: Readonly<P>,
+        owner: RendererOwner,
+        factory: () => CellRendererInstance<T, P>,
+        errors: (GridValueError | RowIdentityError)[],
+    ): void {
+        const sourceIndex = owner.sourceIndex;
+        const invoke = <R>(operation: RendererOperation, callback: () => R): R =>
+            invokeRenderer(operation, column.colId, sourceIndex, callback, owner.address);
         const current = this.renderers!.get(cell);
         if (current) {
-            current.sourceIndex = sourceIndex;
+            current.owner = owner;
             if (current.update) {
-                const retained = invokeRenderer('rendererUpdate', column.colId, sourceIndex, () =>
-                    current.update!.call(current.instance, params),
-                );
+                const retained = invoke('rendererUpdate', () => current.update!(params));
                 if (current.element.parentElement !== cell.content)
-                    throw new GridValueError(
-                        'rendererUpdate',
-                        column.colId,
-                        [sourceIndex],
-                        'Renderer update must retain its owned root',
-                    );
+                    invoke('rendererUpdate', (): never => {
+                        throw new Error('Renderer update must retain its owned root');
+                    });
                 if (retained) return;
             }
             this.dispose(cell, errors);
         }
-        let candidate: CellRendererInstance<T> | undefined;
+        let candidate: CellRendererInstance<T, P> | undefined;
         let ownsCandidate = false;
         let root: HTMLElement | undefined;
-        let destroy: CellRendererInstance<T>['destroy'] | undefined;
-        let mount: CellRendererInstance<T>['mount'];
-        let update: CellRendererInstance<T>['update'];
+        let destroy: CellRendererInstance<T, P>['destroy'] | undefined;
+        let mount: CellRendererInstance<T, P>['mount'];
+        let update: CellRendererInstance<T, P>['update'];
         try {
-            candidate = invokeRenderer('rendererFactory', column.colId, sourceIndex, () =>
-                column.cellRenderer!(params),
-            );
+            candidate = invoke('rendererFactory', factory);
             const instance = candidate;
-            root = invokeRenderer('rendererFactory', column.colId, sourceIndex, () => {
+            root = invoke('rendererFactory', () => {
                 if (!instance || typeof instance !== 'object')
                     throw new TypeError('Renderer factory must return an instance');
                 if (this.rendererInstances!.has(instance))
@@ -142,34 +198,29 @@ export class CellRendererLifecycle<T extends object> {
                 this.rendererRoots!.add(element);
                 return element;
             });
-            const entry: RendererEntry<T> = {
+            const entry: RendererEntry = {
                 instance,
                 destroy: destroy!,
-                mount,
-                update,
+                // Owner family and column are checked before this private type erasure.
+                update: update
+                    ? (next: unknown): boolean => update!.call(instance, next as Readonly<P>)
+                    : undefined,
                 element: root,
-                rowId,
-                dataEpoch,
                 colId: column.colId,
-                sourceIndex,
+                owner,
             };
             this.renderers!.set(cell, entry);
             ownsCandidate = false;
             cell.content!.replaceChildren(root);
-            invokeRenderer('rendererMount', column.colId, sourceIndex, () => mount?.call(instance));
+            invoke('rendererMount', () => mount?.call(instance));
             if (root.parentElement !== cell.content)
-                throw new GridValueError(
-                    'rendererMount',
-                    column.colId,
-                    [sourceIndex],
-                    'Renderer mount must retain its owned root',
-                );
+                invoke('rendererMount', (): never => {
+                    throw new Error('Renderer mount must retain its owned root');
+                });
         } catch (error) {
             if (ownsCandidate && candidate && typeof destroy === 'function') {
                 try {
-                    invokeRenderer('rendererDestroy', column.colId, sourceIndex, () =>
-                        destroy!.call(candidate!),
-                    );
+                    invoke('rendererDestroy', () => destroy!.call(candidate!));
                 } catch (cleanup) {
                     if (cleanup instanceof GridValueError) errors.push(cleanup);
                     else throw cleanup;
@@ -185,8 +236,12 @@ export class CellRendererLifecycle<T extends object> {
         if (!entry) return;
         this.renderers!.delete(cell);
         try {
-            invokeRenderer('rendererDestroy', entry.colId, entry.sourceIndex, () =>
-                entry.destroy.call(entry.instance),
+            invokeRenderer(
+                'rendererDestroy',
+                entry.colId,
+                entry.owner.sourceIndex,
+                () => entry.destroy.call(entry.instance),
+                entry.owner.address,
             );
         } catch (error) {
             if (error instanceof GridValueError) errors.push(error);
@@ -211,8 +266,9 @@ export class CellRendererLifecycle<T extends object> {
 function invokeRenderer<R>(
     operation: RendererOperation,
     colId: string,
-    sourceIndex: number,
+    sourceIndex: number | undefined,
     callback: () => R,
+    address?: Readonly<RegionRowAddress>,
 ): R {
     try {
         const result = callback();
@@ -240,8 +296,8 @@ function invokeRenderer<R>(
         throw new GridValueError(
             operation,
             colId,
-            [sourceIndex],
-            cause instanceof Error ? cause.message : String(cause),
+            sourceIndex === undefined ? [] : [sourceIndex],
+            `${address ? `Pinned ${address.region} row ${JSON.stringify(address.id)}: ` : ''}${cause instanceof Error ? cause.message : String(cause)}`,
             cause,
         );
     }

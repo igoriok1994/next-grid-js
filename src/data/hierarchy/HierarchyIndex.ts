@@ -75,6 +75,12 @@ export interface HierarchyProjection<T extends object> {
     getVisibleExtent(): HierarchyExtent;
     getAt(rank: number): Readonly<InternalNode<T>> | Readonly<SparseLocation> | undefined;
     getRank(handle: number): number | undefined;
+    getVisibleTotals?(): IterableIterator<Readonly<HierarchyVisibleTotal<T>>>;
+}
+
+export interface HierarchyVisibleTotal<T extends object> {
+    readonly node: Readonly<Extract<InternalNode<T>, { kind: 'aggregate' }>>;
+    readonly rank: number;
 }
 export interface HierarchyIndexWork {
     readonly nodesVisited: number;
@@ -389,6 +395,13 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     }
     getRank(handle: number): number | undefined {
         return this.readRank(handle, this.roots);
+    }
+    getVisibleTotals(): IterableIterator<Readonly<HierarchyVisibleTotal<T>>> {
+        const version = this.version;
+        return this.readVisibleTotals(this.roots, undefined, this.rootCount, (): void => {
+            this.assertActive();
+            if (version !== this.version) throw new Error('Stale hierarchy total enumeration');
+        });
     }
     getChildRank(parentHandle: number | null, position: number): number | undefined {
         const parent = parentHandle === null ? undefined : this.records.get(parentHandle);
@@ -1252,6 +1265,8 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                     ? undefined
                     : this.readRank(handle, roots, records, rootCount);
             },
+            getVisibleTotals: (): IterableIterator<Readonly<HierarchyVisibleTotal<T>>> =>
+                this.readVisibleTotals(roots, records, rootCount, assertCurrent),
         });
         const change = Object.freeze({
             previousVersion: baseVersion,
@@ -1276,6 +1291,79 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             ...(pixelRecords === undefined ? undefined : { pixelRecords }),
         });
         return change;
+    }
+
+    private *readVisibleTotals(
+        roots: WeightedSequence | null,
+        patches: ReadonlyMap<number, NodeRecord<T>> | undefined,
+        rootCount: number,
+        assertCurrent: () => void,
+    ): IterableIterator<Readonly<HierarchyVisibleTotal<T>>> {
+        type Work =
+            | { kind: 'sequence'; sequence: WeightedSequence | null; base: number }
+            | { kind: 'node'; handle: number; rank: number }
+            | { kind: 'total'; handle: number; rank: number };
+        const stack: Work[] = [];
+        if (this.rootTotalHandle !== undefined)
+            stack.push({
+                kind: 'total',
+                handle: this.rootTotalHandle,
+                rank: sequenceWeight(roots, rootCount),
+            });
+        else {
+            // Client builders append their grand total as the final normal root.
+            let last = roots;
+            while (last?.right) last = last.right;
+            const record = last
+                ? (patches?.get(last.handle) ?? this.records.get(last.handle))
+                : undefined;
+            if (record?.node.kind === 'aggregate' && record.node.totalKind === 'grandTotal')
+                stack.push({
+                    kind: 'total',
+                    handle: record.node.handle,
+                    rank: sequenceWeight(roots, rootCount) - 1,
+                });
+        }
+        stack.push({ kind: 'sequence', sequence: roots, base: 0 });
+        while (stack.length) {
+            assertCurrent();
+            const work = stack.pop()!;
+            if (work.kind === 'sequence') {
+                const node = work.sequence;
+                // Weight-one runs contain only leaves, holes or collapsed branches.
+                if (!node || node.delta === 0) continue;
+                const before = node.left?.delta ?? 0;
+                stack.push({
+                    kind: 'sequence',
+                    sequence: node.right,
+                    base: work.base + before + node.weight - 1,
+                });
+                if (node.weight > 1)
+                    stack.push({
+                        kind: 'node',
+                        handle: node.handle,
+                        rank: work.base + before + node.position,
+                    });
+                stack.push({ kind: 'sequence', sequence: node.left, base: work.base });
+                continue;
+            }
+            const record = patches?.get(work.handle) ?? this.records.get(work.handle);
+            if (!record) throw new Error('Missing hierarchy total owner');
+            if (work.kind === 'total') {
+                if (record.node.kind !== 'aggregate')
+                    throw new Error('Invalid hierarchy total record');
+                yield Object.freeze({ node: record.node, rank: work.rank });
+            } else if (record.expanded) {
+                if (record.totalHandle !== undefined)
+                    stack.push({
+                        kind: 'total',
+                        handle: record.totalHandle,
+                        rank: work.rank + 1 + sequenceWeight(record.children, record.childCount),
+                    });
+                stack.push({ kind: 'sequence', sequence: record.children, base: work.rank + 1 });
+            }
+        }
+        assertCurrent();
     }
 
     private readAt(

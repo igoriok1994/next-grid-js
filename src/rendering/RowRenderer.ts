@@ -14,11 +14,14 @@ import {
 } from './SelectionPainter.ts';
 import { resolveRowRenderOffset } from './ViewportNavigation.ts';
 import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
-import type { DataRowHeightParams } from '../types/layout';
+import type { RealRowParams } from '../types/layout';
 import type { RowContentLifecycle } from './RowContentLifecycle';
 import type { DetailContentLifecycle } from './DetailContentLifecycle';
 import { DetailRowGeometry } from './DetailRowGeometry.ts';
 import type { FullWidthRowDescriptor } from '../grid/GridRowContentController';
+import { realRowAddressKey, snapshotRealRowAddress } from '../model/RealRowAddress';
+import type { PinnedRowsRenderContext } from './PinnedRowsRenderContext';
+import { pinnedRegionAddressKey } from '../model/PinnedRegionAddress.ts';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -34,8 +37,9 @@ export interface RowSurfaceContext<T extends object = object> {
     readonly centerCanvasWidth: number;
     readonly rowGeometry?: RowGeometry;
     readonly fullWidthRows?: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>>;
-    readonly detailRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
-    readonly masterRows?: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>;
+    readonly detailRows?: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>>;
+    readonly masterRows?: ReadonlyMap<number, Readonly<RealRowParams<T>>>;
+    readonly pinnedRows?: Readonly<PinnedRowsRenderContext<T>>;
 }
 
 interface RowBinding<T extends object> {
@@ -69,6 +73,8 @@ export class RowRenderer<T extends object> {
     private selectionColumns: ReadonlySet<string>[] | null = null;
     private rowGeometry: RowGeometry | null = null;
     private uniformHeight: number | null;
+    private ariaRowOffset: number;
+    declare private pinnedRows?: Readonly<PinnedRowsRenderContext<T>>;
 
     constructor(
         private readonly pool: RowPool,
@@ -83,6 +89,7 @@ export class RowRenderer<T extends object> {
         private readonly detailContent?: DetailContentLifecycle<T>,
     ) {
         this.uniformHeight = rowHeight;
+        this.ariaRowOffset = headerRowCount;
         this.rendererLifecycle = rendererContext
             ? new CellRendererLifecycle(rendererContext, this.valueService)
             : null;
@@ -96,6 +103,13 @@ export class RowRenderer<T extends object> {
         this.rowHeight = height;
         this.rowGeometry = null;
         this.uniformHeight = height;
+    }
+
+    setAriaRowOffset(offset: number): void {
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid ARIA row offset');
+        if (offset === this.ariaRowOffset) return;
+        this.ariaRowOffset = offset;
+        for (const row of this.activeRows.values()) row.ariaDisplayIndex = -1;
     }
 
     getActiveRows(): ReadonlyMap<number, RowSlot> {
@@ -185,17 +199,22 @@ export class RowRenderer<T extends object> {
     getRetiringDetailFocus(
         rowModel: RenderableRowModel<T>,
         range: Readonly<IndexRange>,
-        rows: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>> | undefined,
+        rows: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> | undefined,
+        masters?: ReadonlyMap<number, Readonly<RealRowParams<T>>>,
     ): number | null | undefined {
         const owner = this.detailContent?.getRetiringFocusedOwner(
             range,
             rows,
-            this.rowModelVersion + (this.activeRowModel === rowModel ? 0 : 1),
+            (this.rowContentGeneration ?? 0) + (this.activeRowModel === rowModel ? 0 : 1),
         );
         if (!owner) return undefined;
         return owner.displayIndex >= range.first &&
             owner.displayIndex <= range.last &&
-            rowModel.getRow(owner.displayIndex) === owner.data
+            (rowModel.getRow(owner.displayIndex) === owner.data ||
+                (masters?.get(owner.displayIndex) &&
+                    realRowAddressKey(
+                        snapshotRealRowAddress(masters.get(owner.displayIndex)!.address),
+                    ) === realRowAddressKey(owner.address)))
             ? owner.displayIndex
             : null;
     }
@@ -255,11 +274,19 @@ export class RowRenderer<T extends object> {
         version: number,
         contentTarget?: HTMLElement | null,
     ): number {
-        const hasBodyFocus = position?.kind === 'cell' || position?.kind === 'fullWidth';
+        const regionKey =
+            position?.kind === 'region' && this.pinnedRows?.region === position.row.region
+                ? pinnedRegionAddressKey(position.row)
+                : undefined;
+        const hasBodyFocus =
+            position?.kind === 'cell' || position?.kind === 'fullWidth' || regionKey !== undefined;
         // Released cells reset focus paint; an empty target only needs to clear prior paint once.
         if (!hasBodyFocus && !this.hasBodyFocus) return 0;
         let writes = 0;
         for (const row of this.activeRows.values()) {
+            const regionFocused =
+                regionKey !== undefined &&
+                JSON.stringify(this.pinnedRows?.rows[row.displayIndex]?.address) === regionKey;
             const host = row.contentHost;
             const active =
                 position?.kind === 'fullWidth' && host === contentTarget && !host?.hidden;
@@ -269,8 +296,10 @@ export class RowRenderer<T extends object> {
             }
             for (const cell of row.activeCells.values()) {
                 const active =
-                    position?.kind === 'cell' &&
-                    position.displayIndex === row.displayIndex &&
+                    ((position?.kind === 'cell' && position.displayIndex === row.displayIndex) ||
+                        regionFocused) &&
+                    position !== null &&
+                    position.kind !== 'fullWidth' &&
                     position.colId === cell.colId;
                 if (cell.focusActive !== active) {
                     cell.element.classList.toggle('grid-focus-active', active);
@@ -306,6 +335,8 @@ export class RowRenderer<T extends object> {
         )
             throw new Error('Row surface center canvas width must be nonnegative and finite');
         const errors: (GridValueError | RowIdentityError)[] = [];
+        if (surfaces?.pinnedRows || this.pinnedRows) this.pinnedRows = surfaces?.pinnedRows;
+        if (this.pinnedRows) this.setAriaRowOffset(this.pinnedRows.ariaRowOffset);
         this.rowGeometry = surfaces?.rowGeometry ?? null;
         // Capture the uniform facade once; pooled binding remains arithmetic.
         this.uniformHeight = this.rowGeometry
@@ -317,7 +348,7 @@ export class RowRenderer<T extends object> {
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
         const clearHierarchy = this.activeHierarchy !== null && hierarchy === null;
-        if (this.rowContent && this.activeRowModel !== rowModel)
+        if ((this.rowContent || this.detailContent) && this.activeRowModel !== rowModel)
             this.rowContentGeneration = (this.rowContentGeneration ?? 0) + 1;
         if (this.activeRowModel !== rowModel || this.activeHierarchy !== hierarchy) {
             if (this.hasAsyncStatus && !rowModel.getRowStatus) {
@@ -352,9 +383,11 @@ export class RowRenderer<T extends object> {
             }
 
             const hierarchyRow = hierarchy?.getDisplayRow(displayIndex);
-            const sourceIndex = hierarchy
-                ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
-                : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
+            const sourceIndex = this.pinnedRows
+                ? -1
+                : hierarchy
+                  ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
+                  : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
             if (this.bindRow(slot, displayIndex, sourceIndex, renderOffset)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
             }
@@ -376,9 +409,10 @@ export class RowRenderer<T extends object> {
                     slot.detailContent.displayIndex = displayIndex;
                     this.detailContent.bind(
                         slot.detailContent,
-                        detail,
+                        detail.params,
                         errors,
-                        this.rowModelVersion,
+                        this.rowContentGeneration ?? 0,
+                        detail.key,
                     );
                     detailHost.hidden = false;
                     const detailId = `${this.idPrefix}-detail-${displayIndex}`;
@@ -500,6 +534,17 @@ export class RowRenderer<T extends object> {
                 hierarchyRow,
             );
             if (surfaces) this.bindAriaOwnership(slot, bindings);
+            if (this.pinnedRows) {
+                for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end]) {
+                    if (!element) continue;
+                    delete element.dataset.sourceIndex;
+                    delete element.dataset.rowIndex;
+                    element.dataset.pinnedRowIndex = String(displayIndex);
+                    element.dataset.pinnedRegion = this.pinnedRows.region;
+                    element.classList.add('grid-pinned-row');
+                }
+                if (bindings.length) slot.element.setAttribute('aria-readonly', 'true');
+            }
             if (hierarchy || clearHierarchy) this.bindHierarchyRow(slot, hierarchyRow);
             if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
             if (slot.detailToggle)
@@ -605,6 +650,7 @@ export class RowRenderer<T extends object> {
         this.hasBodyFocus = false;
         this.rendererLifecycle = null;
         this.selectionColumns = null;
+        this.pinnedRows = undefined;
         return errors;
     }
 
@@ -829,19 +875,35 @@ export class RowRenderer<T extends object> {
     private bindAriaOwnership(slot: RowSlot, bindings: readonly RowBinding<T>[]): void {
         if (!bindings.length) {
             if (slot.ariaDisplayIndex !== -1) {
-                for (const attribute of ['role', 'aria-rowindex', 'aria-owns', 'id'])
+                for (const attribute of [
+                    'role',
+                    'aria-rowindex',
+                    'aria-owns',
+                    'id',
+                    'aria-readonly',
+                ])
                     slot.element.removeAttribute(attribute);
                 slot.ariaDisplayIndex = -1;
                 slot.ariaOwns = null;
             }
             return;
         }
+        const pinned = this.pinnedRows?.rows[slot.displayIndex];
+        if (pinned && slot.pinnedAddress !== pinned.address) {
+            slot.pinnedAddress = pinned.address;
+            const key = encodeURIComponent(JSON.stringify(pinned.address));
+            if (key !== slot.pinnedKey) this.ownershipRange = null;
+            slot.pinnedKey = key;
+            slot.ariaDisplayIndex = -1;
+            for (const cell of slot.activeCells.values()) cell.ariaDisplayIndex = -1;
+        }
+        const rowKey = pinned ? slot.pinnedKey! : slot.displayIndex;
         if (slot.ariaDisplayIndex !== slot.displayIndex) {
-            slot.element.id = `${this.idPrefix}-row-${slot.displayIndex}`;
+            slot.element.id = `${this.idPrefix}-row-${rowKey}`;
             slot.element.setAttribute('role', 'row');
             slot.element.setAttribute(
                 'aria-rowindex',
-                String(slot.displayIndex + this.headerRowCount + 1),
+                String(slot.displayIndex + this.ariaRowOffset + 1),
             );
             slot.fragments?.start.setAttribute('role', 'presentation');
             slot.fragments?.end.setAttribute('role', 'presentation');
@@ -851,7 +913,7 @@ export class RowRenderer<T extends object> {
         for (const binding of bindings) {
             const cell = slot.activeCells.get(binding.columnIndex)!;
             if (cell.ariaDisplayIndex !== slot.displayIndex) {
-                cell.ariaId = `${this.idPrefix}-cell-${slot.displayIndex}-${binding.columnIndex}`;
+                cell.ariaId = `${this.idPrefix}-cell-${rowKey}-${binding.columnIndex}`;
                 cell.element.id = cell.ariaId;
                 cell.element.setAttribute('role', 'gridcell');
                 cell.ariaDisplayIndex = slot.displayIndex;
@@ -896,7 +958,50 @@ export class RowRenderer<T extends object> {
             return false;
         }
 
-        if (
+        const pinned = this.pinnedRows?.rows[displayIndex];
+        if (pinned) {
+            if (column.kind === 'selection') {
+                this.rendererLifecycle?.dispose(cell, errors);
+                (cell.content ?? cell.element).textContent = '';
+            } else if (pinned.kind === 'supplied' && column.kind === undefined) {
+                if (column.pinnedCellRenderer) {
+                    if (!this.rendererLifecycle)
+                        throw new Error('Pinned renderer lifecycle is unavailable');
+                    this.rendererLifecycle.bindPinned(
+                        cell,
+                        column,
+                        pinned.data,
+                        pinned.address,
+                        errors,
+                    );
+                } else {
+                    this.rendererLifecycle?.dispose(cell, errors);
+                    (cell.content ?? cell.element).textContent =
+                        this.valueService.resolvePinnedCell(
+                            column,
+                            pinned.data,
+                            pinned.address,
+                        ).formattedValue;
+                }
+            } else {
+                this.rendererLifecycle?.dispose(cell, errors);
+                try {
+                    const value =
+                        pinned.kind === 'total'
+                            ? this.pinnedRows!.totalValue(pinned, column.colId, false)
+                            : '';
+                    (cell.content ?? cell.element).textContent = value == null ? '' : String(value);
+                } catch (error) {
+                    throw new GridValueError(
+                        'aggregateFormatter',
+                        column.colId,
+                        [],
+                        error instanceof Error ? error.message : String(error),
+                        error,
+                    );
+                }
+            }
+        } else if (
             hierarchyRow &&
             hierarchyRow.availability === 'loaded' &&
             column.kind !== 'selection' &&

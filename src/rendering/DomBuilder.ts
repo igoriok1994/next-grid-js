@@ -1,3 +1,13 @@
+export interface PinnedRowsDom {
+    readonly wrapper: HTMLElement;
+    readonly centerClip: HTMLElement;
+    readonly centerContent: HTMLElement;
+    readonly startClip: HTMLElement;
+    readonly startContent: HTMLElement;
+    readonly endClip: HTMLElement;
+    readonly endContent: HTMLElement;
+}
+
 export interface GridDom {
     gridContainer: HTMLElement;
     gridRoot: HTMLElement;
@@ -27,6 +37,35 @@ export interface GridDom {
 }
 
 export class DomBuilder {
+    static buildPinnedRows(dom: GridDom, region: 'top' | 'bottom'): PinnedRowsDom {
+        const create = (className: string): HTMLElement => {
+            const element = dom.gridRoot.ownerDocument.createElement('div');
+            element.className = className;
+            return element;
+        };
+        const wrapper = create(`grid-pinned-rows grid-pinned-rows-${region}`);
+        wrapper.setAttribute('role', 'rowgroup');
+        wrapper.dataset.pinnedRegion = region;
+        const centerClip = create('grid-pinned-rows-center');
+        const centerContent = create('grid-pinned-rows-center-content');
+        const startClip = create('grid-pinned-rows-start');
+        const startContent = create('grid-pinned-rows-side-content');
+        const endClip = create('grid-pinned-rows-end');
+        const endContent = create('grid-pinned-rows-side-content');
+        centerClip.appendChild(centerContent);
+        startClip.appendChild(startContent);
+        endClip.appendChild(endContent);
+        wrapper.append(startClip, centerClip, endClip);
+        const bodyWrapper = dom.bodyViewport.parentElement?.parentElement;
+        if (!bodyWrapper || bodyWrapper.parentElement !== dom.gridRoot)
+            throw new Error('Pinned rows require the existing body wrapper');
+        dom.gridRoot.insertBefore(
+            wrapper,
+            region === 'top' ? bodyWrapper : bodyWrapper.nextSibling,
+        );
+        return { wrapper, centerClip, centerContent, startClip, startContent, endClip, endContent };
+    }
+
     static build(container: HTMLElement, rowContent = false): GridDom {
         const el = (tag: string, className: string): HTMLElement => {
             const node = container.ownerDocument.createElement(tag);

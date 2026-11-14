@@ -50,10 +50,24 @@ import { createPaginationProjection } from '../client/ClientSidePagination.ts';
 import { prepareClientHierarchyRowHeights } from './ClientHierarchyRowHeights.ts';
 import { WindowedRowGeometry } from '../../rendering/WindowedRowGeometry.ts';
 import type { RowGeometry } from '../../rendering/RowGeometry';
-import type { RealRowParams, RowHeightCallback } from '../../types/layout';
+import type {
+    RealRowParams,
+    RowHeightCallback,
+    PinnedTotalsOptions,
+    PinnedRowRegion,
+} from '../../types/layout';
+import {
+    preparePinnedTotals,
+    excludePinnedTotals,
+    normalizePinnedTotals,
+    type PinnedTotalsProjection,
+    type PinnedTotalRow,
+} from './PinnedTotalsProjection.ts';
 import type { ClientRowTransactionCandidate } from '../client/ClientRowTransactions';
 
 export interface ClientHierarchyInput<T extends object> {
+    readonly pinnedTotals?: false | Readonly<PinnedTotalsOptions>;
+    readonly pinnedSuppliedCounts?: Readonly<Record<PinnedRowRegion, number>>;
     readonly rowHeights?: Readonly<{
         estimate: number;
         minHeight: number;
@@ -132,6 +146,12 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
     getIndex(): Readonly<HierarchyProjection<T>> {
         return this.context.view;
     }
+    getUnprojectedIndex(): Readonly<HierarchyProjection<T>> {
+        return this.context.unprojectedView ?? this.context.view;
+    }
+    getPinnedTotals(): Readonly<PinnedTotalsProjection<T>> | undefined {
+        return this.context.pinnedTotals;
+    }
     getRowGeometry(): RowGeometry | undefined {
         const context = this.context;
         const source = context.view.rowGeometry;
@@ -158,8 +178,12 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
         const context = this.context;
         const change = context.index.prepareRowHeights(updates);
         const version = context.index.getVersion();
+        const projection = excludePinnedTotals(
+            change?.projection ?? context.index,
+            context.pinnedTotals?.excludedRanks ?? [],
+        );
         const geometry = new WindowedRowGeometry(
-            (change?.projection ?? context.index).rowGeometry!,
+            projection.rowGeometry!,
             context.projection.windowStart,
             context.projection.windowLength,
         );
@@ -180,6 +204,13 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
             commit: (): void => {
                 assertCanCommit();
                 if (change) context.index.commitPrepared(change);
+                if (change && context.input.pinnedTotals !== undefined) {
+                    context.unprojectedView = context.index;
+                    context.view = excludePinnedTotals(
+                        context.index,
+                        context.pinnedTotals?.excludedRanks ?? [],
+                    );
+                }
             },
         };
     }
@@ -303,10 +334,30 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
 
     /** Hierarchy-owned display scalars; never invoke a leaf callback with fake data. */
     getHierarchyCellValue(displayIndex: number, colId: string, raw: boolean): unknown {
-        const context = this.context;
         const row = this.getDisplayRow(displayIndex);
         if (!row) throw new Error('Expected an available hierarchy row');
+        if (
+            colId !== this.context.input.runtime.autoColumn.colId &&
+            this.getSourceIndex(displayIndex) !== undefined
+        )
+            throw new Error('Real data values belong to the source ValueService');
         const handle = row.node.handle;
+        return this.resolveSyntheticCellValue(handle, colId, raw);
+    }
+
+    getPinnedTotalCellValue(
+        row: Readonly<PinnedTotalRow<T>>,
+        colId: string,
+        raw: boolean,
+    ): unknown {
+        this.assertReadable();
+        if (this.context.index.getNode(row.handle)?.kind !== 'aggregate')
+            throw new Error('Pinned total owner is unavailable');
+        return this.resolveSyntheticCellValue(row.handle, colId, raw);
+    }
+
+    private resolveSyntheticCellValue(handle: number, colId: string, raw: boolean): unknown {
+        const context = this.context;
         const totalOwner = context.totals.get(handle);
         const group = context.groups.get(totalOwner ?? handle)!;
         if (colId === context.input.runtime.autoColumn.colId) {
@@ -315,8 +366,6 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
             if (totalOwner !== undefined) return raw ? group.keyValue : `${group.label} total`;
             return raw ? group.keyValue : group.label;
         }
-        if (this.getSourceIndex(displayIndex) !== undefined)
-            throw new Error('Real data values belong to the source ValueService');
         if (!context.state.valueColumns.some((column) => column.colId === colId)) return '';
         const owner = totalOwner ?? handle;
         const values = context.aggregates.getValues(owner);
@@ -611,6 +660,12 @@ export function prepareClientHierarchy<T extends object>(
             runCallback: input.runCallback,
             tree: input.tree,
             rowHeights: input.rowHeights,
+            ...(input.pinnedTotals === undefined
+                ? {}
+                : { pinnedTotals: normalizePinnedTotals(input.pinnedTotals) }),
+            ...(input.pinnedSuppliedCounts === undefined
+                ? {}
+                : { pinnedSuppliedCounts: Object.freeze({ ...input.pinnedSuppliedCounts }) }),
         });
         if (input.runtime.mode !== input.state.mode)
             throw new Error('Hierarchy state does not match its runtime adapter');
@@ -1008,6 +1063,34 @@ export function prepareClientHierarchyHeightReset<T extends object>(
     return finishCandidate({ ...context }, previous, false, undefined, known);
 }
 
+export function prepareClientHierarchyPinnedTotals<T extends object>(
+    previous: ClientHierarchy<T>,
+    options: false | Readonly<PinnedTotalsOptions>,
+    suppliedCounts?: Readonly<Record<PinnedRowRegion, number>>,
+): Readonly<PreparedClientHierarchy<T>> {
+    previous.beginPreparation();
+    try {
+        const old = previous.getBuildContext();
+        return finishCandidate(
+            {
+                ...old,
+                input: Object.freeze({
+                    ...old.input,
+                    pinnedTotals: normalizePinnedTotals(options),
+                    pinnedSuppliedCounts:
+                        suppliedCounts === undefined
+                            ? old.input.pinnedSuppliedCounts
+                            : Object.freeze({ ...suppliedCounts }),
+                }),
+            },
+            previous,
+            false,
+        );
+    } finally {
+        previous.endPreparation();
+    }
+}
+
 function finishCandidate<T extends object>(
     inventory: Inventory<T>,
     previous: ClientHierarchy<T> | undefined,
@@ -1028,11 +1111,54 @@ function finishCandidate<T extends object>(
     const hierarchy = new ClientHierarchy(
         inventory,
         previous === undefined,
-        inventory.index !== previous?.getIndex(),
+        inventory.index !== previous?.getBuildContext().index,
     );
+    const raw =
+        inventory.view === previous?.getBuildContext().view
+            ? (inventory.unprojectedView ?? inventory.view)
+            : inventory.view;
     const filteredFullWidthSources =
         heightIndices && inventory.input.rowHeights?.getFullWidth ? new Set<number>() : undefined;
     try {
+        if (inventory.input.pinnedTotals !== undefined) {
+            inventory.view = raw;
+            inventory.pinnedTotals =
+                inventory.input.pinnedTotals === false
+                    ? undefined
+                    : preparePinnedTotals({
+                          source: raw,
+                          options: inventory.input.pinnedTotals,
+                          suppliedCounts: inventory.input.pinnedSuppliedCounts,
+                          readTotal: (entry) => {
+                              const node = hierarchy.getHeightNode(
+                                  entry.node.handle,
+                                  -1,
+                                  entry.node,
+                              );
+                              return node?.kind === 'aggregate'
+                                  ? { node, complete: true }
+                                  : undefined;
+                          },
+                      });
+            inventory.unprojectedView = raw;
+            inventory.view = excludePinnedTotals(raw, inventory.pinnedTotals?.excludedRanks ?? []);
+            inventory.projection = createPaginationProjection(
+                inventory.view.getVisibleCount(),
+                inventory.input.processing.pagination,
+            );
+            inventory.counts = Object.freeze({
+                ...inventory.counts,
+                visibleNodes: inventory.view.getVisibleCount(),
+                pageNodes: inventory.projection.windowLength,
+            });
+            inventory.input = Object.freeze({
+                ...inventory.input,
+                processing: Object.freeze({
+                    ...inventory.input.processing,
+                    pagination: inventory.projection.pagination,
+                }),
+            });
+        }
         const heights = prepareClientHierarchyRowHeights(
             hierarchy,
             inventory,
@@ -1043,7 +1169,12 @@ function finishCandidate<T extends object>(
         );
         if (heights) {
             participants = { ...participants, index: heights };
-            inventory.view = heights.projection;
+            inventory.view = excludePinnedTotals(
+                heights.projection,
+                inventory.pinnedTotals?.excludedRanks ?? [],
+            );
+            if (inventory.input.pinnedTotals !== undefined)
+                inventory.unprojectedView = heights.projection;
         }
     } catch (error) {
         hierarchy.destroy();
@@ -1092,7 +1223,12 @@ function finishCandidate<T extends object>(
                 if (participants.index) inventory.index.commitPrepared(participants.index);
                 if (participants.state)
                     participants.state.owner.commitPrepared(participants.state.change);
-                inventory.view = inventory.index;
+                inventory.view = excludePinnedTotals(
+                    inventory.index,
+                    inventory.pinnedTotals?.excludedRanks ?? [],
+                );
+                if (inventory.input.pinnedTotals !== undefined)
+                    inventory.unprojectedView = inventory.index;
             }
             hierarchy.accept(previous);
             consumed = true;

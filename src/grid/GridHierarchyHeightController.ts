@@ -181,10 +181,14 @@ export class GridHierarchyHeightController<T extends object> {
                 if (!this.services) throw new Error('Cannot publish destroyed hierarchy heights');
                 return numericGeometry ?? next.getRowGeometry()!;
             },
-            commit: (bodyHeight): void => {
+            commit: (bodyHeight, preserveAnchor = true): void => {
                 if (applied || !this.services) return;
                 accept();
                 applied = true;
+                if (!preserveAnchor) {
+                    this.debt = null;
+                    return;
+                }
                 const current = services.getOffsets();
                 if (
                     target === null ||
@@ -265,9 +269,9 @@ export class GridHierarchyHeightController<T extends object> {
             getCommittedGeometry: patch.getCommittedGeometry,
             assertCanCommit,
             accept,
-            commit: (height): void => {
+            commit: (height, preserveAnchor = true): void => {
                 accept();
-                anchor.commit(height);
+                anchor.commit(height, preserveAnchor);
             },
         };
     }

@@ -70,6 +70,10 @@ export class SourceRowHeights {
         return this.owner === owner && this.cohort === cohort && this.revision === revision;
     }
 
+    hasCohort(owner: object, cohort: number): boolean {
+        return this.owner === owner && this.cohort === cohort;
+    }
+
     retire(): void {
         this.version++;
         this.owner = null;

@@ -15,6 +15,7 @@ import type {
     CellEditorParams,
     CellEditorInstance,
     CellRendererParams,
+    PinnedCellRendererParams,
     CellRendererInstance,
     ValueChangeParams,
     IndexRange,
@@ -64,6 +65,9 @@ export interface NormalizedColumn<T extends object> {
     readonly editor?: (value: unknown, row: T) => HTMLElement;
     readonly cellEditor?: (params: Readonly<CellEditorParams<T>>) => CellEditorInstance;
     readonly cellRenderer?: (params: Readonly<CellRendererParams<T>>) => CellRendererInstance<T>;
+    readonly pinnedCellRenderer?: (
+        params: Readonly<PinnedCellRendererParams<T>>,
+    ) => CellRendererInstance<T, PinnedCellRendererParams<T>>;
 }
 
 export interface PreparedColumnTransaction<T extends object> {
@@ -191,6 +195,7 @@ export class ColumnModel<T extends object> {
                 const editor = shared.editor;
                 const cellEditor = shared.cellEditor;
                 const cellRenderer = shared.cellRenderer;
+                const pinnedCellRenderer = shared.pinnedCellRenderer;
                 assertOptionalFunction(valueGetter, colId, 'valueGetter');
                 assertOptionalFunction(formatter, colId, 'formatter');
                 assertOptionalFunction(comparator, colId, 'comparator');
@@ -199,6 +204,7 @@ export class ColumnModel<T extends object> {
                 assertOptionalFunction(editor, colId, 'editor');
                 assertOptionalFunction(cellEditor, colId, 'cellEditor');
                 assertOptionalFunction(cellRenderer, colId, 'cellRenderer');
+                assertOptionalFunction(pinnedCellRenderer, colId, 'pinnedCellRenderer');
 
                 const column = Object.freeze({
                     colId,
@@ -229,6 +235,7 @@ export class ColumnModel<T extends object> {
                     editor,
                     cellEditor,
                     cellRenderer,
+                    pinnedCellRenderer,
                 });
                 columnsById.set(colId, column);
                 return column;
@@ -842,6 +849,7 @@ const SHARED_PROPERTIES = new Set([
     'editor',
     'cellEditor',
     'cellRenderer',
+    'pinnedCellRenderer',
     'isEditable',
     'valueParser',
     'valueValidator',
@@ -921,6 +929,7 @@ function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId
         'editor',
         'cellEditor',
         'cellRenderer',
+        'pinnedCellRenderer',
         'valueParser',
         'valueValidator',
         'valueSetter',

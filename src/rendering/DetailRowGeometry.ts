@@ -21,17 +21,28 @@ export class DetailRowGeometry implements RowGeometry {
     private readonly base: RowGeometry;
     private readonly parents: readonly number[];
     private readonly details: readonly number[];
-    private readonly detailHeight: number;
+    private readonly detailHeights: readonly number[];
+    private readonly prefix: readonly number[];
 
     constructor(
         base: RowGeometry,
         expanded: readonly number[],
-        detailHeight: number,
+        detailHeight: number | readonly number[],
         revision = base.revision,
     ) {
         if (base.slotCount !== base.dataCount)
             throw new Error('Detail projection requires unexpanded body geometry');
-        if (!Number.isFinite(detailHeight) || detailHeight < 8)
+        const heights =
+            typeof detailHeight === 'number' ? expanded.map(() => detailHeight) : [...detailHeight];
+        if (
+            heights.length !== expanded.length ||
+            heights.some((height) => !Number.isFinite(height) || height < 8)
+        )
+            throw new Error('Invalid detail heights');
+        if (
+            typeof detailHeight === 'number' &&
+            (!Number.isFinite(detailHeight) || detailHeight < 8)
+        )
             throw new Error('Invalid detail height');
         if (!Number.isSafeInteger(revision) || revision < 0)
             throw new Error('Invalid detail geometry revision');
@@ -42,7 +53,13 @@ export class DetailRowGeometry implements RowGeometry {
             previous = parent;
         }
         const slotCount = base.slotCount + expanded.length;
-        const totalHeight = base.totalHeight + expanded.length * detailHeight;
+        const prefix = [0];
+        let minHeight = base.minHeight;
+        for (const height of heights) {
+            prefix.push(prefix[prefix.length - 1] + height);
+            minHeight = Math.min(minHeight, height);
+        }
+        const totalHeight = base.totalHeight + prefix[prefix.length - 1];
         if (
             !Number.isSafeInteger(slotCount) ||
             !Number.isFinite(totalHeight) ||
@@ -52,11 +69,12 @@ export class DetailRowGeometry implements RowGeometry {
         this.base = base;
         this.parents = Object.freeze([...expanded]);
         this.details = Object.freeze(expanded.map((parent, index) => parent + index + 1));
-        this.detailHeight = detailHeight;
+        this.detailHeights = Object.freeze(heights);
+        this.prefix = Object.freeze(prefix);
         this.dataCount = base.dataCount;
         this.slotCount = slotCount;
         this.totalHeight = totalHeight;
-        this.minHeight = expanded.length ? Math.min(base.minHeight, detailHeight) : base.minHeight;
+        this.minHeight = minHeight;
         this.revision = revision;
         Object.freeze(this);
     }
@@ -67,16 +85,15 @@ export class DetailRowGeometry implements RowGeometry {
         const detail = this.details[earlier] === slot;
         return (
             this.base.offsetOf(rank) +
-            earlier * this.detailHeight +
+            this.prefix[earlier] +
             (detail ? this.base.heightOf(rank) : 0)
         );
     }
 
     heightOf(slot: number): number {
         const rank = this.dataRankOf(slot);
-        return this.details[before(this.details, slot)] === slot
-            ? this.detailHeight
-            : this.base.heightOf(rank);
+        const index = before(this.details, slot);
+        return this.details[index] === slot ? this.detailHeights[index] : this.base.heightOf(rank);
     }
 
     dataRankOf(slot: number): number {

@@ -108,6 +108,10 @@ export class GridKeyboardController {
         )
             return;
         const position = options.getPosition();
+        if (position?.kind === 'region' && event.shiftKey && navigationKeys.has(event.key)) {
+            event.preventDefault();
+            return;
+        }
         const modified = event.ctrlKey || event.metaKey;
         let handled = options.onSelectionKey?.(event, position) ?? false;
         if (!handled && position?.kind === 'header' && !modified) {
@@ -139,14 +143,17 @@ export class GridKeyboardController {
             );
             if (rangeContext && target?.kind === 'header' && position?.kind === 'cell')
                 target = { kind: 'cell', displayIndex: 0, colId: target.colId };
-            handled = options.onNavigate(
-                target,
-                Boolean(
-                    rangeContext &&
-                    target?.kind === 'cell' &&
-                    rangeContext.colIds.includes(target.colId),
-                ),
-            );
+            handled =
+                event.shiftKey && target?.kind === 'region'
+                    ? true
+                    : options.onNavigate(
+                          target,
+                          Boolean(
+                              rangeContext &&
+                              target?.kind === 'cell' &&
+                              rangeContext.colIds.includes(target.colId),
+                          ),
+                      );
             // Rejected range navigation must not become native text/page selection.
             if (rangeContext && target?.kind === 'cell') handled = true;
         }

@@ -1,4 +1,5 @@
 import { SourceRowHeights } from '../model/SourceRowHeights.ts';
+import { ViewportRowModel } from '../model/ViewportRowModel.ts';
 import { RowHeightIndex } from '../model/RowHeightIndex.ts';
 import type { SourceRowModel } from '../model/RowModel';
 import type {
@@ -181,7 +182,11 @@ export class GridSourceHeightController<T extends object> {
             return {
                 geometry: previous,
                 fullWidth: services.getFullWidth ? this.kinds(this.fullWidthRows) : undefined,
-                commit: (bodyHeight): void => {
+                commit: (bodyHeight, preserveAnchor = true): void => {
+                    if (!preserveAnchor) {
+                        this.anchorDebt = null;
+                        return;
+                    }
                     if (!this.services) return;
                     const current = services.getOffsets();
                     if (current.scrollTop !== captured.scrollTop) {
@@ -256,7 +261,14 @@ export class GridSourceHeightController<T extends object> {
                                       : undefined))
                                 : reset || undefined,
                       read: (rank): number | undefined => {
-                          return this.readHeight(view, rank, fullWidthRows);
+                          return this.readHeight(
+                              view,
+                              rank,
+                              fullWidthRows,
+                              model instanceof ViewportRowModel &&
+                                  !reset &&
+                                  this.cache.hasCohort(model, cohort),
+                          );
                       },
                       assertCurrent: (): void => {
                           if (
@@ -319,8 +331,12 @@ export class GridSourceHeightController<T extends object> {
                 : undefined,
             assertCanCommit,
             accept,
-            commit: (bodyHeight): void => {
+            commit: (bodyHeight, preserveAnchor = true): void => {
                 accept();
+                if (!preserveAnchor) {
+                    this.anchorDebt = null;
+                    return;
+                }
                 if (!this.services || target === null) return;
                 const current = services.getOffsets();
                 if (current.scrollTop !== offsets.scrollTop) {
@@ -344,6 +360,7 @@ export class GridSourceHeightController<T extends object> {
         view: SourceHeightView<T>,
         rank: number,
         kinds: Map<number, string> | null,
+        retainEstimate = false,
     ): number | undefined {
         const services = this.services!;
         const prepared = view.heightValues?.get(rank);
@@ -372,10 +389,21 @@ export class GridSourceHeightController<T extends object> {
                 throw new Error('Full-width source rows require stable IDs');
             kinds?.set(rank, key);
         } else kinds?.delete(rank);
+        // A retained viewport master keeps its last pixels as an estimate until
+        // its new payload is measured; query/owner/reset changes never carry it.
+        const previous = this.cache.geometry;
+        const estimate =
+            fullWidth &&
+            retainEstimate &&
+            this.fullWidthRows?.get(rank) === key &&
+            previous &&
+            rank < previous.dataCount
+                ? previous.heightOf(rank)
+                : undefined;
         return (
             prepared ??
             (fullWidth
-                ? services.fullWidthHeight
+                ? (estimate ?? services.fullWidthHeight)
                 : (services.options.getHeight?.(context) ?? services.rowHeight))
         );
     }

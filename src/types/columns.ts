@@ -6,6 +6,7 @@ import type {
 } from './editing';
 import type { GridApi } from './options';
 import type { ColumnFilterModel } from './state';
+import type { RegionRowAddress } from './layout';
 
 export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
 
@@ -25,11 +26,19 @@ export interface CellRendererParams<T extends object> extends ValueGetterParams<
     readonly api: GridApi<T>;
 }
 
-export interface CellRendererInstance<T extends object> {
+export interface PinnedCellRendererParams<T extends object> extends ValueGetterParams<T> {
+    readonly value: unknown;
+    readonly formattedValue: string;
+    readonly address: Readonly<RegionRowAddress>;
+    readonly document: Document;
+    readonly api: GridApi<T>;
+}
+
+export interface CellRendererInstance<T extends object, P = CellRendererParams<T>> {
     readonly element: HTMLElement;
     destroy(): void;
     mount?(): void;
-    update?(params: Readonly<CellRendererParams<T>>): boolean;
+    update?(params: Readonly<P>): boolean;
 }
 
 export interface ValueFormatterParams<T extends object> extends ValueGetterParams<T> {
@@ -129,6 +138,9 @@ export interface BaseColumnDef<T extends object = Record<string, unknown>> {
     editor?: (value: unknown, row: T) => HTMLElement;
     cellEditor?: (params: Readonly<CellEditorParams<T>>) => CellEditorInstance;
     cellRenderer?: (params: Readonly<CellRendererParams<T>>) => CellRendererInstance<T>;
+    pinnedCellRenderer?: (
+        params: Readonly<PinnedCellRendererParams<T>>,
+    ) => CellRendererInstance<T, PinnedCellRendererParams<T>>;
 }
 
 export interface DataColumnDef<T extends object> extends BaseColumnDef<T> {

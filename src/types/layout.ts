@@ -58,6 +58,13 @@ export interface RegionTotalAddress {
           >;
 }
 
+export interface PinnedRowsMetadata {
+    readonly top: readonly Readonly<RegionRowAddress | RegionTotalAddress>[];
+    readonly bottom: readonly Readonly<RegionRowAddress | RegionTotalAddress>[];
+    readonly pinnedTotals: false | Readonly<PinnedTotalsOptions>;
+    readonly revision: number;
+}
+
 /** Display-only addresses do not widen source mutation/selection operands. */
 export type DisplayRowAddress =
     | DisplayNodeOrRowAddress
@@ -155,16 +162,14 @@ export interface DetailState {
     readonly expanded: readonly Readonly<RealRowAddress>[];
 }
 
-export interface DetailRendererParams<T extends object> extends FullWidthParams<T> {
+export interface DetailRendererParams<T extends object> extends RowContentParams<T> {
     readonly signal: AbortSignal;
     readonly registerChild: (child: { destroy(): void }) => () => void;
 }
 
 export interface DetailOptions<T extends object> {
-    readonly isMaster: (params: Readonly<DataRowHeightParams<T>>) => boolean;
-    readonly renderer: (
-        params: Readonly<DetailRendererParams<T>>,
-    ) => MountedRowContent<T> | Promise<MountedRowContent<T>>;
+    readonly isMaster: (params: Readonly<RealRowParams<T>>) => boolean;
+    readonly renderer: DetailRenderer<T>;
     readonly estimatedHeight?: number;
     readonly measureHeight?: boolean;
 }

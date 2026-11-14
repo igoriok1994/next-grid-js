@@ -235,7 +235,7 @@ function harness(
             },
             preparePresentation: (
                 candidate,
-            ): import('../src/grid/GridCommandContext').PreparedPresentationCommit => {
+            ): import('../src/grid/GridCommandContext').PreparedPresentationCommit<Row> => {
                 assert.equal(candidate.rowCount, count.geometryRows);
                 if (failure.geometry) throw new Error('final geometry failed');
                 prepared.presentation = candidate;

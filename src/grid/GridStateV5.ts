@@ -1,7 +1,9 @@
 import type { DetailState, GridState, SelectionStateV3 } from '../types';
 import { materializeOwnedHierarchyExpansion } from '../data/hierarchy/HierarchyStateModel.ts';
-import { normalizeFullWidthFocus } from '../model/FocusModel.ts';
-import type { FullWidthFocusPosition } from '../types/layout';
+import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusModel.ts';
+import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
+import { normalizeDetailState } from './GridDetailController.ts';
+import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 
 export const EMPTY_DETAIL_STATE: Readonly<DetailState> = Object.freeze({
     version: 1,
@@ -65,7 +67,7 @@ export function assertSerializableState(value: unknown, ancestors = new Set<obje
 
 export function phase8StateSnapshot(
     details: Readonly<DetailState> = EMPTY_DETAIL_STATE,
-    focus: Readonly<FullWidthFocusPosition> | null = null,
+    focus: Readonly<FullWidthFocusPosition | RegionFocusPosition> | null = null,
 ): Pick<GridState, (typeof PHASE8_STATE_KEYS)[number]> {
     if (details === EMPTY_DETAIL_STATE && focus === null) return EMPTY_PHASE8_SNAPSHOT;
     // DetailController is the installed expansion owner, not this state adapter.
@@ -74,7 +76,12 @@ export function phase8StateSnapshot(
     return Object.freeze({
         ...DISABLED_PHASE8_STATE,
         details: copy,
-        focus: focus === null ? null : normalizeFullWidthFocus(focus),
+        focus:
+            focus === null
+                ? null
+                : focus.kind === 'region'
+                  ? normalizeRegionFocus(focus)
+                  : normalizeFullWidthFocus(focus),
     });
 }
 
@@ -83,6 +90,9 @@ export function assertInstalledPhase8State(
     input: Readonly<Record<string, unknown>>,
     details: Readonly<DetailState> = EMPTY_DETAIL_STATE,
     fullWidthFocus = false,
+    detailRestore = false,
+    pinnedTotalsRestore = false,
+    regionFocus = false,
 ): void {
     for (const key of PHASE8_STATE_KEYS) {
         if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
@@ -93,6 +103,10 @@ export function assertInstalledPhase8State(
             if (pivot.enabled !== false)
                 throw new Error('Pivot state activation requires the WP7/WP8 runtime');
         } else if (key === 'details') {
+            if (detailRestore) {
+                normalizeDetailState(value as DetailState);
+                continue;
+            }
             const detail = record(value, ['version', 'expanded']);
             if (
                 detail.version !== 1 ||
@@ -107,11 +121,15 @@ export function assertInstalledPhase8State(
                 throw new Error(
                     'Detail state restore requires the WP4 prepared restore participant',
                 );
-        } else if (key === 'focus' && fullWidthFocus && value !== null) {
-            const focus = record(value, ['kind', 'row', 'preferredColId']);
-            if (focus.kind !== 'fullWidth')
-                throw new Error('Only full-width advanced focus is installed');
-            normalizeFullWidthFocus(focus as unknown as FullWidthFocusPosition);
+        } else if (key === 'pinnedTotals' && pinnedTotalsRestore) {
+            normalizePinnedTotals(value);
+        } else if (key === 'focus' && (fullWidthFocus || regionFocus) && value !== null) {
+            const focus = record(value, ['kind', 'row', 'preferredColId', 'colId']);
+            if (focus.kind === 'region' && regionFocus)
+                normalizeRegionFocus(focus as unknown as RegionFocusPosition);
+            else if (focus.kind === 'fullWidth' && fullWidthFocus)
+                normalizeFullWidthFocus(focus as unknown as FullWidthFocusPosition);
+            else throw new Error('Advanced focus requires its installed runtime');
         } else if (key === 'dormantColumns') {
             if (!Array.isArray(value) || value.length !== 0)
                 throw new Error('Dormant pivot columns require the WP7 runtime');

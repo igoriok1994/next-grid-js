@@ -111,6 +111,7 @@ function harness(
         'hierarchyChanged',
         'editSessionChanged',
         'cellEditRequest',
+        'pinnedRowsChanged',
     ] as const)
         emitter.addEventListener(type, (event): void => {
             events.push(event);
@@ -1245,4 +1246,65 @@ test('hierarchy processing keeps inherited sort/filter scroll resets while expan
     h.pipeline.applyStatePatch({ version: 1, quickFilter: 'North' }, 'api');
     assert.equal(h.scrollResets(), 2);
     h.pipeline.destroy();
+});
+
+test('WP5 over-budget aggregate arrival stays unacknowledged and clear recovers the same source revision', async () => {
+    const h = harness();
+    try {
+        h.pipeline.initialize();
+        await roots(h);
+        h.pipeline.setPinnedRows(
+            'top',
+            Array.from({ length: 100 }, (_, index) => ({
+                id: `summary-${index}`,
+                data: { id: `summary-${index}`, region: 'Summary', amount: index },
+            })),
+        );
+        assert.equal(h.pipeline.getPinnedRows('top').length, 100);
+        h.pipeline.setPinnedTotals({ group: 'top', placement: 'copy' });
+        const north = h.pipeline.getDisplayedRowNode(0)!;
+        h.pipeline.setGroupExpanded({ kind: 'node', key: north.key }, true);
+        publish(h);
+        h.rows.setRange({ first: 1, last: 2 });
+        h.pending[1].resolve({
+            startRow: 0,
+            rowCount: { kind: 'final', count: 2 },
+            nodes: [
+                { kind: 'leaf', data: { id: 'a', region: 'North', amount: 10 } },
+                { kind: 'leaf', data: { id: 'b', region: 'North', amount: 20 } },
+            ],
+            parentAggregate: {
+                revision: 'north-complete',
+                status: 'complete',
+                values: { amount: 30 },
+            },
+        });
+        await flush();
+        const pins = h.pipeline.getPinnedRowsSnapshot();
+        const versions = h.pipeline.getVersions();
+        const pending = h.rows.getPendingDatasourceRevision();
+        assert.notEqual(pending, null);
+        h.events.length = 0;
+        const invalidationKey = (): string =>
+            String(h.pipeline.getPinnedRowsSnapshot()?.metadata.revision ?? 0);
+        assert.throws(() => h.pipeline.prepareDatasourceFrame(invalidationKey), /100/);
+        assert.equal(h.pipeline.getPinnedRowsSnapshot(), pins);
+        assert.deepEqual(h.pipeline.getVersions(), versions);
+        assert.equal(h.rows.getPendingDatasourceRevision(), pending);
+        assert.equal(h.events.length, 0);
+        h.pipeline.clearPinnedRows();
+        assert.equal(h.pipeline.getPinnedRowsSnapshot()!.top.rows.length, 0);
+        assert.equal(h.pipeline.getPinnedRowsSnapshot()!.totals, false);
+        assert.equal(h.events.filter((event) => event.type === 'pinnedRowsChanged').length, 1);
+        const retry = h.pipeline
+            .prepareDatasourceFrame(invalidationKey)!
+            .prepare(h.columns.getLayoutSnapshot());
+        retry.commit();
+        assert.equal(h.rows.getPendingDatasourceRevision(), pending);
+        retry.emit();
+        retry.emit();
+        assert.equal(h.rows.getPendingDatasourceRevision(), null);
+    } finally {
+        h.pipeline.destroy();
+    }
 });

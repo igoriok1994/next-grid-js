@@ -123,9 +123,9 @@ export class GridRemoteHierarchyHeightController<T extends object> {
             ...prepared,
             fullWidth: kinds ? hierarchyFullWidthKinds(view, kinds) : undefined,
             accept,
-            commit: (height): void => {
+            commit: (height, preserveAnchor = true): void => {
                 accept();
-                prepared.commit(height);
+                prepared.commit(height, preserveAnchor);
             },
         };
     }

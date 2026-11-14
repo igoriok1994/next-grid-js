@@ -1,5 +1,4 @@
 import { RowHeightIndex } from '../model/RowHeightIndex.ts';
-import { DetailRowGeometry } from '../rendering/DetailRowGeometry.ts';
 import type { RowGeometry } from '../rendering/RowGeometry';
 import type {
     DataRowHeightParams,
@@ -28,11 +27,13 @@ import type {
 
 export interface PreparedRowHeights {
     readonly geometry: RowGeometry;
+    readonly detailOverlay?: true;
+    readonly detailChange?: import('./GridDetailController').PreparedDetailChange | null;
     readonly fullWidth?: Readonly<import('./GridCommandContext').PreparedFullWidthKinds>;
     readonly assertCanCommit?: () => void;
     readonly accept?: () => void;
     readonly getCommittedGeometry?: () => RowGeometry;
-    readonly commit: (bodyHeight: number) => void;
+    readonly commit: (bodyHeight: number, preserveAnchor?: boolean) => void;
 }
 
 export interface PreparedHeightReset {
@@ -54,13 +55,6 @@ interface HeightServices<T extends object> {
     readonly getMeasurementCapacity?: () => number;
     readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
     readonly fullWidthHeight?: number;
-    readonly getDetail?: (
-        params: Readonly<DataRowHeightParams<T>>,
-        key: unknown,
-        expanded?: ReadonlySet<string>,
-    ) => boolean;
-    readonly detailHeight?: number;
-    readonly isMaster?: (params: Readonly<DataRowHeightParams<T>>) => boolean;
     readonly getKey?: (params: Readonly<DataRowHeightParams<T>>) => unknown;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;
@@ -69,13 +63,11 @@ interface HeightServices<T extends object> {
 interface HeightAnchor {
     readonly key: unknown;
     readonly intra: number;
-    readonly detail?: boolean;
 }
 
 interface AcceptedFlatHeights {
     geometry: RowGeometry;
     base: RowHeightIndex;
-    parents: readonly number[];
     keys: readonly unknown[];
     context?: string;
     readonly sourceOwner?: object;
@@ -104,8 +96,6 @@ export class GridRowHeightController<T extends object> {
     private fullWidthRows: ReadonlySet<number> = new Set();
     private fullWidthRead: ((index: number) => Readonly<DataRowHeightParams<T>>) | null = null;
     private fullWidthVersion = 0;
-    private detailRows: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>> = new Map();
-    private masterRows: ReadonlyMap<number, Readonly<DataRowHeightParams<T>>> = new Map();
     private hierarchy: GridHierarchyHeightController<T> | null = null;
     private source: GridSourceHeightController<T> | null = null;
     private remoteHierarchy: GridRemoteHierarchyHeightController<T> | null = null;
@@ -287,7 +277,6 @@ export class GridRowHeightController<T extends object> {
             (): never => {
                 throw new Error('Measured geometry must not reread source data');
             },
-            undefined,
             new Set(values.keys()),
             values,
             undefined,
@@ -343,9 +332,9 @@ export class GridRowHeightController<T extends object> {
             ...prepared,
             assertCanCommit,
             accept,
-            commit: (height): void => {
+            commit: (height, preserveAnchor = true): void => {
                 accept();
-                prepared.commit(height);
+                prepared.commit(height, preserveAnchor);
             },
         };
     }
@@ -419,7 +408,11 @@ export class GridRowHeightController<T extends object> {
                 : undefined;
         return {
             geometry: accepted.geometry,
-            commit: (bodyHeight): void => {
+            commit: (bodyHeight, preserveAnchor = true): void => {
+                if (!preserveAnchor) {
+                    this.debt = null;
+                    return;
+                }
                 if (!this.services || target === undefined) return;
                 const current = services.getOffsets();
                 if (current.scrollTop !== captured.scrollTop) {
@@ -538,7 +531,6 @@ export class GridRowHeightController<T extends object> {
             (): never => {
                 throw new Error('Metric reset must not reread rows');
             },
-            undefined,
             new Set(values.keys()),
             values,
             undefined,
@@ -594,16 +586,14 @@ export class GridRowHeightController<T extends object> {
             this.accepted = null;
             if (this.fullWidthRows.size) this.fullWidthRows = new Set();
             this.fullWidthRead = null;
-            if (this.detailRows.size) this.detailRows = new Map();
-            if (this.masterRows.size) this.masterRows = new Map();
         };
         return {
             ...prepared,
             fullWidth,
             accept,
-            commit: (height): void => {
+            commit: (height, preserveAnchor = true): void => {
                 accept();
-                prepared.commit(height);
+                prepared.commit(height, preserveAnchor);
             },
         };
     }
@@ -611,7 +601,6 @@ export class GridRowHeightController<T extends object> {
     prepare(
         count: number,
         read: (index: number) => Readonly<DataRowHeightParams<T>>,
-        expanded?: ReadonlySet<string>,
         heightIndices?: ReadonlySet<number>,
         heightValues?: ReadonlyMap<number, number>,
         fullWidthValues?: ReadonlyMap<number, boolean>,
@@ -653,19 +642,8 @@ export class GridRowHeightController<T extends object> {
             precomputed && fullWidthValues ? this.fullWidthRows : undefined,
         );
         const fullWidthKeys = services.getFullWidth ? new Set<string>() : null;
-        const detailRows = new Map<number, Readonly<DataRowHeightParams<T>>>(
-            precomputed ? this.detailRows : undefined,
-        );
-        const masterRows = new Map<number, Readonly<DataRowHeightParams<T>>>(
-            precomputed ? this.masterRows : undefined,
-        );
-        const parents: number[] = precomputed ? [...previous!.parents] : [];
         const pointReset =
-            heightIndices &&
-            previous?.base.slotCount === count &&
-            !services.getFullWidth &&
-            !services.getDetail &&
-            !services.isMaster;
+            heightIndices && previous?.base.slotCount === count && !services.getFullWidth;
         if (pointReset || precomputed) geometry = previous!.base;
         let geometryChanged = !previous || previous.base.slotCount !== count;
         for (let index = 0; index < count; index++) {
@@ -750,25 +728,12 @@ export class GridRowHeightController<T extends object> {
             geometry = geometry.withHeight(index, height);
             keys.push(key);
             indices.set(key, indices.has(key) ? null : index);
-            const master = services.isMaster?.(params) ?? false;
-            if (master) masterRows.set(index, params);
-            if ((!services.isMaster || master) && services.getDetail?.(params, key, expanded)) {
-                parents.push(index);
-                detailRows.set(index, params);
-            }
         }
         const base = geometryChanged ? geometry : previous!.base;
-        const detailsChanged =
-            !previous ||
-            previous.parents.length !== parents.length ||
-            previous.parents.some((rank, index) => rank !== parents[index]);
         const revision = (previous?.geometry.revision ?? 0) + 1;
-        const projection: RowGeometry =
-            !geometryChanged && !detailsChanged
-                ? previous!.geometry
-                : parents.length
-                  ? new DetailRowGeometry(base, parents, services.detailHeight ?? 200, revision)
-                  : base.withRevision(revision);
+        const projection: RowGeometry = geometryChanged
+            ? base.withRevision(revision)
+            : previous!.geometry;
         const captured = services.getOffsets();
         let target: number | null = null;
         let anchor: HeightAnchor | null = null;
@@ -796,7 +761,6 @@ export class GridRowHeightController<T extends object> {
                 anchor = {
                     key: previous.keys[rank],
                     intra: logical - previous.geometry.offsetOf(slot),
-                    detail: previous.geometry.slotOfDataRank(rank) !== slot,
                 };
                 if (indices.get(anchor.key) == null) {
                     anchor = null;
@@ -821,11 +785,7 @@ export class GridRowHeightController<T extends object> {
         if (anchor) {
             const nextRank = indices.get(anchor.key);
             if (nextRank != null) {
-                const detailSlot =
-                    anchor.detail && projection instanceof DetailRowGeometry
-                        ? projection.detailSlotOfDataRank(nextRank)
-                        : undefined;
-                const nextSlot = detailSlot ?? projection.slotOfDataRank(nextRank)!;
+                const nextSlot = projection.slotOfDataRank(nextRank)!;
                 const start = projection.offsetOf(nextSlot);
                 const end =
                     nextSlot + 1 < projection.slotCount
@@ -833,8 +793,7 @@ export class GridRowHeightController<T extends object> {
                         : projection.totalHeight;
                 // Clamp in absolute coordinates: adding a large prefix can round height-epsilon to end.
                 const lastOffset = Math.max(start, end - end * (Number.EPSILON / 2));
-                const intra = anchor.detail && detailSlot === undefined ? 0 : anchor.intra;
-                target = Math.min(start + intra, lastOffset);
+                target = Math.min(start + anchor.intra, lastOffset);
             } else {
                 target = 0;
                 anchor = null;
@@ -843,7 +802,6 @@ export class GridRowHeightController<T extends object> {
         const next: AcceptedFlatHeights = {
             geometry: projection,
             base,
-            parents: Object.freeze(parents),
             keys: Object.freeze(keys),
             sourceOwner,
             sourceVersion,
@@ -879,8 +837,6 @@ export class GridRowHeightController<T extends object> {
                     ? this.fullWidthRead
                     : read
                 : null;
-            this.detailRows = detailRows;
-            this.masterRows = masterRows;
         };
         const preparedFullWidth =
             precomputed && !fullWidthValues ? this.fullWidthRows : fullWidthRows;
@@ -893,10 +849,14 @@ export class GridRowHeightController<T extends object> {
                   }
                 : undefined,
             accept,
-            commit: (bodyHeight): void => {
+            commit: (bodyHeight, preserveAnchor = true): void => {
                 if (applied || !this.services) return;
                 applied = true;
                 accept();
+                if (!preserveAnchor) {
+                    this.debt = null;
+                    return;
+                }
                 const current = services.getOffsets();
                 // A command reset or newer user scroll wins over the captured anchor.
                 if (target === null || current.scrollTop !== captured.scrollTop) {
@@ -1054,14 +1014,6 @@ export class GridRowHeightController<T extends object> {
         return this.fullWidthVersion;
     }
 
-    getDetailRows(): ReadonlyMap<number, Readonly<DataRowHeightParams<T>>> {
-        return this.detailRows;
-    }
-
-    getMasterRows(): ReadonlyMap<number, Readonly<DataRowHeightParams<T>>> {
-        return this.masterRows;
-    }
-
     destroy(): void {
         this.remoteHierarchy?.destroy();
         this.remoteHierarchy = null;
@@ -1072,8 +1024,6 @@ export class GridRowHeightController<T extends object> {
         this.debt = null;
         this.fullWidthRows = new Set();
         this.fullWidthRead = null;
-        this.detailRows = new Map();
-        this.masterRows = new Map();
         this.accepted = null;
         this.services = null;
     }

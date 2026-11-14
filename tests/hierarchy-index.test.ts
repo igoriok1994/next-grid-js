@@ -39,6 +39,75 @@ function sequence(index: HierarchyIndex<Row>): number[] {
 }
 
 describe('Hierarchy weighted rank index', () => {
+    test('WP5 supplied total enumeration skips sparse leaves and follows prepared expansion', () => {
+        const index = create();
+        assert.equal(typeof index.getVisibleTotals, 'function');
+        assert.deepEqual(
+            [...index.getVisibleTotals!()].map(({ node, rank }) => [node.handle, rank]),
+            [[4, 3]],
+        );
+        const collapse = index.prepareExpansion(1, false)!;
+        assert.deepEqual([...collapse.projection.getVisibleTotals!()], []);
+        assert.equal([...index.getVisibleTotals!()].length, 1);
+        index.commitPrepared(collapse);
+        assert.throws(() => [...collapse.projection.getVisibleTotals!()], /stale/i);
+        const expand = index.prepareExpansion(1, true)!;
+        assert.deepEqual(
+            [...expand.projection.getVisibleTotals!()].map(({ node, rank }) => [node.handle, rank]),
+            [[4, 3]],
+        );
+        index.commitPrepared(expand);
+        index.destroy();
+    });
+
+    test('WP5 supplied total enumeration does not visit an advertised billion leaf slots', () => {
+        const index = new indexModule.HierarchyIndex<Row>(
+            [
+                {
+                    node: node(1, null, 0),
+                    expanded: true,
+                    childCount: 1_000_000_000,
+                    totalHandle: 4,
+                },
+                { node: node(2, 1, 0, 'leaf') },
+                { node: node(4, 1, 1_000_000_000, 'aggregate') },
+            ],
+            { remote: true },
+        );
+        assert.equal(typeof index.getVisibleTotals, 'function');
+        assert.deepEqual(
+            [...index.getVisibleTotals!()].map(({ node, rank }) => [node.handle, rank]),
+            [[4, 1_000_000_001]],
+        );
+        index.destroy();
+    });
+
+    test('WP5 supplied total enumeration includes appended client grand totals without leaf scans', () => {
+        const index = new indexModule.HierarchyIndex<Row>([
+            { node: node(1, null, 0), expanded: true, childCount: 1, totalHandle: 3 },
+            { node: node(2, 1, 0, 'leaf') },
+            { node: node(3, 1, 1, 'aggregate') },
+            {
+                node: {
+                    kind: 'aggregate',
+                    totalKind: 'grandTotal',
+                    handle: 4,
+                    parentHandle: null,
+                    siblingIndex: 1,
+                    segment: 'grand',
+                },
+            },
+        ]);
+        assert.deepEqual(
+            [...index.getVisibleTotals()].map(({ node, rank }) => [node.handle, rank]),
+            [
+                [3, 2],
+                [4, 3],
+            ],
+        );
+        index.destroy();
+    });
+
     test('constructing leaf-heavy inventories does not filter empty sibling lists per data node', () => {
         const entries = [
             { node: node(1, null, 0), expanded: true, childCount: 1000 },

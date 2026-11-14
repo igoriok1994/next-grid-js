@@ -404,6 +404,9 @@ export class RemoteHierarchyStore<T extends object> {
     getAggregate(parent: number | null, colId: string): AggregateValue | undefined {
         return getRemoteAggregateValue(this.aggregates.get(parent), colId);
     }
+    isAggregateComplete(parent: number | null): boolean {
+        return this.aggregates.get(parent)?.status === 'complete';
+    }
     getPath(handle: number): readonly string[] {
         const path: string[] = [];
         let current: number | null = handle;

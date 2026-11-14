@@ -10,6 +10,7 @@ import type { HierarchyProjection } from './HierarchyIndex';
 import type { PaginationState } from '../../types';
 import type { RowIdentityModel } from '../../model/RowIdentityModel';
 import type { OwnedRowModel } from '../../model/RowModel';
+import type { PinnedTotalsProjection, PinnedTotalRow } from './PinnedTotalsProjection';
 
 export interface HierarchyRow<T extends object> {
     readonly node: Readonly<InternalNode<T>> | Readonly<SparseLocation>;
@@ -34,6 +35,13 @@ export interface HierarchyView<T extends object> {
 export interface HierarchyAddressView<T extends object> extends HierarchyView<T> {
     getState(): Readonly<Exclude<HierarchyState, { mode: 'flat' }>>;
     getIndex(): Readonly<HierarchyProjection<T>>;
+    getUnprojectedIndex?(): Readonly<HierarchyProjection<T>>;
+    getPinnedTotals?(): Readonly<PinnedTotalsProjection<T>> | undefined;
+    getPinnedTotalCellValue?(
+        row: Readonly<PinnedTotalRow<T>>,
+        colId: string,
+        raw: boolean,
+    ): unknown;
     getPagination(): Readonly<PaginationState>;
     getIdentity(): RowIdentityModel<T>;
     getSourceModel(): OwnedRowModel<T>;

@@ -1,4 +1,5 @@
 import type { FocusPosition } from '../types.ts';
+import type { RegionFocusPosition, PinnedRowRegion } from '../types/layout';
 import { focusPositionsEqual } from '../model/FocusModel.ts';
 import { resolveNearestLeaf } from '../model/GridNavigation';
 
@@ -23,6 +24,13 @@ export interface GridFocusControllerOptions {
     readonly getBodyControl?: (
         position: Extract<NonNullable<FocusPosition>, { kind: 'cell' }>,
     ) => HTMLElement | null;
+    readonly getRegionControl?: (position: Readonly<RegionFocusPosition>) => HTMLElement | null;
+    readonly onRegionCellClick?: (
+        region: PinnedRowRegion,
+        rank: number,
+        colId: string,
+        focusDom: boolean,
+    ) => boolean;
     readonly getColumnOrder: () => readonly string[];
     readonly hasHeaderControls: (colId: string) => boolean;
     readonly canOpenMenu: (colId: string) => boolean;
@@ -45,6 +53,8 @@ export class GridFocusController {
     private pendingControl = false;
     private bodyControl: Extract<NonNullable<FocusPosition>, { kind: 'cell' }> | null = null;
     private pendingBodyControl = false;
+    declare private regionControl?: Readonly<RegionFocusPosition>;
+    declare private pendingRegionControl?: boolean;
     private headerAnchor: { colId: string; previousColIds: readonly string[] } | null = null;
     private pendingHeader: { colId: string; kind: 'menu' | 'controls' } | null = null;
 
@@ -57,7 +67,8 @@ export class GridFocusController {
         options.root.addEventListener('focus', this.onFocus);
         options.root.addEventListener('blur', this.onBlur);
         options.root.addEventListener('keydown', this.onContentKey);
-        if (options.onBodyCellClick) options.root.addEventListener('click', this.onBodyCellClick);
+        if (options.onBodyCellClick || options.onRegionCellClick)
+            options.root.addEventListener('click', this.onBodyCellClick);
         (options.ownedUiRoot ?? options.root).addEventListener('focusin', this.onFocusIn);
         (options.ownedUiRoot ?? options.root).addEventListener('focusout', this.onFocusOut);
     }
@@ -70,6 +81,8 @@ export class GridFocusController {
     }
 
     requestDomFocus(): void {
+        this.regionControl = undefined;
+        this.pendingRegionControl = false;
         this.bodyControl = null;
         this.pendingBodyControl = false;
         this.control = null;
@@ -104,6 +117,9 @@ export class GridFocusController {
         if (this.control && active.closest('[data-header-control]')) {
             this.pendingControl = true;
             this.focusRoot();
+        } else if (this.regionControl && active.closest('.grid-pinned-rows')) {
+            this.pendingRegionControl = true;
+            this.focusRoot();
         } else if (this.bodyControl && isBodyControl(active)) {
             this.pendingBodyControl = true;
             this.focusRoot();
@@ -118,6 +134,20 @@ export class GridFocusController {
         if (target?.closest('.grid-column-menu')) return false;
         if (this.ownsNavigationFocus()) {
             const position = options.getPosition();
+            if (
+                position?.kind === 'region' &&
+                !event.shiftKey &&
+                (event.key === 'F2' || event.key === 'Enter')
+            ) {
+                this.regionControl = position;
+                const control = options.getRegionControl?.(position);
+                if (control) this.focusElement(control);
+                else {
+                    this.pendingRegionControl = true;
+                    options.requestFrame();
+                }
+                return true;
+            }
             if (position?.kind === 'fullWidth' && !event.shiftKey) {
                 if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') return true;
                 if (event.key === 'Enter' || event.key === 'F2') {
@@ -220,6 +250,16 @@ export class GridFocusController {
     beforeBind(revision: string): void {
         const options = this.options;
         if (!options) return;
+        const active = this.element(options.root.ownerDocument.activeElement);
+        if (
+            this.regionControl &&
+            (revision !== this.revision || !options.getBoundTarget(this.regionControl)) &&
+            active?.closest('.grid-pinned-rows') &&
+            active.closest('.grid-interaction-root') === options.root
+        ) {
+            this.pendingRegionControl = true;
+            this.focusRoot();
+        }
         if (
             this.bodyControl &&
             (revision !== this.revision || !options.getBodyControl?.(this.bodyControl)) &&
@@ -251,6 +291,18 @@ export class GridFocusController {
     afterBind(): void {
         const options = this.options;
         if (!options) return;
+        if (this.pendingRegionControl) {
+            this.pendingRegionControl = false;
+            const current = options.getPosition();
+            const control =
+                current?.kind === 'region' &&
+                this.regionControl &&
+                focusPositionsEqual(current, this.regionControl)
+                    ? options.getRegionControl?.(current)
+                    : null;
+            if (this.ownsNavigationFocus() && control) this.focusElement(control);
+            else this.regionControl = undefined;
+        }
         if (this.pendingBodyControl) {
             this.pendingBodyControl = false;
             const current = options.getPosition();
@@ -309,6 +361,8 @@ export class GridFocusController {
         options.root.removeAttribute('aria-label');
         options.root.removeAttribute('aria-labelledby');
         this.options = null;
+        this.regionControl = undefined;
+        this.pendingRegionControl = false;
         this.revision = '';
         this.control = null;
         this.pendingControl = false;
@@ -335,7 +389,7 @@ export class GridFocusController {
         const position = options.getPosition();
         if (
             !target ||
-            position?.kind !== 'fullWidth' ||
+            (position?.kind !== 'fullWidth' && position?.kind !== 'region') ||
             target.closest('.grid-interaction-root') !== options.root ||
             !options.getBoundTarget(position)?.contains(target)
         )
@@ -349,7 +403,7 @@ export class GridFocusController {
         const options = this.options;
         const ElementClass = options?.root.ownerDocument.defaultView?.Element;
         if (
-            !options?.onBodyCellClick ||
+            (!options?.onBodyCellClick && !options?.onRegionCellClick) ||
             event.defaultPrevented ||
             event.button !== 0 ||
             event.altKey ||
@@ -366,6 +420,20 @@ export class GridFocusController {
         const cell = event.target.closest<HTMLElement>('.grid-cell');
         const row = cell?.closest<HTMLElement>('.grid-row');
         const colId = cell?.dataset.columnId;
+        const region = row?.dataset.pinnedRegion;
+        if (
+            (region === 'top' || region === 'bottom') &&
+            cell &&
+            row &&
+            colId &&
+            options.root.contains(cell) &&
+            cell.closest('.grid-interaction-root') === options.root
+        ) {
+            const rank = Number(row.dataset.pinnedRowIndex);
+            if (Number.isSafeInteger(rank) && rank >= 0)
+                options.onRegionCellClick?.(region, rank, colId, true);
+            return;
+        }
         const displayIndex = Number(row?.dataset.rowIndex);
         if (
             !cell ||
@@ -377,7 +445,7 @@ export class GridFocusController {
             cell.closest('[role="grid"], [role="treegrid"]') !== options.root
         )
             return;
-        options.onBodyCellClick(displayIndex, colId);
+        options.onBodyCellClick?.(displayIndex, colId);
     };
 
     private getTarget(): HTMLElement | null {
@@ -417,6 +485,8 @@ export class GridFocusController {
         const options = this.options;
         if (!options) return;
         if (!this.explicitFocus) {
+            this.regionControl = undefined;
+            this.pendingRegionControl = false;
             this.bodyControl = null;
             this.pendingBodyControl = false;
             this.control = null;
@@ -441,6 +511,39 @@ export class GridFocusController {
     private readonly onFocusIn = (event: FocusEvent): void => {
         const options = this.options;
         const body = this.element(event.target);
+        if (
+            options &&
+            body &&
+            body !== options.root &&
+            body.closest('.grid-interaction-root') === options.root
+        ) {
+            const row = body.closest<HTMLElement>('.grid-row');
+            const region = row?.dataset.pinnedRegion;
+            const rank = Number(row?.dataset.pinnedRowIndex);
+            const colId = body.closest<HTMLElement>('.grid-cell')?.dataset.columnId;
+            if (
+                (region === 'top' || region === 'bottom') &&
+                Number.isSafeInteger(rank) &&
+                rank >= 0 &&
+                colId
+            ) {
+                const existing = options.getPosition();
+                if (
+                    existing?.kind === 'region' &&
+                    options.getBoundTarget(existing)?.contains(body)
+                ) {
+                    this.regionControl = existing;
+                    return;
+                }
+                if (!options.onRegionCellClick?.(region, rank, colId, false)) {
+                    this.requestDomFocus();
+                    return;
+                }
+                const position = options.getPosition();
+                this.regionControl = position?.kind === 'region' ? position : undefined;
+                return;
+            }
+        }
         if (
             options &&
             body &&
@@ -476,6 +579,8 @@ export class GridFocusController {
         const options = this.options;
         const next = this.element(event.relatedTarget);
         if (options && next && !this.containsInteraction(next)) {
+            this.regionControl = undefined;
+            this.pendingRegionControl = false;
             this.bodyControl = null;
             this.pendingBodyControl = false;
             this.control = null;

@@ -229,7 +229,7 @@ export class ViewportRowModel<T extends object> implements SourceRowModel<T> {
             first === undefined || last === undefined ? -1 : last,
         );
         if (generation !== this.store.getGeneration()) {
-            this.version++;
+            // Availability has a new request token; payload publication advances dataVersion.
             this.changeRevision++;
             this.onChange?.();
         }

@@ -99,7 +99,6 @@ for (const stable of [false, true]) {
                 undefined,
                 undefined,
                 undefined,
-                undefined,
                 owner,
             );
             initial.accept!();
@@ -138,7 +137,6 @@ for (const stable of [false, true]) {
                 undefined,
                 undefined,
                 undefined,
-                undefined,
                 owner,
             );
             assert.equal(layout.geometry.heightOf(0), 40);
@@ -152,7 +150,6 @@ for (const stable of [false, true]) {
                 undefined,
                 undefined,
                 undefined,
-                undefined,
                 {},
             );
             assert.equal(replacement.geometry.heightOf(0), 26);
@@ -161,7 +158,6 @@ for (const stable of [false, true]) {
             const otherPage = heights.prepare(
                 1,
                 () => read(1),
-                undefined,
                 undefined,
                 undefined,
                 undefined,
@@ -185,7 +181,6 @@ for (const stable of [false, true]) {
                 undefined,
                 undefined,
                 undefined,
-                undefined,
                 owner,
             );
             assert.equal(
@@ -196,7 +191,6 @@ for (const stable of [false, true]) {
             const acceptedReset = heights.prepare(
                 1,
                 () => read(1),
-                undefined,
                 undefined,
                 reset.heights,
                 reset.fullWidth,
@@ -211,7 +205,6 @@ for (const stable of [false, true]) {
             const invalidated = heights.prepare(
                 1,
                 () => read(0),
-                undefined,
                 undefined,
                 undefined,
                 undefined,

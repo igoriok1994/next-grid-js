@@ -26,8 +26,10 @@ import {
     normalizeResultSelectionState,
 } from './GridStateV5.ts';
 import type { DetailState } from '../types';
-import type { FullWidthFocusPosition } from '../types/layout';
-import { normalizeFullWidthFocus } from '../model/FocusModel.ts';
+import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
+import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusModel.ts';
+import { normalizeDetailState } from './GridDetailController.ts';
+import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 import {
     normalizeDateFilterOperand,
     normalizeDateTimeFilterOperand,
@@ -46,12 +48,17 @@ export function splitGridStateInput(
     input: Readonly<GridStateInput>,
     details?: Readonly<DetailState>,
     fullWidthFocus = false,
+    detailRestore = false,
+    pinnedTotalsRestore = false,
+    regionFocus = false,
 ): {
     readonly processing: Readonly<GridStatePatch>;
     readonly columns?: Readonly<ColumnState>;
     readonly selection?: Readonly<SelectionState>;
     readonly hierarchy?: Readonly<HierarchyState>;
-    readonly focus?: Readonly<FullWidthFocusPosition> | null;
+    readonly focus?: Readonly<FullWidthFocusPosition | RegionFocusPosition> | null;
+    readonly details?: Readonly<DetailState>;
+    readonly pinnedTotals?: false | Readonly<import('../types/layout').PinnedTotalsOptions>;
 } {
     assertRecord(input, 'Grid state patch');
     assertSerializableState(input);
@@ -75,7 +82,14 @@ export function splitGridStateInput(
     )
         throw new Error('Grid state version must be 1, 2, 3, 4 or 5');
     if (input.version === 5) {
-        assertInstalledPhase8State(input, details, fullWidthFocus);
+        assertInstalledPhase8State(
+            input,
+            details,
+            fullWidthFocus,
+            detailRestore,
+            pinnedTotalsRestore,
+            regionFocus,
+        );
         if (input.selection?.version === 3) {
             normalizeResultSelectionState(input.selection);
             throw new Error('Selection v3 activation requires the WP7 pivot interaction runtime');
@@ -89,15 +103,28 @@ export function splitGridStateInput(
             GridStateInput,
             { version: 4 }
         >);
-        return fullWidthFocus && Object.prototype.hasOwnProperty.call(input, 'focus')
-            ? {
-                  ...result,
-                  focus:
-                      input.focus === null
-                          ? null
-                          : normalizeFullWidthFocus(input.focus as FullWidthFocusPosition),
-              }
-            : result;
+        return {
+            ...result,
+            ...(pinnedTotalsRestore && Object.prototype.hasOwnProperty.call(input, 'pinnedTotals')
+                ? { pinnedTotals: normalizePinnedTotals(input.pinnedTotals) }
+                : {}),
+            ...((fullWidthFocus || regionFocus) &&
+            Object.prototype.hasOwnProperty.call(input, 'focus')
+                ? {
+                      focus:
+                          input.focus === null
+                              ? null
+                              : input.focus?.kind === 'region'
+                                ? normalizeRegionFocus(input.focus)
+                                : normalizeFullWidthFocus(input.focus as FullWidthFocusPosition),
+                  }
+                : undefined),
+            ...(detailRestore && Object.prototype.hasOwnProperty.call(input, 'details')
+                ? {
+                      details: normalizeDetailState(input.details!),
+                  }
+                : undefined),
+        };
     }
     if (input.version === 1) return { processing: input };
     if (Object.prototype.hasOwnProperty.call(input, 'columns') && input.columns === undefined) {

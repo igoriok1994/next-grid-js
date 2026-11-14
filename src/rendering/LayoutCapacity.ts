@@ -67,6 +67,11 @@ export function assertAdvancedPoolLimits(
     assertSafeCapacity(cells);
     const shells = rows * (1 + Number(content) + Number(content && detail));
     const pooledCells = rows * cells;
+    assertAdvancedPoolTotals(shells, pooledCells);
+}
+
+/** Shared parent budget includes body and optional region pools, not each in isolation. */
+export function assertAdvancedPoolTotals(shells: number, pooledCells: number): void {
     assertSafeCapacity(shells);
     assertSafeCapacity(pooledCells);
     if (shells > 4096 || pooledCells > 262144)

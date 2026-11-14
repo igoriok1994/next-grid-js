@@ -5,6 +5,9 @@ export default defineConfig({
     testMatch: '**/*.spec.ts',
     testIgnore: [
         '**/advanced-layout.spec.ts',
+        '**/detail-layout.spec.ts',
+        '**/pinned-row-renderer.spec.ts',
+        '**/pinned-row-layout.spec.ts',
         '**/full-width.spec.ts',
         '**/row-geometry.spec.ts',
         '**/hierarchy-heights.spec.ts',

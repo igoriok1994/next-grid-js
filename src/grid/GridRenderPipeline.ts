@@ -16,7 +16,7 @@ import type { GridFocusController } from './GridFocusController';
 import type { GridEditController } from './GridEditController';
 import type { GridSelectionController } from './GridSelectionController';
 import type { ColumnMenuController } from './ColumnMenuController';
-import type { DataRowHeightParams } from '../types/layout';
+import type { RealRowParams } from '../types/layout';
 import type { FullWidthRowDescriptor } from './GridRowContentController';
 
 /** Reused only during a synchronous frame; Grid clears borrowed source references afterward. */
@@ -34,6 +34,10 @@ interface RenderServices<T extends object> {
     readonly surfaces: SurfaceCoordinator;
     readonly pool: RowPool;
     readonly rows: RowRenderer<T>;
+    readonly renderPinnedRows?: (
+        columns: Readonly<IndexRange>,
+    ) => readonly Readonly<RowRenderResult>[] | undefined;
+    readonly paintPinnedFocus?: (position: Readonly<FocusPosition>, version: number) => void;
     readonly headers: HeaderRenderer<T>;
     readonly groups: GroupHeaderRenderer | null;
     readonly headerRowCount: number;
@@ -48,12 +52,10 @@ interface RenderServices<T extends object> {
         range: Readonly<IndexRange>,
     ) => ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> | undefined;
     readonly getDetailRows?: () =>
-        | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
+        | ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>>
         | undefined;
     readonly detailEnabled?: boolean;
-    readonly getMasterRows?: () =>
-        | ReadonlyMap<number, Readonly<DataRowHeightParams<T>>>
-        | undefined;
+    readonly getMasterRows?: () => ReadonlyMap<number, Readonly<RealRowParams<T>>> | undefined;
     readonly onDetailFocusRetiring?: (displayIndex: number | null) => void;
     readonly cellSelectionEnabled: boolean;
     readonly getCheckboxColumnId: () => string | null;
@@ -80,6 +82,8 @@ export class GridRenderPipeline<T extends object> {
         );
         const columnRange = services.viewport.getColumnRange(services.columns);
         const layout = services.columns.getLayoutSnapshot();
+        const pins = services.commands.getPinnedRowsSnapshot();
+        services.rows.setAriaRowOffset(services.headerRowCount + (pins?.top.rows.length ?? 0));
         const centerCapacity =
             snapshot.width > 0
                 ? services.columns.getMaxVisibleColumnCount(
@@ -92,29 +96,6 @@ export class GridRenderPipeline<T extends object> {
             0,
         );
         const cellCapacity = centerCapacity + pinnedCapacity;
-        services.pool.ensureCapacity(
-            services.dom.bodyCenterContent,
-            services.viewport.getRequiredRowCapacity(),
-            cellCapacity,
-            layout.start.columns.length + layout.end.columns.length > 0
-                ? {
-                      start: services.dom.bodyPinnedStartContent,
-                      end: services.dom.bodyPinnedEndContent,
-                  }
-                : undefined,
-            services.commands.getHierarchyView() !== null,
-            services.dom.bodyRowContent,
-            services.detailEnabled,
-        );
-        services.headers.ensureCapacity(cellCapacity);
-        services.groups?.ensureCapacity(cellCapacity * (services.headerRowCount - 1));
-        const groupLabels = services.groups?.render(
-            layout,
-            columnRange,
-            services.surfaces.getGeometry().centerCanvasWidth,
-            frame.headerRowHeight,
-        );
-
         const headerOffsetWrites = services.surfaces.getHeaderOffsetWriteCount();
         const headerOffsetWrite = headerOffsetWrites - this.reportedHeaderOffsetWrites;
         this.reportedHeaderOffsetWrites = headerOffsetWrites;
@@ -137,14 +118,43 @@ export class GridRenderPipeline<T extends object> {
                 rowModel,
                 rowRange,
                 services.getDetailRows?.(),
+                services.getMasterRows?.(),
             );
             if (retiring !== undefined) services.onDetailFocusRetiring?.(retiring);
         }
         services.focus.beforeBind(
             `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
         );
-        const rowStats = services.commands.runValueProcessing(() =>
-            services.rows.render(
+        const regions =
+            pins && services.renderPinnedRows
+                ? services.commands.runValueProcessing(() =>
+                      services.renderPinnedRows!(columnRange),
+                  )
+                : undefined;
+        services.pool.ensureCapacity(
+            services.dom.bodyCenterContent,
+            services.viewport.getRequiredRowCapacity(),
+            cellCapacity,
+            layout.start.columns.length + layout.end.columns.length > 0
+                ? {
+                      start: services.dom.bodyPinnedStartContent,
+                      end: services.dom.bodyPinnedEndContent,
+                  }
+                : undefined,
+            services.commands.getHierarchyView() !== null,
+            services.dom.bodyRowContent,
+            services.detailEnabled,
+        );
+        services.headers.ensureCapacity(cellCapacity);
+        services.groups?.ensureCapacity(cellCapacity * (services.headerRowCount - 1));
+        const groupLabels = services.groups?.render(
+            layout,
+            columnRange,
+            services.surfaces.getGeometry().centerCanvasWidth,
+            frame.headerRowHeight,
+        );
+        const rowStats = services.commands.runValueProcessing(() => {
+            const body = services.rows.render(
                 rowModel,
                 rowRange,
                 columnRange,
@@ -167,8 +177,21 @@ export class GridRenderPipeline<T extends object> {
                       }
                     : undefined,
                 services.commands.getHierarchyView(),
-            ),
-        );
+            );
+            if (!regions) return body;
+            return {
+                rowLayoutWrites:
+                    body.rowLayoutWrites +
+                    regions.reduce((sum, region) => sum + region.rowLayoutWrites, 0),
+                cellLayoutWrites:
+                    body.cellLayoutWrites +
+                    regions.reduce((sum, region) => sum + region.cellLayoutWrites, 0),
+                cellContentWrites:
+                    body.cellContentWrites +
+                    regions.reduce((sum, region) => sum + region.cellContentWrites, 0),
+                errors: [...body.errors, ...regions.flatMap((region) => region.errors)],
+            };
+        });
         const headerStats = services.headers.render(
             columnRange,
             services.state.getCommittedState().sort,
@@ -195,7 +218,10 @@ export class GridRenderPipeline<T extends object> {
             String(
                 isAsyncRowModel(rowModel) && rowModel.getRowCountState().kind === 'estimated'
                     ? -1
-                    : rowCount + services.headerRowCount,
+                    : rowCount +
+                          services.headerRowCount +
+                          (pins?.top.rows.length ?? 0) +
+                          (pins?.bottom.rows.length ?? 0),
             ),
         );
         services.dom.gridRoot.setAttribute(
@@ -213,6 +239,7 @@ export class GridRenderPipeline<T extends object> {
         const focusTarget = position ? services.getBoundFocusTarget(position) : null;
         const visiblePosition = focusTarget ? position : null;
         services.rows.paintFocus(visiblePosition, versions.focusVersion, focusTarget);
+        if (pins) services.paintPinnedFocus?.(visiblePosition, versions.focusVersion);
         services.headers.paintFocus(visiblePosition, versions.focusVersion);
         services.focus.afterBind();
         services.edit?.afterBind();

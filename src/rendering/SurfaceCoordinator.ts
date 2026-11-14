@@ -6,7 +6,7 @@ import {
     type PinnedSurfaceGeometry,
 } from '../model/PinnedSurfaceGeometry';
 import type { ViewportSnapshot } from '../types';
-import type { GridDom } from './DomBuilder';
+import type { GridDom, PinnedRowsDom } from './DomBuilder';
 
 export interface SurfaceViewportMetrics {
     readonly nativeWidth: number;
@@ -62,11 +62,58 @@ export class SurfaceCoordinator {
     private pinBodyTransforms: [string | null, string | null] = [null, null];
     private pinHeaderTransforms: [string | null, string | null] = [null, null];
     private headerOffsetWrites = 0;
+    declare private pinnedRows?: readonly PinnedRowsDom[];
+    declare private pinnedRowsLayout?: object;
+    declare private pinnedRowsGeometry?: Readonly<PinnedSurfaceGeometry>;
 
     constructor(private dom: SurfaceCoordinatorDom | null) {}
 
     getGeometry(): Readonly<PinnedSurfaceGeometry> {
         return this.geometry;
+    }
+
+    setPinnedRows(surfaces: readonly PinnedRowsDom[] | undefined): void {
+        this.pinnedRows = surfaces;
+        this.pinnedRowsLayout = undefined;
+        this.pinnedRowsGeometry = undefined;
+    }
+
+    commitPinnedRows<T extends object>(layout: Readonly<ColumnLayoutSnapshot<T>>): void {
+        if (!this.pinnedRows) return;
+        if (this.pinnedRowsLayout === layout && this.pinnedRowsGeometry === this.geometry) return;
+        for (const dom of this.pinnedRows) {
+            dom.centerClip.style.left = `${this.geometry.physicalLeftWidth}px`;
+            dom.centerClip.style.width = `${this.geometry.centerWidth}px`;
+            dom.centerContent.style.width = `${this.geometry.centerCanvasWidth}px`;
+            dom.centerContent.dir = this.direction;
+            for (const [clip, content, partition, side, origin] of [
+                [
+                    dom.startClip,
+                    dom.startContent,
+                    layout.start,
+                    this.direction === 'rtl' ? 'right' : 'left',
+                    this.pinOrigins[0],
+                ],
+                [
+                    dom.endClip,
+                    dom.endContent,
+                    layout.end,
+                    this.direction === 'rtl' ? 'left' : 'right',
+                    this.pinOrigins[1],
+                ],
+            ] as const) {
+                clip.dataset.physicalSide = side;
+                clip.style.left = `${side === 'left' ? 0 : this.geometry.physicalLeftWidth + this.geometry.centerWidth}px`;
+                clip.style.width = `${partition.clipWidth}px`;
+                clip.style.display = partition.clipWidth > 0 ? 'block' : 'none';
+                content.style.width = `${partition.totalWidth}px`;
+                content.style.transform = `translateX(${origin}px)`;
+                content.dir = this.direction;
+            }
+        }
+        this.pinnedRowsLayout = layout;
+        this.pinnedRowsGeometry = this.geometry;
+        this.synchronizeOffsets();
     }
 
     getNativeOffsets(): Readonly<{ scrollLeft: number; scrollTop: number }> {
@@ -188,6 +235,7 @@ export class SurfaceCoordinator {
         dom.bodyCenterContent.style.width = `${geometry.centerCanvasWidth}px`;
         dom.bodyContent.style.width = `${geometry.nativeCanvasWidth}px`;
         dom.bodyContent.style.height = dom.bodyCenterContent.style.height = `${canvasHeight}px`;
+        this.commitPinnedRows(layout);
         // Refresh native clamping after extent/gutter changes through the shared capture path.
         this.captureOffsets(true);
         this.writeOffsets(logicalLeft, this.offsets.scrollTop);
@@ -195,6 +243,9 @@ export class SurfaceCoordinator {
 
     destroy(): void {
         this.dom = null;
+        this.pinnedRows = undefined;
+        this.pinnedRowsLayout = undefined;
+        this.pinnedRowsGeometry = undefined;
     }
 
     synchronizeOffsets(): void {
@@ -209,6 +260,10 @@ export class SurfaceCoordinator {
             dom.bodyRowContent.dir = this.direction;
         }
         const headerTransform = `translateX(${-scrollLeft}px)`;
+        if (this.pinnedRows)
+            for (const region of this.pinnedRows)
+                if (region.centerContent.style.transform !== headerTransform)
+                    region.centerContent.style.transform = headerTransform;
         if (headerTransform !== this.headerTransform) {
             dom.headerContent.style.transform = headerTransform;
             this.headerTransform = headerTransform;

@@ -18,12 +18,18 @@ import type { PinnedInputController } from './PinnedInputController';
 import type { GridPresentationCandidate, PreparedPresentationCommit } from './GridCommandContext';
 import type { PreparedRowHeights } from './GridRowHeightController';
 import type { RowGeometry } from '../rendering/RowGeometry';
+import type { PinnedRowsSnapshot } from './GridPinnedRowsController';
 
 interface PresentationServices<T extends object> {
     readonly container: HTMLElement;
     readonly dom: GridDom;
     readonly direction: 'ltr' | 'rtl';
     readonly minCenterWidth: number;
+    readonly minBodyHeight?: number;
+    readonly commitPinnedRowsLayout?: (
+        snapshot: Readonly<PinnedRowsSnapshot<T>>,
+        metrics: Readonly<GridPresentationMetrics>,
+    ) => void;
     readonly prepareRowGeometry?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
     ) => PreparedRowHeights | null;
@@ -96,7 +102,7 @@ export class GridPresentationCoordinator<T extends object> {
     prepare(
         candidate: Readonly<GridPresentationCandidate<T>>,
         heightOverride?: PreparedRowHeights,
-    ): PreparedPresentationCommit {
+    ): PreparedPresentationCommit<T> {
         const services = this.assertActive();
         const calibration = this.calibration;
         const preparedHeights = heightOverride ?? services.prepareRowGeometry?.(candidate) ?? null;
@@ -120,6 +126,20 @@ export class GridPresentationCoordinator<T extends object> {
                 totalRowCount: candidate.totalRowCount,
                 pagination: candidate.state.pagination,
                 pinBudgetExceeded: candidate.layout.pinBudgetExceeded,
+                ...(candidate.pinnedRows
+                    ? {
+                          pinnedRows: {
+                              topHeight: candidate.pinnedRows.snapshot.top.geometry.totalHeight,
+                              bottomHeight:
+                                  candidate.pinnedRows.snapshot.bottom.geometry.totalHeight,
+                              minBodyHeight: services.minBodyHeight ?? 80,
+                              intent: candidate.pinnedRowsIntent ?? 'command',
+                              previousTotal:
+                                  candidate.pinnedRows.previous.top.geometry.totalHeight +
+                                  candidate.pinnedRows.previous.bottom.geometry.totalHeight,
+                          },
+                      }
+                    : {}),
             },
             services.dom.gridContainer,
         );
@@ -131,7 +151,8 @@ export class GridPresentationCoordinator<T extends object> {
         const estimated = services.isEstimated();
         preparedHeights?.assertCanCommit?.();
         candidate.heightInvalidation?.assertCanCommit();
-        const commit: PreparedPresentationCommit = (): void => {
+        candidate.pinnedRows?.assertCanCommit();
+        const commit: PreparedPresentationCommit<T> = (): void => {
             this.assertActive();
             if (services.acceptRowGeometry)
                 services.acceptRowGeometry(preparedHeights, candidate.heightInvalidation);
@@ -141,6 +162,7 @@ export class GridPresentationCoordinator<T extends object> {
                 preparedHeights?.accept?.();
             }
             candidate.heightInvalidation?.accept();
+            candidate.pinnedRows?.accept();
             this.nativeCommitPending = true;
             services.cancelInteraction();
             if (services.prepareRowGeometry)
@@ -149,16 +171,17 @@ export class GridPresentationCoordinator<T extends object> {
                 );
             this.metrics = metrics;
             // Prepared callbacks/maps are transient; retain only reuse-validation metadata.
-            const retained = services.prepareRowGeometry
-                ? {
-                      state: candidate.state,
-                      layout: candidate.layout,
-                      rowCount: candidate.rowCount,
-                      totalRowCount: candidate.totalRowCount,
-                      sourceRowCount: candidate.sourceRowCount,
-                      eligibleRowCount: candidate.eligibleRowCount,
-                  }
-                : candidate;
+            const retained =
+                services.prepareRowGeometry || candidate.pinnedRows
+                    ? {
+                          state: candidate.state,
+                          layout: candidate.layout,
+                          rowCount: candidate.rowCount,
+                          totalRowCount: candidate.totalRowCount,
+                          sourceRowCount: candidate.sourceRowCount,
+                          eligibleRowCount: candidate.eligibleRowCount,
+                      }
+                    : candidate;
             this.accepted = {
                 candidate: retained,
                 scrollbarWidth,
@@ -173,11 +196,15 @@ export class GridPresentationCoordinator<T extends object> {
                 candidate.totalRowCount,
                 candidate.layout.pinBudgetExceeded,
                 services.isEstimated(),
+                metrics.pinnedRows?.recoveryVisible ?? false,
             );
+            if (candidate.pinnedRows)
+                services.commitPinnedRowsLayout?.(candidate.pinnedRows.snapshot, metrics);
             services.surfaces.commitLayout(candidate.layout, metrics, canvasHeight);
             preparedHeights?.commit(metrics.nativeHeight);
             services.pinnedInput.setEnabled(
-                candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0,
+                candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0 ||
+                    (metrics.pinnedRows?.topClip ?? 0) + (metrics.pinnedRows?.bottomClip ?? 0) > 0,
             );
             services.overlay.render(
                 resolveOverlayState({
@@ -197,15 +224,20 @@ export class GridPresentationCoordinator<T extends object> {
             );
             this.nativeCommitPending = false;
         };
-        return preparedHeights?.fullWidth
-            ? Object.assign(commit, { fullWidth: preparedHeights.fullWidth })
-            : commit;
+        if (preparedHeights?.fullWidth)
+            Object.assign(commit, { fullWidth: preparedHeights.fullWidth });
+        if (preparedHeights?.detailChange)
+            Object.assign(commit, { detailChange: preparedHeights.detailChange });
+        if (candidate.pinnedRows) Object.assign(commit, { pinnedRows: candidate.pinnedRows });
+        if (metrics.pinnedRows) Object.assign(commit, { pinnedBudget: metrics.pinnedRows });
+        return commit;
     }
 
     canReuse(candidate: Readonly<GridPresentationCandidate<T>>): boolean {
         const services = this.assertActive();
         const accepted = this.accepted;
-        if (services.prepareRowGeometry || this.nativeCommitPending) return false;
+        if (services.prepareRowGeometry || candidate.pinnedRows || this.nativeCommitPending)
+            return false;
         const metrics = this.metrics;
         if (!accepted || !metrics || !this.calibration.isMeasurable) return false;
         if (

@@ -34,7 +34,7 @@ import { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel.ts
 import type { NormalizedRowIdentity } from '../model/RowIdentityModel.ts';
 import { assertAlignment } from '../rendering/ViewportNavigation.ts';
 import { FocusModel, type FocusChange, type FocusRowProjection } from '../model/FocusModel.ts';
-import { resolveNearestLeaf } from '../model/GridNavigation.ts';
+import { resolveNearestLeaf, getReachableLeafIds } from '../model/GridNavigation.ts';
 import {
     prepareFocusReconciliation,
     prepareSelectionReconciliation,
@@ -85,6 +85,24 @@ import type {
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { phase8StateSnapshot } from './GridStateV5.ts';
+import {
+    GridPinnedRowsController,
+    type PinnedRowsSnapshot,
+    type PreparedPinnedRowsCommit,
+} from './GridPinnedRowsController.ts';
+import type {
+    PinnedRow,
+    PinnedRowRegion,
+    PinnedTotalsOptions,
+    RowHeightBounds,
+} from '../types/layout';
+import {
+    snapshotPinnedRegionAddress,
+    pinnedRegionAddressKey,
+    type PinnedRegionAddress,
+} from '../model/PinnedRegionAddress.ts';
+import { isPinnedRowReachable } from '../rendering/PinnedRowsWindow.ts';
+import type { PinnedRowBudget } from '../model/PinnedRowModel';
 import { DatasourceFrameCoordinator } from './DatasourceFrameCoordinator.ts';
 import {
     GridStateModel,
@@ -122,7 +140,7 @@ import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
 import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { RemoteRowModel } from '../model/RemoteRowModel.ts';
 import { hierarchyFullWidthKinds } from './GridHierarchyHeightController.ts';
-import type { FullWidthFocusPosition } from '../types/layout';
+import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
 import {
     prepareTreeTransactions,
     prepareTreeInput,
@@ -140,6 +158,7 @@ import {
 } from '../data/hierarchy/HierarchyNormalization.ts';
 import {
     prepareGridHierarchy,
+    prepareGridHierarchyPinnedTotals,
     prepareGridHierarchyExpansion,
     prepareRemoteHierarchyExpansion,
     prepareRemoteHierarchyInitialization,
@@ -205,8 +224,10 @@ export interface PreparedGridEditor {
 }
 
 export interface GridCommandPipelineHooks<T extends object> {
+    readonly getPinnedBudget?: () => Readonly<PinnedRowBudget> | undefined;
     readonly prepareRowHeights?: boolean;
     readonly getDetailState?: () => Readonly<import('../types').DetailState>;
+    readonly detailEnabled?: boolean;
     readonly assertActive?: () => void;
     readonly onRowModelChanged?: (rowModel: OwnedRowModel<T>) => void;
     readonly onDataEpochChanged?: () => void;
@@ -234,7 +255,7 @@ export interface GridCommandPipelineHooks<T extends object> {
     readonly measureColumnWidths?: (ids: readonly string[]) => readonly number[];
     readonly preparePresentation?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
-    ) => import('./GridCommandContext').PreparedPresentationCommit;
+    ) => import('./GridCommandContext').PreparedPresentationCommit<T>;
     readonly prepareRowTransaction?: (
         previous: ClientSideRowModel<T>,
         next: ClientSideRowModel<T>,
@@ -258,6 +279,13 @@ export interface VisibilityRequest {
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
+    readonly rowHeight?: number;
+    readonly rowHeightBounds?: Readonly<import('../types/layout').RowHeightBounds>;
+    readonly pinnedRows?: Readonly<{
+        top?: readonly Readonly<import('../types/layout').PinnedRow<T>>[];
+        bottom?: readonly Readonly<import('../types/layout').PinnedRow<T>>[];
+    }>;
+    readonly pinnedTotals?: false | Readonly<import('../types/layout').PinnedTotalsOptions>;
     readonly rowHeights?: ClientHierarchyInput<T>['rowHeights'];
     readonly hierarchy?: Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>;
     readonly hierarchyAdapters?: Readonly<HierarchyRuntimeAdapters<T>>;
@@ -279,6 +307,7 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly hooks: GridCommandPipelineHooks<T>;
     readonly initialColumns?: Readonly<ColumnState>;
     readonly initialSelection?: Readonly<SelectionState>;
+    readonly initialDetails?: Readonly<import('../types').DetailState>;
 }
 
 export interface GridCommandVersions {
@@ -316,7 +345,22 @@ const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
     mixed: false,
 });
 
+const EMPTY_PIN_PROJECTION = Object.freeze({
+    top: Object.freeze([]),
+    bottom: Object.freeze([]),
+    excludedRanks: Object.freeze([]),
+});
+type AdvancedFocusPosition = FullWidthFocusPosition | RegionFocusPosition;
+
 export class GridCommandPipeline<T extends object> {
+    declare private pinnedRowsController?: GridPinnedRowsController<T>;
+    declare private pendingPins?: Readonly<{
+        top: readonly Readonly<PinnedRow<T>>[];
+        bottom: readonly Readonly<PinnedRow<T>>[];
+        totals: false | Readonly<PinnedTotalsOptions>;
+    }>;
+    private readonly pinRowHeight: number;
+    private readonly pinBounds: Readonly<RowHeightBounds> | undefined;
     private rowHeights: ClientHierarchyInput<T>['rowHeights'];
     private hierarchyAdapters: Readonly<HierarchyRuntimeAdapters<T>> | undefined;
     private hierarchyRuntime:
@@ -349,6 +393,7 @@ export class GridCommandPipeline<T extends object> {
     private emptySelection: Readonly<SelectionState> | null = null;
     private savedEmptySelection: Readonly<SelectionState> | null = null;
     private initialSelection?: Readonly<SelectionState>;
+    private initialDetails?: Readonly<import('../types').DetailState>;
     private rowAnchor: Readonly<SelectedRowEntry & { dataEpoch: string }> | null = null;
     private rowSummary: { stamp: string; value: Readonly<RowSelectionSummary> } | null = null;
     private rowModelRevision = 0;
@@ -419,8 +464,25 @@ export class GridCommandPipeline<T extends object> {
         this.eventService = options.eventService;
         this.hooks = options.hooks;
         this.rowHeights = options.rowHeights;
+        this.pinRowHeight = options.rowHeight ?? options.rowHeights?.estimate ?? 26;
+        this.pinBounds = options.rowHeightBounds;
+        if (options.pinnedRows || options.pinnedTotals) {
+            const controller = this.ensurePinnedRowsController();
+            const prepared = controller.prepare({
+                top: options.pinnedRows?.top ?? [],
+                bottom: options.pinnedRows?.bottom ?? [],
+                totals: options.pinnedTotals ?? false,
+                projection: EMPTY_PIN_PROJECTION,
+            });
+            this.pendingPins = {
+                top: prepared.snapshot.top.supplied,
+                bottom: prepared.snapshot.bottom.supplied,
+                totals: prepared.snapshot.totals,
+            };
+        }
         this.initialColumns = options.initialColumns;
         this.initialSelection = options.initialSelection;
+        this.initialDetails = options.initialDetails;
         this.hierarchyAdapters = options.hierarchyAdapters ?? {};
         this.hierarchyRuntime = options.hierarchy;
         this.treeInventory = options.tree;
@@ -465,11 +527,13 @@ export class GridCommandPipeline<T extends object> {
             candidate.commit();
             if (change) this.stateModel.commitPrepared(change);
             if (columns) this.columnModel.commitPrepared(columns);
+            presentation.pinnedRows?.accept();
             presentation.commit?.();
             this.selectionModel = initial.model;
             this.commitIdentity(identity);
             if (initial.change) this.selectionModel!.commitPrepared(initial.change);
             this.initialSelection = undefined;
+            this.initialDetails = undefined;
             return this.getState();
         }
         if (!(this.rowModel instanceof ClientSideRowModel)) {
@@ -482,12 +546,14 @@ export class GridCommandPipeline<T extends object> {
                 presentation,
             );
             if (columns) this.columnModel.commitPrepared(columns);
+            presentation.pinnedRows?.accept();
             presentation.commit?.();
             this.selectionModel = initial.model;
             this.commitIdentity(identity);
             if (initial.change) this.selectionModel!.commitPrepared(initial.change);
             this.retainSelectedIdentities();
             this.initialSelection = undefined;
+            this.initialDetails = undefined;
             return this.getState();
         }
 
@@ -518,12 +584,14 @@ export class GridCommandPipeline<T extends object> {
         if (change) this.stateModel.commitPrepared(change);
         this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (columns) this.columnModel.commitPrepared(columns);
+        presentation.pinnedRows?.accept();
         presentation.commit?.();
         this.selectionModel = initial.model;
         this.commitIdentity(identity);
         if (initial.change) this.selectionModel!.commitPrepared(initial.change);
         this.retainSelectedIdentities();
         this.initialSelection = undefined;
+        this.initialDetails = undefined;
         return this.getState();
     }
 
@@ -549,6 +617,7 @@ export class GridCommandPipeline<T extends object> {
                           identity,
                           autoColumnId: runtime.autoColumn.colId,
                           aggregateFormatter: runtime.aggregateFormatter,
+                          ...this.pinnedHierarchyOptions(),
                           runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
                       },
                       state,
@@ -564,6 +633,7 @@ export class GridCommandPipeline<T extends object> {
                           processing: state,
                           tree: this.treeInventory,
                           rowHeights: this.rowHeights,
+                          ...this.pinnedHierarchyOptions(),
                       },
                       this.hierarchyState!,
                   ),
@@ -614,6 +684,7 @@ export class GridCommandPipeline<T extends object> {
             if (columns) this.columnModel.assertCanCommit(columns);
             if (change) this.stateModel.assertCanCommit(change);
             if (initial.change) initial.model!.assertCanCommit(initial.change);
+            presentation.pinnedRows?.assertCanCommit();
             this.hierarchy = this.runValueProcessing(() => command.commit());
             this.acceptRemoteHierarchyOwner();
             settled = true;
@@ -625,8 +696,10 @@ export class GridCommandPipeline<T extends object> {
             if (initial.change) initial.model!.commitPrepared(initial.change);
             this.retainSelectedIdentities();
             interaction?.commit();
+            presentation.pinnedRows?.accept();
             presentation.commit?.();
             this.initialSelection = undefined;
+            this.initialDetails = undefined;
             return this.getState();
         } catch (error) {
             if (!settled) {
@@ -878,6 +951,16 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<FocusChange> | null {
         const current = this.getFocusPosition();
         if (!current) return null;
+        if (current.kind === 'region')
+            return this.prepareRegionFocusReconcile(
+                layout,
+                count,
+                presentation,
+                rows,
+                presentation
+                    ? presentation.heightHierarchy
+                    : (this.getHierarchyView() ?? undefined),
+            );
         if (this.hierarchy && rows === this.rowModel && !view && !page)
             return this.prepareHierarchyFocusReconcile(
                 this.getHierarchyView()!,
@@ -927,6 +1010,23 @@ export class GridCommandPipeline<T extends object> {
         page?: Readonly<{ windowStart: number; windowLength: number }>,
         onlyFullWidth = false,
     ): Readonly<FocusChange> | null {
+        if (focus.kind === 'region') {
+            const snapshot = presentation.pinnedRows?.snapshot ?? this.getPinnedRowsSnapshot();
+            const rank = this.getPinnedRegionRank(
+                focus.row,
+                snapshot,
+                presentation.pinnedBudget ?? this.hooks.getPinnedBudget?.(),
+            );
+            return this.focusModel.prepareFocus(
+                rank !== undefined && getReachableLeafIds(presentation.layout).includes(focus.colId)
+                    ? {
+                          kind: 'region',
+                          row: snapshot![focus.row.region].rows[rank].address,
+                          colId: focus.colId,
+                      }
+                    : null,
+            );
+        }
         return this.runDatasourceCallback(() => {
             if (presentation.heightSourceTransition?.kind === 'empty')
                 return this.focusModel.prepareFocus(null);
@@ -2355,6 +2455,14 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<FocusChange> | null {
         const focus = this.getFocusPosition();
         if (!focus) return null;
+        if (focus.kind === 'region')
+            return this.prepareRegionFocusReconcile(
+                layout,
+                view.getCounts().pageNodes,
+                presentation,
+                view.getSourceModel(),
+                view,
+            );
         const content = presentation ?? this.hierarchyContentPresentation(view, layout);
         if (focus.kind === 'fullWidth' && content?.fullWidth)
             return this.prepareContentFocus(
@@ -2378,6 +2486,47 @@ export class GridCommandPipeline<T extends object> {
         const next = change ? change.focus : focus;
         return next?.kind === 'cell' && content?.fullWidth?.has(next.displayIndex)
             ? this.prepareContentFocus(next, content, view.getSourceModel(), view.getIdentity())
+            : change;
+    }
+
+    private prepareRegionFocusReconcile(
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+        count: number,
+        presentation?: Readonly<PreparedPresentation<T>>,
+        rows = this.rowModel,
+        hierarchy?: HierarchyAddressView<T>,
+    ): Readonly<FocusChange> | null {
+        const focus = this.getFocusPosition();
+        if (focus?.kind !== 'region') return null;
+        const snapshot = presentation?.pinnedRows?.snapshot ?? this.getPinnedRowsSnapshot();
+        const budget = presentation?.pinnedBudget ?? this.hooks.getPinnedBudget?.();
+        const rank = this.getPinnedRegionRank(focus.row, snapshot, budget);
+        const columns = getReachableLeafIds(layout);
+        const retained =
+            rank !== undefined && columns.includes(focus.colId)
+                ? snapshot![focus.row.region].rows[rank].address
+                : null;
+        const fallback: Readonly<FocusRowProjection> | null =
+            retained || count === 0
+                ? null
+                : hierarchy
+                  ? this.hierarchyFocusRow(hierarchy, 0)
+                  : { displayIndex: 0, rowId: null };
+        const change = this.focusModel.prepareReconcile({
+            rowCount: count,
+            colIds: columns,
+            previousColIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
+            row: fallback,
+            regionRow: retained,
+        });
+        const next = change?.focus;
+        return next?.kind === 'cell' && presentation?.fullWidth?.has(next.displayIndex)
+            ? this.prepareContentFocus(
+                  next,
+                  presentation,
+                  rows,
+                  hierarchy?.getIdentity() ?? this.getIdentityModel(),
+              )
             : change;
     }
 
@@ -2592,7 +2741,7 @@ export class GridCommandPipeline<T extends object> {
         options: Required<FocusOptions>,
         source: GridEventSource,
     ): boolean {
-        const pending = this.prepareInteractionSource(source);
+        const pending = focus?.kind === 'region' ? null : this.prepareInteractionSource(source);
         const change = this.focusModel.prepareFocus(focus);
         if (focus) {
             if (!this.hooks.canFocus) throw new Error('Grid focus bridge is not configured');
@@ -2607,7 +2756,7 @@ export class GridCommandPipeline<T extends object> {
                             : focus.kind === 'cell'
                               ? focus.displayIndex
                               : undefined,
-                    header: focus.kind === 'header',
+                    header: focus.kind === 'header' || focus.kind === 'region',
                     alignment: 'nearest',
                 })
             )
@@ -2839,8 +2988,11 @@ export class GridCommandPipeline<T extends object> {
             version: 5,
             ...phase8StateSnapshot(
                 this.hooks.getDetailState?.(),
-                focus?.kind === 'fullWidth' ? focus : null,
+                focus?.kind === 'fullWidth' || focus?.kind === 'region' ? focus : null,
             ),
+            ...(this.pinnedRowsController
+                ? { pinnedTotals: this.pinnedRowsController.getSnapshot().totals }
+                : {}),
             hierarchy:
                 this.publishedRemoteHierarchyState ??
                 this.hierarchyState?.getSnapshot() ??
@@ -2848,6 +3000,299 @@ export class GridCommandPipeline<T extends object> {
             columns: this.columnModel.getColumnState(),
             selection: this.getSavedSelection(),
         });
+    }
+
+    getPinnedRowsSnapshot(): Readonly<PinnedRowsSnapshot<T>> | undefined {
+        return this.pinnedRowsController?.getSnapshot();
+    }
+
+    getPinnedCellValue(address: PinnedRegionAddress, colId: string, raw: boolean): unknown {
+        const rowAddress = snapshotPinnedRegionAddress(address);
+        const rank = this.getPinnedRegionRank(rowAddress);
+        const row =
+            rank === undefined
+                ? undefined
+                : this.getPinnedRowsSnapshot()?.[rowAddress.region].rows[rank];
+        const column = this.columnModel.getColumnById(colId);
+        if (!row || !column) return undefined;
+        if (column.kind === 'selection') return '';
+        if (row.kind === 'supplied') {
+            if (column.kind === 'hierarchy') return '';
+            const value = this.valueService.resolvePinnedCell(column, row.data, row.address, !raw);
+            return raw ? value.value : value.formattedValue;
+        }
+        const view = this.getHierarchyView();
+        const current = view
+            ?.getPinnedTotals?.()
+            ?.[
+                rowAddress.region
+            ].find((entry) => JSON.stringify(entry.address) === JSON.stringify(row.address));
+        if (
+            !current ||
+            current.node.values !== row.node.values ||
+            current.node.revision !== row.node.revision
+        )
+            return undefined;
+        return view?.getPinnedTotalCellValue?.(row, colId, raw);
+    }
+
+    reconcilePinnedRegionFocus(): void {
+        if (this.getFocusPosition()?.kind !== 'region') return;
+        const previousState = this.getState();
+        const count = this.captureDisplayedRowCount();
+        const view = this.getHierarchyView() ?? undefined;
+        const change = this.runDatasourceCallback(() =>
+            this.prepareRegionFocusReconcile(
+                this.columnModel.getLayoutSnapshot(),
+                count,
+                undefined,
+                this.rowModel,
+                view,
+            ),
+        );
+        if (!change) return;
+        this.commitReconciledFocus(change);
+        this.transactionVersion++;
+        this.emitEvents(this.createInteractionEvents('api', null, change, previousState));
+    }
+
+    getPinnedRegionRank(
+        address: PinnedRegionAddress,
+        snapshot = this.getPinnedRowsSnapshot(),
+        budget = this.hooks.getPinnedBudget?.(),
+    ): number | undefined {
+        const row = snapshotPinnedRegionAddress(address);
+        if (!snapshot || !budget) return undefined;
+        const region = snapshot[row.region];
+        const key = pinnedRegionAddressKey(row);
+        const rank = region.rows.findIndex((entry) => JSON.stringify(entry.address) === key);
+        return rank >= 0 &&
+            isPinnedRowReachable(
+                region.geometry,
+                rank,
+                row.region === 'top' ? budget.topClip : budget.bottomClip,
+            )
+            ? rank
+            : undefined;
+    }
+
+    getPinnedNavigationRegions():
+        | Readonly<{ top: readonly PinnedRegionAddress[]; bottom: readonly PinnedRegionAddress[] }>
+        | undefined {
+        const snapshot = this.getPinnedRowsSnapshot();
+        const budget = this.hooks.getPinnedBudget?.();
+        if (!snapshot || !budget) return undefined;
+        const rows = (region: PinnedRowRegion): readonly PinnedRegionAddress[] =>
+            snapshot[region].rows
+                .filter((_, rank) =>
+                    isPinnedRowReachable(
+                        snapshot[region].geometry,
+                        rank,
+                        region === 'top' ? budget.topClip : budget.bottomClip,
+                    ),
+                )
+                .map((row) => row.address);
+        return Object.freeze({
+            top: Object.freeze(rows('top')),
+            bottom: Object.freeze(rows('bottom')),
+        });
+    }
+
+    setFocusedRegionCell(
+        address: PinnedRegionAddress,
+        colId: string,
+        options: Readonly<FocusOptions> = {},
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const row = snapshotPinnedRegionAddress(address);
+        const normalized = normalizeFocusOptions(options);
+        if (
+            this.getPinnedRegionRank(row) === undefined ||
+            !getReachableLeafIds(this.columnModel.getLayoutSnapshot()).includes(colId)
+        )
+            return false;
+        return this.commitFocus({ kind: 'region', row, colId }, normalized, source);
+    }
+
+    ensureRegionCellVisible(address: PinnedRegionAddress, colId: string): boolean {
+        this.assertCanMutate();
+        const row = snapshotPinnedRegionAddress(address);
+        if (
+            this.getPinnedRegionRank(row) === undefined ||
+            !getReachableLeafIds(this.columnModel.getLayoutSnapshot()).includes(colId)
+        )
+            return false;
+        return this.requestVisibility({ colId, header: true, alignment: 'nearest' });
+    }
+
+    getPinnedRows(region: PinnedRowRegion): readonly Readonly<PinnedRow<T>>[] {
+        if (region !== 'top' && region !== 'bottom')
+            throw new Error('Pinned region must be top or bottom');
+        return (
+            this.pinnedRowsController?.getSnapshot()[region].supplied ?? EMPTY_PIN_PROJECTION.top
+        );
+    }
+
+    setPinnedRows(region: PinnedRowRegion, rows: readonly Readonly<PinnedRow<T>>[]): void {
+        this.assertCanMutate();
+        if (region !== 'top' && region !== 'bottom')
+            throw new Error('Pinned region must be top or bottom');
+        const current = this.ensurePinnedRowsController().getSnapshot();
+        this.changePinnedRows(
+            region === 'top' ? rows : current.top.supplied,
+            region === 'bottom' ? rows : current.bottom.supplied,
+            current.totals,
+        );
+    }
+
+    clearPinnedRows(source: GridEventSource = 'api'): void {
+        this.assertCanMutate();
+        if (!this.pinnedRowsController) return;
+        this.changePinnedRows([], [], false, source);
+    }
+
+    setPinnedTotals(options: false | Readonly<PinnedTotalsOptions>): void {
+        this.assertCanMutate();
+        const current = this.ensurePinnedRowsController().getSnapshot();
+        this.changePinnedRows(current.top.supplied, current.bottom.supplied, options);
+    }
+
+    private ensurePinnedRowsController(): GridPinnedRowsController<T> {
+        return (this.pinnedRowsController ??= new GridPinnedRowsController(
+            this.pinRowHeight,
+            this.pinBounds,
+        ));
+    }
+
+    private pinnedHierarchyOptions():
+        | Pick<ClientHierarchyInput<T>, 'pinnedTotals' | 'pinnedSuppliedCounts'>
+        | undefined {
+        const snapshot = this.pinnedRowsController?.getSnapshot();
+        if (!snapshot) return undefined;
+        return {
+            pinnedTotals: this.pendingPins?.totals ?? snapshot.totals,
+            pinnedSuppliedCounts: {
+                top: this.pendingPins?.top.length ?? snapshot.top.supplied.length,
+                bottom: this.pendingPins?.bottom.length ?? snapshot.bottom.supplied.length,
+            },
+        };
+    }
+
+    preparePinnedRowsPresentation(
+        hierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>,
+        retainHeights = false,
+    ): PreparedPinnedRowsCommit<T> | undefined {
+        const controller = this.pinnedRowsController;
+        if (!controller) return undefined;
+        if (retainHeights) return controller.prepareRetained();
+        const before = controller.getSnapshot();
+        const pending = this.pendingPins;
+        const prepared = controller.prepare({
+            top: pending?.top ?? before.top.supplied,
+            bottom: pending?.bottom ?? before.bottom.supplied,
+            totals: pending?.totals ?? before.totals,
+            projection: hierarchy?.getPinnedTotals() ?? EMPTY_PIN_PROJECTION,
+            getHeight: this.rowHeights?.getHeight,
+        });
+        return Object.freeze({
+            ...prepared,
+            accept: (): void => {
+                prepared.accept();
+                if (this.pendingPins === pending) this.pendingPins = undefined;
+            },
+        });
+    }
+
+    private changePinnedRows(
+        top: readonly Readonly<PinnedRow<T>>[],
+        bottom: readonly Readonly<PinnedRow<T>>[],
+        totals: false | Readonly<PinnedTotalsOptions>,
+        source: GridEventSource = 'api',
+    ): void {
+        const controller = this.ensurePinnedRowsController();
+        const captured = this.runValueProcessing(() =>
+            controller.prepare({ top, bottom, totals, projection: EMPTY_PIN_PROJECTION }),
+        );
+        const previousState = this.getState();
+        this.pendingPins = {
+            top: captured.snapshot.top.supplied,
+            bottom: captured.snapshot.bottom.supplied,
+            totals: captured.snapshot.totals,
+        };
+        try {
+            const current = this.getHierarchyView();
+            if (current instanceof ClientHierarchy) {
+                const options = this.pinnedHierarchyOptions()!;
+                const command = this.runValueProcessing(() =>
+                    prepareGridHierarchyPinnedTotals(
+                        current,
+                        this.pendingPins!.totals,
+                        options.pinnedSuppliedCounts!,
+                    ),
+                );
+                this.commitHierarchyView(command, source);
+            } else if (current instanceof RemoteHierarchyView) {
+                const options = this.pinnedHierarchyOptions()!;
+                const next = this.runValueProcessing(() =>
+                    current.withPinnedTotals(
+                        this.pendingPins!.totals,
+                        options.pinnedSuppliedCounts,
+                    ),
+                );
+                let consumed = false;
+                const assertCanCommit = (): void => {
+                    if (consumed) throw new Error('Pinned hierarchy candidate is consumed');
+                    next.getIndex();
+                };
+                this.commitHierarchyView(
+                    {
+                        view: {
+                            hierarchy: next,
+                            index: next.getIndex(),
+                            counts: next.getCounts(),
+                            pagination: next.getPagination(),
+                        },
+                        assertCanCommit,
+                        commit: (): RemoteHierarchyView<T> => {
+                            assertCanCommit();
+                            consumed = true;
+                            return next;
+                        },
+                        dispose: (): void => {
+                            consumed = true;
+                        },
+                    },
+                    source,
+                );
+            } else {
+                const state = this.stateModel.getCommittedState();
+                const presentation = this.preparePresentation(
+                    state,
+                    null,
+                    this.captureDisplayedRowCount(),
+                );
+                if (presentation.pinnedRows?.snapshot === presentation.pinnedRows?.previous) return;
+                const focus = this.prepareRegionFocusReconcile(
+                    presentation.layout,
+                    presentation.rowCount,
+                    presentation,
+                );
+                presentation.pinnedRows?.assertCanCommit();
+                if (focus) this.focusModel.assertCanCommit(focus);
+                this.commitReconciledFocus(focus);
+                this.finishMutation({
+                    source,
+                    state,
+                    previousState,
+                    rowMutation: false,
+                    presentation,
+                    focus,
+                });
+            }
+        } finally {
+            this.pendingPins = undefined;
+        }
     }
 
     applyColumnState(state: Readonly<ColumnState>, source: GridEventSource): void {
@@ -3071,7 +3516,8 @@ export class GridCommandPipeline<T extends object> {
             columns: this.getSelectableColumns(),
             assertCellRows: this.hooks.assertCellRows,
             rowCount: hierarchy ? hierarchy.getCounts().pageNodes : model.getDisplayedRowCount(),
-            ranges: this.getSelectionState().ranges,
+            ranges:
+                this.getFocusPosition()?.kind === 'region' ? [] : this.getSelectionState().ranges,
             focus: this.getFocusPosition(),
             dataEpoch: identity.getDataEpoch(),
             getSourceIndex: (index) =>
@@ -3150,7 +3596,7 @@ export class GridCommandPipeline<T extends object> {
                       }),
                   );
         const sourceIndices =
-            handles && this.hooks.getFullWidthAddress
+            handles && (this.hooks.getFullWidthAddress || this.hooks.detailEnabled)
                 ? new Set(
                       [...handles].flatMap((handle) => {
                           const source = current.getHeightSourceIndex(handle);
@@ -3207,6 +3653,7 @@ export class GridCommandPipeline<T extends object> {
             identity,
             autoColumnId: runtime.autoColumn.colId,
             aggregateFormatter: runtime.aggregateFormatter,
+            ...this.pinnedHierarchyOptions(),
             runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
         }));
     }
@@ -3286,6 +3733,7 @@ export class GridCommandPipeline<T extends object> {
                 identity: this.getHierarchyView()!.getIdentity(),
                 autoColumnId: this.hierarchyRuntime.autoColumn.colId,
                 aggregateFormatter: this.hierarchyRuntime.aggregateFormatter,
+                ...this.pinnedHierarchyOptions(),
                 runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
             },
             handle,
@@ -3419,7 +3867,8 @@ export class GridCommandPipeline<T extends object> {
         processing: GridStateChange | null = null,
         restoreColumns?: Readonly<ColumnState>,
         selectionRestore?: Readonly<SelectionState>,
-        focusRestore?: Readonly<FullWidthFocusPosition> | null,
+        focusRestore?: Readonly<AdvancedFocusPosition> | null,
+        detailRestore?: Readonly<import('../types').DetailState>,
     ): void {
         const previous = this.rowModel;
         if (previous instanceof RemoteRowModel && previous.kind === 'serverSide') {
@@ -3433,6 +3882,7 @@ export class GridCommandPipeline<T extends object> {
                 selectionRestore,
                 undefined,
                 focusRestore,
+                detailRestore,
             );
             return;
         }
@@ -3518,6 +3968,7 @@ export class GridCommandPipeline<T extends object> {
                         processing: processing?.state ?? this.stateModel.getCommittedState(),
                         tree: runtime.mode === 'tree' ? tree : undefined,
                         rowHeights: this.rowHeights,
+                        ...this.pinnedHierarchyOptions(),
                     },
                     owner,
                     this.getClientHierarchy() ?? undefined,
@@ -3543,6 +3994,7 @@ export class GridCommandPipeline<T extends object> {
                 selectionRestore,
                 undefined,
                 focusRestore,
+                detailRestore,
             );
         } catch (error) {
             if (identity !== this.identityModel) identity.destroy();
@@ -3560,7 +4012,8 @@ export class GridCommandPipeline<T extends object> {
         restoreColumns?: Readonly<ColumnState>,
         selectionRestore?: Readonly<SelectionState>,
         preparedConfiguration?: Readonly<PreparedRemoteConfiguration<T>>,
-        focusRestore?: Readonly<FullWidthFocusPosition> | null,
+        focusRestore?: Readonly<AdvancedFocusPosition> | null,
+        detailRestore?: Readonly<import('../types').DetailState>,
     ): void {
         const model = this.rowModel;
         if (
@@ -3606,6 +4059,7 @@ export class GridCommandPipeline<T extends object> {
                 identity,
                 autoColumnId: runtime.autoColumn.colId,
                 aggregateFormatter: runtime.aggregateFormatter,
+                ...this.pinnedHierarchyOptions(),
                 runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
             };
             command = configuration
@@ -3624,6 +4078,7 @@ export class GridCommandPipeline<T extends object> {
                 selectionRestore,
                 identity,
                 focusRestore,
+                detailRestore,
             );
         } catch (error) {
             if (!command) configuration?.dispose();
@@ -3733,7 +4188,8 @@ export class GridCommandPipeline<T extends object> {
         resetHistory = false,
         selectionRestore?: Readonly<SelectionState>,
         nextIdentity?: RowIdentityModel<T>,
-        focusRestore?: Readonly<FullWidthFocusPosition> | null,
+        focusRestore?: Readonly<AdvancedFocusPosition> | null,
+        detailRestore?: Readonly<import('../types').DetailState>,
     ): boolean {
         const previousState = this.getState();
         const view = command.view;
@@ -3775,7 +4231,9 @@ export class GridCommandPipeline<T extends object> {
                 !modelChanged &&
                 !authoredChanged &&
                 selectionRestore === undefined &&
-                focusRestore === undefined
+                focusRestore === undefined &&
+                detailRestore === undefined &&
+                this.pendingPins === undefined
             )
                 return false;
             const state = change?.state ?? requested;
@@ -3792,6 +4250,10 @@ export class GridCommandPipeline<T extends object> {
                 view.hierarchy instanceof ClientHierarchy ||
                     view.hierarchy instanceof RemoteHierarchyView
                     ? view.hierarchy
+                    : undefined,
+                undefined,
+                this.hooks.detailEnabled
+                    ? { identity: projectedIdentity, details: detailRestore }
                     : undefined,
             );
             interaction = this.hooks.prepareHierarchyInteraction
@@ -3820,7 +4282,9 @@ export class GridCommandPipeline<T extends object> {
                       undefined,
                       true,
                   )
-                : focusRestore === null && this.getFocusPosition()?.kind === 'fullWidth'
+                : focusRestore === null &&
+                    (this.getFocusPosition()?.kind === 'fullWidth' ||
+                        this.getFocusPosition()?.kind === 'region')
                   ? this.focusModel.prepareFocus(null)
                   : command.focus === undefined
                     ? this.prepareHierarchyFocusReconcile(
@@ -3842,6 +4306,8 @@ export class GridCommandPipeline<T extends object> {
                 !modelChanged &&
                 !authoredChanged &&
                 !focus &&
+                !presentation.preparedDetail &&
+                this.pendingPins === undefined &&
                 (!selection.change ||
                     selection.change.selection === selection.change.previousSelection)
             )
@@ -3935,7 +4401,7 @@ export class GridCommandPipeline<T extends object> {
                     (change.sortChanged || change.filterChanged || change.paginationChanged),
                 columns: columns?.state !== previousState.columns ? columns : null,
                 previousState,
-                rowMutation: modelChanged,
+                rowMutation: modelChanged || presentation.preparedDetail != null,
                 presentation,
                 selection: selection.change,
                 focus,
@@ -4065,6 +4531,7 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             sourceTransition?.transition,
+            this.hooks.detailEnabled ? { identity } : undefined,
         );
         const selection =
             this.selectionModel?.prepareSelection([], [], identity.getSelectionIdentity()) ?? null;
@@ -4148,6 +4615,8 @@ export class GridCommandPipeline<T extends object> {
                     presentation?: Readonly<PreparedPresentation<T>>,
                 ): { commit: () => void; emit: (presentationAccepted?: boolean) => void } => {
                     try {
+                        const preparedDetail = presentation?.preparedDetail;
+                        const preparedPins = presentation?.pinnedRows;
                         frames.assertCurrent(token);
                         assertCommandCurrent();
                         const entries =
@@ -4226,6 +4695,8 @@ export class GridCommandPipeline<T extends object> {
                                 if (this.rowModel !== rows)
                                     throw new Error('Stale datasource frame');
                                 assertCommandCurrent();
+                                preparedDetail?.assertCanCommit();
+                                preparedPins?.assertCanCommit();
                                 if (
                                     this.acceptedDatasourceFrame &&
                                     !this.acceptedDatasourceFrame.isDelivered()
@@ -4246,6 +4717,7 @@ export class GridCommandPipeline<T extends object> {
                                             ? counts.sourceRows
                                             : rows.getSourceRowCount(),
                                         eligibleRowCount: counts?.eligibleRows,
+                                        ...(preparedPins ? { pinnedRows: preparedPins } : {}),
                                     });
                                     if (change) this.stateModel.commitPrepared(change);
                                     if (identity !== acceptedIdentity)
@@ -4259,6 +4731,8 @@ export class GridCommandPipeline<T extends object> {
                                     if (selection) this.selectionModel!.commitPrepared(selection);
                                     this.retainSelectedIdentities();
                                     this.commitReconciledFocus(focus);
+                                    preparedDetail?.commit();
+                                    preparedPins?.accept();
                                     transactionVersion = ++this.transactionVersion;
                                     this.modelVersion++;
                                     deliver = this.prepareMutationDelivery({
@@ -4275,6 +4749,12 @@ export class GridCommandPipeline<T extends object> {
                                         cellChanges: undefined,
                                         historyReason: undefined,
                                         datasource: data ?? undefined,
+                                        detail: preparedDetail
+                                            ? {
+                                                  state: preparedDetail.state,
+                                                  previousState: preparedDetail.previousState,
+                                              }
+                                            : undefined,
                                     });
                                     this.acceptedDatasourceFrame = record;
                                 });
@@ -4701,6 +5181,7 @@ export class GridCommandPipeline<T extends object> {
 
     fillSelectionFromKeyboard(axis: 'down' | 'right'): void {
         this.assertCanMutate();
+        if (this.getFocusPosition()?.kind === 'region') return;
         const target = this.getFillSelection();
         if (!target) {
             if (this.fillOptions && this.getSelectionState().ranges.length)
@@ -5001,6 +5482,7 @@ export class GridCommandPipeline<T extends object> {
                     prepareGridHierarchy(
                         {
                             ...current.getBuildContext().input,
+                            ...this.pinnedHierarchyOptions(),
                             rowModel: candidate.rowModel,
                             identity: candidate.identity,
                             tree: tree?.inventory,
@@ -5049,6 +5531,13 @@ export class GridCommandPipeline<T extends object> {
                 result.view.windowLength,
                 result.view.totalRowCount,
                 candidate.rowModel,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                this.hooks.detailEnabled ? { identity: candidate.identity } : undefined,
             );
             const selection = this.prepareSelectionReconcile(
                 candidate.rowModel,
@@ -5176,6 +5665,7 @@ export class GridCommandPipeline<T extends object> {
                         rowModel,
                         identity,
                         tree: nextTree,
+                        ...this.pinnedHierarchyOptions(),
                     },
                     owner,
                     current ?? undefined,
@@ -5241,6 +5731,10 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             result.view,
+            undefined,
+            undefined,
+            undefined,
+            this.hooks.detailEnabled ? { identity } : undefined,
         );
         const selection = this.prepareSelectionReconcile(
             nextRowModel,
@@ -5311,6 +5805,13 @@ export class GridCommandPipeline<T extends object> {
             count,
             count,
             nextRowModel,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            this.hooks.detailEnabled ? { identity } : undefined,
         );
         const selection = this.prepareSelectionReconcile(
             nextRowModel,
@@ -5410,6 +5911,10 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             result?.view,
+            undefined,
+            undefined,
+            undefined,
+            this.hooks.detailEnabled ? { identity } : undefined,
         );
         const selection = this.prepareSelectionReconcile(
             this.rowModel,
@@ -5460,11 +5965,45 @@ export class GridCommandPipeline<T extends object> {
 
     applyStatePatch(state: Readonly<GridStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
-        const input = splitGridStateInput(
+        let input = splitGridStateInput(
             state,
             this.hooks.getDetailState?.(),
             this.hooks.getFullWidthAddress !== undefined,
+            this.hooks.detailEnabled,
+            true,
+            true,
         );
+        const currentFocus = this.getFocusPosition();
+        if (
+            input.focus === null &&
+            currentFocus?.kind !== 'fullWidth' &&
+            currentFocus?.kind !== 'region'
+        )
+            input = { ...input, focus: undefined };
+        const previousPending = this.pendingPins;
+        if (
+            input.pinnedTotals !== undefined &&
+            JSON.stringify(input.pinnedTotals) !==
+                JSON.stringify(this.pinnedRowsController?.getSnapshot().totals ?? false)
+        ) {
+            const snapshot = this.ensurePinnedRowsController().getSnapshot();
+            this.pendingPins = {
+                top: snapshot.top.supplied,
+                bottom: snapshot.bottom.supplied,
+                totals: input.pinnedTotals,
+            };
+        }
+        try {
+            this.applyStateInput(input, source);
+        } finally {
+            this.pendingPins = previousPending;
+        }
+    }
+
+    private applyStateInput(
+        input: ReturnType<typeof splitGridStateInput>,
+        source: GridEventSource,
+    ): void {
         const restoredSelection =
             input.selection === undefined
                 ? undefined
@@ -5516,7 +6055,9 @@ export class GridCommandPipeline<T extends object> {
                 input.columns === undefined &&
                 authored === owner?.getSnapshot() &&
                 restoredSelection === undefined &&
-                input.focus === undefined
+                input.focus === undefined &&
+                input.details === undefined &&
+                this.pendingPins === undefined
             )
                 return;
             if (authored.mode === 'flat' || !runtime || !owner)
@@ -5530,6 +6071,7 @@ export class GridCommandPipeline<T extends object> {
                 input.columns,
                 restoredSelection,
                 input.focus,
+                input.details,
             );
             return;
         }
@@ -5669,7 +6211,14 @@ export class GridCommandPipeline<T extends object> {
                   )
                 : this.prepareColumns(input.columns, finalRowCount);
             const columnChange = columns?.state !== previousState.columns ? columns : null;
-            if (!change && !columnChange && !disableHierarchy && input.focus === undefined) {
+            if (
+                !change &&
+                !columnChange &&
+                !disableHierarchy &&
+                input.focus === undefined &&
+                input.details === undefined &&
+                this.pendingPins === undefined
+            ) {
                 if (restoredSelection !== undefined)
                     this.commitSelection(
                         this.prepareRestoredSelection(
@@ -5697,7 +6246,19 @@ export class GridCommandPipeline<T extends object> {
                 candidatePage,
                 undefined,
                 sourceTransition?.transition,
+                this.hooks.detailEnabled
+                    ? { identity: asyncIdentity, details: input.details }
+                    : undefined,
             );
+            if (
+                !change &&
+                !columnChange &&
+                !disableHierarchy &&
+                input.focus === undefined &&
+                restoredSelection === undefined &&
+                !presentation.preparedDetail
+            )
+                return;
             if (
                 asyncQueryChanged &&
                 restoredSelection &&
@@ -5754,7 +6315,9 @@ export class GridCommandPipeline<T extends object> {
                           true,
                       ),
                   )
-                : input.focus === null && this.getFocusPosition()?.kind === 'fullWidth'
+                : input.focus === null &&
+                    (this.getFocusPosition()?.kind === 'fullWidth' ||
+                        this.getFocusPosition()?.kind === 'region')
                   ? this.focusModel.prepareFocus(null)
                   : asyncQueryChanged
                     ? this.focusModel.prepareReconcile({
@@ -5836,7 +6399,8 @@ export class GridCommandPipeline<T extends object> {
                         (change.sortChanged || change.filterChanged || change.paginationChanged),
                     columns: columnChange,
                     previousState,
-                    rowMutation: change !== null || disableHierarchy,
+                    rowMutation:
+                        change !== null || disableHierarchy || presentation.preparedDetail != null,
                     presentation,
                     selection,
                     focus,
@@ -6056,7 +6620,11 @@ export class GridCommandPipeline<T extends object> {
         this.rowAnchor = null;
         this.cellAnchor = null;
         this.initialSelection = undefined;
+        this.initialDetails = undefined;
         this.savedEmptySelection = null;
+        this.pinnedRowsController?.destroy();
+        this.pinnedRowsController = undefined;
+        this.pendingPins = undefined;
         this.emptySelection = null;
         this.focusRowModelRevision = -1;
         this.identityModel?.destroy();
@@ -6106,8 +6674,22 @@ export class GridCommandPipeline<T extends object> {
             rowTransaction,
             cellChanges,
             historyReason,
-            detail,
+            detail: suppliedDetail,
         } = context;
+        const preparedDetail = presentation?.preparedDetail;
+        const preparedPins = presentation?.pinnedRows;
+        preparedPins?.assertCanCommit();
+        preparedDetail?.assertCanCommit();
+        preparedDetail?.commit();
+        preparedPins?.accept();
+        const detail =
+            suppliedDetail ??
+            (preparedDetail
+                ? {
+                      state: preparedDetail.state,
+                      previousState: preparedDetail.previousState,
+                  }
+                : undefined);
         const committedVersion = ++this.transactionVersion;
         if (rowMutation) this.modelVersion++;
         this.hooks.onMutationAccepted?.(source, committedVersion, resetScrollTop);
@@ -6208,10 +6790,37 @@ export class GridCommandPipeline<T extends object> {
         preparedPage?: Readonly<{ windowStart: number; windowLength: number }>,
         heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>,
         heightSourceTransition?: Readonly<SourceHeightTransition>,
+        advanced?: Readonly<{
+            identity?: RowIdentityModel<T>;
+            details?: Readonly<import('../types').DetailState>;
+        }>,
     ): Readonly<PreparedPresentation<T>> {
+        const pinnedRows = this.pinnedRowsController
+            ? this.runDatasourceCallback(() => this.preparePinnedRowsPresentation(heightHierarchy))
+            : undefined;
         const candidate = Object.freeze({
             state,
-            ...(this.hooks.prepareRowHeights ? { heightOwner: model } : undefined),
+            ...(pinnedRows
+                ? {
+                      pinnedRows,
+                      pinnedRowsIntent:
+                          this.pendingPins || pinnedRows.dataChanged
+                              ? ('command' as const)
+                              : ('external' as const),
+                  }
+                : {}),
+            ...(this.hooks.prepareRowHeights
+                ? { heightOwner: model, heightRows: model }
+                : undefined),
+            ...(this.hooks.detailEnabled
+                ? {
+                      heightIdentity:
+                          advanced?.identity ??
+                          heightHierarchy?.getIdentity() ??
+                          (model === this.rowModel ? (this.identityModel ?? undefined) : undefined),
+                      detailState: advanced?.details ?? this.initialDetails,
+                  }
+                : undefined),
             layout: columns?.layout ?? this.columnModel.getLayoutSnapshot(),
             rowCount,
             totalRowCount: totalRowCount ?? model.getTotalRowCount(),
@@ -6271,13 +6880,18 @@ export class GridCommandPipeline<T extends object> {
                       }
                     : undefined,
         });
-        const commit = this.hooks.preparePresentation
-            ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
-            : undefined;
+        const commit: import('./GridCommandContext').PreparedPresentationCommit<T> | undefined =
+            this.hooks.preparePresentation
+                ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
+                : pinnedRows
+                  ? (): void => pinnedRows.accept()
+                  : undefined;
         return Object.freeze({
             ...candidate,
             commit,
             ...(commit?.fullWidth ? { fullWidth: commit.fullWidth } : undefined),
+            ...(commit?.detailChange ? { preparedDetail: commit.detailChange } : undefined),
+            ...(commit?.pinnedBudget ? { pinnedBudget: commit.pinnedBudget } : undefined),
         });
     }
 
@@ -6310,12 +6924,14 @@ export class GridCommandPipeline<T extends object> {
                         deferSourceRevision: true,
                     });
                 if (
-                    this.hooks.getFullWidthAddress &&
+                    (this.hooks.getFullWidthAddress || this.hooks.detailEnabled) &&
                     !(rows instanceof ClientSideRowModel) &&
                     !identity.isStable()
                 )
                     throw new RowIdentityError(
-                        'Full-width source rows require stable identity',
+                        this.hooks.detailEnabled
+                            ? 'Detail source rows require stable identity'
+                            : 'Full-width source rows require stable identity',
                         [],
                     );
                 if (this.identityRequired) identity.prepareClient();
@@ -6495,6 +7111,19 @@ export class GridCommandPipeline<T extends object> {
                     previousDetail: detail.previousState,
                 }),
             );
+        const pins = presentation?.pinnedRows;
+        if (pins?.dataChanged)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'pinnedRowsChanged',
+                    pinnedRows: pins.snapshot.metadata,
+                    previousPinnedRows: pins.previous.metadata,
+                }),
+            );
+        const pinSettingsChanged =
+            pins !== undefined &&
+            JSON.stringify(pins.snapshot.totals) !== JSON.stringify(pins.previous.totals);
         if (change?.sortChanged) {
             events.push(Object.freeze({ ...base, type: 'sortChanged', sort: state.sort }));
         }
@@ -6537,7 +7166,14 @@ export class GridCommandPipeline<T extends object> {
                     previousFocus: focus.previousFocus,
                 }),
             );
-        if (change || columns || changedSelection || hierarchyChanged || detail) {
+        if (
+            change ||
+            columns ||
+            changedSelection ||
+            hierarchyChanged ||
+            detail ||
+            pinSettingsChanged
+        ) {
             events.push(
                 Object.freeze({
                     ...base,

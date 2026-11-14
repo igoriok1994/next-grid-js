@@ -102,6 +102,155 @@ function input(
     };
 }
 
+test('WP5 totals client projection moves before pagination and survives commit, clear and rejected disposal', () => {
+    let totalHeightCallbacks = 0;
+    const source = input(
+        rows,
+        {
+            rowGrouping: { columns: ['country'] },
+            valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
+            defaultExpandedDepth: 'all',
+            groupTotals: true,
+            grandTotal: true,
+        },
+        { version: 1, pagination: { enabled: true, page: 0, pageSize: 2 } },
+    );
+    const candidate = clientModule.prepareClientHierarchy({
+        ...source,
+        pinnedTotals: { group: 'top', grand: 'bottom', placement: 'move' },
+        rowHeights: {
+            estimate: 13.5,
+            minHeight: 8,
+            maxHeight: 100000,
+            getHeight: (params) => {
+                if (params.kind === 'synthetic' && params.node.kind === 'aggregate')
+                    totalHeightCallbacks++;
+                return 13.5;
+            },
+        },
+    });
+    assert.equal(candidate.counts.visibleNodes, 6);
+    assert.equal(candidate.counts.sourceRows, 4);
+    assert.equal(candidate.hierarchy.getPinnedTotals()!.top.length, 2);
+    assert.equal(candidate.hierarchy.getPinnedTotals()!.bottom.length, 1);
+    let hierarchy = candidate.commit();
+    assert.equal(
+        hierarchy.getPinnedTotalCellValue(hierarchy.getPinnedTotals()!.bottom[0], 'amount', true),
+        100,
+    );
+    assert.equal(hierarchy.getCounts().visibleNodes, 6);
+    assert.equal(hierarchy.getRowGeometry()!.dataCount, 2);
+    assert.equal(totalHeightCallbacks, 0);
+    const underlying = hierarchy.getBuildContext().index;
+    assert.throws(
+        () =>
+            clientModule.prepareClientHierarchyPinnedTotals(
+                hierarchy,
+                { group: 'top', placement: 'copy' },
+                { top: 99, bottom: 0 },
+            ),
+        /100/,
+    );
+    assert.equal(hierarchy.getCounts().visibleNodes, 6);
+    const copy = clientModule.prepareClientHierarchyPinnedTotals(hierarchy, {
+        group: 'top',
+        placement: 'copy',
+    });
+    assert.equal(copy.hierarchy.getCounts().visibleNodes, 9);
+    copy.dispose();
+    assert.equal(underlying.getVisibleCount(), 9);
+    assert.equal(hierarchy.getCounts().visibleNodes, 6);
+    hierarchy = clientModule.prepareClientHierarchyPinnedTotals(hierarchy, false).commit();
+    assert.equal(hierarchy.getCounts().visibleNodes, 9);
+    assert.equal(hierarchy.getPinnedTotals(), undefined);
+    assert.equal(underlying.getVisibleCount(), 9);
+    hierarchy.destroy();
+    source.identity.destroy();
+});
+
+test('WP5 moved totals remain excluded through direct client height patches', () => {
+    const source = input(rows, {
+        rowGrouping: { columns: ['country'] },
+        valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
+        defaultExpandedDepth: 'all',
+        groupTotals: true,
+        grandTotal: true,
+    });
+    const hierarchy = clientModule
+        .prepareClientHierarchy({
+            ...source,
+            pinnedTotals: { group: 'top', grand: 'bottom', placement: 'move' },
+            rowHeights: { estimate: 13.5, minHeight: 8, maxHeight: 100000 },
+        })
+        .commit();
+    const node = hierarchy.getDisplayedRowNode(4)!;
+    const handle = hierarchy.getBuildContext().view.getAt(4)!.handle;
+    assert.ok(handle !== undefined);
+    const pins = hierarchy.getPinnedTotals();
+    const patch = hierarchy.prepareHeightPatch([{ handle, height: 47.5 }]);
+    assert.equal(patch.geometry.dataCount, 6);
+    assert.equal(patch.geometry.heightOf(4), 47.5);
+    patch.commit();
+    assert.equal(patch.getCommittedGeometry().dataCount, 6);
+    assert.equal(patch.getCommittedGeometry().heightOf(4), 47.5);
+    assert.deepEqual(hierarchy.getDisplayedRowNode(4)!.key, node.key);
+    assert.equal(hierarchy.getPinnedTotals(), pins);
+});
+
+test('WP5 totals client filtering and collapse retain aggregate scope and pre-projection eligibility', () => {
+    for (const aggregationScope of ['filtered', 'all'] as const) {
+        const source = input(
+            rows,
+            {
+                rowGrouping: { columns: ['country'] },
+                valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
+                defaultExpandedDepth: 'all',
+                groupTotals: true,
+                grandTotal: true,
+                aggregationScope,
+            },
+            { version: 1, filters: { country: { type: 'text', operator: 'equals', value: 'US' } } },
+        );
+        const owner = new HierarchyStateModel(source.state);
+        const state = owner.getSnapshot();
+        assert.notEqual(state.mode, 'flat');
+        if (state.mode === 'flat') throw new Error('Expected grouped state');
+        let hierarchy = clientModule
+            .prepareClientHierarchy({
+                ...source,
+                state,
+                pinnedTotals: { group: 'top', grand: 'bottom', placement: 'move' },
+            })
+            .commit();
+        assert.equal(hierarchy.getCounts().visibleNodes, 4);
+        assert.equal(hierarchy.getCounts().eligibleRows, 3);
+        assert.equal(hierarchy.getPinnedTotals()!.top.length, 1);
+        assert.equal(
+            hierarchy.getPinnedTotals()!.bottom[0].node.values.amount,
+            aggregationScope === 'all' ? 100 : 90,
+        );
+        const node = hierarchy.getDisplayedRowNode(0)!;
+        if (node.key.mode !== 'group' || node.key.kind !== 'branch')
+            throw new Error('Expected group branch');
+        const branch = { ...node.key, kind: 'branch' as const };
+        const old = hierarchy;
+        hierarchy = clientModule
+            .prepareClientHierarchyExpansion(
+                hierarchy,
+                owner,
+                hierarchy.getBranchHandle(branch)!,
+                false,
+            )!
+            .commit();
+        assert.equal(hierarchy.getCounts().visibleNodes, 1);
+        assert.equal(hierarchy.getPinnedTotals()!.top.length, 0);
+        assert.equal(hierarchy.getPinnedTotals()!.bottom.length, 1);
+        old.destroy();
+        hierarchy.destroy();
+        source.identity.destroy();
+    }
+});
+
 function display(hierarchy: ClientHierarchy<Row>): string[] {
     return Array.from({ length: hierarchy.getCounts().pageNodes }, (_, index) => {
         const node = hierarchy.getDisplayedRowNode(index)!;

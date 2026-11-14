@@ -73,11 +73,48 @@ accepted corrections per causal epoch. Offscreen application content is disposed
 
 Full-width targets participate in row selection and v5 focus state, but contain no
 addressable grid cells: intersecting cell ranges/edit/clipboard/fill commands reject.
-Source-row data mutations remain separate. Measured detail, pinned regions, spans
+Source-row data mutations remain separate. Pinned regions, spans
 and pivot combinations remain guarded until their owning packages. WP3 passed its
 desktop-first functional gate on2026-11-06; exact verification and limitations are
 in the [execution record](./planning/phase-8-progress.md#wp3-final-closure-2026-11-06).
 This does not declare Phase8 complete or actual touch/screen-reader support.
+
+## Master/Detail
+
+`detail: { isMaster, renderer }` adds a parent-owned region beside a loaded real
+master. `setDetailExpanded(row, expanded)` accepts a row ID/display index or a real
+hierarchy node address. Groups, totals, fillers and unloaded holes cannot expand.
+The admitted desktop source matrix covers client flat/group/path/nested views and
+loaded direct, infinite, server-side, viewport and server-grouped sources. WP4's
+three-engine runtime gate and focused Storybook gate passed on2026-11-08; this
+does not establish physical-device or screen-reader support.
+
+Detail's default estimate is200px and `measureHeight` defaults totrue. Set it tofalse
+for a fixed estimate. Bounds,0.5px tolerance and the three-correction causal limit
+use the same measurement machinery as full-width content, but separate tickets
+and extents. `resetRowHeights()` (or a list of real master addresses) invalidates
+the corresponding body and detail measurements without changing data versions.
+
+The renderer receives the real address/data, document, parent API, display index,
+mountGeneration, AbortSignal and `registerChild(child)`. It may return a promise.
+Return an owned same-document HTMLElement with `destroy()`; optional synchronous
+`update(params)` must preserve that root. Register nested Grids for parent-owned
+cleanup; unregister before destroying them yourself. Collapse, recycling, source/
+query retirement and destroy abort the task and release children/content. A late
+ignored-abort result is disposed, never adopted. Offscreen DOM is not cached.
+
+Detail pixels never add page items, semantic data rows, TSV rows or cell-range
+operands. Normal master editing/selection stays enabled. Native controls and child
+viewports keep their own input; an unconsumed Escape returns to the master toggle
+or surviving parent root without scrolling a removed master back into view.
+
+v5 state stores only normalized `details` addresses, never content/data/children.
+Client rows without stable IDs use source coordinates qualified by their data
+epoch; refresh/replacement retires that state. Nonclient masters require stable IDs
+before application callbacks. ID lookup for unloaded/offscreen direct rows needs
+the source's lookup or an already accepted coordinate witness, not a dataset scan.
+Mixed column/processing/detail restore prepares all members before publication.
+Storybook: Advanced Layout / Async Master Detail and Nested Detail Grid.
 
 ## Usage
 
@@ -132,6 +169,55 @@ Give the container an explicit width and height. The root entry loads the grid s
 
 ## Public Contracts
 
+### Pinned Rows And Totals (WP5)
+
+WP5 passed its admitted desktop gate on2026-11-13; exact results, interrupted
+attempts and reuse boundaries are in the [closure record](./planning/phase-8-progress.md#wp5-final-closure-2026-11-13).
+`pinnedRows: { top, bottom }` takes explicit `{ id, data }` records. IDs must be
+unique within each region; the same ID in the body or the other region is distinct.
+The grid snapshots/freezes record wrappers, not application data. Update supplied
+data through replacement objects in `setPinnedRows`; payloads are not deep-diffed.
+Body `getRowId`
+is not required merely to supply pins. Each region has a combined limit of100
+supplied rows and projected totals, checked atomically before publication.
+
+- `setPinnedRows(region, rows)` replaces one supplied region; `getPinnedRows(region)`
+  returns its readonly supplied snapshot, not projected totals.
+- `clearPinnedRows()` clears both regions and disables totals projection until
+  `setPinnedTotals(options)` explicitly reactivates it. Emptying one supplied region
+  does not disable projection.
+- `pinnedTotals: { group?: 'top' | 'bottom', grand?: 'top' | 'bottom', placement:
+'copy' | 'move' }` projects complete exposed hierarchy totals before pagination.
+  Copy preserves body totals; move excludes them before body counts/page geometry.
+  Unloaded remote groups are not summed or fetched to fabricate totals.
+- `variableRowHeights.getHeight` receives `kind:'pinned'` with real data, qualified
+  address and dataVersion for supplied rows; synthetic totals retain their synthetic
+  context. Height-only changes do not advance pinned data revisions.
+- `minBodyHeight` defaults to80px. Explicit commands validate future header/footer/
+  scrollbar geometry. External shrink clips region prefixes proportionally and
+  offers **Clear pinned rows**, separately from column **Unpin all columns**.
+  There is no independent region scrollbar; partially clipped rows cannot claim
+  to be fully ensured visible.
+- `setFocusedRegionCell(address, colId, options?)` and `ensureRegionCellVisible`
+  use qualified `pinned`/`pinnedTotal` addresses. Pins support one-cell text copy,
+  not row/range selection, edit, cut, paste, delete, fill, detail or full-width.
+  Retained body ranges never override a focused pinned cell. Renderer controls
+  enter with F2/Enter and return with unconsumed Escape; they are not editors.
+- `pinnedCellRenderer` is optional and has its own qualified params, without
+  fictitious sourceIndex/displayIndex/dataEpoch. It shares the body renderer
+  mount/update/destroy ownership rules. Without it, supplied cells use formatted
+  text; synthetic totals never enter data getters/custom data renderers.
+- `pinnedRowsChanged` carries metadata/addresses, not borrowed row payloads.
+  State v5 persists projection settings and qualified focus, not supplied data,
+  resolved heights, DOM or caches. Restoring missing region targets clears focus.
+  Source/page counts exclude pins; root ARIA row counts include them.
+
+The only native scroll owner remains the body viewport. Optional top/bottom pools
+share horizontal coordination, rendering, errors, input ownership and the parent
+4096 row/content-shell /262144 cell-slot allocation limits. Android, actual screen
+reader announcements and previously deferred compositor environments remain
+unverified. Stories: `Pinned Rows And Recovery`, `Pinned Totals`.
+
 ### Variable Heights
 
 `variableRowHeights: { getHeight }` opts into indexed body geometry.
@@ -156,7 +242,8 @@ page/filter state and data/history events unchanged. Off-page flat callbacks wit
 stable identity use `{kind:'source',sourceIndex,dataEpoch}`; stale epochs reject.
 This address is height-specific and does not widen editing/transaction addresses.
 Intrinsic measurement is installed for full-width rows through ResizeObserver and
-the shared grid frame; `detail.measureHeight: true` remains guarded for WP4.
+the shared grid frame. WP4 also verifies intrinsic detail measurement, with
+separate tickets and default measureHeight=true.
 The WP2 numerical gate alone did not establish observer support. See the
 [WP2 plan](./planning/phase-8-implementation.md#wp2-variable-heights-sparse-pixels-and-anchors).
 The16m native canvas can quantize distant endpoint alignment; this is not permission
@@ -535,7 +622,7 @@ Flat selection continues emitting selection `version: 1`; legacy grid state v3 a
 
 ### Column State And Sizing
 
-`getState()` emits `version: 4`, a complete `columns: { version: 1, columns: [...] }` snapshot, a selection snapshot and the authored `hierarchy` state (`flat`, `group` or `tree`). Each ordered column item contains `colId`, authored `width`, `isVisible`, `pinned`, and `flex`. Legacy v1/v2/v3 patches leave omitted state groups unchanged; legacy constructor state uses definition defaults and empty selection. Full column restore always restores order; partial patches preserve omitted order/fields/flex unless explicitly requested. Focus is transient, not serialized.
+`getState()` emits `version: 5`, a complete `columns: { version: 1, columns: [...] }` snapshot, a selection snapshot and the authored `hierarchy` state (`flat`, `group` or `tree`). Each ordered column item contains `colId`, authored `width`, `isVisible`, `pinned`, and `flex`. Legacy v1-v4 patches leave omitted state groups unchanged; legacy constructor state uses definition defaults and empty selection. Full column restore always restores order; partial patches preserve omitted order/fields/flex unless explicitly requested. Ordinary body/header focus is transient; v5 persists installed full-width/region focus, detail expansion and pinnedTotals settings, never supplied pinned payloads.
 
 ```ts
 const columns = grid.getColumnState();

@@ -453,6 +453,102 @@ for (const Model of [InfiniteRowModel, ServerSideRowModel]) {
     });
 }
 
+test('WP4 viewport keeps retained measured content across range requests and payload publication', () => {
+    const model = new ViewportRowModel<Row>({
+        initialRowCount: { kind: 'known', count: 100_000 },
+        getRowId: (row): string => row.id,
+        datasource: {
+            connect: (consumer): ViewportSubscription => ({
+                setViewport: (request): void =>
+                    consumer.push({
+                        generation: request.generation,
+                        version: 1,
+                        startRow: request.firstRow,
+                        rows: Array.from(
+                            { length: request.lastRow - request.firstRow + 1 },
+                            (_, i) => ({ id: String(request.firstRow + i) }),
+                        ),
+                    }),
+                destroy: (): void => {},
+            }),
+        },
+    });
+    const viewport = new ViewportModel(26, 0);
+    viewport.update({ width: 400, height: 200, scrollTop: 0, scrollLeft: 0 });
+    const controller = new GridSourceHeightController<Row>({
+        viewport,
+        rowHeight: 26,
+        bounds: { minHeight: 8, maxHeight: 100_000 },
+        options: {},
+        getFullWidth: ({ data }): boolean => data.id === '1',
+        fullWidthHeight: 26,
+        getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+            scrollTop: 0,
+            scrollLeft: 0,
+        }),
+        writeOffsets: (): void => {},
+    });
+    const view = {
+        model,
+        read: (rank: number): Readonly<DataRowHeightParams<Row>> | undefined => {
+            const data = model.getRow(rank);
+            return data
+                ? { kind: 'data', data, sourceIndex: rank, dataVersion: model.getDataVersion() }
+                : undefined;
+        },
+    };
+    try {
+        model.setRange({ first: 0, last: 9 });
+        model.flushPendingDatasourceChanges();
+        controller.prepare(view, 100_000, true).accept!();
+        controller.prepareMeasuredValues(new Map([[1, 120]]), 2048).accept!();
+        const revision = model.getDataVersion();
+        const pending = model.getPendingDatasourceRevision();
+        model.setRange({ first: 0, last: 7 });
+        assert.equal(
+            model.getDataVersion(),
+            revision,
+            'request generation is not accepted payload',
+        );
+        assert.equal(controller.getFullWidthRows({ first: 0, last: 7 }).get(1)?.data.id, '1');
+        assert.equal(controller.getMeasurementGeometry()!.heightOf(1), 120);
+        assert.notEqual(model.getPendingDatasourceRevision(), pending);
+        model.flushPendingDatasourceChanges();
+        assert.ok(model.getDataVersion() > revision);
+        controller.prepare(view, 100_000, true).accept!();
+        assert.equal(
+            controller.getMeasurementGeometry()!.heightOf(1),
+            120,
+            'same-master pixels seed its next content measurement',
+        );
+        controller.prepareMeasuredValues(new Map([[1, 180]]), 2048).accept!();
+        assert.equal(
+            controller.getMeasurementGeometry()!.heightOf(1),
+            180,
+            'new content measurements replace the estimate',
+        );
+        controller.prepare(view, 100_000, true, true).accept!();
+        assert.equal(
+            controller.getMeasurementGeometry()!.heightOf(1),
+            26,
+            'explicit reset discards the seed',
+        );
+        controller.prepareMeasuredValues(new Map([[1, 180]]), 2048).accept!();
+        model.invalidate();
+        model.setRange({ first: 0, last: 7 });
+        model.flushPendingDatasourceChanges();
+        controller.prepare(view, 100_000, true).accept!();
+        assert.equal(
+            controller.getMeasurementGeometry()!.heightOf(1),
+            26,
+            'query/refresh retires the old owner estimate',
+        );
+    } finally {
+        controller.destroy();
+        model.destroy();
+    }
+});
+
 test('viewport classifies only flushed loaded demand and leaves pending acknowledgement untouched', () => {
     let consumer: Readonly<ViewportConsumer<Row>> | undefined;
     let generation = 0;

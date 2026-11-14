@@ -143,6 +143,43 @@
     flex-shrink: 0;
 }
 
+.grid-pinned-rows {
+    position: relative;
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow: hidden;
+    direction: ltr;
+    background: var(--next-grid-pinned-row-background, var(--next-grid-bg-color, #ffffff));
+
+    > .grid-pinned-rows-center,
+    > .grid-pinned-rows-start,
+    > .grid-pinned-rows-end {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        overflow: hidden;
+    }
+
+    .grid-pinned-rows-center-content,
+    .grid-pinned-rows-side-content {
+        position: relative;
+        height: 100%;
+    }
+
+    .grid-pinned-rows-start,
+    .grid-pinned-rows-end {
+        background: inherit;
+    }
+}
+
+.grid-pinned-rows-top {
+    box-shadow: inset 0 -1px var(--next-grid-border-color, #dddddd);
+}
+
+.grid-pinned-rows-bottom {
+    box-shadow: inset 0 1px var(--next-grid-border-color, #dddddd);
+}
+
 .grid-interaction-root {
     display: flex;
     flex-direction: column;
@@ -525,7 +562,9 @@
     .grid-header-pinned-left,
     .grid-header-pinned-right,
     .grid-body-pinned-left,
-    .grid-body-pinned-right {
+    .grid-body-pinned-right,
+    .grid-pinned-rows-start,
+    .grid-pinned-rows-end {
         position: absolute;
         top: 0;
         overflow: hidden;
@@ -824,7 +863,8 @@
 
 .grid-pagination-button,
 .grid-pagination-page-size,
-.grid-columns-unpin-all {
+.grid-columns-unpin-all,
+.grid-rows-clear-pinned {
     height: 26px;
     color: var(--next-grid-text-primary, #1a1a1a);
     background: var(--next-grid-control-bg, #ffffff);
@@ -842,7 +882,8 @@
     }
 }
 
-.grid-columns-unpin-all {
+.grid-columns-unpin-all,
+.grid-rows-clear-pinned {
     max-width: 100%;
     height: auto;
     min-height: 26px;

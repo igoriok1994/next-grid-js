@@ -172,6 +172,78 @@ async function children(
     await flush();
     return data;
 }
+
+test('WP5 totals remote view projects only complete facts without demand and preserves sparse counts', async () => {
+    const h = harness(2, 2, true);
+    await root(h);
+    expand(h, 0);
+    expand(h, 4);
+    const requests = h.pending.length;
+    const view = new RemoteHierarchyView({
+        model: h.model,
+        autoColumnId: '__next_grid_group__',
+        pinnedTotals: { group: 'top', grand: 'bottom', placement: 'move' },
+    });
+    assert.equal(view.getCounts().visibleNodes, 7);
+    assert.equal(view.getCounts().sourceRows, null);
+    assert.equal(view.getPinnedTotals()!.top.length, 1);
+    assert.equal(view.getPinnedTotals()!.top[0].node.values.amount, 30);
+    assert.equal(view.getPinnedTotals()!.bottom[0].node.values.amount, 1000);
+    assert.equal(
+        view.getDisplayedRowNode(3)!.kind,
+        'aggregate',
+        'partial North total remains in body',
+    );
+    assert.equal(view.getRowGeometry()!.dataCount, 7);
+    assert.equal(h.pending.length, requests);
+    assert.throws(
+        () =>
+            new RemoteHierarchyView({
+                model: h.model,
+                autoColumnId: '__next_grid_group__',
+                pinnedTotals: { group: 'top', placement: 'copy' },
+                pinnedSuppliedCounts: { top: 100, bottom: 0 },
+            }),
+        /100/,
+    );
+    assert.equal(h.view().getCounts().visibleNodes, 9);
+    assert.equal(typeof view.withPinnedTotals, 'function');
+    const restored = view.withPinnedTotals(false);
+    assert.equal(restored.getCounts().visibleNodes, 9);
+    assert.equal(restored.getPinnedTotals(), undefined);
+    assert.equal(
+        view.getCounts().visibleNodes,
+        7,
+        'preparation does not mutate accepted source/view',
+    );
+    assert.equal(
+        view.getPinnedTotalCellValue(view.getPinnedTotals()!.bottom[0], 'amount', true),
+        1000,
+    );
+    assert.equal(h.pending.length, requests);
+    h.model.destroy();
+});
+
+test('WP5 totals remote height patch excludes moved pixels before page geometry', async () => {
+    const h = harness(2, 2, true);
+    await root(h);
+    expand(h, 0);
+    expand(h, 4);
+    await children(h, 1, 'north');
+    const view = new RemoteHierarchyView({
+        model: h.model,
+        autoColumnId: '__next_grid_group__',
+        pinnedTotals: { group: 'top', grand: 'bottom', placement: 'move' },
+    });
+    assert.equal(view.getCounts().visibleNodes, 6);
+    const south = h.model.getHierarchyStore()!.getAt(4)!;
+    const patch = view.prepareHeightPatch([{ handle: south.handle!, height: 55 }]);
+    assert.equal(patch.geometry.dataCount, 6);
+    assert.equal(patch.geometry.heightOf(3), 55);
+    patch.commit();
+    assert.equal(patch.getCommittedGeometry().heightOf(3), 55);
+    h.model.destroy();
+});
 test('full-width server leaves share the index height candidate without classifying groups or fetching', async () => {
     const h = harness(2, 2, true);
     await root(h);

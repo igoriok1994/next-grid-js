@@ -1,6 +1,6 @@
 import type { DisplayNodeAddress } from '../data/hierarchy/HierarchyTypes';
 import type { RowAddress } from './rows';
-import type { FullWidthFocusPosition } from './layout';
+import type { FullWidthFocusPosition, RegionFocusPosition } from './layout';
 import type {
     PivotResultCellAddress,
     PivotResultColumnAddress,
@@ -23,6 +23,7 @@ export type FocusPosition =
       ))
     | { readonly kind: 'header'; readonly colId: string }
     | FullWidthFocusPosition
+    | RegionFocusPosition
     | null;
 
 export interface FocusOptions {

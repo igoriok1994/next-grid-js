@@ -2,6 +2,7 @@ import {
     prepareClientHierarchy,
     prepareClientHierarchyExpansion,
     prepareClientHierarchyKnownExpansion,
+    prepareClientHierarchyPinnedTotals,
     ClientHierarchy,
     type ClientHierarchyInput,
 } from '../data/hierarchy/ClientHierarchy.ts';
@@ -12,6 +13,7 @@ import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
 import type { HierarchyCounts } from '../data/hierarchy/HierarchyTypes';
 import type { HierarchyProjection } from '../data/hierarchy/HierarchyIndex';
 import type { PaginationState } from '../types';
+import type { PinnedTotalsOptions, PinnedRowRegion } from '../types/layout';
 import type { LegacyGridState } from '../types';
 import type { PreparedAggregates } from '../data/hierarchy/AggregationService';
 import type { RemoteRowModel } from '../model/RemoteRowModel';
@@ -41,7 +43,7 @@ import { reconciliationColumns } from './SelectionReconciliation.ts';
 
 export interface HierarchyFocusInput<T extends object> {
     readonly model: FocusModel;
-    readonly focus: NonNullable<FocusPosition>;
+    readonly focus: Exclude<NonNullable<FocusPosition>, { readonly kind: 'region' }>;
     readonly view: HierarchyAddressView<T>;
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
     readonly previousLayout: Readonly<ColumnLayoutSnapshot<T>>;
@@ -452,6 +454,20 @@ export function prepareGridHierarchy<T extends object>(
         view.dispose();
         throw error;
     }
+}
+
+export function prepareGridHierarchyPinnedTotals<T extends object>(
+    previous: ClientHierarchy<T>,
+    options: false | Readonly<PinnedTotalsOptions>,
+    suppliedCounts: Readonly<Record<PinnedRowRegion, number>>,
+): Readonly<PreparedGridHierarchy<T>> {
+    const view = prepareClientHierarchyPinnedTotals(previous, options, suppliedCounts);
+    return Object.freeze({
+        view,
+        assertCanCommit: view.assertCanCommit,
+        commit: view.commit,
+        dispose: view.dispose,
+    });
 }
 
 export function prepareGridHierarchyExpansion<T extends object>(

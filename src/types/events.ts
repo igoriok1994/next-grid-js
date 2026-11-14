@@ -10,6 +10,7 @@ import type {
 } from './editing';
 import type { FocusPosition, SelectionState } from './interaction';
 import type { RowTransactionResult } from './rows';
+import type { PinnedRowsMetadata } from './layout';
 import type { FilterModel, GridState, PaginationState, SortModel } from './state';
 
 export type GridEventSource = 'api' | 'ui' | 'stateRestore' | 'datasource';
@@ -45,6 +46,12 @@ export interface DetailChangedEvent extends GridEventBase {
     readonly type: 'detailChanged';
     readonly detail: Readonly<import('./layout').DetailState>;
     readonly previousDetail: Readonly<import('./layout').DetailState>;
+}
+
+export interface PinnedRowsChangedEvent extends GridEventBase {
+    readonly type: 'pinnedRowsChanged';
+    readonly pinnedRows: Readonly<PinnedRowsMetadata>;
+    readonly previousPinnedRows: Readonly<PinnedRowsMetadata>;
 }
 
 export interface FilterChangedEvent extends GridEventBase {
@@ -173,6 +180,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    pinnedRowsChanged: PinnedRowsChangedEvent;
     detailChanged: DetailChangedEvent;
     datasourceChanged: DatasourceChangedEvent;
     historyChanged: HistoryChangedEvent;

@@ -70,12 +70,28 @@ test('uninstalled Phase 8 capability options never silently activate', () => {
     for (const extra of [
         { pivot: { pivotColumns: ['id'], measures: [] }, treeData: {} },
         { cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }] }] },
-        { pinnedRows: { top: [{ id: 'a', data: {} }] } },
-        { pinnedTotals: { grand: 'top', placement: 'copy' } },
         { pivotColumnLimit: 256 },
-        { minBodyHeight: 80 },
     ])
         assert.throws(() => normalizeGridOptions(options(extra)), /not installed/);
+});
+
+test('WP5 admits supplied rows, projection and vertical budget only with installed contracts', () => {
+    const normalized = normalizeGridOptions(
+        options({
+            pinnedRows: { top: [{ id: 'a', data: { id: 'summary' } }] },
+            pinnedTotals: { grand: 'bottom', placement: 'copy' },
+            minBodyHeight: 63.5,
+        }),
+    );
+    assert.equal(normalized.pinnedRows?.top?.[0].id, 'a');
+    assert.deepEqual(normalized.pinnedTotals, { grand: 'bottom', placement: 'copy' });
+    assert.equal(normalized.minBodyHeight, 63.5);
+    for (const extra of [
+        { minBodyHeight: 0 },
+        { pinnedRows: { top: [{ id: '', data: {} }] } },
+        { pinnedTotals: { placement: 'invalid' } },
+    ])
+        assert.throws(() => normalizeGridOptions(options(extra)));
 });
 
 test('disabled full-width measurement and explicit false allocate no observer', () => {
@@ -403,7 +419,7 @@ test('remote row spans reject before reading the datasource or renderer', () => 
     assert.equal(reads, 0);
 });
 
-test('missing content renderer and detail identity reject without invoking callbacks', () => {
+test('missing content renderer and unstable nonclient detail reject without invoking callbacks', () => {
     let calls = 0;
     const callback = (): never => {
         calls++;
@@ -412,10 +428,41 @@ test('missing content renderer and detail identity reject without invoking callb
     for (const extra of [
         { getFullWidth: callback },
         { detail: { isMaster: callback } },
-        { detail: { isMaster: callback, renderer: callback } },
-        { detail: { isMaster: callback, renderer: callback }, generateRowId: 'index' },
+        {
+            rowData: undefined,
+            rowSource: {
+                getRowCount: (): number => 10,
+                getRow: (): { id: string } => ({ id: 'a' }),
+            },
+            detail: { isMaster: callback, renderer: callback },
+        },
     ])
         assert.throws(() => normalizeGridOptions(options(extra)), /renderer|stable identity/i);
+    assert.equal(calls, 0);
+});
+
+test('WP4 client detail admits epoch identity, selection and editing with measured defaults', () => {
+    let calls = 0;
+    const callback = (): never => {
+        calls++;
+        throw new Error('callback invoked');
+    };
+    for (const extra of [
+        {},
+        { generateRowId: 'index' },
+        {
+            getRowId: (row: { id: string }): string => row.id,
+            rowSelection: { mode: 'multiple' },
+            cellSelection: { mode: 'range' },
+            columnDefs: [{ key: 'id', isEditable: true }],
+        },
+    ]) {
+        const normalized = normalizeGridOptions(
+            options({ ...extra, detail: { isMaster: callback, renderer: callback } }),
+        );
+        assert.equal(normalized.detail?.measureHeight, true);
+        assert.equal(normalized.detail?.estimatedHeight, 200);
+    }
     assert.equal(calls, 0);
 });
 

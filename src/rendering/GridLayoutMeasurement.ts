@@ -3,6 +3,7 @@ import type { ConstructionViewportMetrics } from './ConstructionViewportMetrics'
 import type { SurfaceViewportMetrics } from './SurfaceCoordinator';
 import { DomBuilder } from './DomBuilder';
 import { FooterRenderer } from './FooterRenderer';
+import { resolvePinnedRowBudget, type PinnedRowBudget } from '../model/PinnedRowModel';
 
 export interface GridPresentationInput {
     readonly canvasWidth: number;
@@ -10,6 +11,13 @@ export interface GridPresentationInput {
     readonly totalRowCount: number;
     readonly pagination: Readonly<PaginationState>;
     readonly pinBudgetExceeded: boolean;
+    readonly pinnedRows?: Readonly<{
+        topHeight: number;
+        bottomHeight: number;
+        minBodyHeight: number;
+        intent: 'command' | 'external';
+        previousTotal?: number;
+    }>;
 }
 
 export interface GridPresentationMetrics extends SurfaceViewportMetrics {
@@ -19,6 +27,7 @@ export interface GridPresentationMetrics extends SurfaceViewportMetrics {
     readonly headerRowHeight: number;
     readonly footerHeight: number;
     readonly bodyHeight: number;
+    readonly pinnedRows?: Readonly<PinnedRowBudget>;
 }
 
 /** Measures the future shell, not the current footer/scrollbar state; never binds data. */
@@ -33,20 +42,7 @@ export function measureGridPresentation(
             throw new Error('Grid canvas dimensions must be finite and nonnegative');
     if (!Number.isSafeInteger(input.totalRowCount) || input.totalRowCount < 0)
         throw new Error('Grid presentation row count must be a nonnegative safe integer');
-    if (!calibration.isMeasurable)
-        return Object.freeze({
-            nativeWidth: 0,
-            nativeHeight: 0,
-            nativeGutter: 0,
-            nativeScrollInset: 0,
-            overlayGuard: 0,
-            canvasWidth: input.canvasWidth,
-            canvasHeight: input.canvasHeight,
-            headerHeight: 0,
-            headerRowHeight: 0,
-            footerHeight: 0,
-            bodyHeight: 0,
-        });
+    if (!calibration.isMeasurable) return unmeasurablePresentation(input);
 
     const dom = DomBuilder.build(container);
     let footer: FooterRenderer | null = null;
@@ -74,6 +70,9 @@ export function measureGridPresentation(
             width: `${calibration.hostWidth}px`,
             height: `${calibration.hostHeight}px`,
         });
+        // The host can hide before ResizeObserver refreshes cached calibration.
+        if (input.pinnedRows && root.getClientRects().length === 0)
+            return unmeasurablePresentation(input);
         dom.bodyViewport.style.direction = 'ltr';
         dom.bodyViewport.style.scrollbarWidth = styleSource
             ? container.ownerDocument.defaultView!.getComputedStyle(
@@ -84,6 +83,56 @@ export function measureGridPresentation(
         dom.bodyContent.style.height = `${input.canvasHeight}px`;
         footer = new FooterRenderer(dom.footerWrapper, dom.footer);
         footer.render(input.pagination, input.totalRowCount, input.pinBudgetExceeded);
+        let pinnedRows: Readonly<PinnedRowBudget> | undefined;
+        if (input.pinnedRows) {
+            const baseFooter = dom.footerWrapper.hidden
+                ? 0
+                : dom.footerWrapper.getBoundingClientRect().height;
+            // The base native lane already excludes header, base footer and horizontal gutter.
+            const availableLane = dom.bodyViewport.clientHeight;
+            const provisional = resolvePinnedRowBudget({
+                ...input.pinnedRows,
+                availableLane,
+                recoveryHeight: 0,
+                measurable: true,
+                intent: 'external',
+            });
+            let recoveryHeight = 0;
+            if (provisional.pinBudgetExceeded && availableLane > 0) {
+                footer.render(
+                    input.pagination,
+                    input.totalRowCount,
+                    input.pinBudgetExceeded,
+                    false,
+                    true,
+                );
+                recoveryHeight = Math.max(
+                    0,
+                    dom.footerWrapper.getBoundingClientRect().height - baseFooter,
+                );
+            }
+            pinnedRows = resolvePinnedRowBudget({
+                ...input.pinnedRows,
+                availableLane,
+                recoveryHeight,
+                measurable: true,
+                recoveryAvailable: provisional.pinBudgetExceeded && availableLane > 0,
+            });
+            footer.render(
+                input.pagination,
+                input.totalRowCount,
+                input.pinBudgetExceeded,
+                false,
+                pinnedRows.recoveryVisible,
+            );
+            for (const [region, height] of [
+                ['top', pinnedRows.topClip],
+                ['bottom', pinnedRows.bottomClip],
+            ] as const) {
+                if (height === 0) continue;
+                DomBuilder.buildPinnedRows(dom, region).wrapper.style.height = `${height}px`;
+            }
+        }
         const nativeWidth = dom.bodyViewport.clientWidth;
         const nativeHeight = dom.bodyViewport.clientHeight;
         const nativeGutter = Math.max(0, dom.bodyViewport.offsetWidth - nativeWidth);
@@ -101,9 +150,11 @@ export function measureGridPresentation(
             headerRowHeight: dom.headerRow.getBoundingClientRect().height,
             footerHeight: dom.footerWrapper.hidden ? 0 : dom.footerWrapper.offsetHeight,
             bodyHeight: dom.bodyViewport.offsetHeight,
+            ...(pinnedRows ? { pinnedRows } : {}),
         };
         for (const [name, value] of Object.entries(metrics)) {
-            if (!Number.isFinite(value) || value < 0)
+            if (name === 'pinnedRows') continue;
+            if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
                 throw new Error(`Future grid ${name} must be finite and nonnegative`);
         }
         return Object.freeze(metrics);
@@ -111,4 +162,32 @@ export function measureGridPresentation(
         footer?.destroy();
         dom.gridContainer.remove();
     }
+}
+
+function unmeasurablePresentation(
+    input: Readonly<GridPresentationInput>,
+): Readonly<GridPresentationMetrics> {
+    return Object.freeze({
+        nativeWidth: 0,
+        nativeHeight: 0,
+        nativeGutter: 0,
+        nativeScrollInset: 0,
+        overlayGuard: 0,
+        canvasWidth: input.canvasWidth,
+        canvasHeight: input.canvasHeight,
+        headerHeight: 0,
+        headerRowHeight: 0,
+        footerHeight: 0,
+        bodyHeight: 0,
+        ...(input.pinnedRows
+            ? {
+                  pinnedRows: resolvePinnedRowBudget({
+                      ...input.pinnedRows,
+                      availableLane: 0,
+                      recoveryHeight: 0,
+                      measurable: false,
+                  }),
+              }
+            : {}),
+    });
 }

@@ -4,7 +4,9 @@ import type {
     GridErrorOperation,
     SimpleColumnFilterModel,
     SortDirection,
+    RegionRowAddress,
 } from '../types';
+import { snapshotPinnedRowAddress } from './PinnedRowModel.ts';
 import type { NormalizedColumn } from './ColumnModel';
 import {
     normalizeDateFilterOperand,
@@ -40,6 +42,41 @@ export class GridValueError extends Error {
 }
 
 export class ValueService<T extends object> {
+    resolvePinnedCell(
+        column: Readonly<NormalizedColumn<T>>,
+        data: T,
+        address: Readonly<RegionRowAddress>,
+        format = true,
+    ): Readonly<{ value: unknown; formattedValue: string }> {
+        const owner = snapshotPinnedRowAddress(address);
+        let operation: GridErrorOperation = 'valueGetter';
+        try {
+            const value = this.invokeCallback(operation, column.colId, [], () => {
+                if (column.valueGetter) return column.valueGetter({ data, colId: column.colId });
+                if (column.key === undefined)
+                    throw new Error('Column has neither key nor valueGetter');
+                return data[column.key];
+            });
+            operation = 'formatter';
+            const formattedValue = !format
+                ? ''
+                : column.formatter
+                  ? this.invokeTextCallback(operation, column.colId, [], () =>
+                        column.formatter!({ value, data, colId: column.colId }),
+                    )
+                  : formatBuiltIn(column.cellDataType, value);
+            return Object.freeze({ value, formattedValue });
+        } catch (error) {
+            throw new GridValueError(
+                operation,
+                column.colId,
+                [],
+                `Pinned ${owner.region} row ${JSON.stringify(owner.id)}: ${error instanceof Error ? error.message : String(error)}`,
+                error,
+            );
+        }
+    }
+
     getValue(column: Readonly<NormalizedColumn<T>>, data: T, sourceIndex: number): unknown {
         const valueGetter = column.valueGetter;
         if (!valueGetter) {

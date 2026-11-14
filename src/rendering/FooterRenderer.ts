@@ -17,6 +17,7 @@ export class FooterRenderer {
     private navigation: HTMLElement | null;
     private summary: HTMLElement | null;
     private recovery: HTMLButtonElement | null;
+    private rowRecovery: HTMLButtonElement | null = null;
 
     constructor(wrapper: HTMLElement, footer: HTMLElement) {
         this.wrapper = wrapper;
@@ -58,6 +59,7 @@ export class FooterRenderer {
         totalRowCount: number,
         pinBudgetExceeded = false,
         estimated = false,
+        rowBudgetExceeded = false,
     ): void {
         if (
             !this.wrapper ||
@@ -72,10 +74,18 @@ export class FooterRenderer {
             return;
         }
 
-        setHidden(this.wrapper, !pagination.enabled && !pinBudgetExceeded);
+        setHidden(this.wrapper, !pagination.enabled && !pinBudgetExceeded && !rowBudgetExceeded);
         if (this.navigation) setHidden(this.navigation, !pagination.enabled);
         if (this.summary) setHidden(this.summary, !pagination.enabled);
         if (this.recovery) setHidden(this.recovery, !pinBudgetExceeded);
+        if (rowBudgetExceeded && !this.rowRecovery && this.footer) {
+            this.rowRecovery = this.footer.ownerDocument.createElement('button');
+            this.rowRecovery.type = 'button';
+            this.rowRecovery.className = 'grid-rows-clear-pinned';
+            this.rowRecovery.textContent = 'Clear pinned rows';
+            this.footer.appendChild(this.rowRecovery);
+        }
+        if (this.rowRecovery) setHidden(this.rowRecovery, !rowBudgetExceeded);
         const pageCount = Math.max(1, Math.ceil(totalRowCount / pagination.pageSize));
         const atFirstPage = pagination.page === 0;
         const atLastPage = pagination.page >= pageCount - 1;
@@ -131,6 +141,7 @@ export class FooterRenderer {
         this.navigation = null;
         this.summary = null;
         this.recovery = null;
+        this.rowRecovery = null;
     }
 }
 

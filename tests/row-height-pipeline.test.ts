@@ -236,7 +236,6 @@ describe('Prepared row-height geometry', () => {
             (): never => {
                 throw new Error('duplicate callback read');
             },
-            undefined,
             new Set(values.heights.keys()),
             values.heights,
         );
@@ -261,7 +260,6 @@ describe('Prepared row-height geometry', () => {
                     sourceIndex: index,
                 };
             },
-            undefined,
             new Set([1]),
         );
         assert.equal(reads, 1);

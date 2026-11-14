@@ -1,6 +1,146 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 
+for (const story of ['pinned-rows-and-recovery', 'pinned-totals'])
+    test(`WP5 Storybook same-document cleanup (${story})`, async ({ page }) => {
+        await page.goto(`/?path=/story/grid-advanced-layout--${story}`);
+        const preview = page.frameLocator('#storybook-preview-iframe');
+        await expect(preview.locator('.grid-pinned-rows [role=row]')).toHaveCount(
+            story === 'pinned-totals' ? 3 : 2,
+        );
+        const frame = page.frames().find((item) => item.url().includes('iframe.html'));
+        if (!frame) throw new Error('Missing preview frame');
+        await frame.evaluate(() => {
+            Reflect.set(window, 'wp5StoryMarker', 'same-document');
+            Reflect.set(window, 'wp5OldRegion', document.querySelector('.grid-pinned-rows'));
+            Reflect.set(
+                window,
+                'wp5OldControl',
+                document.querySelector('.grid-pinned-rows button'),
+            );
+        });
+        await page
+            .locator('a[href*="/story/grid-advanced-layout--full-width-fixed-height"]')
+            .click();
+        await expect(preview.locator('.grid-pinned-rows')).toHaveCount(0);
+        const retired = await frame.evaluate(() => {
+            const region = Reflect.get(window, 'wp5OldRegion') as HTMLElement;
+            const button = Reflect.get(window, 'wp5OldControl') as HTMLButtonElement | null;
+            const pressed = button?.getAttribute('aria-pressed');
+            button?.click();
+            return {
+                marker: Reflect.get(window, 'wp5StoryMarker'),
+                connected: region.isConnected,
+                listenerRetired: button?.getAttribute('aria-pressed') === pressed,
+            };
+        });
+        expect(retired).toEqual({
+            marker: 'same-document',
+            connected: false,
+            listenerRetired: true,
+        });
+    });
+
+for (const theme of ['light', 'dark'])
+    for (const story of ['pinned-rows-and-recovery', 'pinned-totals'])
+        test(`WP5 Storybook ${story} (${theme})`, async ({ page }, info) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(page, `grid-advanced-layout--${story}`, theme);
+            const pins = page.locator('.grid-pinned-rows [role=row]');
+            await expect(pins).toHaveCount(story === 'pinned-totals' ? 3 : 2);
+            if (story === 'pinned-totals') {
+                await page.getByRole('button', { name: 'Move totals', exact: true }).click();
+                await expect(pins).toHaveCount(3);
+                await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
+                await expect(pins).toHaveCount(1);
+                await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+                await expect(pins).toHaveCount(3);
+                await page.getByRole('searchbox', { name: 'Search shipments' }).fill('North');
+                await expect(pins).toHaveCount(2);
+            } else {
+                await page.getByRole('button', { name: 'Copy pinned amount', exact: true }).click();
+                await expect(page.getByLabel('Pinned row status')).toHaveText('$1250.00');
+                await page.getByRole('checkbox', { name: 'Narrow host' }).check();
+                await expect(
+                    page.getByRole('button', { name: 'Clear pinned rows', exact: true }),
+                ).toBeVisible();
+                await page.getByRole('button', { name: 'Clear pinned rows', exact: true }).click();
+                await expect(pins).toHaveCount(0);
+                await page.getByRole('checkbox', { name: 'Narrow host' }).uncheck();
+            }
+            await page.getByRole('button', { name: 'Clear pins', exact: true }).click();
+            await expect(pins).toHaveCount(0);
+            await page.getByRole('button', { name: 'Restore pins', exact: true }).click();
+            await expect(pins).toHaveCount(2);
+            await page.setViewportSize({ width: 375, height: 812 });
+            expect(
+                await page.evaluate(
+                    () =>
+                        Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) <=
+                        innerWidth,
+                ),
+            ).toBe(true);
+            await page.screenshot({
+                path: info.outputPath(`${story}-${theme}.png`),
+                fullPage: true,
+            });
+            await openStory(page, 'grid-advanced-layout--variable-heights', theme);
+            await expect(page.locator('.grid-pinned-rows')).toHaveCount(0);
+            await openStory(page, `grid-advanced-layout--${story}`, theme);
+            await expect(pins).toHaveCount(story === 'pinned-totals' ? 3 : 2);
+            expect(errors).toEqual([]);
+        });
+
+for (const theme of ['light', 'dark'])
+    for (const story of ['async-master-detail', 'nested-detail-grid'])
+        test(`WP4 Storybook ${story} (${theme})`, async ({ page }, info) => {
+            const errors: string[] = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            await openStory(page, `grid-advanced-layout--${story}`, theme);
+            await page
+                .getByRole('button', {
+                    name: story === 'async-master-detail' ? 'Expand' : 'Expand shipment 1',
+                    exact: true,
+                })
+                .click();
+            const region = page.getByRole('region', { name: 'Details for row 1' });
+            await expect(region).toBeVisible();
+            if (story === 'async-master-detail') {
+                const expand = region.getByRole('button', {
+                    name: 'Show tracking events',
+                    exact: true,
+                });
+                await expect(expand).toBeVisible();
+                const before = (await region.boundingBox())!.height;
+                await expand.click();
+                await expect
+                    .poll(async () => (await region.boundingBox())!.height)
+                    .toBeGreaterThan(before + 30);
+            } else
+                await expect(
+                    region.getByRole('grid', { name: 'Items for shipment 1' }),
+                ).toBeVisible();
+            await page.setViewportSize({ width: 375, height: 812 });
+            await expect(region).toBeVisible();
+            const collapse = page.getByRole('button', { name: 'Collapse', exact: true });
+            await expect(collapse).toBeInViewport({ ratio: 1 });
+            expect(
+                await page.evaluate(
+                    () =>
+                        Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) <=
+                        window.innerWidth,
+                ),
+            ).toBe(true);
+            await page.screenshot({
+                path: info.outputPath(`${story}-${theme}-narrow.png`),
+                fullPage: true,
+            });
+            await collapse.click();
+            await expect(region).toHaveCount(0);
+            expect(errors).toEqual([]);
+        });
+
 const fullWidthStories = [
     'full-width-rows',
     'full-width-fixed-height',
@@ -135,68 +275,96 @@ for (const theme of ['light', 'dark']) {
         });
 }
 
-test('WP3 Storybook same-document navigation retires measured content', async ({ page }) => {
-    await page.addInitScript(() => {
-        const Native = window.ResizeObserver;
-        const targets = new Set<Element>();
-        window.ResizeObserver = class extends Native {
-            private readonly owned = new Set<Element>();
-            override observe(target: Element, options?: ResizeObserverOptions): void {
-                if (target.classList.contains('grid-row-content-inner')) {
-                    targets.add(target);
-                    this.owned.add(target);
+for (const story of ['full-width-rows', 'async-master-detail', 'nested-detail-grid']) {
+    test(`${story === 'full-width-rows' ? 'WP3' : 'WP4'} Storybook same-document cleanup (${story})`, async ({
+        page,
+    }) => {
+        await page.addInitScript(() => {
+            const Native = window.ResizeObserver;
+            const targets = new Set<Element>();
+            window.ResizeObserver = class extends Native {
+                private readonly owned = new Set<Element>();
+                override observe(target: Element, options?: ResizeObserverOptions): void {
+                    if (target.classList.contains('grid-row-content-inner')) {
+                        targets.add(target);
+                        this.owned.add(target);
+                    }
+                    super.observe(target, options);
                 }
-                super.observe(target, options);
-            }
-            override unobserve(target: Element): void {
-                targets.delete(target);
-                this.owned.delete(target);
-                super.unobserve(target);
-            }
-            override disconnect(): void {
-                for (const target of this.owned) targets.delete(target);
-                this.owned.clear();
-                super.disconnect();
-            }
-        };
-        Reflect.set(window, 'wp3StoryTargets', (): number => targets.size);
-    });
-    await page.goto('/?path=/story/grid-advanced-layout--full-width-rows');
-    const preview = page.frameLocator('#storybook-preview-iframe');
-    await expect(preview.locator('.next-grid-full-width-content').first()).toBeVisible();
-    const frame = page.frames().find((item) => item.url().includes('iframe.html'));
-    if (!frame) throw new Error('Missing preview frame');
-    await expect
-        .poll(() =>
-            frame.evaluate(() => (Reflect.get(window, 'wp3StoryTargets') as () => number)()),
-        )
-        .toBeGreaterThan(0);
-    await frame.evaluate(() => {
-        Reflect.set(window, 'wp3StoryMarker', 'same-document');
-        Reflect.set(
-            window,
-            'wp3OldStoryRoot',
-            document.querySelector('.next-grid-full-width-content'),
-        );
-    });
-    await page.locator('a[href*="/story/grid-advanced-layout--full-width-fixed-height"]').click();
-    await expect(preview.locator('.grid-container')).toHaveCount(1);
-    await expect
-        .poll(() =>
-            frame.evaluate(() => (Reflect.get(window, 'wp3StoryTargets') as () => number)()),
-        )
-        .toBe(0);
-    expect(
-        await frame.evaluate(() => {
-            const old = Reflect.get(window, 'wp3OldStoryRoot') as HTMLElement;
-            return {
-                marker: Reflect.get(window, 'wp3StoryMarker'),
-                connected: old.isConnected,
-                children: old.childElementCount,
+                override unobserve(target: Element): void {
+                    targets.delete(target);
+                    this.owned.delete(target);
+                    super.unobserve(target);
+                }
+                override disconnect(): void {
+                    for (const target of this.owned) targets.delete(target);
+                    this.owned.clear();
+                    super.disconnect();
+                }
             };
-        }),
-    ).toEqual({ marker: 'same-document', connected: false, children: 0 });
-});
+            Reflect.set(window, 'wp3StoryTargets', (): number => targets.size);
+        });
+        await page.goto(`/?path=/story/grid-advanced-layout--${story}`);
+        const preview = page.frameLocator('#storybook-preview-iframe');
+        if (story !== 'full-width-rows') {
+            await preview
+                .getByRole('button', {
+                    name: story === 'async-master-detail' ? 'Expand' : 'Expand shipment 1',
+                    exact: true,
+                })
+                .click();
+            if (story === 'nested-detail-grid')
+                await expect(
+                    preview.getByRole('grid', { name: 'Items for shipment 1' }),
+                ).toBeVisible();
+            else
+                await expect(
+                    preview.getByRole('button', { name: 'Show tracking events' }),
+                ).toBeVisible();
+        }
+        await expect(
+            preview
+                .locator('.grid-row-content-shell:not([hidden]) .grid-row-content-inner')
+                .first(),
+        ).toBeVisible();
+        const frame = page.frames().find((item) => item.url().includes('iframe.html'));
+        if (!frame) throw new Error('Missing preview frame');
+        await expect
+            .poll(() =>
+                frame.evaluate(() => (Reflect.get(window, 'wp3StoryTargets') as () => number)()),
+            )
+            .toBeGreaterThan(0);
+        await frame.evaluate(() => {
+            Reflect.set(window, 'wp3StoryMarker', 'same-document');
+            Reflect.set(
+                window,
+                'wp3OldStoryRoot',
+                document.querySelector(
+                    '.grid-row-content-shell:not([hidden]) .grid-row-content-inner',
+                ),
+            );
+        });
+        await page
+            .locator('a[href*="/story/grid-advanced-layout--full-width-fixed-height"]')
+            .click();
+        await expect(preview.locator('.grid-container')).toHaveCount(1);
+        await expect
+            .poll(() =>
+                frame.evaluate(() => (Reflect.get(window, 'wp3StoryTargets') as () => number)()),
+            )
+            .toBe(0);
+        expect(
+            await frame.evaluate(() => {
+                const old = Reflect.get(window, 'wp3OldStoryRoot') as HTMLElement;
+                return {
+                    marker: Reflect.get(window, 'wp3StoryMarker'),
+                    connected: old.isConnected,
+                    children: old.childElementCount,
+                };
+            }),
+        ).toEqual({ marker: 'same-document', connected: false, children: 0 });
+    });
+}
 
 test.describe('Storybook development watcher', () => {
     test('trace resources do not reload the preview between stories', async ({ page }) => {

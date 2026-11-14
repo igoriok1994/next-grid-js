@@ -10,6 +10,7 @@ import type {
     PreparedAggregates,
 } from './AggregationService';
 import type { PaginationProjection } from '../client/ClientSidePagination';
+import type { PinnedTotalsProjection } from './PinnedTotalsProjection';
 
 export type ActiveState = Exclude<HierarchyState, { mode: 'flat' }>;
 
@@ -49,10 +50,12 @@ export interface Inventory<T extends object> {
     readonly grandTotal: number | undefined;
     readonly index: HierarchyIndex<T>;
     view: Readonly<HierarchyProjection<T>>;
+    unprojectedView?: Readonly<HierarchyProjection<T>>;
+    pinnedTotals?: Readonly<PinnedTotalsProjection<T>>;
     readonly service: AggregationService<T>;
     readonly aggregates: Readonly<PreparedAggregates>;
-    readonly projection: Readonly<PaginationProjection>;
-    readonly counts: Readonly<HierarchyCounts>;
+    projection: Readonly<PaginationProjection>;
+    counts: Readonly<HierarchyCounts>;
     readonly sourceVersion: number;
     readonly nextHandle: number;
     readonly ownerId: string;

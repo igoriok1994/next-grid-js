@@ -20,7 +20,14 @@ import type {
     ColumnStatePatch,
 } from './columns';
 import type { GridDiagnosticsOptions } from './diagnostics';
-import type { DetailOptions, DetailState } from './layout';
+import type { DetailOptions, DetailState, DisplayNodeOrRowAddress } from './layout';
+import type {
+    PinnedRow,
+    PinnedRowRegion,
+    PinnedTotalsOptions,
+    RegionRowAddress,
+    RegionTotalAddress,
+} from './layout';
 import type { RowHeightBounds, RowHeightOptions, RealRowParams, FullWidthRenderer } from './layout';
 import type {
     CellMutationOptions,
@@ -58,8 +65,21 @@ import type { FilterModel, GridState, GridStatePatch, PaginationState, SortModel
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
+    setPinnedRows(region: PinnedRowRegion, rows: readonly Readonly<PinnedRow<T>>[]): void;
+    getPinnedRows(region: PinnedRowRegion): readonly Readonly<PinnedRow<T>>[];
+    clearPinnedRows(): void;
+    setPinnedTotals(options: false | Readonly<PinnedTotalsOptions>): void;
+    setFocusedRegionCell(
+        address: Readonly<RegionRowAddress | RegionTotalAddress>,
+        colId: string,
+        options?: Readonly<FocusOptions>,
+    ): boolean;
+    ensureRegionCellVisible(
+        address: Readonly<RegionRowAddress | RegionTotalAddress>,
+        colId: string,
+    ): boolean;
     resetRowHeights(addresses?: readonly import('./layout').RowHeightAddress[]): void;
-    setDetailExpanded(row: Readonly<RowAddress>, expanded: boolean): boolean;
+    setDetailExpanded(row: Readonly<DisplayNodeOrRowAddress>, expanded: boolean): boolean;
     getDetailState(): Readonly<DetailState>;
     getDatasourceState(): Readonly<DatasourceState> | null;
     setRemoteDatasource(datasource: RemoteDatasource<T>): void;
@@ -161,6 +181,12 @@ interface GridOptionsBase<T extends object> {
     fill?: false | Readonly<FillOptions>;
     direction?: 'ltr' | 'rtl';
     minCenterWidth?: number;
+    minBodyHeight?: number;
+    pinnedRows?: Readonly<{
+        top?: readonly Readonly<PinnedRow<T>>[];
+        bottom?: readonly Readonly<PinnedRow<T>>[];
+    }>;
+    pinnedTotals?: false | Readonly<PinnedTotalsOptions>;
     rowHeight?: number;
     detail?: Readonly<DetailOptions<T>>;
     variableRowHeights?: false | Readonly<RowHeightOptions<T>>;
@@ -187,6 +213,7 @@ interface GridOptionsBase<T extends object> {
     onError?: GridEventListener<'error'>;
     onDatasourceChanged?: GridEventListener<'datasourceChanged'>;
     onHierarchyChanged?: GridEventListener<'hierarchyChanged'>;
+    onPinnedRowsChanged?: GridEventListener<'pinnedRowsChanged'>;
 }
 
 type ArrayGridData<T extends object> = {

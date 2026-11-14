@@ -1,5 +1,10 @@
 import type { FocusPosition } from '../types.ts';
-import type { FullWidthFocusPosition, RealRowAddress } from '../types/layout';
+import type { FullWidthFocusPosition, RealRowAddress, RegionFocusPosition } from '../types/layout';
+import {
+    snapshotPinnedRegionAddress,
+    pinnedRegionAddressKey,
+    type PinnedRegionAddress,
+} from './PinnedRegionAddress.ts';
 import { resolveNearestLeaf } from './GridNavigation.ts';
 import {
     snapshotHierarchyNodeKey,
@@ -27,6 +32,7 @@ export interface FocusReconciliation {
     // The command owner resolves identity/fallback rank before any participant commits.
     readonly row: Readonly<FocusRowProjection> | null;
     readonly fullWidthRow?: Readonly<RealRowAddress> | null;
+    readonly regionRow?: PinnedRegionAddress | null;
 }
 
 export class FocusModel {
@@ -68,6 +74,17 @@ export class FocusModel {
                 throw new Error('Focus row projection is outside the final displayed page');
         }
         if (this.focus === null) return null;
+        if (this.focus.kind === 'region') {
+            const colId = resolveNearestLeaf(
+                this.focus.colId,
+                context.colIds,
+                context.previousColIds,
+            );
+            if (!colId) return this.prepareFocus(null);
+            if (context.regionRow)
+                return this.prepareFocus({ kind: 'region', row: context.regionRow, colId });
+            return this.prepareFocus(context.row ? { kind: 'cell', ...context.row, colId } : null);
+        }
         if (this.focus.kind === 'fullWidth') {
             if (!context.fullWidthRow || context.colIds.length === 0)
                 return this.prepareFocus(null);
@@ -127,6 +144,7 @@ function normalizeFocus(value: Readonly<FocusPosition>): Readonly<FocusPosition>
     if (typeof value !== 'object' || Array.isArray(value))
         throw new Error('Focus must be a cell, leaf header or null');
     if (value.kind === 'fullWidth') return normalizeFullWidthFocus(value);
+    if (value.kind === 'region') return normalizeRegionFocus(value);
     if (value.kind !== 'cell' && value.kind !== 'header') throw new Error('Invalid focus kind');
     if (typeof value.colId !== 'string' || value.colId.length === 0)
         throw new Error('Focus requires a nonempty column ID');
@@ -185,6 +203,13 @@ export function focusPositionsEqual(
     b: Readonly<FocusPosition>,
 ): boolean {
     if (a === null || b === null) return a === b;
+    if (a.kind === 'region' || b.kind === 'region')
+        return (
+            a.kind === 'region' &&
+            b.kind === 'region' &&
+            a.colId === b.colId &&
+            pinnedRegionAddressKey(a.row) === pinnedRegionAddressKey(b.row)
+        );
     if (a.kind === 'fullWidth' || b.kind === 'fullWidth')
         return (
             a.kind === 'fullWidth' &&
@@ -201,6 +226,26 @@ export function focusPositionsEqual(
                 ? b.node !== undefined && hierarchyNodeKeysEqual(a.node.key, b.node.key)
                 : b.node === undefined && a.rowId === b.rowId))
     );
+}
+
+export function normalizeRegionFocus(
+    value: Readonly<RegionFocusPosition>,
+): Readonly<RegionFocusPosition> {
+    if (
+        !value ||
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        value.kind !== 'region' ||
+        typeof value.colId !== 'string' ||
+        !value.colId ||
+        Object.keys(value).some((key) => !['kind', 'row', 'colId'].includes(key))
+    )
+        throw new Error('Invalid region focus');
+    return Object.freeze({
+        kind: 'region',
+        row: snapshotPinnedRegionAddress(value.row),
+        colId: value.colId,
+    });
 }
 
 export function normalizeFullWidthFocus(

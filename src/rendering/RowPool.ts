@@ -64,6 +64,8 @@ export interface RowSlot {
     contentInner?: HTMLElement;
     detailContent?: RowContentSlot;
     detailToggle?: HTMLButtonElement;
+    pinnedAddress?: object;
+    pinnedKey?: string;
 }
 
 export interface RowContentSlot {
@@ -184,6 +186,10 @@ export class RowPool {
         slot.height = -1;
         slot.ariaOwns = null;
         slot.ariaDisplayIndex = -1;
+        if (slot.pinnedAddress) {
+            slot.pinnedAddress = undefined;
+            slot.pinnedKey = undefined;
+        }
         this.resetHierarchy(slot);
         if (slot.detailToggle) {
             slot.detailToggle.remove();
@@ -489,6 +495,9 @@ export class RowPool {
             'aria-level',
             'aria-expanded',
             'data-node-kind',
+            'data-pinned-row-index',
+            'data-pinned-region',
+            'aria-readonly',
         ])
             element.removeAttribute(attribute);
     }

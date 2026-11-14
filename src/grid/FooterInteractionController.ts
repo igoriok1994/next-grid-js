@@ -11,6 +11,7 @@ export interface FooterInteractionControllerOptions {
     readonly getTotalRowCount: () => number;
     readonly onCommand: (command: FooterPaginationCommand) => void;
     readonly onUnpinAll?: () => void;
+    readonly onClearPinnedRows?: () => void;
 }
 
 export class FooterInteractionController {
@@ -33,6 +34,16 @@ export class FooterInteractionController {
     }
 
     private readonly onClick = (event: MouseEvent): void => {
+        const rowRecovery = closestTarget(event.target, '.grid-rows-clear-pinned');
+        if (
+            rowRecovery &&
+            this.root.contains(rowRecovery as Node) &&
+            !readBoolean(rowRecovery, 'disabled') &&
+            !readBoolean(rowRecovery, 'hidden')
+        ) {
+            this.options.onClearPinnedRows?.();
+            return;
+        }
         const recovery = closestTarget(event.target, '.grid-columns-unpin-all');
         if (
             recovery &&

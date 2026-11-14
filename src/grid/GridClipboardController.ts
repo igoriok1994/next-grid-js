@@ -29,8 +29,18 @@ interface Packet {
     readonly versions: Readonly<GridCommandVersions>;
 }
 interface CopyPacket extends Packet {
+    readonly kind: 'body';
     readonly text: string;
 }
+interface RegionCopyPacket {
+    readonly kind: 'region';
+    readonly text: string;
+}
+const PINNED_READONLY: Readonly<CellMutationResult> = Object.freeze({
+    status: 'readonly',
+    index: 0,
+    message: 'Pinned rows are read-only',
+});
 type Source = Extract<GridEventSource, 'api' | 'ui'>;
 type ClipboardOperation = 'clipboardRead' | 'clipboardWrite' | 'clipboardData';
 
@@ -62,8 +72,10 @@ export class GridClipboardController<T extends object> {
     async cut(
         options?: Readonly<ClipboardCopyOptions>,
     ): Promise<Readonly<CellMutationResult> | null> {
+        if (this.isRegionFocus()) return PINNED_READONLY;
         const packet = this.copyPacket(options, 'api');
         if (!packet) return null;
+        if (packet.kind === 'region') return PINNED_READONLY;
         await this.write(packet.text);
         return this.current(packet)
             ? this.clear(packet, 'cut')
@@ -71,11 +83,13 @@ export class GridClipboardController<T extends object> {
     }
 
     pasteText(text: string): Readonly<CellMutationResult> | null {
+        if (this.isRegionFocus()) return PINNED_READONLY;
         const packet = this.snapshot('api');
         return packet ? this.pastePacket(packet, text, 'api') : null;
     }
 
     async paste(): Promise<Readonly<CellMutationResult> | null> {
+        if (this.isRegionFocus()) return PINNED_READONLY;
         const packet = this.snapshot('api');
         if (!packet) return null;
         const text = await this.read();
@@ -85,6 +99,7 @@ export class GridClipboardController<T extends object> {
     }
 
     delete(): Readonly<CellMutationResult> | null {
+        if (this.isRegionFocus()) return PINNED_READONLY;
         const packet = this.snapshot('api');
         return packet ? this.clear(packet, 'delete') : null;
     }
@@ -100,6 +115,10 @@ export class GridClipboardController<T extends object> {
         )
             return false;
         try {
+            if (this.isRegionFocus()) {
+                this.feedback(PINNED_READONLY);
+                return true;
+            }
             const packet = this.snapshot('ui');
             if (!packet) return false;
             this.feedback(this.clear(packet, 'delete'));
@@ -119,6 +138,10 @@ export class GridClipboardController<T extends object> {
         options.root.removeEventListener('focusout', this.onCompositionEnd);
         this.options = null;
         this.composing = false;
+    }
+
+    private isRegionFocus(): boolean {
+        return this.options?.commands.getFocusPosition()?.kind === 'region';
     }
 
     private context(): ClipboardTargetContext {
@@ -142,7 +165,7 @@ export class GridClipboardController<T extends object> {
     private copyPacket(
         input: Readonly<ClipboardCopyOptions> | undefined,
         source: Source,
-    ): CopyPacket | null {
+    ): CopyPacket | RegionCopyPacket | null {
         return this.query(() => {
             const options = this.options!;
             if (
@@ -157,6 +180,25 @@ export class GridClipboardController<T extends object> {
             if (requestedRaw !== undefined && typeof requestedRaw !== 'boolean')
                 throw new TypeError('Clipboard copy options only accept raw boolean');
             const raw = requestedRaw ?? options.config.copyMode === 'raw';
+            const focus = options.commands.getFocusPosition();
+            if (focus?.kind === 'region') {
+                if (options.commands.getPinnedRegionRank(focus.row) === undefined) return null;
+                const value = options.commands.getPinnedCellValue(focus.row, focus.colId, raw);
+                const text =
+                    value == null
+                        ? ''
+                        : value instanceof Date
+                          ? value.toISOString()
+                          : String(value);
+                return Object.freeze({
+                    kind: 'region',
+                    text: encodeTsv(
+                        [[text]],
+                        options.config.maxCells,
+                        options.config.maxTextLength,
+                    ),
+                });
+            }
             const context = this.context();
             const targets = prepareClipboardTargets(context, options.config.maxCells);
             if (!targets) return null;
@@ -216,6 +258,7 @@ export class GridClipboardController<T extends object> {
                 matrix[cell.row][cell.column] = text;
             }
             return Object.freeze({
+                kind: 'body',
                 targets,
                 epoch: context.dataEpoch,
                 versions: options.commands.getVersions(),
@@ -347,6 +390,11 @@ export class GridClipboardController<T extends object> {
         if (!this.canHandle(event)) return;
         let operation: ClipboardOperation = 'clipboardData';
         try {
+            if (event.type !== 'copy' && this.isRegionFocus()) {
+                event.preventDefault();
+                this.feedback(PINNED_READONLY);
+                return;
+            }
             const data = event.clipboardData;
             if (!data) throw new Error('Native clipboard data unavailable');
             if (event.type === 'paste') {
@@ -365,7 +413,8 @@ export class GridClipboardController<T extends object> {
                 data.setData('text/plain', packet.text);
                 operation = 'clipboardData';
                 event.preventDefault();
-                if (event.type === 'cut') this.feedback(this.clear(packet, 'cut'));
+                if (event.type === 'cut' && packet.kind === 'body')
+                    this.feedback(this.clear(packet, 'cut'));
             }
         } catch (error) {
             this.nativeError(operation, error);
