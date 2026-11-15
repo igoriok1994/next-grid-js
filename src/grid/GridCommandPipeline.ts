@@ -22,7 +22,12 @@ import type {
     RemoteDatasource,
     ViewportDatasource,
 } from '../data/remote/RemoteTypes';
-import type { PreparedRemoteState, PreparedRemoteConfiguration } from '../model/RemoteRowModel';
+import type {
+    PreparedRemoteState,
+    PreparedRemoteConfiguration,
+    RemotePivotGeneration,
+    RemotePivotSourceConfiguration,
+} from '../model/RemoteRowModel';
 import {
     assertRemoteDatasource,
     assertViewportDatasource,
@@ -84,14 +89,30 @@ import type {
     EditSessionChangeReason,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
-import { phase8StateSnapshot, normalizeResultSelectionState } from './GridStateV5.ts';
+import {
+    phase8StateSnapshot,
+    normalizeResultSelectionState,
+    snapshotGridRestoreIntent,
+} from './GridStateV5.ts';
 import { GridPivotCommands } from './GridPivotCommands.ts';
-import { normalizePivotRuntime, type PivotRuntime } from './GridPivotState.ts';
+import { GridRemotePivotController } from './GridRemotePivotController.ts';
+import {
+    normalizePivotRuntime,
+    normalizePivotExpansion,
+    type PivotRuntime,
+} from './GridPivotState.ts';
+import { normalizeServerPivot } from '../data/pivot/PivotNormalization.ts';
+import { assertPivotMeasureColumnId, getPivotSchemaKey } from '../data/pivot/PivotKey.ts';
+import type { PreparedRemotePivotView } from '../data/pivot/PivotTypes';
+import type { RemotePivotStore } from '../data/remote/RemotePivotStore';
 import type {
     PivotOptions,
     PivotState,
     PivotResultNode,
     PivotCounts,
+    PivotConfig,
+    PivotRequestState,
+    ServerPivotCounts,
     PivotResultRowAddress,
     PivotResultCellAddress,
     PivotExpansionState,
@@ -360,6 +381,22 @@ export interface PreparedDatasourceFrame<T extends object> {
     };
 }
 
+interface ServerPivotIntent<T extends object> {
+    readonly source: GridEventSource;
+    readonly options: Readonly<PivotConfig> | false;
+    readonly processing: Readonly<LegacyGridState>;
+    readonly expansion: Readonly<PivotExpansionState>;
+    readonly restore?: ReturnType<typeof splitGridStateInput>;
+    readonly wholeRestore?: boolean;
+    readonly context?: Readonly<{ value: unknown }>;
+    readonly replacement?: RemoteDatasource<T>;
+    readonly sourceHierarchy?: Readonly<{
+        runtime: Readonly<Extract<NormalizedHierarchyOptions<T>, { mode: 'group' }>> | null;
+        state: Readonly<Exclude<HierarchyState, { mode: 'flat' }>> | null;
+        configuration: Readonly<RemotePivotSourceConfiguration>;
+    }>;
+}
+
 const DISABLED_ROW_SELECTION: Readonly<RowSelectionSummary> = Object.freeze({
     disabled: true,
     checked: false,
@@ -377,6 +414,11 @@ export class GridCommandPipeline<T extends object> {
     private initialPivot: false | Readonly<PivotOptions>;
     private initialPivotRestore: ReturnType<typeof splitGridStateInput> | undefined;
     private readonly pivotCommands: GridPivotCommands<T>;
+    private readonly remotePivot = new GridRemotePivotController<ServerPivotIntent<T>, T>(() => {
+        this.remotePivotStatusDirty = true;
+        this.hooks.scheduleRender();
+    });
+    private remotePivotStatusDirty = false;
     declare private pinnedRowsController?: GridPinnedRowsController<T>;
     declare private pendingPins?: Readonly<{
         top: readonly Readonly<PinnedRow<T>>[];
@@ -536,11 +578,13 @@ export class GridCommandPipeline<T extends object> {
         const identity = this.prepareIdentity(this.rowModel, this.identityModel);
         let state = this.stateModel.getSnapshot();
         if (this.initialPivot) {
+            const server =
+                this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide';
             if (
-                !(this.rowModel instanceof ClientSideRowModel) ||
+                (!(this.rowModel instanceof ClientSideRowModel) && !server) ||
                 this.hierarchyRuntime?.mode === 'tree'
             )
-                throw new Error('Pivot constructor requires non-tree client source rows');
+                throw new Error('Pivot constructor requires non-tree client or serverSide rows');
             if (this.hierarchyRuntime) {
                 const columns = this.columnModel.prepareHierarchyColumn(
                     this.hierarchyRuntime.autoColumn,
@@ -560,6 +604,20 @@ export class GridCommandPipeline<T extends object> {
             this.selectionModel = initial.model;
             if (initial.change) initial.model!.commitPrepared(initial.change);
             const restore = this.initialPivotRestore;
+            if (server) {
+                this.requestServerPivot(
+                    this.initialPivot,
+                    restore ? 'restore' : 'setPivot',
+                    'stateRestore',
+                    restore?.processing,
+                    restore,
+                );
+                this.initialPivot = false;
+                this.initialPivotRestore = undefined;
+                this.initialSelection = undefined;
+                this.initialDetails = undefined;
+                return this.getState();
+            }
             this.commitPivotCommand(
                 this.initialPivot,
                 'stateRestore',
@@ -3685,10 +3743,16 @@ export class GridCommandPipeline<T extends object> {
         return this.getPivotView()?.getDisplayedRowNode(index);
     }
     getPivotCounts(): Readonly<PivotCounts> | null {
-        return this.getPivotView()?.getCounts() ?? null;
+        return this.getPivotView()?.getClientCounts() ?? null;
+    }
+    getServerPivotCounts(): Readonly<ServerPivotCounts> | null {
+        return this.getPivotView()?.getServerCounts() ?? null;
+    }
+    getPivotRequestState(): Readonly<PivotRequestState> {
+        return this.remotePivot.getRequestState();
     }
     setPivotColumnLimit(limit: number): boolean {
-        this.assertCanMutate();
+        this.assertCanMutate(true);
         return this.pivotCommands.setColumnLimit(limit);
     }
 
@@ -3767,10 +3831,12 @@ export class GridCommandPipeline<T extends object> {
         const a = columns.indexOf(anchor.column.colId),
             b = columns.indexOf(focus.column.colId);
         if (first === undefined || last === undefined || a < 0 || b < 0) return false;
-        const rows = Array.from(
-            { length: Math.abs(first - last) + 1 },
-            (_, i) => view.getRowAddress(Math.min(first, last) + i)!,
-        );
+        const rows: Readonly<PivotResultRowAddress>[] = [];
+        for (let rank = Math.min(first, last); rank <= Math.max(first, last); rank++) {
+            const row = view.getRowAddress(rank);
+            if (!row) return false;
+            rows.push(row);
+        }
         const cols = columns.slice(Math.min(a, b), Math.max(a, b) + 1).map((colId) =>
             Object.freeze({
                 kind: 'pivotColumn' as const,
@@ -3868,7 +3934,7 @@ export class GridCommandPipeline<T extends object> {
             !view ||
             !node ||
             node.address.key.totalKind !== 'none' ||
-            !node.childCount.count ||
+            (!node.childCount.count && node.childCount.kind !== 'estimated') ||
             node.expanded === expanded
         )
             return false;
@@ -3878,6 +3944,8 @@ export class GridCommandPipeline<T extends object> {
             ),
             { groupPath: row.key.groupPath, expanded },
         ];
+        if (view.isRemote() && this.getPivotRequestState().status !== 'idle')
+            this.cancelServerPivot();
         return this.commitPivotCommand(
             view.kernel.config,
             source,
@@ -3893,13 +3961,21 @@ export class GridCommandPipeline<T extends object> {
         const state = this.getActiveSelectionState();
         const ranges = state.version === 3 ? state.ranges : [];
         const focus = this.getFocusPosition();
+        const read = (rank: number, colId: string): unknown => {
+            if (view.isRemote() && view.getCellValue(rank, colId, true) === undefined)
+                throw new Error('Cannot copy unavailable server pivot cells');
+            return view.getCellValue(rank, colId, raw);
+        };
         if (!ranges.length) {
+            if (focus?.kind === 'region' && view.isRemote()) {
+                const value = this.getPinnedCellValue(focus.row, focus.colId, raw);
+                if (value === undefined)
+                    throw new Error('Cannot copy unavailable server pivot cells');
+                return encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
+            }
             if (focus?.kind !== 'pivotResult') return null;
             const rank = view.getDisplayIndex(focus.cell.row);
-            const value =
-                rank === undefined
-                    ? undefined
-                    : view.getCellValue(rank, focus.cell.column.colId, raw);
+            const value = rank === undefined ? undefined : read(rank, focus.cell.column.colId);
             return rank === undefined
                 ? null
                 : encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
@@ -3910,6 +3986,7 @@ export class GridCommandPipeline<T extends object> {
             for (const row of range.rows) {
                 const rank = view.getDisplayIndex(row);
                 if (rank !== undefined) ranks.add(rank);
+                else if (view.isRemote()) throw new Error('Cannot copy unloaded server pivot rows');
             }
             for (const column of range.columns) colIds.add(column.colId);
         }
@@ -3929,7 +4006,7 @@ export class GridCommandPipeline<T extends object> {
                                 (row) => JSON.stringify(row) === JSON.stringify(address),
                             ) && range.columns.some((column) => column.colId === colId),
                     );
-                    const value = selected ? view.getCellValue(rank, colId, raw) : '';
+                    const value = selected ? read(rank, colId) : '';
                     return value == null ? '' : String(value);
                 }),
             ),
@@ -3940,12 +4017,495 @@ export class GridCommandPipeline<T extends object> {
 
     setPivot(options: false | Readonly<PivotOptions>): void {
         this.assertCanMutate();
+        if (this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide') {
+            if (options === false && !this.getPivotView()) this.cancelServerPivot();
+            else this.requestServerPivot(options, 'setPivot', 'api');
+            return;
+        }
         if (!(this.rowModel instanceof ClientSideRowModel))
             throw new Error('Pivot requires client source rows');
         if (options !== false && this.hierarchyRuntime?.mode === 'tree')
             throw new Error('Pivot is incompatible with treeData');
         if (options === false && !this.getPivotView()) return;
         this.commitPivotCommand(options, 'api');
+    }
+
+    private cancelServerPivot(): void {
+        const rows = this.rowModel;
+        this.runDatasourceCallback(() => {
+            this.remotePivot.cancel();
+            if (rows instanceof RemoteRowModel) rows.releasePendingPivotDatasource();
+        });
+    }
+
+    private requestServerPivot(
+        options: false | Readonly<PivotOptions>,
+        operation: 'setPivot' | 'refresh' | 'restore',
+        source: GridEventSource,
+        patch?: Readonly<import('../types').LegacyGridStatePatch>,
+        restore?: ReturnType<typeof splitGridStateInput>,
+        context?: Readonly<{ value: unknown }>,
+        replacement?: RemoteDatasource<T>,
+    ): void {
+        const rows = this.rowModel;
+        if (
+            !(rows instanceof RemoteRowModel) ||
+            rows.kind !== 'serverSide' ||
+            this.hierarchyRuntime?.mode === 'tree' ||
+            restore?.hierarchy?.mode === 'tree'
+        )
+            throw new Error('Server pivot requires non-tree serverSide rows');
+        const config = options === false ? false : normalizeServerPivot(options, this.columnModel);
+        const current = this.stateModel.getCommittedState();
+        const view = this.getPivotView();
+        const sameSchema = config && view?.kernel.schema.schemaKey === getPivotSchemaKey(config);
+        const sort = config
+            ? (patch?.sort ?? (sameSchema ? current.sort : []))
+            : (patch?.sort ?? this.pivotCommands.getSuspended()?.sort ?? current.sort);
+        const requested: Readonly<LegacyGridState> = { ...current, ...patch, version: 1, sort };
+        const prepared = this.stateModel.preparePatch(requested, (id) => {
+            if (!config) return this.columnModel.hasColumn(id);
+            assertPivotMeasureColumnId(id, config);
+            return true;
+        });
+        const processing = prepared?.state ?? current;
+        const expansion = normalizePivotExpansion(
+            restore?.pivot?.enabled
+                ? restore.pivot.expansion
+                : sameSchema
+                  ? view?.expansion
+                  : undefined,
+        );
+        if (
+            !config &&
+            (restore?.selection?.version === 3 ||
+                restore?.focus?.kind === 'pivotResult' ||
+                restore?.suspended)
+        )
+            throw new Error(
+                'Disabled pivot cannot contain result interaction or source suspension',
+            );
+        const sourceHierarchy = this.prepareServerPivotSourceHierarchy(restore?.hierarchy);
+        const intent: Readonly<ServerPivotIntent<T>> = {
+            source,
+            options: config,
+            processing,
+            restore,
+            wholeRestore: operation === 'restore',
+            expansion,
+            context,
+            replacement,
+            sourceHierarchy,
+        };
+        this.startServerPivotIntent(rows, operation, intent);
+    }
+
+    private prepareServerPivotSourceHierarchy(
+        hierarchy: ReturnType<typeof splitGridStateInput>['hierarchy'],
+    ): ServerPivotIntent<T>['sourceHierarchy'] {
+        if (hierarchy === undefined) return undefined;
+        if (hierarchy.mode === 'flat')
+            return {
+                runtime: null,
+                state: null,
+                configuration: {
+                    hierarchy: null,
+                    processing: {
+                        valueCols: [],
+                        groupTotals: false,
+                        grandTotal: false,
+                        aggregationScope: 'filtered',
+                    },
+                },
+            };
+        const restored = this.runValueProcessing(() =>
+            prepareHierarchyRestore(
+                hierarchy,
+                {
+                    columns: this.columnModel,
+                    identity: this.identityConfig,
+                    rowMode: 'serverSide',
+                    runtime: this.hierarchyRuntime,
+                    getBranchStatus: () => 'unknown',
+                },
+                this.hierarchyAdapters,
+            ),
+        );
+        if (restored.runtime.mode !== 'group' || restored.state.mode !== 'group')
+            throw new Error('Server pivot can restore only a flat or grouped source');
+        const state = restored.state;
+        return {
+            runtime: restored.runtime,
+            state,
+            configuration: {
+                hierarchy: {
+                    rowGroupCols: state.columns,
+                    expansion: state.expansion,
+                    aggregateNames: new Set(Object.keys(restored.runtime.aggregateFunctions)),
+                },
+                processing: {
+                    valueCols: state.valueColumns,
+                    aggregationScope: state.aggregationScope,
+                    groupTotals: state.groupTotals,
+                    grandTotal: state.grandTotal,
+                },
+            },
+        };
+    }
+
+    private startServerPivotIntent(
+        rows: RemoteRowModel<T>,
+        operation: 'setPivot' | 'refresh' | 'restore',
+        intent: Readonly<ServerPivotIntent<T>>,
+    ): void {
+        const dataEpoch = this.getIdentityModel().getDataEpoch();
+        this.runDatasourceCallback(() =>
+            this.remotePivot.start(operation, intent.options, intent, (retryGeneration) =>
+                rows.preparePivotGeneration(
+                    intent.options,
+                    intent.processing,
+                    intent.expansion,
+                    dataEpoch,
+                    this.pivotCommands.getRuntime().pivotColumnLimit,
+                    () => this.hooks.scheduleRender(),
+                    intent.context,
+                    intent.sourceHierarchy?.configuration,
+                    intent.replacement,
+                    retryGeneration,
+                ),
+            ),
+        );
+    }
+
+    private prepareServerPivotKernel(
+        store: RemotePivotStore,
+        projection = store.projection,
+    ): Readonly<PreparedRemotePivotView> {
+        const schema = store.getSchema()!;
+        const revision = store.getRevision();
+        const paths = new Map<string, readonly string[]>();
+        for (const { key } of schema.schema)
+            if (key.totalKind === 'none') paths.set(JSON.stringify(key.pivotPath), key.pivotPath);
+        return Object.freeze({
+            config: store.getConfig(),
+            base: Object.freeze({
+                owner: store,
+                dataEpoch: store.getDataEpoch(),
+                sourceRevision: revision,
+                contextRevision: store.getGeneration(),
+            }),
+            schema: Object.freeze({
+                schemaKey: schema.schemaKey,
+                schemaRevision: schema.schemaRevision,
+                columns: schema.schema,
+                pivotPaths: Object.freeze([...paths.values()]),
+            }),
+            remote: Object.freeze({ projection, counts: Object.freeze(store.getCounts()) }),
+            assertCanCommit: (): void => {
+                if (store.getRevision() !== revision || store.getSchema() !== schema)
+                    throw new Error('Stale remote pivot projection');
+            },
+            dispose: (): void => {},
+        });
+    }
+
+    private commitServerPivot(
+        intent: Readonly<ServerPivotIntent<T>>,
+        generation?: Readonly<RemotePivotGeneration<T>>,
+        dataUpdate = false,
+    ): boolean {
+        const rows = this.rowModel;
+        if (!(rows instanceof RemoteRowModel)) return false;
+        const pending = generation?.prepare();
+        const store = generation ? generation.pivot : rows.getPivotStore();
+        const { processing, restore, options, source, sourceHierarchy } = intent;
+        const expansion =
+            store && JSON.stringify(intent.expansion) !== JSON.stringify(store.getExpansion())
+                ? store.prepareExpansion(intent.expansion)
+                : undefined;
+        const previousState = this.getState();
+        const previousView = this.getPivotView();
+        const commandVersion = this.transactionVersion;
+        const previousPins = this.pendingPins;
+        if (restore?.pinnedTotals !== undefined) {
+            const snapshot = this.ensurePinnedRowsController().getSnapshot();
+            this.pendingPins = {
+                top: snapshot.top.supplied,
+                bottom: snapshot.bottom.supplied,
+                totals: restore.pinnedTotals,
+            };
+        }
+        const identity = this.getIdentityModel();
+        const nextIdentity = generation ? this.prepareIdentity(rows) : null;
+        const previousHierarchyState = this.hierarchyState;
+        const suspended = this.pivotCommands.getSuspended();
+        let transition: ReturnType<GridPivotCommands<T>['prepare']> | undefined;
+        let accepted = false;
+        try {
+            const remote = store && this.prepareServerPivotKernel(store, expansion?.projection);
+            if (
+                remote &&
+                processing.sort.some(
+                    ({ colId }) => !remote.schema.columns.some((column) => column.colId === colId),
+                )
+            )
+                throw new Error('Server pivot response does not contain the requested sort column');
+            if (
+                restore?.pivot?.enabled &&
+                restore.pivot.schema.schemaRevision !== remote?.schema.schemaRevision
+            )
+                throw new Error('Server pivot restore requires the requested schema revision');
+            const sourceColumns = sourceHierarchy
+                ? this.columnModel.preparePivotSourceColumns(
+                      sourceHierarchy.runtime?.autoColumn ?? null,
+                      options === false ? restore?.columns : restore?.suspended?.columns,
+                  )
+                : undefined;
+            transition = this.runValueProcessing(() =>
+                this.pivotCommands.prepare({
+                    options,
+                    processing,
+                    rows,
+                    dataEpoch: identity.getDataEpoch(),
+                    columns: this.columnModel,
+                    values: this.valueService,
+                    captureSource: () => this.captureSuspendedSource(),
+                    captureLayout: (count) => this.captureColumnContext(count),
+                    rowHeight: this.pinRowHeight,
+                    runCallback: (work) => this.runDatasourceCallback(work),
+                    assertCurrent: () => {
+                        if (this.transactionVersion !== commandVersion || this.rowModel !== rows)
+                            throw new Error('Stale server pivot command');
+                        pending?.assertCanCommit();
+                    },
+                    expansion: intent.expansion,
+                    restoreColumns: restore?.columns,
+                    restorePivot: restore?.pivot,
+                    suspended: restore?.suspended,
+                    dormantColumns: restore?.dormantColumns,
+                    pinnedTotals:
+                        this.pendingPins?.totals ??
+                        this.pinnedRowsController?.getSnapshot().totals ??
+                        false,
+                    remote: remote ?? undefined,
+                    sourceRowCount: pending?.rowCount,
+                    sourceColumns,
+                }),
+            );
+            const { nextView: view, columns } = transition;
+            const pagination = view?.pagination ?? pending?.pagination ?? processing.pagination;
+            const change = this.stateModel.preparePatch({ ...processing, pagination }, (id) =>
+                view
+                    ? view.kernel.schema.columns.some((column) => column.colId === id)
+                    : this.columnModel.hasColumn(id),
+            );
+            const state = change?.state ?? this.stateModel.getCommittedState();
+            const runtime = sourceHierarchy ? sourceHierarchy.runtime : this.hierarchyRuntime;
+            const hierarchy =
+                !view && pending?.hierarchyStore && runtime
+                    ? this.runValueProcessing(
+                          () =>
+                              new RemoteHierarchyView({
+                                  model: rows,
+                                  configuration: pending,
+                                  autoColumnId: runtime.autoColumn.colId,
+                                  aggregateFormatter: runtime.aggregateFormatter,
+                                  ...this.pinnedHierarchyOptions(),
+                              }),
+                      )
+                    : null;
+            const presentation = view
+                ? this.preparePivotPresentation(view, state, columns, {
+                      rows,
+                      identity,
+                      details: restore?.details,
+                  })
+                : this.preparePresentation(
+                      state,
+                      columns,
+                      hierarchy?.getCounts().pageNodes ?? pending!.rowCount,
+                      hierarchy?.getCounts().visibleNodes ?? pending!.totalRowCount,
+                      rows,
+                      undefined,
+                      hierarchy?.getCounts().sourceRows ?? null,
+                      undefined,
+                      undefined,
+                      hierarchy ?? undefined,
+                      undefined,
+                      { pivot: null, details: restore?.details },
+                  );
+            const reachable = getReachableLeafIds(presentation.layout);
+            const restoredFocus =
+                restore?.focus === undefined ? this.getFocusPosition() : restore.focus;
+            const restoreAddress = (
+                row: Readonly<PivotResultRowAddress>,
+            ): Readonly<PivotResultRowAddress> =>
+                (restore?.focus?.kind === 'pivotResult' || restore?.selection?.version === 3) &&
+                remote &&
+                row.key.schemaKey === remote.schema.schemaKey
+                    ? { ...row, key: { ...row.key, dataEpoch: remote.base.dataEpoch } }
+                    : row;
+            let target: Readonly<FocusPosition> = null;
+            if (view && restoredFocus?.kind === 'pivotResult') {
+                const cell = { ...restoredFocus.cell, row: restoreAddress(restoredFocus.cell.row) };
+                if (
+                    view.getDisplayIndex(cell.row) !== undefined &&
+                    reachable.includes(cell.column.colId)
+                )
+                    target = { kind: 'pivotResult', cell };
+            } else if (restoredFocus?.kind === 'header' && reachable.includes(restoredFocus.colId))
+                target = restoredFocus;
+            else if (restoredFocus?.kind === 'region') {
+                const region = presentation.pinnedRows?.snapshot[restoredFocus.row.region];
+                if (
+                    region?.rows.some(
+                        (row) =>
+                            pinnedRegionAddressKey(row.address) ===
+                            pinnedRegionAddressKey(restoredFocus.row),
+                    )
+                )
+                    target = restoredFocus;
+            }
+            if (!view && restore?.focus === undefined && suspended?.focus) {
+                const saved = suspended.focus;
+                if (saved.kind === 'header' && reachable.includes(saved.colId)) target = saved;
+                if (
+                    saved.kind === 'cell' &&
+                    'rowId' in saved.row &&
+                    saved.row.rowId &&
+                    reachable.includes(saved.colId)
+                ) {
+                    const position = pending?.getSourcePosition?.(saved.row.rowId);
+                    if (position?.displayIndex !== undefined)
+                        target = {
+                            kind: 'cell',
+                            rowId: saved.row.rowId,
+                            displayIndex: position.displayIndex,
+                            colId: saved.colId,
+                        };
+                }
+            }
+            const focus = dataUpdate ? null : this.focusModel.prepareFocus(target);
+            const previousSelection = this.selectionModel?.getResultSnapshot();
+            const restored = restore?.selection?.version === 3 ? restore.selection : undefined;
+            const ranges = (restored?.ranges ?? previousSelection?.ranges ?? []).map((range) =>
+                restored
+                    ? {
+                          ...range,
+                          rows: range.rows.map(restoreAddress),
+                          anchor: { ...range.anchor, row: restoreAddress(range.anchor.row) },
+                          focus: { ...range.focus, row: restoreAddress(range.focus.row) },
+                      }
+                    : range,
+            );
+            const retainedRanges = ranges.filter(
+                (range) =>
+                    range.rows.every(
+                        (row) =>
+                            row.key.dataEpoch === remote?.base.dataEpoch &&
+                            row.key.schemaKey === remote?.schema.schemaKey &&
+                            (!restored || view?.getDisplayIndex(row) !== undefined),
+                    ) && range.columns.every((column) => reachable.includes(column.colId)),
+            );
+            const sourceSelection =
+                !view && restore?.selection?.version !== 3
+                    ? (restore?.selection ?? suspended?.selection)
+                    : undefined;
+            const priorRows =
+                sourceSelection?.rowIdentity.kind === 'stable' && pending?.getSourcePosition
+                    ? sourceSelection.rowIds.flatMap((rowId) => {
+                          const position = pending.getSourcePosition!(rowId);
+                          return position &&
+                              (position.displayIndex !== undefined ||
+                                  (this.rowSelection !== false &&
+                                      this.rowSelection.retainHiddenSelection))
+                              ? [{ rowId, sourceIndex: position.sourceIndex }]
+                              : [];
+                      })
+                    : [];
+            const sourceSelectionChange =
+                sourceSelection &&
+                this.selectionModel?.prepareSelection(
+                    priorRows,
+                    [],
+                    nextIdentity?.getSelectionIdentity(),
+                );
+            const selection = dataUpdate
+                ? null
+                : this.selectionModel?.prepareResultSelection(
+                      view ? { version: 3, ranges: retainedRanges } : null,
+                      sourceSelectionChange,
+                  );
+            transition.assertCanCommit();
+            expansion?.assertCanCommit();
+            if (change) this.stateModel.assertCanCommit(change);
+            if (focus) this.focusModel.assertCanCommit(focus);
+            if (selection) this.selectionModel!.assertResultCanCommit(selection);
+            presentation.pinnedRows?.assertCanCommit();
+            presentation.preparedDetail?.assertCanCommit();
+            const retainedHierarchy = sourceHierarchy
+                ? sourceHierarchy.state
+                : this.publishedRemoteHierarchyState;
+            transition.accept();
+            if (pending) this.runDatasourceCallback(pending.commit);
+            expansion?.commit();
+            accepted = true;
+            if (generation) this.remotePivot.accept(generation);
+            if (change) this.stateModel.commitPrepared(change);
+            if (columns) this.columnModel.commitPrepared(columns);
+            if (view && generation) {
+                this.hierarchy = null;
+                this.hierarchyState = retainedHierarchy
+                    ? new HierarchyStateModel(retainedHierarchy)
+                    : null;
+                this.publishedRemoteHierarchyState = retainedHierarchy;
+            } else if (generation) {
+                this.hierarchy =
+                    rows.getHierarchyStore() && runtime
+                        ? new RemoteHierarchyView({
+                              model: rows,
+                              identity: nextIdentity!,
+                              autoColumnId: runtime.autoColumn.colId,
+                              aggregateFormatter: runtime.aggregateFormatter,
+                              ...this.pinnedHierarchyOptions(),
+                          })
+                        : null;
+                if (!this.hierarchy) this.hierarchyState = null;
+                this.acceptRemoteHierarchyOwner();
+            }
+            if (sourceHierarchy) this.hierarchyRuntime = sourceHierarchy.runtime ?? undefined;
+            if (generation && previousHierarchyState !== this.hierarchyState)
+                previousHierarchyState?.destroy();
+            if (generation) {
+                this.clearRemoteReadView();
+                this.commitIdentity(nextIdentity!);
+            }
+            if (selection) this.selectionModel!.commitResultSelection(selection);
+            this.commitReconciledFocus(focus);
+            if (!dataUpdate) this.cellAnchor = null;
+            this.pivotCommands.retire(previousView);
+            if (generation?.releasePreviousSource)
+                this.runDatasourceCallback(generation.releasePreviousSource);
+            this.finishMutation({
+                source,
+                state,
+                change,
+                columns,
+                previousState,
+                rowMutation: !dataUpdate,
+                presentation,
+                resultSelection: selection,
+                focus,
+                resetScrollTop: !!generation || change?.paginationChanged === true,
+            });
+            return true;
+        } finally {
+            this.pendingPins = previousPins;
+            if (!accepted) {
+                transition?.dispose();
+                nextIdentity?.destroy();
+            }
+        }
     }
 
     private captureSuspendedSource(): Readonly<SuspendedGridViewState> {
@@ -3988,6 +4548,21 @@ export class GridCommandPipeline<T extends object> {
         initializing = false,
     ): boolean {
         const rows = mutation?.candidate.rowModel ?? this.rowModel;
+        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+            if (mutation || options === false)
+                throw new Error('Server pivot requires a staged generation for this command');
+            return this.commitServerPivot({
+                source,
+                options: rows.getPivotStore()!.getConfig(),
+                processing: {
+                    ...this.stateModel.getCommittedState(),
+                    ...processingPatch,
+                    version: 1,
+                },
+                expansion: normalizePivotExpansion(expansion ?? this.getPivotView()?.expansion),
+                restore,
+            });
+        }
         if (!(rows instanceof ClientSideRowModel))
             throw new Error('Pivot requires client source rows');
         const identity = mutation?.candidate.identity ?? this.getIdentityModel();
@@ -4272,7 +4847,7 @@ export class GridCommandPipeline<T extends object> {
                     if (rank !== undefined && rank >= 0) restoredFocus = requestedFocus;
                 }
             }
-            if (!view && suspended?.focus) {
+            if (!view && restore?.focus === undefined && suspended?.focus) {
                 const saved = suspended.focus;
                 const reachable = getReachableLeafIds(presentation.layout);
                 if (saved.kind === 'header' && reachable.includes(saved.colId))
@@ -4651,7 +5226,7 @@ export class GridCommandPipeline<T extends object> {
             rowCount: counts.pageRows,
             totalRowCount: counts.bodyRows,
             sourceRowCount: counts.sourceRows,
-            eligibleRowCount: counts.matchingRows,
+            eligibleRowCount: view.getEligibleRowCountForOverlay(),
         });
         const commit = this.hooks.preparePresentation
             ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
@@ -4921,7 +5496,7 @@ export class GridCommandPipeline<T extends object> {
                 backward = key === (rtl ? 'ArrowRight' : 'ArrowLeft'),
                 toggle = key === 'Enter' || key === ' ';
             if (
-                node.childCount.count &&
+                (node.childCount.count > 0 || node.childCount.kind === 'estimated') &&
                 (toggle || (forward && !node.expanded) || (backward && node.expanded))
             ) {
                 this.setPivotGroupExpanded(node.address, toggle ? !node.expanded : forward, 'ui');
@@ -5011,6 +5586,7 @@ export class GridCommandPipeline<T extends object> {
         if (this.getPivotView())
             throw new Error('Source hierarchy cannot change while pivot is active');
         this.assertCanMutate();
+        if (this.getPivotRequestState().status !== 'idle') this.cancelServerPivot();
         if (options === false) {
             if (this.hierarchy)
                 this.applyStatePatch({ version: 4, hierarchy: FLAT_HIERARCHY_STATE }, 'api');
@@ -5365,6 +5941,10 @@ export class GridCommandPipeline<T extends object> {
     }
     private setKnownExpansion(expanded: boolean, source: GridEventSource): boolean {
         const pivot = this.getPivotView();
+        if (pivot?.isRemote()) {
+            this.assertCanMutate();
+            if (this.getPivotRequestState().status !== 'idle') this.cancelServerPivot();
+        }
         if (pivot)
             return this.commitPivotCommand(
                 pivot.kernel.config,
@@ -5658,9 +6238,11 @@ export class GridCommandPipeline<T extends object> {
     getDatasourceState(): Readonly<DatasourceState> | null {
         const rows = this.rowModel;
         if (!isAsyncRowModel(rows)) return null;
+        const request = this.getPivotRequestState();
         return Object.freeze({
             ...rows.getRemoteDataState(),
             rowModelType: rows.kind,
+            ...(request.status === 'idle' ? {} : { pivotRequest: request }),
         }) as Readonly<DatasourceState>;
     }
 
@@ -5670,6 +6252,19 @@ export class GridCommandPipeline<T extends object> {
         if (!isAsyncRowModel(rows) || rows.kind === 'viewport')
             throw new Error('setRemoteDatasource requires infinite or serverSide row model');
         assertRemoteDatasource<T>(datasource);
+        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+            this.requestServerPivot(
+                this.getPivotView()!.kernel.config,
+                'refresh',
+                'api',
+                undefined,
+                undefined,
+                undefined,
+                datasource,
+            );
+            return;
+        }
+        this.cancelServerPivot();
         this.resetDatasource(rows.prepareRefresh(datasource));
     }
     setViewportDatasource(datasource: ViewportDatasource<T>): void {
@@ -5685,12 +6280,25 @@ export class GridCommandPipeline<T extends object> {
         const rows = this.rowModel;
         if (!isAsyncRowModel(rows))
             throw new Error('Datasource context requires an asynchronous row model');
+        this.cancelServerPivot();
+        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+            this.requestServerPivot(
+                this.getPivotView()!.kernel.config,
+                'refresh',
+                'api',
+                undefined,
+                undefined,
+                { value: context },
+            );
+            return;
+        }
         this.resetDatasource(rows.prepareRefresh(undefined, { value: context }));
     }
     retryFailedRows(): void {
-        this.assertCanMutate();
+        this.assertCanMutate(true);
         const rows = this.rowModel;
         if (!isAsyncRowModel(rows)) throw new Error('Retry requires an asynchronous row model');
+        if (this.remotePivot.retry() || this.getPivotRequestState().status !== 'idle') return;
         if (rows.kind === 'viewport') this.resetDatasource(rows.prepareRefresh());
         else this.runValueProcessing(() => rows.retryFailedRows());
     }
@@ -5780,9 +6388,25 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<PreparedDatasourceFrame<T>> | null {
         const rows = this.rowModel;
         if (!isAsyncRowModel(rows)) return null;
+        const ready = this.runDatasourceCallback(() => this.remotePivot.getReady());
+        this.emitRemotePivotStatus();
+        if (ready) {
+            try {
+                this.commitServerPivot(ready.intent, ready.generation);
+            } catch (cause) {
+                if (this.getPivotRequestState().status === 'idle') throw cause;
+                this.remotePivot.reject({
+                    code: 'preparationFailed',
+                    message: cause instanceof Error ? cause.message : String(cause),
+                });
+            }
+        }
         const frames = (this.datasourceFrames ??= new DatasourceFrameCoordinator());
         const token = frames.prepare(rows, getInvalidationKey);
         if (!token) return null;
+        const store = rows instanceof RemoteRowModel ? rows.getPivotStore() : null;
+        if (store)
+            return this.prepareServerPivotDatasourceFrame(store, frames, token, getInvalidationKey);
         const commandVersion = this.transactionVersion;
         const assertCommandCurrent = (): void => {
             if (commandVersion !== this.transactionVersion)
@@ -5977,6 +6601,113 @@ export class GridCommandPipeline<T extends object> {
             rejectPreparation();
             throw error;
         }
+    }
+
+    private emitRemotePivotStatus(): void {
+        if (!this.remotePivotStatusDirty) return;
+        this.remotePivotStatusDirty = false;
+        const data = this.getDatasourceState();
+        if (!data) return;
+        const status = this.getPivotRequestState();
+        const base = {
+            source: 'datasource',
+            state: this.getState(),
+            ...this.getVersions(),
+        } as const;
+        this.emitEvents([
+            Object.freeze({ ...base, type: 'datasourceChanged', data }),
+            ...(status.status === 'error'
+                ? [
+                      Object.freeze({
+                          ...base,
+                          type: 'error' as const,
+                          operation: 'datasource' as const,
+                          message: status.message,
+                      }),
+                  ]
+                : []),
+        ]);
+    }
+
+    private prepareServerPivotDatasourceFrame(
+        store: RemotePivotStore,
+        frames: DatasourceFrameCoordinator,
+        token: Readonly<import('./DatasourceFrameCoordinator').DatasourceFrameToken>,
+        getInvalidationKey?: () => string,
+    ): Readonly<PreparedDatasourceFrame<T>> {
+        const previousView = this.getPivotView()!;
+        const rejectPreparation = (): void =>
+            frames.rejectPreparation(token, getInvalidationKey?.() ?? '');
+        try {
+            if (previousView.kernel.base.sourceRevision !== store.getRevision()) {
+                this.commitServerPivot(
+                    {
+                        options: store.getConfig(),
+                        source: 'datasource',
+                        processing: this.stateModel.getCommittedState(),
+                        expansion: store.getExpansion(),
+                    },
+                    undefined,
+                    true,
+                );
+            }
+            frames.assertCurrent(token);
+        } catch (cause) {
+            rejectPreparation();
+            throw cause;
+        }
+        const versions = this.getVersions();
+        const state = this.stateModel.getCommittedState();
+        return Object.freeze({
+            state,
+            rejectPreparation,
+            prepare: (
+                _layout: Readonly<ColumnLayoutSnapshot<T>>,
+                presentation?: Readonly<PreparedPresentation<T>>,
+            ) => {
+                let deliver: (() => void) | null = null;
+                let delivered = false;
+                const record = {
+                    isDelivered: (): boolean => delivered,
+                    emit: (accepted: boolean): void => {
+                        if (accepted) frames.acknowledgeAccepted(token);
+                        try {
+                            if (delivered || this.destroyed) return;
+                            delivered = true;
+                            const event = deliver;
+                            deliver = null;
+                            event?.();
+                        } finally {
+                            if (accepted && this.acceptedDatasourceFrame === record)
+                                this.acceptedDatasourceFrame = null;
+                        }
+                    },
+                };
+                return {
+                    commit: (): void => {
+                        if (this.transactionVersion !== versions.transactionVersion)
+                            throw new Error('Stale server pivot frame');
+                        frames.accept(token, () => {
+                            presentation?.pinnedRows?.accept();
+                            presentation?.preparedDetail?.commit();
+                            const data = this.getDatasourceState();
+                            if (data)
+                                deliver = this.prepareMutationDelivery({
+                                    source: 'datasource',
+                                    change: null,
+                                    columns: null,
+                                    previousState: this.getState(),
+                                    rowMutation: false,
+                                    datasource: data,
+                                    committedVersion: versions.transactionVersion,
+                                });
+                            this.acceptedDatasourceFrame = record;
+                        });
+                    },
+                    emit: (accepted = true): void => record.emit(accepted),
+                };
+            },
+        });
     }
 
     isDatasourceFrameBlocked(): boolean {
@@ -6938,6 +7669,8 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setRowData(rowData: readonly T[]): void {
+        if (this.getPivotView()?.isRemote())
+            throw new Error('Server pivot requires a datasource for row replacement');
         if (this.getPivotView()) {
             this.assertCanMutate();
             const rows = new ClientSideRowModel(
@@ -7123,7 +7856,19 @@ export class GridCommandPipeline<T extends object> {
     }
 
     refreshRows(): void {
-        this.assertCanMutate();
+        this.assertCanMutate(true);
+        if (this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide') {
+            const intent = this.remotePivot.getIntent();
+            if (intent) {
+                this.startServerPivotIntent(this.rowModel, 'refresh', intent);
+                return;
+            }
+            const pivot = this.getPivotView();
+            if (pivot) {
+                this.requestServerPivot(pivot.kernel.config, 'refresh', 'api');
+                return;
+            }
+        }
         if (this.getPivotView() && this.rowModel instanceof ClientSideRowModel) {
             const rows = Array.from(
                 { length: this.rowModel.getSourceRowCount() },
@@ -7237,23 +7982,91 @@ export class GridCommandPipeline<T extends object> {
 
     applyStatePatch(state: Readonly<GridStatePatch>, source: GridEventSource): void {
         this.assertCanMutate();
+        const server =
+            this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide';
         let input = splitGridStateInput(
-            state,
+            server && source === 'stateRestore' ? snapshotGridRestoreIntent(state) : state,
             this.hooks.getDetailState?.(),
             this.hooks.getFullWidthAddress !== undefined,
             this.hooks.detailEnabled,
             true,
             true,
-            this.rowModel instanceof ClientSideRowModel && this.hierarchyRuntime?.mode !== 'tree',
+            (this.rowModel instanceof ClientSideRowModel ||
+                (this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide')) &&
+                this.hierarchyRuntime?.mode !== 'tree',
         );
         const currentFocus = this.getFocusPosition();
         if (
             input.focus === null &&
+            !this.getPivotView() &&
             currentFocus?.kind !== 'fullWidth' &&
             currentFocus?.kind !== 'pivotResult' &&
             currentFocus?.kind !== 'region'
         )
             input = { ...input, focus: undefined };
+        const rows = this.rowModel;
+        if (rows instanceof RemoteRowModel && rows.kind === 'serverSide') {
+            const view = this.getPivotView();
+            const options = input.pivot?.enabled
+                ? input.pivot
+                : input.pivot?.enabled === false
+                  ? false
+                  : (view?.kernel.config ?? false);
+            if (!options && !view && input.pivot?.enabled === false) this.cancelServerPivot();
+            if (options || view) {
+                const processing = input.processing;
+                const current = this.stateModel.getCommittedState();
+                const needsQuery =
+                    !options ||
+                    !view ||
+                    (input.pivot?.enabled &&
+                        (input.pivot.schema.schemaRevision !== view.kernel.schema.schemaRevision ||
+                            JSON.stringify(normalizeServerPivot(input.pivot, this.columnModel)) !==
+                                JSON.stringify(view.kernel.config))) ||
+                    (input.hierarchy !== undefined &&
+                        JSON.stringify(input.hierarchy) !==
+                            JSON.stringify(this.getState().hierarchy)) ||
+                    (processing.sort !== undefined &&
+                        JSON.stringify(processing.sort) !== JSON.stringify(current.sort)) ||
+                    (processing.filters !== undefined &&
+                        JSON.stringify(processing.filters) !== JSON.stringify(current.filters)) ||
+                    (processing.quickFilter !== undefined &&
+                        processing.quickFilter !== current.quickFilter);
+                if (needsQuery) {
+                    this.requestServerPivot(
+                        options,
+                        source === 'stateRestore' ? 'restore' : 'setPivot',
+                        source,
+                        processing,
+                        input,
+                    );
+                } else {
+                    if (
+                        processing.pagination !== undefined &&
+                        this.getPivotRequestState().status !== 'idle'
+                    )
+                        this.cancelServerPivot();
+                    this.commitPivotCommand(
+                        options,
+                        source,
+                        processing,
+                        undefined,
+                        input.columns,
+                        input.pivot?.enabled ? input.pivot.expansion : undefined,
+                        input,
+                    );
+                }
+                return;
+            }
+            if (
+                input.processing.filters !== undefined ||
+                input.processing.quickFilter !== undefined ||
+                input.processing.sort !== undefined ||
+                input.processing.pagination !== undefined ||
+                input.hierarchy !== undefined
+            )
+                this.cancelServerPivot();
+        }
         const previousPending = this.pendingPins;
         if (
             input.pinnedTotals !== undefined &&
@@ -7890,6 +8703,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     destroy(): void {
+        this.cancelServerPivot();
         this.assertCanDestroy();
         if (this.destroyed) return;
         this.pivotCommands.destroy();
@@ -8207,6 +9021,7 @@ export class GridCommandPipeline<T extends object> {
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
         const previous = this.rowModel;
         if (previous !== rowModel) {
+            if (this.getPivotRequestState().status !== 'idle') this.cancelServerPivot();
             this.datasourceFrames?.reset();
             this.acceptedDatasourceFrame = null;
         }
@@ -8289,7 +9104,7 @@ export class GridCommandPipeline<T extends object> {
         );
     }
 
-    assertCanMutate(): void {
+    assertCanMutate(preserveRestore = false): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();
         if (this.menuProviderActive) throw new Error('Cannot mutate grid during menu provider');
@@ -8299,6 +9114,13 @@ export class GridCommandPipeline<T extends object> {
         if (this.eventDispatchDepth > 0) {
             throw new Error('Cannot mutate grid during event dispatch');
         }
+        const request = this.getPivotRequestState();
+        if (
+            !preserveRestore &&
+            request.status !== 'idle' &&
+            this.remotePivot.getIntent()?.wholeRestore
+        )
+            this.cancelServerPivot();
     }
 
     private createClientView(

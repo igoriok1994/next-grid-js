@@ -15,9 +15,9 @@ export default defineConfig({
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
         env: {
-            CACHE_DIR: fileURLToPath(
-                new URL('./agent_sandbox/storybook-tests-cache/', import.meta.url),
-            ),
+            CACHE_DIR:
+                process.env.NEXTGRID_STORYBOOK_TEST_CACHE_DIR ??
+                fileURLToPath(new URL('./agent_sandbox/storybook-tests-cache/', import.meta.url)),
         },
     },
 });

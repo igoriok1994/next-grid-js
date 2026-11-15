@@ -5,6 +5,13 @@ import type {
     RemoteRowsRequest,
 } from './RemoteTypes';
 import { DEFAULT_HIERARCHY_METADATA_LIMIT } from '../hierarchy/HierarchyMetadata.ts';
+import { decodeHierarchyKey } from '../hierarchy/HierarchyKey.ts';
+import {
+    assertPivotMeasureColumnId,
+    getPivotSchemaKey,
+    isGeneratedPivotColumnId,
+} from '../pivot/PivotKey.ts';
+import { snapshotPivotConfig } from '../pivot/PivotNormalization.ts';
 import type {
     RemoteDataOptions,
     ViewportDataOptions,
@@ -196,15 +203,51 @@ export function snapshotRemoteQuery(
     | 'aggregationScope'
     | 'groupTotals'
     | 'grandTotal'
+    | 'pivot'
+    | 'pivotSchemaRevision'
 > {
+    const groupKeys = Object.freeze([...(input.groupKeys ?? [])]);
+    const pivot =
+        input.pivot === undefined
+            ? undefined
+            : snapshotPivotConfig(input.pivot, (id) => {
+                  if (isGeneratedPivotColumnId(id))
+                      throw new TypeError('Server pivot requires source column IDs');
+              });
+    const revision = input.pivotSchemaRevision;
+    if (revision !== undefined && (!pivot || typeof revision !== 'string' || !revision.trim()))
+        throw new TypeError(
+            'Remote pivot schema revision requires a pivot query and a nonblank revision',
+        );
+    if (pivot) {
+        if (
+            input.rowGroupCols !== undefined &&
+            (input.rowGroupCols.length !== pivot.rowGroupColumns.length ||
+                input.rowGroupCols.some((id, index) => id !== pivot.rowGroupColumns[index]))
+        )
+            throw new TypeError('Remote pivot rowGroupCols conflict with pivot config');
+        if (
+            input.valueCols !== undefined &&
+            (!Array.isArray(input.valueCols) || input.valueCols.length)
+        )
+            throw new TypeError('Remote pivot measures prohibit legacy valueCols');
+        if (groupKeys.length > pivot.rowGroupColumns.length)
+            throw new RangeError('Remote pivot parent path exceeds the grouping depth');
+        for (const key of groupKeys) decodeHierarchyKey(key);
+        if (Object.keys(input.filters).some(isGeneratedPivotColumnId))
+            throw new TypeError('Server pivot filters require source column IDs');
+        const schemaKey = getPivotSchemaKey(pivot);
+        for (const { colId } of input.sort) assertPivotMeasureColumnId(colId, pivot, schemaKey);
+    }
     return Object.freeze({
         sort: Object.freeze(input.sort.map((item) => Object.freeze({ ...item }))),
         filters: freezeClone(structuredClone(input.filters)),
         quickFilter: input.quickFilter,
         context: input.context,
-        ...snapshotHierarchyQueryOptions(input),
-        groupKeys: Object.freeze([...(input.groupKeys ?? [])]),
-        rowGroupCols: Object.freeze([...(input.rowGroupCols ?? [])]),
+        ...(pivot ? { pivot } : snapshotHierarchyQueryOptions(input)),
+        ...(revision === undefined ? {} : { pivotSchemaRevision: revision }),
+        groupKeys,
+        rowGroupCols: pivot?.rowGroupColumns ?? Object.freeze([...(input.rowGroupCols ?? [])]),
         valueCols: Object.freeze((input.valueCols ?? []).map((item) => Object.freeze({ ...item }))),
     });
 }
@@ -232,6 +275,13 @@ function snapshotHierarchyQueryOptions(
 
 /** Context replacement uses the explicit refresh path, not JSON identity. */
 export function remoteProcessingQueryKey(query: Readonly<RemoteQuery>): string {
+    if (query.pivot)
+        return JSON.stringify({
+            sort: query.sort,
+            filters: query.filters,
+            quickFilter: query.quickFilter,
+            pivot: query.pivot,
+        });
     return JSON.stringify({
         sort: query.sort,
         filters: query.filters,

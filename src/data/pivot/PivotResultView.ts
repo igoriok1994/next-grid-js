@@ -6,9 +6,11 @@ import type {
     PivotResultRowAddress,
     SortModel,
     PivotValueFormatterParams,
+    ServerPivotCounts,
 } from '../../types';
 import { decodeHierarchyKey } from '../hierarchy/HierarchyKey.ts';
-import type { PivotResultIndex, PreparedPivotView } from './PivotTypes';
+import type { PivotResultIndex, PreparedPivotView, PreparedRemotePivotView } from './PivotTypes';
+import type { RemotePivotProjection } from '../remote/RemotePivotStore';
 import {
     createPaginationProjection,
     type PaginationProjection,
@@ -30,11 +32,11 @@ export interface PivotScrollAnchor {
 }
 
 export class PivotResultView {
-    readonly kernel: Readonly<PreparedPivotView>;
+    readonly kernel: Readonly<PreparedPivotView | PreparedRemotePivotView>;
     readonly expansion: Readonly<PivotExpansionState>;
     readonly sort: SortModel;
     pagination: Readonly<PaginationState>;
-    private readonly index: Readonly<PivotResultIndex>;
+    private readonly index: Readonly<PivotResultIndex | RemotePivotProjection>;
     private page: Readonly<PaginationProjection>;
     private ranks: PinnedTotalsRanks;
     private totals: Readonly<{
@@ -51,7 +53,7 @@ export class PivotResultView {
     private formatter: ((params: Readonly<PivotValueFormatterParams>) => string) | undefined;
 
     constructor(
-        kernel: Readonly<PreparedPivotView>,
+        kernel: Readonly<PreparedPivotView | PreparedRemotePivotView>,
         pagination: Readonly<PaginationState>,
         expansion?: Readonly<PivotExpansionState>,
         sort: SortModel = [],
@@ -60,42 +62,106 @@ export class PivotResultView {
     ) {
         this.kernel = kernel;
         const policy = normalizePivotExpansion(expansion);
-        this.expansion = Object.freeze({
-            ...policy,
-            overrides: Object.freeze(
-                policy.overrides.filter((item) =>
-                    kernel.index.has({
-                        kind: 'pivotResult',
-                        key: {
-                            dataEpoch: kernel.base.dataEpoch,
-                            schemaKey: kernel.schema.schemaKey,
-                            groupPath: item.groupPath,
-                            totalKind: 'none',
-                        },
-                    }),
-                ),
-            ),
-        });
+        this.expansion =
+            'remote' in kernel
+                ? policy
+                : Object.freeze({
+                      ...policy,
+                      overrides: Object.freeze(
+                          policy.overrides.filter((item) =>
+                              kernel.index.has({
+                                  kind: 'pivotResult',
+                                  key: {
+                                      dataEpoch: kernel.base.dataEpoch,
+                                      schemaKey: kernel.schema.schemaKey,
+                                      groupPath: item.groupPath,
+                                      totalKind: 'none',
+                                  },
+                              }),
+                          ),
+                      ),
+                  });
         for (const item of sort)
             if (!kernel.schema.columns.some((column) => column.colId === item.colId))
                 throw new Error('Pivot sorting requires a result column');
         this.sort = Object.freeze(sort.map((item) => Object.freeze({ ...item })));
-        this.index = index ?? kernel.index.project(this.expansion, this.sort);
+        this.index =
+            'remote' in kernel
+                ? kernel.remote.projection
+                : (index ?? kernel.index.project(this.expansion, this.sort));
         this.page = createPaginationProjection(this.index.getVisibleCount(), pagination);
         this.ranks = new PinnedTotalsRanks(this.index.getVisibleCount(), []);
         this.pagination = this.page.pagination;
         this.geometry = new UniformRowGeometry(this.page.windowLength, height);
     }
-    getCounts(): Readonly<PivotCounts> {
+    getCounts(): Readonly<
+        Omit<PivotCounts, 'sourceRows' | 'matchingRows'> & {
+            sourceRows: number | null;
+            matchingRows: number | null;
+        }
+    > {
         this.assertActive();
+        const exact = (count: ServerPivotCounts['sourceRows']): number | null =>
+            count && count.kind !== 'estimated' ? count.count : null;
         return Object.freeze({
-            sourceRows: this.kernel.counts.source,
-            matchingRows: this.kernel.counts.matched,
-            visibleResultRows: this.index.getVisibleCount(),
+            sourceRows:
+                'remote' in this.kernel
+                    ? exact(this.kernel.remote.counts.sourceRows)
+                    : this.kernel.counts.source,
+            matchingRows:
+                'remote' in this.kernel
+                    ? exact(this.kernel.remote.counts.matchingRows)
+                    : this.kernel.counts.matched,
+            visibleResultRows: this.ranks.sourceCount,
             bodyRows: this.ranks.count,
             pageRows: this.page.windowLength,
             resultColumns: this.kernel.schema.columns.length,
         });
+    }
+    getClientCounts(): Readonly<PivotCounts> | null {
+        if ('remote' in this.kernel) return null;
+        return Object.freeze({
+            ...this.getCounts(),
+            sourceRows: this.kernel.counts.source,
+            matchingRows: this.kernel.counts.matched,
+        });
+    }
+    getServerCounts(): Readonly<ServerPivotCounts> | null {
+        return 'remote' in this.kernel
+            ? Object.freeze({ ...this.getCounts(), ...this.kernel.remote.counts })
+            : null;
+    }
+    getEligibleRowCountForOverlay(): number | null {
+        const known = this.getCounts().matchingRows;
+        if (known !== null || !('remote' in this.kernel)) return known;
+        const { rootRows } = this.kernel.remote.counts;
+        return rootRows.kind !== 'estimated' && rootRows.count === 0 ? 0 : null;
+    }
+    isRemote(): boolean {
+        return 'remote' in this.kernel;
+    }
+    getStatus(index: number): PivotResultNode['availability'] {
+        if (index < 0 || index >= this.page.windowLength) return 'idle';
+        return 'getStatus' in this.index
+            ? this.index.getStatus(this.ranks.toSource(this.page.windowStart + index))
+            : 'loaded';
+    }
+    getDemandRanges(
+        first: number,
+        last: number,
+    ): readonly Readonly<{ first: number; last: number }>[] {
+        const ranges: { first: number; last: number }[] = [];
+        for (
+            let index = Math.max(first, 0);
+            index <= Math.min(last, this.page.windowLength - 1);
+            index++
+        ) {
+            const rank = this.ranks.toSource(this.page.windowStart + index);
+            const range = ranges.at(-1);
+            if (range && range.last + 1 === rank) range.last = rank;
+            else ranges.push({ first: rank, last: rank });
+        }
+        return ranges;
     }
     getDisplayedRowNode(index: number): Readonly<PivotResultNode> | undefined {
         this.assertActive();
@@ -230,7 +296,9 @@ export class PivotResultView {
     }
     has(address: Readonly<PivotResultRowAddress>): boolean {
         this.assertActive();
-        return this.index.has(address);
+        return 'has' in this.index
+            ? this.index.has(address)
+            : this.index.getNode(address) !== undefined;
     }
     getNode(address: Readonly<PivotResultRowAddress>): Readonly<PivotResultNode> | undefined {
         this.assertActive();
@@ -318,7 +386,7 @@ export class PivotResultView {
             this.expansion,
             this.sort,
             this.geometry.minHeight,
-            this.index.fork(),
+            'fork' in this.index ? this.index.fork() : undefined,
         );
     }
     private next(
@@ -327,6 +395,8 @@ export class PivotResultView {
         pagination: Readonly<PaginationState>,
     ): PivotResultView {
         this.assertActive();
+        if ('remote' in this.kernel)
+            throw new Error('Server pivot processing requires a prepared remote projection');
         return new PivotResultView(
             this.kernel,
             pagination,
@@ -338,7 +408,7 @@ export class PivotResultView {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        this.index.dispose();
+        if ('dispose' in this.index) this.index.dispose();
     }
     private assertActive(): void {
         if (this.disposed) throw new Error('Pivot result view is disposed');

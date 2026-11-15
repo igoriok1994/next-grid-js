@@ -145,7 +145,7 @@ const source = (
                                         ]
                                       : data
                                             .slice(0, 3)
-                                            .map((row) => ({ kind: 'leaf', data: row })),
+                                            .map((row) => ({ kind: 'leaf' as const, data: row })),
                               };
                           }
                           const rows = Array.from(

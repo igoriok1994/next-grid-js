@@ -70,6 +70,8 @@ import type {
     PivotValueFormatterParams,
     PivotState,
     PivotCounts,
+    PivotRequestState,
+    ServerPivotCounts,
     PivotResultNode,
     PivotResultRowAddress,
     PivotResultCellAddress,
@@ -84,6 +86,8 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     setPivotColumnLimit(limit: number): boolean;
     getDisplayedPivotNode(index: number): Readonly<PivotResultNode> | undefined;
     getPivotCounts(): Readonly<PivotCounts> | null;
+    getServerPivotCounts(): Readonly<ServerPivotCounts> | null;
+    getPivotRequestState(): Readonly<PivotRequestState>;
     setPivotGroupExpanded(row: Readonly<PivotResultRowAddress>, expanded: boolean): boolean;
     setFocusedPivotCell(
         cell: Readonly<PivotResultCellAddress> | null,

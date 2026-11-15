@@ -1,5 +1,5 @@
 import type { AggregateValue, AggregationScope } from '../hierarchy/HierarchyTypes';
-import type { RemoteRowCount } from './RemoteTypes';
+import type { RemoteNonPivotResult, RemoteRowCount } from './RemoteTypes';
 
 /** Values are authoritative server snapshots, never folds over cached blocks. */
 export interface RemoteAggregateSnapshot {
@@ -19,7 +19,7 @@ export type RemoteHierarchyNode<T extends object> =
       }
     | { readonly kind: 'leaf'; readonly data: T };
 
-export interface RemoteHierarchyResult<T extends object> {
+export interface RemoteHierarchyResult<T extends object> extends RemoteNonPivotResult {
     readonly startRow: number;
     readonly nodes: readonly Readonly<RemoteHierarchyNode<T>>[];
     readonly rows?: never;

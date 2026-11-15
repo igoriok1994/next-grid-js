@@ -10,6 +10,7 @@ export function createGridRowModel<T extends object>(
     onChange: () => void,
     runCallback: <R>(work: () => R) => R = (work): ReturnType<typeof work> => work(),
     hierarchy?: Readonly<NormalizedHierarchyOptions<T>>,
+    initiallyEmpty = false,
 ): OwnedRowModel<T> {
     if (options.rowMode === 'client')
         return new ClientSideRowModel(options.rowData, options.getRowId);
@@ -48,6 +49,7 @@ export function createGridRowModel<T extends object>(
                 datasource: options.datasource,
                 getRowId,
                 onChange,
+                initiallyEmpty,
                 valueCols: hierarchy.state.valueColumns,
                 aggregationScope: hierarchy.state.aggregationScope,
                 groupTotals: hierarchy.state.groupTotals,
@@ -65,5 +67,6 @@ export function createGridRowModel<T extends object>(
         datasource: options.datasource,
         getRowId,
         onChange,
+        initiallyEmpty,
     });
 }

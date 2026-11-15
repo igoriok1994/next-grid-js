@@ -1,4 +1,4 @@
-import type { DetailState, GridState, SelectionStateV3 } from '../types';
+import type { DetailState, GridState, GridStatePatch, SelectionStateV3 } from '../types';
 import { materializeOwnedHierarchyExpansion } from '../data/hierarchy/HierarchyStateModel.ts';
 import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusModel.ts';
 import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
@@ -272,4 +272,13 @@ function freezeState(value: object): void {
         if (child !== null && typeof child === 'object') freezeState(child);
     }
     Object.freeze(value);
+}
+
+export function snapshotGridRestoreIntent(
+    input: Readonly<GridStatePatch>,
+): Readonly<GridStatePatch> {
+    assertSerializableState(input);
+    const snapshot = JSON.parse(JSON.stringify(input)) as GridStatePatch;
+    freezeState(snapshot);
+    return snapshot;
 }

@@ -1,0 +1,461 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function open(page: Page, parameters = ''): Promise<void> {
+    await page.goto(`/pivot-remote.html${parameters ? '?' + parameters : ''}`);
+    await expect(page.locator('#status')).toHaveText('ready');
+}
+
+test('WP8 review: explicit null focus wins on exit while omitted focus restores the source', async ({
+    page,
+}) => {
+    await open(page);
+    await expect(page.getByText('Region 01', { exact: true }).first()).toBeVisible();
+    for (const [clear, activeFocus] of [
+        [true, 'result'],
+        [true, 'header'],
+        [true, 'none'],
+        [false, 'result'],
+    ] as const) {
+        await page.evaluate(async () => {
+            const f = await import('./pivot-remote.ts');
+            f.grid.setFocusedHeader('revenue');
+            f.grid.setPivot(f.config);
+        });
+        await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+        await page.evaluate(
+            async ({ clear, activeFocus }) => {
+                const f = await import('./pivot-remote.ts');
+                f.grid.setFocusedPivotCell(f.selectionCell(0)!);
+                if (activeFocus === 'header') f.grid.setFocusedHeader(f.measureId());
+                else if (activeFocus === 'none') f.grid.setFocusedPivotCell(null);
+                if (clear)
+                    f.grid.applyState({ version: 5, pivot: { enabled: false }, focus: null });
+                else f.grid.setPivot(false);
+            },
+            { clear, activeFocus },
+        );
+        await expect(page.getByRole('grid')).toHaveCount(1);
+        expect(
+            await page.evaluate(async () =>
+                (await import('./pivot-remote.ts')).grid.getFocusPosition(),
+            ),
+        ).toEqual(clear ? null : { kind: 'header', colId: 'revenue' });
+    }
+});
+
+for (const direction of ['ltr', 'rtl'] as const) {
+    test(`WP8 review: keyboard opens a group with estimated zero children (${direction})`, async ({
+        page,
+    }) => {
+        await open(page, direction === 'rtl' ? 'rtl' : '');
+        await page.evaluate(async () => {
+            const f = await import('./pivot-remote.ts');
+            f.recreate({ pivot: f.config }, (server) => {
+                const original = server.datasource.getRows.bind(server.datasource);
+                server.datasource.getRows = (request): ReturnType<typeof original> =>
+                    original(request).then((result) =>
+                        result.kind === 'pivot' && !request.groupKeys.length
+                            ? {
+                                  ...result,
+                                  nodes: result.nodes.map((node) => ({
+                                      ...node,
+                                      childCount: { kind: 'estimated', count: 0 },
+                                  })),
+                              }
+                            : result,
+                    );
+            });
+        });
+        await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+        await page.evaluate(async () => {
+            const f = await import('./pivot-remote.ts');
+            const row = f.grid.getDisplayedPivotNode(0)!.address;
+            f.grid.setFocusedPivotCell({
+                row,
+                column: {
+                    kind: 'pivotColumn',
+                    schemaKey: row.key.schemaKey,
+                    colId: JSON.stringify(['pivotGroup', row.key.schemaKey]),
+                },
+            });
+        });
+        await page
+            .locator('.grid-interaction-root')
+            .press(direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight');
+        await expect(page.getByRole('button', { name: 'Collapse Region 01' })).toBeVisible();
+        await expect(page.getByText('Central', { exact: true }).last()).toBeVisible();
+        await page.locator('.grid-interaction-root').press(' ');
+        await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    });
+}
+
+test('server pivot publishes entry, result sort, child rows and exit atomically', async ({
+    page,
+}) => {
+    await open(page);
+    await expect(page.getByRole('grid')).toHaveCount(1);
+    const pending = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        const before = f.grid.getState();
+        f.grid.setPivot(f.config);
+        return {
+            same: JSON.stringify(before) === JSON.stringify(f.grid.getState()),
+            pending: f.grid.getPivotRequestState().status,
+        };
+    });
+    expect(pending).toEqual({ same: true, pending: 'pending' });
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.release());
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+    await expect(page.getByRole('columnheader', { name: /Q1.*revenue/ })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    await page.getByRole('button', { name: 'Expand Region 01' }).click();
+    await expect(page.getByText('Central', { exact: true }).last()).toBeVisible();
+    const sort = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        f.grid.setSortModel([{ colId: f.measureId(), direction: 'desc' }]);
+        const request = f.server.calls.filter(({ pivot }) => pivot !== undefined).at(-1);
+        return { passing: request?.sort[0]?.direction, accepted: f.grid.getSortModel().length };
+    });
+    expect(sort).toEqual({ passing: 'desc', accepted: 0 });
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.release());
+    await expect(page.getByRole('button', { name: 'Expand Region 36' })).toBeVisible();
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        f.grid.setPivot(false);
+    });
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.release());
+    await expect(page.getByRole('grid')).toHaveCount(1);
+    await expect(page.getByRole('columnheader', { name: /quarter/i })).toBeVisible();
+});
+
+test('unavailable copy preserves the clipboard payload and never requests data', async ({
+    page,
+}) => {
+    await open(page, 'initial');
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.setUnknownCounts(true);
+        f.server.setPartial(true);
+        f.grid.refreshRows();
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(
+                async () => (await import('./pivot-remote.ts')).grid.getPivotRequestState().status,
+            ),
+        )
+        .toBe('idle');
+    await expect(page.getByText('—', { exact: true }).first()).toBeVisible();
+    const copy = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const cell = f.selectionCell(0)!;
+        f.grid.setFocusedPivotCell(cell);
+        const calls = f.server.calls.length;
+        const clipboard = new DataTransfer();
+        clipboard.setData('text/plain', 'existing');
+        const event = new ClipboardEvent('copy', {
+            clipboardData: clipboard,
+            bubbles: true,
+            cancelable: true,
+        });
+        document.querySelector('.grid-interaction-root')!.dispatchEvent(event);
+        return {
+            content: clipboard.getData('text/plain'),
+            sent: f.server.calls.length - calls,
+            counts: f.grid.getServerPivotCounts(),
+        };
+    });
+    expect(copy.content).toBe('existing');
+    expect(copy.sent).toBe(0);
+    expect(copy.counts?.sourceRows).toBeNull();
+    await page.evaluate(async () =>
+        (await import('./pivot-remote.ts')).grid.setQuickFilter('no rows match'),
+    );
+    await expect
+        .poll(async () =>
+            page.evaluate(
+                async () =>
+                    (await import('./pivot-remote.ts')).grid.getServerPivotCounts()?.rootRows.count,
+            ),
+        )
+        .toBe(0);
+    await expect(page.getByRole('columnheader', { name: /Q1.*revenue/ })).toHaveCount(1);
+});
+
+test('failed staging preserves the view, retries a raised limit and keeps one source owner', async ({
+    page,
+}) => {
+    await open(page);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.grid.setPivotColumnLimit(1);
+        f.grid.setPivot(f.config);
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(async () => {
+                const state = (await import('./pivot-remote.ts')).grid.getPivotRequestState();
+                return state.status === 'error' ? state.code : state.status;
+            }),
+        )
+        .toBe('columnLimit');
+    await expect(page.getByRole('grid')).toHaveCount(1);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.grid.setPivotColumnLimit(8);
+        f.grid.retryFailedRows();
+    });
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+    const destroys = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const before = f.server.counts().destroys;
+        f.grid.destroy();
+        return [before, f.server.counts().destroys];
+    });
+    expect(destroys).toEqual([0, 1]);
+});
+
+test('staging cannot evict a required accepted block to make room for itself', async ({ page }) => {
+    await open(page);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.recreate({
+            remoteOptions: { blockSize: 128, maxBlocks: 1, prefetchBlocks: 0, retryCount: 0 },
+        });
+    });
+    await expect(page.getByText('Region 01', { exact: true }).first()).toBeVisible();
+    const before = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const calls = f.server.calls.length;
+        f.grid.setPivot(f.config);
+        return calls;
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                const status = f.grid.getPivotRequestState();
+                return {
+                    error: status.status === 'error' ? status.code : null,
+                    calls: f.server.calls.length,
+                };
+            }),
+        )
+        .toEqual({ error: 'cacheBudget', calls: before });
+    await expect(page.getByText('Region 01', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('grid')).toHaveCount(1);
+});
+
+test('an accepted revision conflict stays held until refresh replaces the generation', async ({
+    page,
+}) => {
+    await open(page, 'initial');
+    const expand = page.getByRole('button', { name: 'Expand Region 01' });
+    await expect(expand).toBeVisible();
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.fail('conflict'));
+    await expand.click();
+    await expect(page.getByText('Unable to load', { exact: true }).first()).toBeVisible();
+    const attempts = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const before = f.server.calls.length;
+        f.grid.retryFailedRows();
+        return f.server.calls.length - before;
+    });
+    expect(attempts).toBe(0);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.setRevision('schema-2');
+        f.grid.refreshRows();
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(async () => {
+                const state = (await import('./pivot-remote.ts')).grid.getPivotState();
+                return state.enabled ? state.schema.schemaRevision : null;
+            }),
+        )
+        .toBe('schema-2');
+    await expect(page.getByText('Central', { exact: true }).first()).toBeVisible();
+});
+
+test('datasource replacement abandons a pending query and releases the retired source once', async ({
+    page,
+}) => {
+    await open(page, 'initial');
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        f.grid.setQuickFilter('region 01');
+        f.replaceServer(6, 'replacement');
+        f.server.release();
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                const state = f.grid.getPivotState();
+                return {
+                    revision: state.enabled ? state.schema.schemaRevision : '',
+                    roots: f.grid.getServerPivotCounts()?.rootRows.count,
+                    destroys: f.server.counts().destroys,
+                    filter: f.grid.getState().quickFilter,
+                };
+            }),
+        )
+        .toEqual({ revision: 'replacement', roots: 6, destroys: 1, filter: '' });
+});
+
+test('whole-state restore waits through resize and newer authored state cancels an ignored abort', async ({
+    page,
+}) => {
+    await open(page, 'initial');
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        const state = f.grid.getState();
+        f.restore({
+            ...state,
+            quickFilter: 'region 01',
+            columns: {
+                ...state.columns,
+                columns: state.columns.columns.map((column) => ({ ...column, width: 300 })),
+            },
+        });
+        document.querySelector<HTMLElement>('#grid')!.style.width = '800px';
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(
+                async () => (await import('./pivot-remote.ts')).grid.getPivotRequestState().status,
+            ),
+        )
+        .toBe('pending');
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.grid.setColumnWidth(f.measureId(), 204);
+        f.server.release();
+    });
+    await expect
+        .poll(async () =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                return {
+                    query: f.grid.getState().quickFilter,
+                    status: f.grid.getPivotRequestState().status,
+                    width: f.grid.getState().columns.columns.find((c) => c.colId === f.measureId())
+                        ?.width,
+                    aborts: f.server.counts().aborts,
+                };
+            }),
+        )
+        .toEqual({ query: '', status: 'idle', width: 204, aborts: 1 });
+});
+
+test('constructor restore holds the accepted empty view until one complete state can publish', async ({
+    page,
+}) => {
+    await open(page, 'initial');
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    const pending = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const state = f.grid.getState();
+        const cols = {
+            ...state.columns,
+            columns: state.columns.columns.map((column) => ({ ...column, width: 210 })),
+        };
+        f.recreate(
+            { initialState: { ...state, quickFilter: 'region 01', columns: cols } },
+            (server) => server.hold(),
+        );
+        return {
+            status: f.grid.getPivotRequestState().status,
+            filter: f.grid.getState().quickFilter,
+            rows: document.querySelectorAll('.grid-body-viewport [role=row]').length,
+        };
+    });
+    expect(pending).toEqual({ status: 'pending', filter: '', rows: 0 });
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.release());
+    await expect
+        .poll(async () =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                return {
+                    filter: f.grid.getState().quickFilter,
+                    roots: f.grid.getServerPivotCounts()?.rootRows.count,
+                    width: f.grid
+                        .getState()
+                        .columns.columns.find((c) => c.colId.startsWith('["pivotColumn"'))?.width,
+                };
+            }),
+        )
+        .toEqual({ filter: 'region 01', roots: 1, width: 210 });
+});
+
+for (const mode of ['fixed', 'fractional&rtl', 'scaled&rtl']) {
+    test(`server pivot uses the native viewport and reaches bounded final rows (${mode})`, async ({
+        page,
+    }) => {
+        await open(page, `initial&${mode}`);
+        await expect(page.getByRole('treegrid')).toHaveCount(1);
+        const scroll = page.locator('.grid-body-viewport');
+        await scroll.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        const name = mode.startsWith('scaled') ? 'Region 135' : 'Region 36';
+        await expect(page.getByRole('button', { name: `Expand ${name}` })).toBeVisible();
+        await expect(page.locator('.grid-body-viewport')).toHaveCount(1);
+        expect(await page.locator('.grid-body-viewport .grid-row').count()).toBeLessThan(40);
+        expect(await page.locator('.grid-body .grid-row').count()).toBeLessThan(120);
+        const cycles = await page.evaluate(async () => {
+            const f = await import('./pivot-remote.ts');
+            const values: number[] = [];
+            for (let i = 0; i < 10; i++) {
+                f.recreate();
+                f.grid.destroy();
+                values.push(f.server.counts().destroys);
+            }
+            return { values, viewports: document.querySelectorAll('.grid-body-viewport').length };
+        });
+        expect(cycles.values).toEqual(Array.from({ length: 10 }, () => 1));
+        expect(cycles.viewports).toBe(0);
+    });
+}
+
+test('accepted server pivot repairs one bind without replaying logical publication', async ({
+    page,
+}) => {
+    await open(page);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const renderer = Reflect.get(f.grid, 'renderPipeline') as {
+            render: (...args: unknown[]) => unknown;
+        };
+        const render = renderer.render.bind(renderer);
+        let failed = false;
+        renderer.render = (...args: unknown[]): unknown => {
+            if (!failed && f.grid.getPivotState().enabled) {
+                failed = true;
+                throw new Error('Controlled render binding failure');
+            }
+            return render(...args);
+        };
+        f.grid.setPivot(f.config);
+    });
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    const counts = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        return {
+            logical: f.events.filter((type) => type === 'pivotChanged').length,
+            calls: f.server.calls.filter((request) => request.pivot && !request.pivotSchemaRevision)
+                .length,
+        };
+    });
+    expect(counts).toEqual({ logical: 1, calls: 1 });
+});

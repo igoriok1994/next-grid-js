@@ -1,7 +1,8 @@
 import type { NormalizedColumn } from '../../model/ColumnModel';
-import type { AggregateDefinition, PivotConfig } from '../../types';
+import type { AggregateDefinition, PivotConfig, PivotOptions } from '../../types';
 import { isBuiltInAggregate } from '../hierarchy/AggregateBuiltIns.ts';
 import { snapshotAggregateRegistry } from '../hierarchy/HierarchyNormalization.ts';
+import { isGeneratedPivotColumnId } from './PivotKey.ts';
 import type { PivotSourceColumns, PivotWorkInput } from './PivotTypes';
 
 type PivotNormalizationInput<T extends object> = Pick<
@@ -34,14 +35,45 @@ export function normalizeClientPivot<T extends object>(
 ): Readonly<PivotConfig> {
     assertClientPivotMode(input);
     const limit = getPivotColumnLimit(input.pivotColumnLimit);
+    const config = snapshotPivotConfig(input.options, (id) => {
+        requirePivotSourceColumn(input.columnModel, id);
+    });
+    if (config.measures.length > limit)
+        throw new RangeError(`Pivot generated column limit ${limit} exceeded`);
 
-    const options = input.options;
+    // Finish the authored snapshot before registry access can execute application code.
+    const registry = readRegistry();
+    for (const { measureId, aggFunc } of config.measures) {
+        if (
+            !isBuiltInAggregate(aggFunc) &&
+            !Object.prototype.hasOwnProperty.call(registry, aggFunc)
+        )
+            throw new TypeError(`Unknown pivot aggregate "${aggFunc}" for measure "${measureId}"`);
+    }
+    return config;
+}
+
+export function normalizeServerPivot<T extends object>(
+    options: Readonly<PivotOptions>,
+    sourceColumns: PivotSourceColumns<T>,
+): Readonly<PivotConfig> {
+    return snapshotPivotConfig(options, (id) => {
+        if (isGeneratedPivotColumnId(id))
+            throw new TypeError('Server pivot requires a real source column');
+        requirePivotSourceColumn(sourceColumns, id);
+    });
+}
+
+export function snapshotPivotConfig(
+    options: Readonly<PivotOptions>,
+    validateColumn?: (id: string) => void,
+): Readonly<PivotConfig> {
     const snapshotColumns = (ids: readonly string[], required: boolean): readonly string[] => {
         if (!Array.isArray(ids) || (required && !ids.length))
             throw new TypeError('Pivot requires at least one pivot column');
         const columns = Array.from(ids, (id: string) => {
             assertPivotId(id);
-            requirePivotSourceColumn(input.columnModel, id);
+            validateColumn?.(id);
             return id;
         });
         if (new Set(columns).size !== columns.length)
@@ -53,11 +85,13 @@ export function normalizeClientPivot<T extends object>(
     if (!Array.isArray(options.measures) || !options.measures.length)
         throw new TypeError('Pivot requires at least one measure');
     const measures = Array.from(options.measures, (measure: PivotConfig['measures'][number]) => {
+        if (!measure || typeof measure !== 'object')
+            throw new TypeError('Pivot requires a measure record');
         const { measureId, colId, aggFunc } = measure;
         assertPivotId(measureId);
         assertPivotId(colId);
         assertPivotId(aggFunc);
-        requirePivotSourceColumn(input.columnModel, colId);
+        validateColumn?.(colId);
         return Object.freeze({ measureId, colId, aggFunc });
     });
     if (new Set(measures.map(({ measureId }) => measureId)).size !== measures.length)
@@ -65,7 +99,7 @@ export function normalizeClientPivot<T extends object>(
     const { aggregationScope = 'filtered' } = options;
     if (aggregationScope !== 'filtered' && aggregationScope !== 'all')
         throw new TypeError('Invalid pivot aggregationScope');
-    const config = Object.freeze({
+    return Object.freeze({
         pivotColumns,
         rowGroupColumns,
         measures: Object.freeze(measures),
@@ -74,19 +108,6 @@ export function normalizeClientPivot<T extends object>(
         columnTotals: snapshotFlag(options, 'columnTotals'),
         groupTotals: snapshotFlag(options, 'groupTotals'),
     });
-    if (measures.length > limit)
-        throw new RangeError(`Pivot generated column limit ${limit} exceeded`);
-
-    // Finish the authored snapshot before registry access can execute application code.
-    const registry = readRegistry();
-    for (const { measureId, aggFunc } of measures) {
-        if (
-            !isBuiltInAggregate(aggFunc) &&
-            !Object.prototype.hasOwnProperty.call(registry, aggFunc)
-        )
-            throw new TypeError(`Unknown pivot aggregate "${aggFunc}" for measure "${measureId}"`);
-    }
-    return config;
 }
 
 export function assertClientPivotMode(

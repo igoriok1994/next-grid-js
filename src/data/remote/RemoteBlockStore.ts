@@ -7,11 +7,11 @@ import type {
     RemoteQuery,
     RemoteRowCount,
     RemoteRowsRequest,
-    RemoteRowsResult,
     RemoteFlatRowsResult,
 } from './RemoteTypes';
 import { normalizeRemoteCache, snapshotRemoteQuery, snapshotRowCount } from './RemoteValidation.ts';
 import type { RemoteRequestBudget } from './RemoteRequestBudget';
+import type { RemoteBlockReservation, RemoteCacheBudget } from './RemoteCacheBudget';
 
 export interface RemoteBlockStoreOptions<T extends object> extends RemoteDataOptions {
     readonly datasource: RemoteDatasource<T>;
@@ -20,6 +20,11 @@ export interface RemoteBlockStoreOptions<T extends object> extends RemoteDataOpt
     readonly setTimer?: (callback: () => void, delay: number) => unknown;
     readonly clearTimer?: (timer: unknown) => void;
     readonly requestBudget?: RemoteRequestBudget;
+    readonly cacheBudget?: RemoteCacheBudget;
+    readonly managesCacheCapacity?: boolean;
+    readonly initialQuery?: Readonly<RemoteQuery>;
+    readonly transport?: (request: Readonly<RemoteRowsRequest>) => Promise<unknown>;
+    readonly shouldRetry?: (cause: unknown) => boolean;
     readonly ownsDatasource?: boolean;
     /** Internal generation seed when the row model replaces its cache strategy. */
     readonly initialGeneration?: number;
@@ -36,6 +41,15 @@ export interface RemoteBlockStoreOptions<T extends object> extends RemoteDataOpt
     ) => () => void;
 }
 
+type RemoteBlockTransportOptions<T extends object> = Omit<
+    RemoteBlockStoreOptions<T>,
+    'datasource' | 'transport' | 'ownsDatasource'
+> & {
+    readonly datasource?: never;
+    readonly transport: NonNullable<RemoteBlockStoreOptions<T>['transport']>;
+    readonly ownsDatasource: false;
+};
+
 interface Block<T extends object> {
     readonly start: number;
     status: RemoteBlockStatus;
@@ -45,6 +59,7 @@ interface Block<T extends object> {
     error?: string;
     reportedCollision?: string;
     ticket: Ticket<T> | null;
+    reservation?: RemoteBlockReservation;
 }
 interface Ticket<T extends object> {
     owner: RemoteBlockStore<T> | null;
@@ -55,10 +70,7 @@ interface Ticket<T extends object> {
 }
 
 /** Promise handlers retain a detachable ticket, never the grid/store after cancellation. */
-function observe<T extends object>(
-    ticket: Ticket<T>,
-    promise: Promise<Readonly<RemoteRowsResult<T>>>,
-): void {
+function observe<T extends object>(ticket: Ticket<T>, promise: Promise<unknown>): void {
     void promise.then(
         (result): void => {
             ticket.owner?.settle(ticket, result);
@@ -82,6 +94,7 @@ export class RemoteBlockStore<T extends object> {
     private query = snapshotRemoteQuery({ sort: [], filters: {}, quickFilter: '' });
     private generation = 0;
     private requestSerial = 0;
+    private acceptedResponse = false;
     private countRequestId = 0;
     private readonly blocks = new Map<number, Block<T>>();
     private readonly ids = new Map<string, number>();
@@ -92,6 +105,11 @@ export class RemoteBlockStore<T extends object> {
     private onChange?: () => void;
     private prepareAcceptance?: RemoteBlockStoreOptions<T>['prepareAcceptance'];
     private requestBudget?: RemoteRequestBudget;
+    private cacheBudget?: RemoteCacheBudget;
+    private managesCacheCapacity: boolean;
+    private transport?: RemoteBlockStoreOptions<T>['transport'];
+    private shouldRetry?: RemoteBlockStoreOptions<T>['shouldRetry'];
+    private paused = false;
     private readonly ownsDatasource: boolean;
     private projectResponse?: RemoteBlockStoreOptions<T>['projectResponse'];
     private readonly setTimer: (callback: () => void, delay: number) => unknown;
@@ -100,8 +118,9 @@ export class RemoteBlockStore<T extends object> {
     private destroyed = false;
     private pumping = false;
 
-    constructor(options: Readonly<RemoteBlockStoreOptions<T>>) {
-        assertDatasource(options.datasource);
+    constructor(options: Readonly<RemoteBlockStoreOptions<T> | RemoteBlockTransportOptions<T>>) {
+        if (options.datasource !== undefined || !options.transport)
+            assertDatasource(options.datasource!);
         if (
             options.initialGeneration !== undefined &&
             (!Number.isSafeInteger(options.initialGeneration) || options.initialGeneration < 0)
@@ -113,12 +132,16 @@ export class RemoteBlockStore<T extends object> {
             options.initialRowCount ?? { kind: 'estimated', count: 1000 },
         );
         this.count = this.initialCount;
-        this.datasource = options.datasource;
+        this.datasource = options.datasource ?? null;
         this.capacity = this.config.maxBlocks;
         this.getRowId = options.getRowId;
         this.onChange = options.onChange;
         this.prepareAcceptance = options.prepareAcceptance;
         this.requestBudget = options.requestBudget;
+        this.cacheBudget = options.cacheBudget;
+        this.managesCacheCapacity = options.managesCacheCapacity ?? true;
+        this.transport = options.transport;
+        this.shouldRetry = options.shouldRetry;
         this.ownsDatasource = options.ownsDatasource !== false;
         this.projectResponse = options.projectResponse;
         this.setTimer =
@@ -127,7 +150,9 @@ export class RemoteBlockStore<T extends object> {
         this.clearTimer =
             options.clearTimer ??
             ((timer): void => globalThis.clearTimeout(timer as ReturnType<typeof setTimeout>));
-        this.query = snapshotRemoteQuery({ ...options, sort: [], filters: {}, quickFilter: '' });
+        this.query = snapshotRemoteQuery(
+            options.initialQuery ?? { ...options, sort: [], filters: {}, quickFilter: '' },
+        );
     }
 
     getRow(index: number): T | undefined {
@@ -153,6 +178,9 @@ export class RemoteBlockStore<T extends object> {
     }
     getGeneration(): number {
         return this.generation;
+    }
+    hasAcceptedRootResponse(): boolean {
+        return this.acceptedResponse;
     }
 
     *getLoadedSourceIndices(): IterableIterator<number> {
@@ -230,7 +258,7 @@ export class RemoteBlockStore<T extends object> {
         const capacity = Math.max(this.config.maxBlocks, visible.length);
         const desired = [...visible];
         const lastBlock = visible[visible.length - 1];
-        if (lastBlock !== undefined) {
+        if (lastBlock !== undefined && this.managesCacheCapacity) {
             for (
                 let offset = 1;
                 offset <= this.config.prefetchBlocks && desired.length < capacity;
@@ -249,6 +277,10 @@ export class RemoteBlockStore<T extends object> {
             return;
         this.capacity = capacity;
         this.desired = desired;
+        if (!this.paused && this.managesCacheCapacity) {
+            this.cacheBudget?.setVisibleFloor(visible.length);
+            if (this.cacheBudget) this.requestBudget?.setCapacity(Math.max(capacity, this.active));
+        }
         const wanted = new Set(desired);
         for (const block of this.blocks.values())
             if (!wanted.has(block.start) && block.status !== 'loaded' && block.status !== 'error')
@@ -256,15 +288,7 @@ export class RemoteBlockStore<T extends object> {
         for (const start of desired) {
             const existing = this.blocks.get(start);
             if (existing) this.touch(existing);
-            else
-                this.blocks.set(start, {
-                    start,
-                    status: 'queued',
-                    rows: [],
-                    ids: [],
-                    attempts: 0,
-                    ticket: null,
-                });
+            else if (!this.paused) this.queueBlock(start);
         }
         this.evict();
         if (!deferRequests) this.pump();
@@ -275,6 +299,27 @@ export class RemoteBlockStore<T extends object> {
     startPendingRequests(): void {
         this.assertActive();
         this.pump();
+    }
+
+    setPaused(paused: boolean): void {
+        if (this.destroyed || this.paused === paused) return;
+        this.paused = paused;
+        if (paused) {
+            for (const block of this.blocks.values())
+                if (block.status !== 'loaded' && block.status !== 'error') this.remove(block);
+        } else {
+            for (const start of this.desired) if (!this.blocks.has(start)) this.queueBlock(start);
+            this.pump();
+        }
+    }
+
+    activate(): void {
+        this.managesCacheCapacity = true;
+    }
+
+    /** Pin a consistency hint without resetting the generation or invalidating current tickets. */
+    pinPivotSchemaRevision(revision: string): void {
+        this.query = Object.freeze({ ...this.query, pivotSchemaRevision: revision });
     }
 
     /** Global hierarchy LRU may evict payloads only after retiring their demand. */
@@ -322,11 +367,11 @@ export class RemoteBlockStore<T extends object> {
         this.notify();
     }
 
-    retryFailed(): void {
+    retryFailed(retry: (failure: string) => boolean = () => true): void {
         this.assertActive();
         for (const start of this.desired) {
             const block = this.blocks.get(start);
-            if (block?.status !== 'error') continue;
+            if (block?.status !== 'error' || !retry(block.error ?? '')) continue;
             block.status = 'queued';
             block.attempts = 0;
             block.error = undefined;
@@ -341,8 +386,11 @@ export class RemoteBlockStore<T extends object> {
         this.getRowId = undefined;
         this.prepareAcceptance = undefined;
         this.projectResponse = undefined;
+        this.transport = undefined;
+        this.shouldRetry = undefined;
         this.reset();
         this.requestBudget = undefined;
+        this.cacheBudget = undefined;
         const datasource = this.datasource;
         this.datasource = null;
         this.query = snapshotRemoteQuery({ sort: [], filters: {}, quickFilter: '' });
@@ -354,7 +402,7 @@ export class RemoteBlockStore<T extends object> {
     }
 
     /** Internal Promise delivery; a ticket is accepted at most once in its exact generation. */
-    settle(ticket: Ticket<T>, result?: Readonly<RemoteRowsResult<T>>, error?: unknown): void {
+    settle(ticket: Ticket<T>, result?: unknown, error?: unknown): void {
         if (!this.isCurrent(ticket)) return;
         const block = ticket.block!;
         const request = ticket.request!;
@@ -386,26 +434,34 @@ export class RemoteBlockStore<T extends object> {
         this.pump();
     }
 
-    private publish(
-        block: Block<T>,
-        request: Readonly<RemoteRowsRequest>,
-        result: Readonly<RemoteRowsResult<T>>,
-    ): void {
+    private publish(block: Block<T>, request: Readonly<RemoteRowsRequest>, raw: unknown): void {
+        let result: Readonly<RemoteFlatRowsResult<T>>;
         if (this.projectResponse) {
-            result = this.projectResponse(result, request);
+            result = this.projectResponse(raw, request);
             if (
                 this.destroyed ||
                 request.generation !== this.generation ||
                 this.blocks.get(block.start) !== block
             )
                 return;
-        }
+        } else result = raw as Readonly<RemoteFlatRowsResult<T>>;
         if (
             !result ||
+            typeof result !== 'object' ||
+            (request.pivot !== undefined && this.projectResponse === undefined) ||
             result.startRow !== request.startRow ||
             !Array.isArray(result.rows) ||
             'nodes' in result ||
-            'parentAggregate' in result
+            'parentAggregate' in result ||
+            'kind' in result ||
+            'schema' in result ||
+            'schemaKey' in result ||
+            'schemaRevision' in result ||
+            'aggregateRevision' in result ||
+            'groupPath' in result ||
+            'totals' in result ||
+            'sourceRowCount' in result ||
+            'matchingRowCount' in result
         )
             throw new Error('Remote response must match the requested startRow and contain rows');
         const reported =
@@ -488,11 +544,7 @@ export class RemoteBlockStore<T extends object> {
             this.blocks.get(block.start) !== block
         )
             return;
-        const commit = this.prepareAcceptance?.(
-            result as Readonly<RemoteFlatRowsResult<T>>,
-            request,
-            count,
-        );
+        const commit = this.prepareAcceptance?.(result, request, count);
         if (
             this.destroyed ||
             request.generation !== this.generation ||
@@ -500,6 +552,7 @@ export class RemoteBlockStore<T extends object> {
         )
             return;
         commit?.();
+        this.acceptedResponse = true;
         this.count = count;
         if (reported && count === reported) this.countRequestId = request.requestId;
         for (const [index, id] of block.ids.entries())
@@ -525,22 +578,14 @@ export class RemoteBlockStore<T extends object> {
                 other.rows.length < Math.min(this.config.blockSize, count.count - other.start)
             ) {
                 this.remove(other);
-                if (this.desired.includes(other.start))
-                    this.blocks.set(other.start, {
-                        start: other.start,
-                        status: 'queued',
-                        rows: [],
-                        ids: [],
-                        attempts: 0,
-                        ticket: null,
-                    });
+                if (this.desired.includes(other.start)) this.queueBlock(other.start);
             }
         }
         this.evict();
     }
 
     private pump(): void {
-        if (this.destroyed || this.pumping) return;
+        if (this.destroyed || this.pumping || this.paused) return;
         this.pumping = true;
         let started = false;
         try {
@@ -571,9 +616,10 @@ export class RemoteBlockStore<T extends object> {
                 this.active++;
                 started = true;
                 try {
+                    const startRequest = this.transport ?? readRows(this.datasource!);
                     const promise = this.requestBudget
-                        ? requestWithBudget(this.requestBudget, this.datasource!, request)
-                        : this.datasource!.getRows(request);
+                        ? this.requestBudget.run(request.signal, () => startRequest(request))
+                        : startRequest(request);
                     observe(ticket, Promise.resolve(promise));
                 } catch (error) {
                     this.settle(ticket, undefined, error);
@@ -587,7 +633,11 @@ export class RemoteBlockStore<T extends object> {
 
     private fail(block: Block<T>, request: Readonly<RemoteRowsRequest>, error: unknown): void {
         block.error = message(error);
-        if (block.attempts <= this.config.retryCount && this.desired.includes(block.start)) {
+        if (
+            block.attempts <= this.config.retryCount &&
+            this.desired.includes(block.start) &&
+            (this.shouldRetry?.(error) ?? true)
+        ) {
             block.status = 'retrying';
             const ticket: Ticket<T> = { owner: this, block, request };
             block.ticket = ticket;
@@ -610,6 +660,32 @@ export class RemoteBlockStore<T extends object> {
         );
     }
 
+    private queueBlock(start: number): void {
+        const block: Block<T> = {
+            start,
+            status: 'queued',
+            rows: [],
+            ids: [],
+            attempts: 0,
+            ticket: null,
+        };
+        if (this.cacheBudget) {
+            const reservation = this.cacheBudget.reserveBlock(() => {
+                if (this.desired.includes(start) || this.blocks.get(start) !== block) return false;
+                this.remove(block);
+                this.notify();
+                return true;
+            });
+            if (!reservation) return;
+            if (this.destroyed || this.paused || this.blocks.has(start)) {
+                reservation.release();
+                return;
+            }
+            block.reservation = reservation;
+        }
+        this.blocks.set(start, block);
+    }
+
     private remove(block: Block<T>): void {
         const ticket = block.ticket;
         const controller = ticket?.controller;
@@ -622,6 +698,7 @@ export class RemoteBlockStore<T extends object> {
         for (const [index, id] of block.ids.entries())
             if (this.ids.get(id) === block.start + index) this.ids.delete(id);
         this.blocks.delete(block.start);
+        block.reservation?.release();
         // Timer/abort hooks may synchronously destroy the owner or demand another block.
         // Retire all bookkeeping first so reentrancy cannot remove this ticket twice.
         if (timer !== undefined) this.clearTimer(timer);
@@ -652,11 +729,13 @@ export class RemoteBlockStore<T extends object> {
         this.capacity = this.config.maxBlocks;
         this.count = this.initialCount;
         this.countRequestId = 0;
+        this.acceptedResponse = false;
     }
 
     private touch(block: Block<T>): void {
         this.blocks.delete(block.start);
         this.blocks.set(block.start, block);
+        block.reservation?.touch();
     }
     private assertActive(): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed remote block store');
@@ -671,13 +750,10 @@ export class RemoteBlockStore<T extends object> {
     }
 }
 
-function requestWithBudget<T extends object>(
-    budget: RemoteRequestBudget,
+function readRows<T extends object>(
     datasource: RemoteDatasource<T>,
-    request: Readonly<RemoteRowsRequest>,
-): Promise<Readonly<RemoteRowsResult<T>>> {
-    // The queued transport callback captures no child-store or grid instance.
-    return budget.run(request.signal, () => datasource.getRows(request));
+): RemoteDatasource<T>['getRows'] {
+    return (request) => datasource.getRows(request);
 }
 
 function assertDatasource<T extends object>(datasource: RemoteDatasource<T>): void {

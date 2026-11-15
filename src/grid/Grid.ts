@@ -52,6 +52,8 @@ import type {
     PivotOptions,
     PivotState,
     PivotCounts,
+    PivotRequestState,
+    ServerPivotCounts,
     PivotResultNode,
     PivotResultRowAddress,
     PivotResultCellAddress,
@@ -160,7 +162,7 @@ import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController, type SelectionFrame } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
-import { EMPTY_DETAIL_STATE } from './GridStateV5';
+import { EMPTY_DETAIL_STATE, snapshotGridRestoreIntent } from './GridStateV5';
 import { createPivotColumnGroups } from '../model/PivotColumnState';
 
 interface GridHierarchyScrollAnchor<T extends object> {
@@ -339,13 +341,15 @@ export class Grid<T extends object> implements GridApi<T> {
         const initialState = options.initialState
             ? structuredClone(
                   splitGridStateInput(
-                      options.initialState,
+                      normalized.rowMode === 'serverSide'
+                          ? snapshotGridRestoreIntent(options.initialState)
+                          : options.initialState,
                       undefined,
                       normalized.getFullWidth !== undefined,
                       detailEnabled,
                       true,
                       true,
-                      normalized.rowMode === 'client' &&
+                      (normalized.rowMode === 'client' || normalized.rowMode === 'serverSide') &&
                           normalized.hierarchy?.treeData === undefined,
                   ),
               )
@@ -356,8 +360,10 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.rowMode,
             normalized.rowIdentity,
         );
+        const stagedConstructorRestore =
+            normalized.rowMode === 'serverSide' && initialState?.pivot?.enabled === true;
         let hierarchy = configuredHierarchy;
-        if (initialState?.hierarchy) {
+        if (initialState?.hierarchy && !stagedConstructorRestore) {
             if (initialState.hierarchy.mode === 'flat') hierarchy = FLAT_HIERARCHY_STATE;
             else {
                 const restored = prepareHierarchyRestore(
@@ -380,9 +386,11 @@ export class Grid<T extends object> implements GridApi<T> {
             minCenterWidth: this.minCenterWidth,
         });
         const restoredPivot = initialState?.pivot;
-        const sourceInitialColumns = restoredPivot?.enabled
-            ? initialState?.suspended?.columns
-            : initialState?.columns;
+        const sourceInitialColumns = stagedConstructorRestore
+            ? undefined
+            : restoredPivot?.enabled
+              ? initialState?.suspended?.columns
+              : initialState?.columns;
         if (hierarchy.mode !== 'flat')
             this.columnModel.prepareHierarchyColumn(
                 hierarchy.autoColumn,
@@ -399,18 +407,22 @@ export class Grid<T extends object> implements GridApi<T> {
             (): void => this.scheduleRender(),
             (work) => this.commandPipeline.runDatasourceCallback(work),
             hierarchy,
+            stagedConstructorRestore,
         );
         this.stateModel = new GridStateModel(
-            restoredPivot?.enabled
-                ? { ...initialState!.processing, sort: initialState?.suspended?.sort ?? [] }
-                : initialState?.processing,
+            stagedConstructorRestore
+                ? undefined
+                : restoredPivot?.enabled
+                  ? { ...initialState!.processing, sort: initialState?.suspended?.sort ?? [] }
+                  : initialState?.processing,
             (colId) => this.columnModel.hasColumn(colId),
             (state) => this.assertStateCompatible(state, currentRowModel),
         );
-        const sourceSelection =
-            initialState?.selection?.version === 3
-                ? initialState.suspended?.selection
-                : initialState?.selection;
+        const sourceSelection = stagedConstructorRestore
+            ? undefined
+            : initialState?.selection?.version === 3
+              ? initialState.suspended?.selection
+              : initialState?.selection;
         const initialSelection = sourceSelection ? structuredClone(sourceSelection) : undefined;
         const tree =
             hierarchy.mode === 'tree' && normalized.rowMode === 'client'
@@ -677,7 +689,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 focusDom: (): void => this.focusController.requestDomFocus(),
             },
             initialColumns: sourceInitialColumns,
-            initialDetails: initialState?.details,
+            initialDetails: stagedConstructorRestore ? undefined : initialState?.details,
             initialSelection,
         });
         this.columnMenuController =
@@ -1640,7 +1652,11 @@ export class Grid<T extends object> implements GridApi<T> {
         }
         try {
             this.commandPipeline.initialize();
-            if (initialState?.focus !== undefined && !this.commandPipeline.getPivotView())
+            if (
+                initialState?.focus !== undefined &&
+                !this.commandPipeline.getPivotView() &&
+                !stagedConstructorRestore
+            )
                 this.commandPipeline.applyStatePatch(
                     { version: 5, focus: initialState.focus },
                     'api',
@@ -1894,6 +1910,7 @@ export class Grid<T extends object> implements GridApi<T> {
     // Only evaluated while a frame is failed/blocked, never on healthy steady scrolling.
     private readonly getPresentationInvalidationKey = (): string => {
         const versions = this.commandPipeline.getVersions();
+        const pivot = this.commandPipeline.getPivotRequestState();
         const rootStyle = getComputedStyle(this.dom.gridContainer);
         return JSON.stringify([
             this.rowHeightResetVersion,
@@ -1903,6 +1920,8 @@ export class Grid<T extends object> implements GridApi<T> {
             versions.layoutVersion,
             versions.focusVersion,
             versions.selectionVersion,
+            pivot.status === 'idle' ? 0 : pivot.generation,
+            pivot.status,
             // A pin-only recovery can change payloads without changing any pixels.
             this.commandPipeline.getPinnedRowsSnapshot()?.metadata.revision ?? 0,
             this.container.clientWidth,
@@ -2058,21 +2077,25 @@ export class Grid<T extends object> implements GridApi<T> {
                 const hierarchyCounts =
                     datasourceFrame?.hierarchy?.getCounts() ??
                     this.commandPipeline.getHierarchyCounts();
+                const pivotView = this.commandPipeline.getPivotView();
+                const pivotCounts = pivotView?.getCounts();
                 const candidate = {
-                    pivotView: this.commandPipeline.getPivotView(),
+                    pivotView,
                     state: datasourceFrame?.state ?? this.stateModel.getCommittedState(),
                     layout: this.columnModel.getLayoutSnapshot(),
                     rowCount,
                     totalRowCount:
-                        this.commandPipeline.getPivotCounts()?.bodyRows ??
+                        pivotCounts?.bodyRows ??
                         hierarchyCounts?.visibleNodes ??
                         rowModel.getTotalRowCount(),
-                    sourceRowCount: hierarchyCounts
-                        ? hierarchyCounts.sourceRows
-                        : rowModel.getSourceRowCount(),
-                    eligibleRowCount:
-                        this.commandPipeline.getPivotCounts()?.matchingRows ??
-                        hierarchyCounts?.eligibleRows,
+                    sourceRowCount: pivotCounts
+                        ? pivotCounts.sourceRows
+                        : hierarchyCounts
+                          ? hierarchyCounts.sourceRows
+                          : rowModel.getSourceRowCount(),
+                    eligibleRowCount: pivotView
+                        ? pivotView.getEligibleRowCountForOverlay()
+                        : hierarchyCounts?.eligibleRows,
                     heightHierarchy: this.rowHeightController
                         ? (remoteHeightView ??
                           this.commandPipeline.getClientHierarchy() ??
@@ -2860,15 +2883,21 @@ export class Grid<T extends object> implements GridApi<T> {
         const data = this.commandPipeline.getDatasourceState();
         if (!data) return {};
         const empty = data.loadedRows === 0;
+        const pivot = data.rowModelType === 'serverSide' ? data.pivotRequest : undefined;
         const error =
             data.rowModelType === 'viewport'
                 ? Boolean(data.error)
-                : data.blocks.some((block) => block.status === 'error');
+                : data.blocks.some((block) => block.status === 'error') ||
+                  pivot?.status === 'error';
+        const emptyView = this.commandPipeline.getDisplayedRowCount() === 0;
         return {
             filtered: Boolean(state.quickFilter) || Object.keys(state.filters).length > 0,
             loading:
-                empty && data.rowCount.count === 0 && data.rowCount.kind === 'estimated' && !error,
-            error: empty && data.rowCount.count === 0 && error,
+                empty &&
+                !error &&
+                ((emptyView && pivot?.status === 'pending') ||
+                    (data.rowCount.count === 0 && data.rowCount.kind === 'estimated')),
+            error: empty && (data.rowCount.count === 0 || emptyView) && error,
         };
     }
 
@@ -3638,6 +3667,12 @@ export class Grid<T extends object> implements GridApi<T> {
     }
     getPivotCounts(): Readonly<PivotCounts> | null {
         return this.commandPipeline.getPivotCounts();
+    }
+    getServerPivotCounts(): Readonly<ServerPivotCounts> | null {
+        return this.commandPipeline.getServerPivotCounts();
+    }
+    getPivotRequestState(): Readonly<PivotRequestState> {
+        return this.commandPipeline.getPivotRequestState();
     }
     setPivotGroupExpanded(row: Readonly<PivotResultRowAddress>, expanded: boolean): boolean {
         return this.commandPipeline.setPivotGroupExpanded(row, expanded);

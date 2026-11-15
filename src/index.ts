@@ -36,6 +36,8 @@ export type {
 } from './types/layout';
 export type {
     PivotCounts,
+    PivotRequestState,
+    ServerPivotCounts,
     PivotExpansionState,
     PivotGroupColumnOptions,
     PivotValueFormatterParams,
@@ -56,6 +58,8 @@ export type {
     PivotResultNode,
     PivotDormantColumnState,
     RemotePivotQuery,
+    RemotePivotNode,
+    RemotePivotTotal,
     RemotePivotResult,
 } from './types/pivot';
 export type { SourceRowAddress } from './types/rows';

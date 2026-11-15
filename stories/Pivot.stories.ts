@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import type { GridState, PivotOptions } from '../src';
 import { createStoryGrid, registerStoryCleanup } from './lifecycle';
+import { createServerPivotFixture, serverPivotOptions } from '../tests/fixtures/serverPivot';
 
 interface Sale {
     id: string;
@@ -13,6 +14,91 @@ interface Sale {
 const meta: Meta = { title: 'Grid/Pivot' };
 export default meta;
 type Story = StoryObj;
+
+function renderServerPivot(recovery: boolean): HTMLElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'next-grid-story';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'next-grid-story-toolbar';
+    const host = document.createElement('div');
+    host.style.cssText = 'width:100%;height:100%;min-height:0';
+    const status = document.createElement('output');
+    status.setAttribute('aria-label', 'Server pivot status');
+    const server = createServerPivotFixture();
+    const grid = createStoryGrid({
+        container: host,
+        ariaLabel: 'Server sales',
+        rowModelType: 'serverSide',
+        datasource: server.datasource,
+        rowKey: 'id',
+        remoteOptions: { blockSize: 8, maxBlocks: 12, prefetchBlocks: 0, retryCount: 0 },
+        cellSelection: { mode: 'range' },
+        clipboard: {},
+        columnDefs: [
+            { key: 'region', name: 'Region' },
+            { key: 'area', name: 'Area' },
+            { key: 'quarter', name: 'Quarter' },
+            { key: 'revenue', name: 'Revenue', isSortable: true },
+        ],
+        pivotGroupColumn: { pinned: 'start' },
+        pinnedTotals: { grand: 'bottom', placement: 'move' },
+        pivotValueFormatter: ({ value }) =>
+            Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' }),
+    });
+    const button = (label: string, action: () => void): HTMLButtonElement => {
+        const control = document.createElement('button');
+        control.type = 'button';
+        control.textContent = label;
+        control.addEventListener('click', action);
+        toolbar.append(control);
+        return control;
+    };
+    const start = button('Show server pivot', () => grid.setPivot(serverPivotOptions));
+    const exit = button('Show source rows', () => grid.setPivot(false));
+    const refresh = button('Refresh server pivot', () => grid.refreshRows());
+    const retry = recovery ? button('Retry rows', () => grid.retryFailedRows()) : null;
+    const fail = recovery
+        ? button('Simulate failed refresh', () => {
+              server.fail();
+              if (grid.getPivotState().enabled) grid.refreshRows();
+              else grid.setPivot(serverPivotOptions);
+          })
+        : null;
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.setAttribute('aria-label', 'Search server sales');
+    search.placeholder = 'Search sales';
+    search.addEventListener('change', () => grid.setQuickFilter(search.value));
+    toolbar.append(search, status);
+    wrapper.append(toolbar, host);
+    const update = (): void => {
+        const request = grid.getPivotRequestState();
+        const accepted = grid.getPivotState().enabled;
+        const counts = grid.getServerPivotCounts();
+        const view = accepted ? `${counts?.rootRows.count ?? 0} result groups` : 'Source rows';
+        status.value =
+            request.status === 'pending'
+                ? `${view} · Loading server pivot`
+                : request.status === 'error'
+                  ? `${view} · ${request.message}`
+                  : view;
+        start.disabled = accepted || request.status === 'pending';
+        exit.disabled = !accepted;
+        refresh.disabled = !accepted || request.status === 'pending';
+        if (retry)
+            retry.disabled = request.status !== 'error' || request.code === 'revisionConflict';
+        if (fail) fail.disabled = request.status === 'pending';
+    };
+    grid.addEventListener('datasourceChanged', update);
+    grid.addEventListener('pivotChanged', update);
+    if (recovery) server.fail();
+    grid.setPivot(serverPivotOptions);
+    update();
+    return wrapper;
+}
+
+export const ServerPivot: Story = { render: () => renderServerPivot(false) };
+export const ServerPivotRecovery: Story = { render: () => renderServerPivot(true) };
 
 export const ClientPivot: Story = {
     render: (): HTMLElement => {

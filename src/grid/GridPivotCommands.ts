@@ -13,10 +13,11 @@ import type {
     PreparedColumnTransaction,
 } from '../model/ColumnModel';
 import type { ColumnLayoutContext } from '../model/ColumnLayout';
-import type { ClientSideRowModel } from '../model/RowModel';
+import { ClientSideRowModel } from '../model/RowModel.ts';
+import type { RemoteRowModel } from '../model/RemoteRowModel';
 import type { ValueService } from '../model/ValueService';
 import { prepareClientPivot } from '../data/pivot/ClientPivot.ts';
-import type { PreparedPivotView } from '../data/pivot/PivotTypes';
+import type { PreparedPivotView, PreparedRemotePivotView } from '../data/pivot/PivotTypes';
 import { PivotResultView } from '../data/pivot/PivotResultView.ts';
 import { normalizeClientPivot, getPivotColumnLimit } from '../data/pivot/PivotNormalization.ts';
 import {
@@ -40,7 +41,7 @@ export interface PreparedPivotTransition<T extends object> {
 
 export interface PivotTransitionInput<T extends object> {
     readonly options: false | Readonly<PivotOptions>;
-    readonly rows: ClientSideRowModel<T>;
+    readonly rows: ClientSideRowModel<T> | RemoteRowModel<T>;
     readonly dataEpoch: string;
     readonly columns: ColumnModel<T>;
     readonly values: ValueService<T>;
@@ -58,6 +59,8 @@ export interface PivotTransitionInput<T extends object> {
     readonly suspended?: Readonly<SuspendedGridViewState> | null;
     readonly dormantColumns?: readonly Readonly<PivotDormantColumnState>[];
     readonly sourceColumns?: ReturnType<ColumnModel<T>['preparePivotSourceColumns']>;
+    readonly remote?: Readonly<PreparedRemotePivotView>;
+    readonly sourceRowCount?: number;
 }
 
 /** Prepared operands only. GridCommandPipeline remains the sole publication owner. */
@@ -103,7 +106,7 @@ export class GridPivotCommands<T extends object> {
         const version = this.version;
         const previous = this.view;
         let nextView: PivotResultView | null = null;
-        let kernel: Readonly<PreparedPivotView> | undefined;
+        let kernel: Readonly<PreparedPivotView | PreparedRemotePivotView> | undefined;
         let ownsKernel = false;
         let nextState: Readonly<PivotState> = Object.freeze({ enabled: false });
         let suspended = input.suspended === undefined ? this.suspended : input.suspended;
@@ -111,20 +114,25 @@ export class GridPivotCommands<T extends object> {
         let columns: PreparedColumnTransaction<T> | null = null;
         try {
             if (input.options !== false) {
-                const config = input.runCallback(() =>
-                    normalizeClientPivot({
-                        rowMode: 'client',
-                        treeData: false,
-                        options: input.options as Readonly<PivotOptions>,
-                        columnModel: input.columns,
-                        pivotColumnLimit: this.runtime.pivotColumnLimit,
-                        aggregateFunctions: this.runtime.pivotAggregateFunctions,
-                    }),
-                );
+                const config =
+                    input.remote?.config ??
+                    input.runCallback(() =>
+                        normalizeClientPivot({
+                            rowMode: 'client',
+                            treeData: false,
+                            options: input.options as Readonly<PivotOptions>,
+                            columnModel: input.columns,
+                            pivotColumnLimit: this.runtime.pivotColumnLimit,
+                            aggregateFunctions: this.runtime.pivotAggregateFunctions,
+                        }),
+                    );
                 const same =
                     previous && JSON.stringify(config) === JSON.stringify(previous.kernel.config);
-                if (same && !input.rebuild) kernel = previous.kernel;
+                if (input.remote) kernel = input.remote;
+                else if (same && !input.rebuild) kernel = previous.kernel;
                 else {
+                    if (!(input.rows instanceof ClientSideRowModel))
+                        throw new Error('Remote pivot requires a prepared result projection');
                     kernel = prepareClientPivot({
                         rowMode: 'client',
                         treeData: false,
@@ -222,7 +230,7 @@ export class GridPivotCommands<T extends object> {
             } else {
                 columns = input.columns.preparePivotColumns(
                     null,
-                    input.captureLayout(input.rows.getDisplayedRowCount()),
+                    input.captureLayout(input.sourceRowCount ?? input.rows.getDisplayedRowCount()),
                     input.restoreColumns ?? suspended?.columns,
                     input.sourceColumns,
                 );
@@ -234,6 +242,7 @@ export class GridPivotCommands<T extends object> {
                     throw new Error('Stale or consumed pivot transition');
                 input.assertCurrent();
                 if (ownsKernel) kernel!.assertCanCommit();
+                input.remote?.assertCanCommit();
                 if (columns) input.columns.assertCanCommit(columns);
             };
             return Object.freeze({

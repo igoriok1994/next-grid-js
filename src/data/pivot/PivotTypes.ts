@@ -16,7 +16,9 @@ import type {
     PivotSchemaIdentity,
     PivotExpansionState,
     SortModel,
+    ServerPivotCounts,
 } from '../../types';
+import type { RemotePivotProjection } from '../remote/RemotePivotStore';
 
 export interface PivotBaseToken {
     readonly owner: object;
@@ -92,4 +94,14 @@ export interface PreparedPivotView {
     readonly work: Readonly<{ keyReads: number; valueReads: number; bucketContributions: number }>;
     assertCanCommit(): void;
     dispose(): void;
+}
+
+export interface PreparedRemotePivotView extends Pick<
+    PreparedPivotView,
+    'config' | 'base' | 'schema' | 'assertCanCommit' | 'dispose'
+> {
+    readonly remote: Readonly<{
+        projection: Readonly<RemotePivotProjection>;
+        counts: Readonly<Pick<ServerPivotCounts, 'rootRows' | 'sourceRows' | 'matchingRows'>>;
+    }>;
 }

@@ -10,7 +10,7 @@ import type { PivotResultRowAddress } from '../types';
 
 export function paintPivotRowSelection<T extends object>(
     slot: RowSlot,
-    address: Readonly<PivotResultRowAddress>,
+    address: Readonly<PivotResultRowAddress> | undefined,
     model: SelectionModel | null,
     columns: ColumnModel<T>,
 ): void {
@@ -30,7 +30,9 @@ export function paintPivotRowSelection<T extends object>(
     }
     const layout = columns.getLayoutSnapshot();
     const selected = (colId: string | undefined): boolean =>
-        colId !== undefined && model?.isResultCellSelected(address, colId) === true;
+        address !== undefined &&
+        colId !== undefined &&
+        model?.isResultCellSelected(address, colId) === true;
     for (const cell of slot.activeCells.values()) {
         const active = selected(cell.colId ?? undefined);
         cell.element.classList.remove('grid-cell-has-checkbox');

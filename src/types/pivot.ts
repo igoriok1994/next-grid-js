@@ -36,6 +36,31 @@ export interface PivotCounts {
     readonly resultColumns: number;
 }
 
+export interface ServerPivotCounts {
+    readonly sourceRows: Readonly<RemoteRowCount> | null;
+    readonly matchingRows: Readonly<RemoteRowCount> | null;
+    readonly rootRows: Readonly<RemoteRowCount>;
+    readonly visibleResultRows: number;
+    readonly bodyRows: number;
+    readonly pageRows: number;
+    readonly resultColumns: number;
+}
+
+interface PivotRequest {
+    readonly operation: 'setPivot' | 'refresh' | 'restore';
+    readonly generation: number;
+    readonly requested: Readonly<PivotConfig> | false;
+}
+
+export type PivotRequestState =
+    | { readonly status: 'idle' }
+    | (PivotRequest & { readonly status: 'pending' })
+    | (PivotRequest & {
+          readonly status: 'error';
+          readonly code: string;
+          readonly message: string;
+      });
+
 export interface PivotMeasure {
     readonly measureId: string;
     readonly colId: string;
@@ -149,10 +174,23 @@ export interface PivotDormantColumnState {
     readonly columns: Readonly<ColumnState>;
 }
 
-/** Standalone until the server-pivot acceptance owner is installed in WP8. */
 export interface RemotePivotQuery {
     readonly pivot: Readonly<PivotConfig>;
     readonly pivotSchemaRevision?: string;
+}
+
+export interface RemotePivotNode {
+    readonly groupPath: readonly string[];
+    readonly childCount: Readonly<RemoteRowCount>;
+    readonly values: Readonly<Record<string, AggregateValue>>;
+    readonly status: 'complete' | 'partial';
+}
+
+export interface RemotePivotTotal {
+    readonly groupPath: readonly string[];
+    readonly totalKind: 'groupTotal' | 'grandTotal';
+    readonly values: Readonly<Record<string, AggregateValue>>;
+    readonly status: 'complete' | 'partial';
 }
 
 export interface RemotePivotResult extends PivotSchemaIdentity {
@@ -160,8 +198,11 @@ export interface RemotePivotResult extends PivotSchemaIdentity {
     readonly startRow: number;
     readonly rowCount: Readonly<RemoteRowCount>;
     readonly groupPath: readonly string[];
-    readonly schema: readonly Readonly<PivotResultColumn>[];
-    readonly nodes: readonly Readonly<PivotResultNode>[];
+    readonly schema?: readonly Readonly<PivotResultColumn>[];
+    readonly nodes: readonly Readonly<RemotePivotNode>[];
+    readonly totals?: readonly Readonly<RemotePivotTotal>[];
+    readonly sourceRowCount?: Readonly<RemoteRowCount>;
+    readonly matchingRowCount?: Readonly<RemoteRowCount>;
     readonly aggregateRevision: string;
     readonly rows?: never;
     readonly parentAggregate?: never;

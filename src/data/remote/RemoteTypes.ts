@@ -1,4 +1,5 @@
 import type { FilterModel, SortModel } from '../../types';
+import type { PivotRequestState, RemotePivotQuery, RemotePivotResult } from '../../types/pivot';
 import type { RemoteHierarchyQuery, RemoteHierarchyResult } from './RemoteHierarchyTypes';
 
 export interface RemoteRowCount {
@@ -11,7 +12,7 @@ export interface RemoteValueColumn {
     readonly aggFunc: string;
 }
 
-export interface RemoteQuery extends RemoteHierarchyQuery {
+export interface RemoteQuery extends RemoteHierarchyQuery, Partial<RemotePivotQuery> {
     readonly sort: SortModel;
     readonly filters: FilterModel;
     readonly quickFilter: string;
@@ -32,7 +33,19 @@ export interface RemoteRowsRequest extends RemoteQuery {
     readonly valueCols: readonly Readonly<RemoteValueColumn>[];
 }
 
-export interface RemoteFlatRowsResult<T extends object> {
+export interface RemoteNonPivotResult {
+    readonly kind?: never;
+    readonly schema?: never;
+    readonly schemaKey?: never;
+    readonly schemaRevision?: never;
+    readonly aggregateRevision?: never;
+    readonly groupPath?: never;
+    readonly totals?: never;
+    readonly sourceRowCount?: never;
+    readonly matchingRowCount?: never;
+}
+
+export interface RemoteFlatRowsResult<T extends object> extends RemoteNonPivotResult {
     readonly startRow: number;
     readonly rows: readonly T[];
     readonly nodes?: never;
@@ -40,7 +53,10 @@ export interface RemoteFlatRowsResult<T extends object> {
     readonly rowCount?: Readonly<RemoteRowCount>;
 }
 
-export type RemoteRowsResult<T extends object> = RemoteFlatRowsResult<T> | RemoteHierarchyResult<T>;
+export type RemoteRowsResult<T extends object> =
+    | RemoteFlatRowsResult<T>
+    | RemoteHierarchyResult<T>
+    | RemotePivotResult;
 
 /** A datasource instance is owned by one attached row model until replacement/destruction. */
 export interface RemoteDatasource<T extends object = Record<string, unknown>> {
@@ -78,6 +94,7 @@ export interface RemoteDataState {
     readonly queuedBlocks: number;
     readonly cacheCapacity: number;
     readonly callbackError?: string;
+    readonly pivotRequest?: Readonly<PivotRequestState>;
 }
 
 export interface RemoteDataOptions extends RemoteCacheOptions, RemoteHierarchyQuery {

@@ -4,6 +4,7 @@ export default defineConfig({
     testDir: './tests/browser',
     testMatch: [
         'pivot.spec.ts',
+        'pivot-remote.spec.ts',
         'advanced-layout.spec.ts',
         'detail-layout.spec.ts',
         'pinned-row-renderer.spec.ts',

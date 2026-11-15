@@ -102,9 +102,81 @@ On entry, source columns/sort/interaction are retained once. On exit, valid sour
 state is restored and removed IDs/epoch-local addresses stay retired. Supplied
 pinned rows and source full-width/detail presentation are suspended during pivot;
 complete pivot totals can be copied/moved into the existing pinned regions.
-Source payloads and callbacks never appear in saved v5 state. Tree/direct/infinite/
-viewport/server pivot activation remains rejected; the explicit server protocol
-belongs to WP8. Inspect `Grid / Pivot / Client Pivot` in Storybook.
+Source payloads and callbacks never appear in saved v5 state. Pivot supports
+owned client rows and non-tree `serverSide` rows. Inspect
+`Grid / Pivot / Client Pivot` in Storybook.
+
+### Server pivot
+
+With `rowModelType: 'serverSide'`, the datasource computes the authoritative
+schema, aggregates, parent-local result order and totals. A request in this mode
+includes normalized `request.pivot`. It uses the pivot grouping columns in
+`rowGroupCols`, leaves `valueCols` empty, and routes children by canonical
+`groupKeys`. Filter IDs still identify source columns. Result sort IDs identify
+generated measures. Aggregate names are protocol strings and may identify
+functions implemented only on the server.
+
+```ts
+import { encodeHierarchyKey } from 'next-grid-js';
+import type { RemotePivotResult, RemoteRowsRequest } from 'next-grid-js';
+
+function exampleFirstBlock(request: Readonly<RemoteRowsRequest>): RemotePivotResult {
+    const config = request.pivot!; // Example for a single root group and one measure.
+    const schemaKey = JSON.stringify([
+        'pivot:1',
+        config.rowGroupColumns,
+        config.pivotColumns,
+        config.measures.map(({ measureId, colId, aggFunc }) => [measureId, colId, aggFunc]),
+    ]);
+    const measureId = config.measures[0].measureId;
+    const pivotPath = [encodeHierarchyKey('Q1')];
+    const totalKind = 'none';
+    const colId = JSON.stringify(['pivotColumn', schemaKey, pivotPath, measureId, totalKind]);
+    return {
+        kind: 'pivot',
+        schemaKey,
+        schemaRevision: 'schema-1',
+        aggregateRevision: 'facts-1',
+        startRow: request.startRow,
+        groupPath: request.groupKeys,
+        rowCount: { kind: 'final', count: 1 },
+        schema: [{ colId, key: { schemaKey, pivotPath, measureId, totalKind }, name: 'Q1' }],
+        nodes: [
+            {
+                groupPath: [encodeHierarchyKey('West')],
+                childCount: { kind: 'final', count: 0 },
+                status: 'complete',
+                values: { [colId]: 1250 },
+            },
+        ],
+    };
+}
+```
+
+Return the full ordered schema with the first root block, even when there are no
+matching rows. Discover columns for the complete source context before filtering
+or pagination. Later blocks may omit descriptors when they match the pinned
+`pivotSchemaRevision` and aggregate revision. Use `encodeHierarchyKey` for each
+axis segment. Return complete group or grand totals separately from sibling rows
+and counts. Partial or missing values display as unavailable. Copy involving an
+unloaded, failed or unavailable cell leaves the clipboard intact and issues no
+requests.
+
+`setPivot`, `refreshRows` and `applyState` return `void`. The old view remains
+accepted until the new generation can publish its schema, rows and state together.
+`getPivotRequestState()` reports pending or failed work. Accepted changes arrive
+through the existing Grid events. New requests supersede earlier ones, and an
+authored state change cancels a pending whole-state restore. If the shared cache
+cannot retain the accepted viewport and a staging block, the request fails with a
+budget diagnostic. Use `retryFailedRows()` for transient failures or after raising
+the column limit. A revision conflict requires `refreshRows()`.
+
+`getPivotCounts()` remains client-only. `getServerPivotCounts()` reports nullable
+source and matching counts with estimated/known/final qualifiers, a qualified
+root count and numeric current projection extents for visible results, body rows
+and the current page. These extents can include unresolved rows. This repository
+includes mock server examples in `Grid / Pivot / Server Pivot` and
+`Grid / Pivot / Server Pivot Recovery`.
 
 ## Full-Width Rows (Phase 8 In Progress)
 

@@ -3,6 +3,7 @@ import type { OwnedRowModel } from '../model/RowModel';
 import type { ColumnModel } from '../model/ColumnModel';
 import { getReachableLeafIds } from '../model/GridNavigation';
 import { isAsyncRowModel } from '../model/AsyncRowModel';
+import { RemoteRowModel } from '../model/RemoteRowModel.ts';
 import type { GridDom } from '../rendering/DomBuilder';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import type { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
@@ -107,7 +108,12 @@ export class GridRenderPipeline<T extends object> {
         this.reportedHeaderOffsetWrites = headerOffsetWrites;
         const rowRange = services.viewport.getRowRange(rowCount);
         if (isAsyncRowModel(rowModel))
-            services.commands.runValueProcessing(() => rowModel.setRange(rowRange));
+            services.commands.runValueProcessing(() => {
+                const store = rowModel instanceof RemoteRowModel ? rowModel.getPivotStore() : null;
+                if (store && pivot)
+                    store.setRanges(pivot.getDemandRanges(rowRange.first, rowRange.last));
+                else rowModel.setRange(rowRange);
+            });
         services.edit?.beforeBind((session) => {
             if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
                 return false;

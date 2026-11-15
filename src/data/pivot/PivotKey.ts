@@ -45,6 +45,39 @@ export function getPivotColumnId(key: Readonly<PivotResultColumnKey>): string {
     ]);
 }
 
+export function isGeneratedPivotColumnId(id: string): boolean {
+    return id.startsWith('["pivotColumn",') || id.startsWith('["pivotGroup",');
+}
+
+export function assertPivotMeasureColumnId(
+    id: string,
+    config: Readonly<PivotConfig>,
+    schemaKey = getPivotSchemaKey(config),
+): void {
+    let key: unknown;
+    if (id.startsWith('["pivotColumn",')) {
+        try {
+            key = JSON.parse(id) as unknown;
+        } catch {
+            // The semantic check below reports the same error as other invalid IDs.
+        }
+    }
+    if (
+        !Array.isArray(key) ||
+        key.length !== 5 ||
+        key[1] !== schemaKey ||
+        !Array.isArray(key[2]) ||
+        !config.measures.some(({ measureId }) => measureId === key[3]) ||
+        !(
+            (key[4] === 'none' && key[2].length === config.pivotColumns.length) ||
+            (key[4] === 'rowTotal' && config.rowTotals && key[2].length === 0)
+        ) ||
+        JSON.stringify(key) !== id
+    )
+        throw new TypeError('Server pivot requires a canonical result column ID');
+    for (const segment of key[2]) decodeHierarchyKey(segment);
+}
+
 export function getPivotNodeId(key: Readonly<PivotResultRowKey>): string {
     return JSON.stringify([
         'pivotResult',

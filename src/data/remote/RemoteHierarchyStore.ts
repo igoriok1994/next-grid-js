@@ -41,13 +41,12 @@ import type {
     RemoteFlatRowsResult,
     RemoteQuery,
     RemoteRowCount,
-    RemoteRowsRequest,
-    RemoteRowsResult,
     RemoteCacheOptions,
     RemoteDataState,
 } from './RemoteTypes';
 import { RemoteBlockStore } from './RemoteBlockStore.ts';
 import { RemoteRequestBudget } from './RemoteRequestBudget.ts';
+import type { RemoteCacheBudget, RemoteMetadataReservation } from './RemoteCacheBudget';
 import {
     assertRemoteDatasource,
     normalizeRemoteOptions,
@@ -62,6 +61,9 @@ import {
 } from './RemoteHierarchyValidation.ts';
 
 export interface RemoteHierarchyStoreOptions<T extends object> extends RemoteDataOptions {
+    readonly requestBudget?: RemoteRequestBudget;
+    readonly cacheBudget?: RemoteCacheBudget;
+    readonly managesCacheCapacity?: boolean;
     readonly rowHeights?: HierarchyIndexOptions['rowHeights'];
     readonly datasource: RemoteDatasource<T>;
     readonly rowGroupCols: readonly string[];
@@ -123,6 +125,12 @@ export class RemoteHierarchyStore<T extends object> {
     private query: ReturnType<typeof snapshotRemoteQuery>;
     private index: HierarchyIndex<T>;
     private readonly requests: RemoteRequestBudget;
+    private readonly ownsRequests: boolean;
+    private readonly cache?: RemoteCacheBudget;
+    private readonly cacheMetadata?: RemoteMetadataReservation;
+    private managesCacheCapacity: boolean;
+    private paused = false;
+    private acceptedRootResponse = false;
     private readonly parents = new Map<number | null, ParentStore<T>>();
     private readonly aggregates = new Map<number | null, Readonly<RemoteAggregateSnapshot>>();
     private readonly totals = new Map<number, number>();
@@ -180,6 +188,9 @@ export class RemoteHierarchyStore<T extends object> {
             ownsDatasource,
             initialGeneration,
             rowHeights,
+            requestBudget,
+            cacheBudget,
+            managesCacheCapacity,
             ...remote
         } = options;
         if (rowHeights)
@@ -222,6 +233,9 @@ export class RemoteHierarchyStore<T extends object> {
         if (this.depth !== 'all' && (!Number.isSafeInteger(this.depth) || this.depth < 0))
             throw new RangeError('Invalid remote default expansion depth');
         this.limit = maxHierarchyMetadataEntries ?? DEFAULT_HIERARCHY_METADATA_LIMIT;
+        this.cache = cacheBudget;
+        this.managesCacheCapacity = managesCacheCapacity ?? true;
+        this.cacheMetadata = cacheBudget?.createMetadataReservation();
         this.initialCount = normalized.initialRowCount;
         this.rootCount = this.initialCount;
         this.index = this.createIndex();
@@ -233,12 +247,16 @@ export class RemoteHierarchyStore<T extends object> {
             ),
             this.paths,
         );
-        this.assertMetadata(this.index.getMetadataCount(), this.paths.getSize(), 0);
+        const metadata = this.metadataCount();
+        this.cacheMetadata?.resize(metadata);
         this.capacity = this.config.maxBlocks;
-        this.requests = new RemoteRequestBudget({
-            maxConcurrentRequests: this.config.maxConcurrentRequests,
-            maxPendingRequests: this.capacity,
-        });
+        this.ownsRequests = !requestBudget;
+        this.requests =
+            requestBudget ??
+            new RemoteRequestBudget({
+                maxConcurrentRequests: this.config.maxConcurrentRequests,
+                maxPendingRequests: this.capacity,
+            });
         this.datasource = datasource;
         this.getRowId = getRowId;
         this.onChange = onChange;
@@ -246,6 +264,9 @@ export class RemoteHierarchyStore<T extends object> {
 
     getIndex(): HierarchyIndex<T> {
         return this.index;
+    }
+    hasAcceptedRootResponse(): boolean {
+        return this.acceptedRootResponse;
     }
     getHierarchyState(): Readonly<HierarchyState> {
         return this.stateOwner.getSnapshot();
@@ -474,9 +495,14 @@ export class RemoteHierarchyStore<T extends object> {
             this.demand = demand;
             this.desired = desired;
             this.capacity = Math.max(this.config.maxBlocks, desired.size);
-            this.requests.setCapacity(
-                Math.max(this.requests.getSnapshot().maxPendingRequests, this.capacity),
-            );
+            if (!this.paused && this.managesCacheCapacity)
+                this.cache?.setVisibleFloor(
+                    Math.max(desired.size, this.cache.getSnapshot().capacity),
+                );
+            if (!this.paused && this.managesCacheCapacity)
+                this.requests.setCapacity(
+                    Math.max(this.requests.getSnapshot().maxPendingRequests, this.capacity),
+                );
             for (const parent of this.parents.values())
                 parent.store.setRanges(demand.get(parent.handle) ?? [], true);
             for (const [handle, spans] of demand) {
@@ -484,13 +510,26 @@ export class RemoteHierarchyStore<T extends object> {
                 parent.store.setRanges(spans, true);
                 for (const span of spans) parent.access.set(span.first, ++this.accessSerial);
             }
-            this.requests.setCapacity(this.capacity);
+            if (!this.paused && this.managesCacheCapacity) {
+                this.requests.setCapacity(this.capacity);
+                this.cache?.setVisibleFloor(desired.size);
+            }
             for (const parent of this.parents.values()) parent.store.startPendingRequests();
             this.trim();
         } finally {
             this.batching--;
             this.flush();
         }
+    }
+
+    setPaused(paused: boolean): void {
+        if (this.destroyed || this.paused === paused) return;
+        this.paused = paused;
+        for (const parent of [...this.parents.values()]) parent.store.setPaused(paused);
+    }
+
+    activate(): void {
+        this.managesCacheCapacity = true;
     }
 
     prepareExpansion(
@@ -839,7 +878,8 @@ export class RemoteHierarchyStore<T extends object> {
         this.discardExpansions();
         for (const parent of this.parents.values()) parent.store.destroy();
         this.parents.clear();
-        this.requests.destroy();
+        if (this.ownsRequests) this.requests.destroy();
+        this.cacheMetadata?.release();
         this.index.destroy();
         this.stateOwner.destroy();
         this.paths.destroy();
@@ -879,16 +919,6 @@ export class RemoteHierarchyStore<T extends object> {
         const path = handle === null ? Object.freeze([]) : this.getPath(handle);
         const generation = this.generation;
         const envelopes = new WeakMap<object, Readonly<RemoteHierarchyResult<T>>>();
-        const datasource = {
-            // The raw transport has no Promise callback retaining this owner. Decode only
-            // inside current block delivery, after its detachable ticket is validated.
-            getRows: (
-                request: Readonly<RemoteRowsRequest>,
-            ): Promise<Readonly<RemoteRowsResult<RemoteHierarchyNode<T>>>> =>
-                this.datasource!.getRows(
-                    Object.freeze({ ...request, generation, requestId: ++this.serial }),
-                ) as unknown as Promise<Readonly<RemoteRowsResult<RemoteHierarchyNode<T>>>>,
-        };
         const count =
             handle === null
                 ? this.rootCount
@@ -899,13 +929,18 @@ export class RemoteHierarchyStore<T extends object> {
         const store = new RemoteBlockStore<RemoteHierarchyNode<T>>({
             ...this.config,
             ...this.query,
-            datasource,
+            transport: (request): Promise<unknown> =>
+                this.datasource!.getRows(
+                    Object.freeze({ ...request, generation, requestId: ++this.serial }),
+                ),
             groupKeys: path,
             initialRowCount: count,
             maxBlocks: 1,
             prefetchBlocks: 0,
             ownsDatasource: false,
             requestBudget: this.requests,
+            cacheBudget: this.cache,
+            managesCacheCapacity: false,
             projectResponse: (
                 raw,
                 request,
@@ -927,6 +962,7 @@ export class RemoteHierarchyStore<T extends object> {
                 this.prepare(parent, result, count, envelopes.get(result)!),
             onChange: (): void => this.changed(parent),
         });
+        store.setPaused(this.paused);
         const parent: ParentStore<T> = {
             handle,
             path,
@@ -1074,7 +1110,10 @@ export class RemoteHierarchyStore<T extends object> {
             }
             if (aggregatesChanged) this.aggregateVersion++;
             if (locations.size) this.dataVersion++;
-            if (parent.handle === null) this.rootCount = count;
+            if (parent.handle === null) {
+                this.rootCount = count;
+                this.acceptedRootResponse = true;
+            }
             this.nextHandle = handleSerial;
             this.nextSlot = slotSerial;
             parent.reportedCollision = undefined;
@@ -1289,13 +1328,14 @@ export class RemoteHierarchyStore<T extends object> {
             this.clearMetadata();
             this.query = query;
             this.rootCount = this.initialCount;
+            this.acceptedRootResponse = false;
             this.index = index;
             this.nextHandle = this.query.grandTotal ? 2 : 1;
             this.stateOwner = owner;
             this.paths = paths;
             this.datasource = datasource;
             this.discardExpansions();
-            this.requests.setCapacity(this.config.maxBlocks);
+            if (this.managesCacheCapacity) this.requests.setCapacity(this.config.maxBlocks);
             this.capacity = this.config.maxBlocks;
             this.dirty = true;
         } finally {
@@ -1325,6 +1365,7 @@ export class RemoteHierarchyStore<T extends object> {
     }
     private flush(): void {
         if (this.batching || !this.dirty || this.destroyed) return;
+        this.cacheMetadata?.resize(this.metadataCount());
         this.dirty = false;
         try {
             this.onChange?.();
@@ -1384,7 +1425,7 @@ export class RemoteHierarchyStore<T extends object> {
         covered: number,
         limit = this.limit,
     ): number {
-        return validateHierarchyMetadataBudget(
+        const size = validateHierarchyMetadataBudget(
             {
                 structuralAndSparse: structural,
                 internedPathSegments: paths,
@@ -1392,6 +1433,8 @@ export class RemoteHierarchyStore<T extends object> {
             },
             limit,
         );
+        this.cacheMetadata?.assertSize(size);
+        return size;
     }
     private metadataCount(): number {
         if (this.destroyed) return 0;

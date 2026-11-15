@@ -1,4 +1,14 @@
-import type { IndexRange, LegacyGridState, RowNode, PaginationState } from '../types';
+import type {
+    IndexRange,
+    LegacyGridState,
+    RowNode,
+    PaginationState,
+    PivotConfig,
+    PivotExpansionState,
+} from '../types';
+import { RemoteCacheBudget } from '../data/remote/RemoteCacheBudget.ts';
+import { RemoteRequestBudget } from '../data/remote/RemoteRequestBudget.ts';
+import { RemotePivotStore } from '../data/remote/RemotePivotStore.ts';
 import type {
     RemoteDataState,
     RemoteDatasource,
@@ -46,14 +56,37 @@ export interface PreparedRemoteHierarchyState<T extends object> extends Prepared
 export interface PreparedRemoteConfiguration<T extends object> extends PreparedRemoteState {
     readonly hierarchyStore: RemoteHierarchyStore<T> | null;
     readonly hierarchyChange?: Readonly<PreparedRemoteHierarchyExpansion<T>>;
+    readonly getSourcePosition?: (
+        id: string,
+    ) => Readonly<{ sourceIndex: number; displayIndex?: number }> | undefined;
     assertCanCommit(): void;
     dispose(): void;
 }
 
-type Backend<T extends object> = RemoteBlockStore<T> | RemoteHierarchyStore<T>;
+type SourceBackend<T extends object> = RemoteBlockStore<T> | RemoteHierarchyStore<T>;
+type Backend<T extends object> = SourceBackend<T> | RemotePivotStore;
+
+export interface RemotePivotGeneration<T extends object = object> {
+    readonly generation: number;
+    readonly pivot: RemotePivotStore | null;
+    readonly start: () => void;
+    readonly isReady: () => boolean;
+    readonly getFailure: () => Readonly<{ code: string; message: string }> | undefined;
+    readonly prepare: () => Readonly<PreparedRemoteConfiguration<T>>;
+    readonly dispose: () => void;
+    readonly releasePreviousSource?: () => void;
+}
+
+export interface RemotePivotSourceConfiguration {
+    readonly hierarchy: Readonly<RemoteHierarchyConfiguration> | null;
+    readonly processing: Readonly<
+        Pick<RemoteQuery, 'valueCols' | 'aggregationScope' | 'groupTotals' | 'grandTotal'>
+    >;
+}
 type RemoteRowModelOptions<T extends object> = RemoteBlockStoreOptions<T> &
     Pick<RemoteDataOptions, 'maxHierarchyMetadataEntries'> & {
         readonly rowHeights?: RemoteHierarchyStoreOptions<T>['rowHeights'];
+        readonly initiallyEmpty?: boolean;
     };
 type BackendSettings<T extends object> = Required<RemoteCacheOptions> & {
     readonly initialRowCount: Readonly<RemoteRowCount>;
@@ -87,6 +120,14 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     private hierarchyConfiguration: Readonly<RemoteHierarchyConfiguration> | null;
     private hierarchyMetadataLimit: number;
     private readonly stagedBackends = new Set<Backend<T>>();
+    private readonly requests?: RemoteRequestBudget;
+    private readonly cache?: RemoteCacheBudget;
+    private readonly ownsRequests: boolean;
+    private pivotGeneration: RemotePivotGeneration<T> | null = null;
+    private pendingPivotDatasource: RemoteDatasource<T> | null = null;
+    private generationSerial = 0;
+    private pivotRequestSerial = 0;
+    private bootstrapEmpty: boolean;
     private readonly configurationCandidates = new WeakSet<Readonly<PreparedRemoteState>>();
     private transitioning = false;
     private callbackError?: string;
@@ -128,6 +169,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
             hierarchy?.maxHierarchyMetadataEntries ?? options.maxHierarchyMetadataEntries,
         );
         this.kind = kind;
+        this.bootstrapEmpty = options.initiallyEmpty === true;
         assertRemoteDatasource<T>(options.datasource);
         this.datasource = options.datasource;
         this.ownsDatasource = options.ownsDatasource !== false;
@@ -142,6 +184,19 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
             projectResponse: options.projectResponse,
             prepareAcceptance: options.prepareAcceptance,
         });
+        this.ownsRequests = kind === 'serverSide' && !options.requestBudget;
+        if (kind === 'serverSide') {
+            this.cache = new RemoteCacheBudget(
+                this.backendSettings.maxBlocks,
+                this.hierarchyMetadataLimit,
+            );
+            this.requests =
+                options.requestBudget ??
+                new RemoteRequestBudget({
+                    maxConcurrentRequests: this.backendSettings.maxConcurrentRequests,
+                    maxPendingRequests: this.backendSettings.maxBlocks,
+                });
+        }
         this.onChange = options.onChange;
         this.providedId = options.getRowId;
         this.queryBase = snapshotRemoteQuery({
@@ -167,7 +222,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         this.identityGeneration = this.store.getGeneration();
         this.identitySourceRevision = this.hierarchyStore?.getSourceIdentityRevision() ?? 0;
         this.initialCount = this.store.getRowCount().count;
-        this.projection = createPaginationProjection(this.initialCount, {
+        this.projection = createPaginationProjection(this.bootstrapEmpty ? 0 : this.initialCount, {
             enabled: false,
             page: 0,
             pageSize: 100,
@@ -175,10 +230,12 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     }
 
     getSourceRowCount(): number {
+        if (this.store instanceof RemotePivotStore) return 0;
+        if (this.bootstrapEmpty) return 0;
         return this.hierarchyStore?.getSourceSlotCount() ?? this.store.getRowCount().count;
     }
     getTotalRowCount(): number {
-        return this.store.getRowCount().count;
+        return this.bootstrapEmpty ? 0 : this.store.getRowCount().count;
     }
     getDisplayedRowCount(): number {
         return this.projection.windowLength;
@@ -247,6 +304,289 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     getHierarchyStore(): RemoteHierarchyStore<T> | null {
         return this.hierarchyStore;
     }
+    getPivotStore(): RemotePivotStore | null {
+        return this.store instanceof RemotePivotStore ? this.store : null;
+    }
+
+    preparePivotGeneration(
+        config: Readonly<PivotConfig> | false,
+        processing: Readonly<LegacyGridState>,
+        expansion: Readonly<PivotExpansionState>,
+        dataEpoch: string,
+        columnLimit: number | undefined,
+        onChange: () => void,
+        context?: Readonly<{ value: unknown }>,
+        sourceConfiguration?: Readonly<RemotePivotSourceConfiguration>,
+        replacement?: RemoteDatasource<T>,
+        retryGeneration?: number,
+    ): Readonly<RemotePivotGeneration<T>> {
+        this.assertActive();
+        if (this.kind !== 'serverSide') throw new Error('Server pivot requires serverSide rows');
+        this.pivotGeneration?.dispose();
+        const previous = this.store;
+        const oldDatasource = this.datasource!;
+        const datasource = replacement ?? oldDatasource;
+        if (this.pendingPivotDatasource && this.pendingPivotDatasource !== datasource)
+            this.releasePendingPivotDatasource();
+        this.pendingPivotDatasource = datasource === oldDatasource ? null : datasource;
+        const generation =
+            retryGeneration ?? Math.max(previous.getGeneration(), this.generationSerial) + 1;
+        this.generationSerial = Math.max(this.generationSerial, generation);
+        let staged = true;
+        let started = false;
+        const backendChanged = (): void => {
+            if (staged) {
+                if (started) onChange();
+            } else if (this.store === next) this.dataChanged();
+        };
+        const settings = this.backendSettings!;
+        const retainedContext = context ? context.value : this.queryBase.context;
+        const hierarchy = sourceConfiguration
+            ? sourceConfiguration.hierarchy
+            : this.hierarchyConfiguration;
+        const sourceQuery = snapshotRemoteQuery({
+            ...this.queryBase,
+            ...(sourceConfiguration
+                ? {
+                      ...sourceConfiguration.processing,
+                      rowGroupCols: hierarchy?.rowGroupCols ?? [],
+                      groupKeys: [],
+                  }
+                : {}),
+            context: retainedContext,
+        });
+        const query = snapshotRemoteQuery(
+            config
+                ? {
+                      sort: processing.sort,
+                      filters: processing.filters,
+                      quickFilter: processing.quickFilter,
+                      context: retainedContext,
+                      pivot: config,
+                  }
+                : {
+                      ...sourceQuery,
+                      sort: processing.sort,
+                      filters: processing.filters,
+                      quickFilter: processing.quickFilter,
+                      context: retainedContext,
+                  },
+        );
+        const getRows: RemoteDatasource<T>['getRows'] = (
+            request,
+        ): ReturnType<RemoteDatasource<T>['getRows']> =>
+            datasource.getRows(Object.freeze({ ...request, requestId: ++this.pivotRequestSerial }));
+        const advancesGeneration =
+            query.sort.length || Object.keys(query.filters).length || query.quickFilter;
+        // The nonpivot backend applies authored processing once during construction.
+        const sourceSeed =
+            retryGeneration !== undefined && advancesGeneration ? generation - 1 : generation;
+        let next: Backend<T>;
+        try {
+            next = config
+                ? new RemotePivotStore({
+                      ...settings,
+                      query: { ...query, pivot: config },
+                      generation,
+                      dataEpoch: `${dataEpoch}:pivot:${generation}`,
+                      onChange: backendChanged,
+                      expansion,
+                      columnLimit,
+                      transport: getRows,
+                      requests: this.requests!,
+                      cache: this.cache!,
+                  })
+                : this.createBackend(
+                      hierarchy,
+                      query,
+                      sourceSeed,
+                      { getRows },
+                      backendChanged,
+                      true,
+                  );
+        } catch (cause) {
+            if (!(cause instanceof RangeError) || !/metadata.*budget/i.test(cause.message))
+                throw cause;
+            const failure = Object.freeze({ code: 'cacheBudget', message: cause.message });
+            return Object.freeze({
+                generation,
+                pivot: null,
+                isReady: () => false,
+                start: onChange,
+                getFailure: () => failure,
+                prepare: (): never => {
+                    throw cause;
+                },
+                dispose: (): void => {},
+            });
+        }
+        const actualGeneration = next.getGeneration();
+        this.generationSerial = Math.max(this.generationSerial, actualGeneration);
+        let consumed = false;
+        let retireDatasource = false;
+        let startFailure: Readonly<{ code: string; message: string }> | undefined;
+        const isReady = (): boolean => {
+            if (consumed) return false;
+            const count = next.getRowCount();
+            return (
+                next.hasAcceptedRootResponse() ||
+                (started &&
+                    !config &&
+                    count.kind !== 'estimated' &&
+                    count.count === 0 &&
+                    !next.getSnapshot().blocks.length)
+            );
+        };
+        const checkStage = (): void => {
+            this.assertActive();
+            if (consumed || this.pivotGeneration !== candidate || this.store !== previous)
+                throw new Error('Stale remote pivot generation');
+        };
+        const candidate: Readonly<RemotePivotGeneration<T>> = Object.freeze({
+            generation: actualGeneration,
+            pivot: next instanceof RemotePivotStore ? next : null,
+            isReady,
+            getFailure: () => {
+                if (startFailure) return startFailure;
+                if (next instanceof RemotePivotStore) return next.getFailure();
+                const failure = next.getSnapshot().blocks.find(({ status }) => status === 'error');
+                return failure
+                    ? {
+                          code: 'requestFailed',
+                          message: failure.error ?? 'Remote source request failed',
+                      }
+                    : undefined;
+            },
+            start: (): void => {
+                checkStage();
+                if (started) return;
+                started = true;
+                previous.setPaused(true);
+                if (consumed || this.destroyed) return;
+                if (next instanceof RemotePivotStore) next.start();
+                else {
+                    next.setRange(0, 0);
+                    const info = next.getSnapshot();
+                    if (
+                        !info.blocks.length &&
+                        info.rowCount.kind !== 'estimated' &&
+                        info.rowCount.count === 0
+                    )
+                        onChange();
+                    else if (!info.blocks.length) {
+                        startFailure = {
+                            code: 'cacheBudget',
+                            message: 'The shared remote cache has no room for a staging block',
+                        };
+                        onChange();
+                    }
+                }
+            },
+            prepare: () => {
+                checkStage();
+                const rowCount = next.getRowCount();
+                if (
+                    !next.hasAcceptedRootResponse() &&
+                    (config || rowCount.count || rowCount.kind === 'estimated')
+                )
+                    throw new Error('Remote pivot generation is still loading');
+                const version = this.version;
+                const pivotRevision =
+                    next instanceof RemotePivotStore ? next.getRevision() : undefined;
+                const projection = createPaginationProjection(
+                    rowCount.count,
+                    processing.pagination,
+                );
+                const assertCanCommit = (): void => {
+                    checkStage();
+                    if (
+                        this.version !== version ||
+                        (next instanceof RemotePivotStore && next.getRevision() !== pivotRevision)
+                    )
+                        throw new Error('Stale remote pivot publication');
+                };
+                const prepared: Readonly<PreparedRemoteConfiguration<T>> = Object.freeze({
+                    hierarchyStore: next instanceof RemoteHierarchyStore ? next : null,
+                    getSourcePosition: (id: string) => {
+                        const sourceIndex = next.getSourceIndexById(id);
+                        if (sourceIndex === undefined) return undefined;
+                        const rank =
+                            next instanceof RemoteHierarchyStore
+                                ? next.getDisplayIndex(sourceIndex)
+                                : sourceIndex;
+                        const position = rank === undefined ? -1 : rank - projection.windowStart;
+                        return {
+                            sourceIndex,
+                            ...(position >= 0 && position < projection.windowLength
+                                ? { displayIndex: position }
+                                : {}),
+                        };
+                    },
+                    rowCount: projection.windowLength,
+                    totalRowCount: projection.totalRowCount,
+                    pagination: projection.pagination,
+                    queryChanged: true,
+                    assertCanCommit,
+                    dispose: () => {},
+                    commit: (): void => {
+                        assertCanCommit();
+                        consumed = true;
+                        staged = false;
+                        this.pivotGeneration = null;
+                        this.store = next;
+                        this.datasource = datasource;
+                        this.pendingPivotDatasource = null;
+                        retireDatasource = oldDatasource !== datasource;
+                        next.activate();
+                        this.hierarchyStore = next instanceof RemoteHierarchyStore ? next : null;
+                        this.hierarchyVersion =
+                            this.hierarchyStore?.getIndex().getRankVersion() ?? 0;
+                        this.hierarchyDataVersion = this.hierarchyStore?.getDataVersion() ?? 0;
+                        this.projection = projection;
+                        this.bootstrapEmpty = false;
+                        this.currentQuery = query;
+                        this.queryBase = sourceQuery;
+                        this.hierarchyConfiguration = hierarchy;
+                        this.queryKey = JSON.stringify({
+                            sort: query.sort,
+                            filters: query.filters,
+                            quickFilter: query.quickFilter,
+                        });
+                        this.initialCount = settings.initialRowCount.count;
+                        this.syncSourceIdentityRevision();
+                        this.version++;
+                        this.mappingVersion++;
+                        this.dataVersion++;
+                        this.changeRevision++;
+                        previous.destroy();
+                    },
+                });
+                this.configurationCandidates.add(prepared);
+                return prepared;
+            },
+            dispose: (): void => {
+                if (consumed) return;
+                consumed = true;
+                staged = false;
+                if (this.pivotGeneration === candidate) this.pivotGeneration = null;
+                next.destroy();
+                if (started && !this.destroyed && this.store === previous)
+                    previous.setPaused(false);
+            },
+            releasePreviousSource: (): void => {
+                if (!retireDatasource) return;
+                retireDatasource = false;
+                this.disposeSource(oldDatasource);
+            },
+        });
+        this.pivotGeneration = candidate;
+        return candidate;
+    }
+    releasePendingPivotDatasource(): void {
+        const pending = this.pendingPivotDatasource;
+        this.pendingPivotDatasource = null;
+        this.disposeSource(pending);
+    }
     captureHierarchyAnchor(displayIndex: number): Readonly<RemoteHierarchyAnchor> | null {
         const rank = this.getAbsoluteRank(displayIndex);
         return rank === undefined ? null : (this.hierarchyStore?.captureAnchor(rank) ?? null);
@@ -262,6 +602,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         if (!this.hierarchyStore || !this.hierarchyConfiguration)
             throw new Error('Metadata budget requires active serverSide hierarchy');
         if (!this.hierarchyStore.setMetadataLimit(limit)) return false;
+        this.cache?.setMetadataLimit(limit);
         this.hierarchyMetadataLimit = limit;
         this.hierarchyConfiguration = snapshotConfiguration({
             ...this.hierarchyConfiguration,
@@ -317,7 +658,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
               })
             : null;
         const query = snapshotRemoteQuery({
-            ...this.currentQuery,
+            ...(this.getPivotStore() ? this.queryBase : this.currentQuery),
             ...patch,
             ...(processing
                 ? {
@@ -505,11 +846,14 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         query: Readonly<RemoteQuery>,
         generation: number,
         datasource = this.datasource!,
-    ): Backend<T> {
+        stagingChange?: () => void,
+        staging = false,
+    ): SourceBackend<T> {
         const settings = this.backendSettings!;
         const { sort, filters, quickFilter, ...dataQuery } = query;
         const onChange = (): void => {
             if (this.store === backend) this.dataChanged();
+            else stagingChange?.();
         };
         const common = {
             ...normalizeRemoteCache(settings),
@@ -519,9 +863,12 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
             getRowId: this.providedId,
             ownsDatasource: false,
             initialGeneration: generation,
+            requestBudget: this.requests ?? settings.requestBudget,
+            cacheBudget: this.cache,
+            managesCacheCapacity: !staging,
             onChange,
         };
-        const backend: Backend<T> = hierarchy
+        const backend: SourceBackend<T> = hierarchy
             ? new RemoteHierarchyStore({ ...common, ...hierarchy, rowHeights: this.rowHeights })
             : new RemoteBlockStore({ ...settings, ...common });
         try {
@@ -708,7 +1055,11 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 const mappingVersion = this.mappingVersion;
                 this.transitioning = true;
                 try {
-                    if (queryChanged) this.store.setQuery(query);
+                    if (queryChanged) {
+                        if (this.store instanceof RemotePivotStore)
+                            throw new Error('Remote pivot processing requires a staged query');
+                        this.store.setQuery(query);
+                    }
                     if (this.destroyed) return;
                     this.queryKey = key;
                     this.currentQuery = query;
@@ -732,6 +1083,13 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
 
     setRange(range: Readonly<IndexRange>): void {
         this.assertActive();
+        if (this.bootstrapEmpty) {
+            if (!this.pivotGeneration) {
+                this.bootstrapEmpty = false;
+                this.store.setRange(0, 0);
+            }
+            return;
+        }
         if (
             this.hierarchyStore &&
             this.projection.windowLength === 0 &&
@@ -752,6 +1110,8 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         context?: Readonly<{ value: unknown }>,
     ): Readonly<PreparedRemoteState> {
         this.assertActive();
+        if (this.store instanceof RemotePivotStore)
+            throw new Error('Remote pivot refresh requires a staged query');
         if (datasource) assertRemoteDatasource<T>(datasource);
         if (this.hierarchyStore && this.hierarchyConfiguration) {
             const authored = this.hierarchyStore.getHierarchyState();
@@ -784,11 +1144,13 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 if (datasource) this.datasource = datasource;
                 this.transitioning = true;
                 try {
-                    if (datasource) this.store.setDatasource(datasource);
-                    else this.store.refresh();
+                    const store = this.store;
+                    if (store instanceof RemotePivotStore) throw new Error('Stale source refresh');
+                    if (datasource) store.setDatasource(datasource);
+                    else store.refresh();
                     if (this.destroyed) return;
                     if (context) {
-                        this.store.setQuery(query);
+                        store.setQuery(query);
                         if (this.destroyed) return;
                         this.queryBase = snapshotRemoteQuery({
                             ...this.queryBase,
@@ -834,9 +1196,12 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         this.providedId = undefined;
         this.queryBase = snapshotRemoteQuery({ sort: [], filters: {}, quickFilter: '' });
         this.currentQuery = this.queryBase;
+        this.pivotGeneration?.dispose();
+        this.releasePendingPivotDatasource();
         this.store.destroy();
         for (const candidate of this.stagedBackends) candidate.destroy();
         this.stagedBackends.clear();
+        if (this.ownsRequests) this.requests?.destroy();
         this.hierarchyConfiguration = null;
         this.backendSettings = null;
         const source = this.datasource;

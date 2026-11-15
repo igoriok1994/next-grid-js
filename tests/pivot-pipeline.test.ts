@@ -75,6 +75,12 @@ function harness(options: Partial<GridCommandPipelineOptions<Row>> = {}): {
             canFocus: (): boolean => true,
             focusDom: (): void => {},
             ensureVisible: (): boolean => true,
+            captureColumnContext: (): import('../src/model/ColumnLayout').ColumnLayoutContext => ({
+                availableWidth: 1000,
+                minCenterWidth: 80,
+                isMeasurable: true,
+                direction: 'ltr',
+            }),
             preparePresentation: (): (() => void) => {
                 if (fail) throw new Error('late presentation preparation');
                 return (): void => {};
@@ -92,6 +98,48 @@ function harness(options: Partial<GridCommandPipelineOptions<Row>> = {}): {
         resets: (): number => resets,
     };
 }
+
+test('client pivot exit honors explicit null focus and restores omitted focus', () => {
+    for (const [clear, activeFocus] of [
+        [true, 'result'],
+        [true, 'header'],
+        [true, 'none'],
+        [false, 'result'],
+    ] as const) {
+        const h = harness();
+        try {
+            assert.equal(h.pipeline.setFocusedHeader('amount'), true);
+            h.pipeline.setPivot(config);
+            const view = h.pipeline.getPivotView()!;
+            assert.equal(
+                h.pipeline.setFocusedPivotCell({
+                    row: view.getDisplayedRowNode(0)!.address,
+                    column: {
+                        kind: 'pivotColumn',
+                        schemaKey: view.kernel.schema.schemaKey,
+                        colId: view.kernel.schema.columns[0].colId,
+                    },
+                }),
+                true,
+            );
+            if (activeFocus === 'header')
+                h.pipeline.setFocusedHeader(view.kernel.schema.columns[0].colId);
+            else if (activeFocus === 'none') h.pipeline.setFocusedPivotCell(null);
+            if (clear)
+                h.pipeline.applyStatePatch(
+                    { version: 5, pivot: { enabled: false }, focus: null },
+                    'stateRestore',
+                );
+            else h.pipeline.setPivot(false);
+            assert.deepEqual(
+                h.pipeline.getFocusPosition(),
+                clear ? null : { kind: 'header', colId: 'amount' },
+            );
+        } finally {
+            h.pipeline.destroy();
+        }
+    }
+});
 
 test('result expansion and sorting preserve scroll while authored page changes still reset it', () => {
     const h = harness();

@@ -49,6 +49,10 @@ export type FacadeContracts = [
     Assert<Equal<Public.PivotDormantColumnState, Facade.PivotDormantColumnState>>,
     Assert<Equal<Public.RemotePivotQuery, Facade.RemotePivotQuery>>,
     Assert<Equal<Public.RemotePivotResult, Facade.RemotePivotResult>>,
+    Assert<Equal<Public.RemotePivotNode, Facade.RemotePivotNode>>,
+    Assert<Equal<Public.RemotePivotTotal, Facade.RemotePivotTotal>>,
+    Assert<Equal<Public.ServerPivotCounts, Facade.ServerPivotCounts>>,
+    Assert<Equal<Public.PivotRequestState, Facade.PivotRequestState>>,
     Assert<Equal<Public.RealCellAddress, Facade.RealCellAddress>>,
     Assert<Equal<Public.CellSpan, Facade.CellSpan>>,
     Assert<Equal<Public.CellSpanState, Facade.CellSpanState>>,
@@ -233,8 +237,11 @@ export function verifyPivotAndSpans(
     const data: Invoice = node.data;
     // @ts-expect-error Pivot results have no source indices.
     const index: number = node.sourceIndex;
-    // @ts-expect-error The schema-bearing wire variant is not a flat/hierarchy response.
-    const legacy: Public.RemoteRowsResult<Invoice> = result;
+    const remote: Public.RemoteRowsResult<Invoice> = result;
+    // @ts-expect-error A pivot response cannot also contain application rows.
+    const mixed: Public.RemoteRowsResult<Invoice> = { ...result, rows: [] };
+    // @ts-expect-error Compact wire nodes do not expose application data.
+    const wireData: Invoice = result.nodes[0].data;
     // @ts-expect-error Pinned payloads do not belong to authored pivot state.
     const payload: Public.PivotState = { enabled: false, rows: [{ id: 'a', data: {} }] };
     if (state.enabled) {
@@ -254,7 +261,7 @@ export function verifyPivotAndSpans(
         rows: [{ rowId: 'invoice-1' }, { kind: 'source', sourceIndex: 2, dataEpoch: 'epoch-1' }],
         colIds: ['amount'],
     };
-    void [data, index, legacy, payload, anchor, rectangle];
+    void [data, index, remote, mixed, wireData, payload, anchor, rectangle];
 }
 
 export const pivotOptions: Public.PivotOptions = {

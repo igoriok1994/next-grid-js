@@ -71,7 +71,7 @@ test('uninstalled Phase 8 capability options never silently activate', () => {
         assert.throws(() => normalizeGridOptions(options(extra)), /not installed/);
 });
 
-test('WP7 admits inert runtime adapters without source scans and rejects nonclient/tree pivot before reads', () => {
+test('pivot admits client and serverSide with no source reads during option normalization', () => {
     const callback = (): never => {
         throw new Error('must not run');
     };
@@ -85,10 +85,21 @@ test('WP7 admits inert runtime adapters without source scans and rejects nonclie
         measures: [{ measureId: 'sum', colId: 'id', aggFunc: 'sum' }],
     };
     assert.notEqual(normalizeGridOptions(options({ pivot })).pivot, false);
+    const server = normalizeGridOptions(
+        options({
+            rowModelType: 'serverSide',
+            datasource: { getRows: callback },
+            rowData: undefined,
+            pivot,
+        }),
+    );
+    assert.equal(server.rowMode, 'serverSide');
+    assert.notEqual(server.pivot, false);
     for (const extra of [
         { treeData: {}, pivot },
         { rowSource: { getRowCount: callback, getRow: callback }, rowData: undefined, pivot },
-        { rowModelType: 'serverSide', rowData: undefined, pivot },
+        { rowModelType: 'infinite', rowData: undefined, pivot },
+        { rowModelType: 'viewport', rowData: undefined, pivot },
     ])
         assert.throws(() => normalizeGridOptions(options(extra)), /client|treeData/);
 });

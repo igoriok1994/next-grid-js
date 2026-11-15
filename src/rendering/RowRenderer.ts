@@ -549,7 +549,7 @@ export class RowRenderer<T extends object> {
                 errors,
                 desired,
                 pivot
-                    ? 'loaded'
+                    ? pivot.getStatus(displayIndex)
                     : (hierarchyRow?.availability ??
                           (data !== undefined
                               ? 'loaded'
@@ -574,20 +574,24 @@ export class RowRenderer<T extends object> {
                 for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end])
                     if (element) {
                         delete element.dataset.sourceIndex;
-                        element.dataset.nodeKind = 'pivotResult';
+                        element.dataset.nodeKind = node ? 'pivotResult' : 'sparse';
                         element.classList.add('grid-row-synthetic');
                     }
-                if (node)
-                    paintPivotRowSelection(
-                        slot,
-                        node.address,
-                        surfaces?.pivotSelection ?? null,
-                        this.columnModel,
-                    );
-                if (node && bindings.length) {
+                paintPivotRowSelection(
+                    slot,
+                    node?.address,
+                    surfaces?.pivotSelection ?? null,
+                    this.columnModel,
+                );
+                if (bindings.length) {
                     slot.element.setAttribute('aria-readonly', 'true');
-                    slot.element.setAttribute('aria-level', String(node.level + 1));
-                    if (node.childCount.count && node.address.key.totalKind === 'none')
+                    if (node) slot.element.setAttribute('aria-level', String(node.level + 1));
+                    else slot.element.removeAttribute('aria-level');
+                    if (
+                        node &&
+                        (node.childCount.count || node.childCount.kind === 'estimated') &&
+                        node.address.key.totalKind === 'none'
+                    )
                         slot.element.setAttribute('aria-expanded', String(node.expanded));
                     else slot.element.removeAttribute('aria-expanded');
                 }
@@ -1012,15 +1016,26 @@ export class RowRenderer<T extends object> {
             this.rendererLifecycle?.dispose(cell, errors);
             const view = this.activePivot;
             const node = view.getDisplayedRowNode(displayIndex);
-            const value = view.getCellValue(displayIndex, column.colId, false);
-            const text = value == null ? '' : String(value);
+            const value = node && view.getNodeCellValue(node, column.colId, false);
+            const text = node
+                ? value === undefined && view.isRemote()
+                    ? '—'
+                    : value == null
+                      ? ''
+                      : String(value)
+                : showPlaceholder && status === 'error'
+                  ? 'Unable to load'
+                  : showPlaceholder && status === 'loading'
+                    ? 'Loading...'
+                    : '';
             const target = cell.content ?? cell.element;
             if (column.kind === 'pivotGroup' && node) {
                 const controls = slot.hierarchy;
                 if (!controls)
                     throw new Error('Pivot group controls require pooled hierarchy capacity');
                 const expandable =
-                    node.childCount.count > 0 && node.address.key.totalKind === 'none';
+                    (node.childCount.count > 0 || node.childCount.kind === 'estimated') &&
+                    node.address.key.totalKind === 'none';
                 target.textContent = '';
                 controls.label.textContent = text;
                 controls.toggle.hidden = !expandable;
@@ -1037,7 +1052,11 @@ export class RowRenderer<T extends object> {
                 target.append(controls.toggle, controls.label);
                 cell.element.classList.add('grid-hierarchy-cell');
                 cell.element.style.setProperty('--next-grid-hierarchy-level', String(node.level));
-            } else target.textContent = text;
+            } else {
+                target.textContent = text;
+                cell.element.classList.remove('grid-hierarchy-cell');
+                cell.element.style.removeProperty('--next-grid-hierarchy-level');
+            }
             cell.element.setAttribute('aria-readonly', 'true');
         } else if (pinned) {
             if (column.kind === 'selection') {

@@ -1,6 +1,42 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 
+for (const theme of ['light', 'dark']) {
+    test(`WP8 Server Pivot story (${theme})`, async ({ page }, info) => {
+        await openStory(page, 'grid-pivot--server-pivot', theme);
+        await expect(page.locator('html')).toHaveAttribute('data-next-grid-theme', theme);
+        await expect(page.getByLabel('Server pivot status')).toHaveText('36 result groups');
+        await page.getByRole('button', { name: 'Expand Region 01' }).click();
+        await expect(page.getByText('Central', { exact: true }).last()).toBeVisible();
+        await page.getByRole('button', { name: 'Show source rows' }).click();
+        await expect(page.getByLabel('Server pivot status')).toHaveText('Source rows');
+        await page.getByRole('button', { name: 'Show server pivot' }).click();
+        await expect(page.getByLabel('Server pivot status')).toHaveText('36 result groups');
+        await page.screenshot({
+            path: info.outputPath(`server-pivot-${theme}.png`),
+            fullPage: true,
+        });
+    });
+
+    test(`WP8 Server Pivot Recovery story (${theme})`, async ({ page }, info) => {
+        await openStory(page, 'grid-pivot--server-pivot-recovery', theme);
+        await expect(page.locator('html')).toHaveAttribute('data-next-grid-theme', theme);
+        const status = page.getByLabel('Server pivot status');
+        await expect(status).toHaveText('Source rows · Temporary server outage');
+        await page.getByRole('button', { name: 'Retry rows' }).click();
+        await expect(status).toHaveText('36 result groups');
+        await page.getByRole('button', { name: 'Simulate failed refresh' }).click();
+        await expect(status).toHaveText('36 result groups · Temporary server outage');
+        await expect(page.getByRole('treegrid')).toHaveCount(1);
+        await page.getByRole('button', { name: 'Retry rows' }).click();
+        await expect(status).toHaveText('36 result groups');
+        await page.screenshot({
+            path: info.outputPath(`server-pivot-recovery-${theme}.png`),
+            fullPage: true,
+        });
+    });
+}
+
 for (const theme of ['light', 'dark'])
     test(`WP7 Client Pivot story (${theme})`, async ({ page }, info) => {
         const errors: string[] = [];

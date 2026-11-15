@@ -116,10 +116,12 @@ export function normalizeGridOptions<T extends object>(
         options.pivot !== undefined &&
         options.pivot !== false &&
         (options.rowSource !== undefined ||
-            options.rowModelType !== undefined ||
+            (options.rowModelType !== undefined && options.rowModelType !== 'serverSide') ||
             options.treeData !== undefined)
     )
-        throw new Error('Pivot requires client rows and is incompatible with treeData');
+        throw new Error(
+            'Pivot requires client or serverSide rows and is incompatible with treeData',
+        );
     const pivot = snapshotPivotOptions(options.pivot);
     if (!isHtmlElement(options.container)) {
         throw new Error('Grid options container must be an HTMLElement');
