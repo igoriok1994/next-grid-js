@@ -1,6 +1,40 @@
-import type { AggregateValue, AggregationScope } from '../data/hierarchy/HierarchyTypes';
+import type {
+    AggregateValue,
+    AggregateFormatterParams,
+    AggregationScope,
+    HierarchyKeyParams,
+} from '../data/hierarchy/HierarchyTypes';
 import type { RemoteRowCount } from '../data/remote/RemoteTypes';
-import type { ColumnState } from './columns';
+import type { ColumnState, ColumnPin } from './columns';
+
+export interface PivotExpansionState {
+    readonly defaultExpandedDepth: number | 'all';
+    readonly overrides: readonly Readonly<{ groupPath: readonly string[]; expanded: boolean }>[];
+}
+
+export interface PivotValueFormatterParams extends AggregateFormatterParams {
+    readonly pivot: Readonly<PivotAggregateContext>;
+}
+
+export interface PivotGroupColumnOptions {
+    readonly name?: string;
+    readonly width?: number;
+    readonly minWidth?: number;
+    readonly maxWidth?: number;
+    readonly flex?: number | null;
+    readonly pinned?: ColumnPin;
+    readonly isMovable?: boolean;
+    readonly isResizable?: boolean;
+}
+
+export interface PivotCounts {
+    readonly sourceRows: number;
+    readonly matchingRows: number;
+    readonly visibleResultRows: number;
+    readonly bodyRows: number;
+    readonly pageRows: number;
+    readonly resultColumns: number;
+}
 
 export interface PivotMeasure {
     readonly measureId: string;
@@ -15,6 +49,7 @@ export interface PivotOptions {
     readonly aggregationScope?: AggregationScope;
     readonly rowTotals?: boolean;
     readonly columnTotals?: boolean;
+    readonly groupTotals?: boolean;
 }
 
 /** Normalized authored configuration, excluding runtime limits and callbacks. */
@@ -22,6 +57,7 @@ export interface PivotConfig extends PivotOptions {
     readonly aggregationScope: AggregationScope;
     readonly rowTotals: boolean;
     readonly columnTotals: boolean;
+    readonly groupTotals: boolean;
 }
 
 export interface PivotSchemaIdentity {
@@ -31,7 +67,11 @@ export interface PivotSchemaIdentity {
 
 export type PivotState =
     | { readonly enabled: false }
-    | (PivotConfig & { readonly enabled: true; readonly schema: Readonly<PivotSchemaIdentity> });
+    | (PivotConfig & {
+          readonly enabled: true;
+          readonly schema: Readonly<PivotSchemaIdentity>;
+          readonly expansion: Readonly<PivotExpansionState>;
+      });
 
 export interface PivotResultRowKey {
     readonly dataEpoch: string;
@@ -52,6 +92,18 @@ export interface PivotResultColumnKey {
     readonly pivotPath: readonly string[];
     readonly measureId: string;
     readonly totalKind: 'none' | 'rowTotal';
+}
+
+export interface PivotKeyParams<T extends object> extends HierarchyKeyParams<T> {
+    readonly axis: 'rowGroup' | 'pivot';
+}
+
+export interface PivotAggregateContext {
+    readonly measureId: string;
+    readonly groupPath: readonly string[];
+    readonly pivotPath: readonly string[];
+    readonly resultRowKind: PivotResultRowKey['totalKind'];
+    readonly resultColumnKind: PivotResultColumnKey['totalKind'];
 }
 
 export interface PivotResultColumnAddress {

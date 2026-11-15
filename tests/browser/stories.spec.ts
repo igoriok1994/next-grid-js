@@ -1,6 +1,37 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 
+for (const theme of ['light', 'dark'])
+    test(`WP7 Client Pivot story (${theme})`, async ({ page }, info) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await openStory(page, 'grid-pivot--client-pivot', theme);
+        await expect(page.getByRole('treegrid')).toHaveCount(1);
+        await expect(page.getByLabel('Pivot results')).toContainText('96 sales');
+        await page.getByLabel('Group by').selectOption('team');
+        await page.getByRole('checkbox', { name: 'Totals', exact: true }).uncheck();
+        await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        await page.getByRole('button', { name: 'Save state', exact: true }).click();
+        await page.getByRole('checkbox', { name: 'Pivot', exact: true }).uncheck();
+        await expect(page.getByRole('grid')).toHaveCount(1);
+        await page.getByLabel('Group by').selectOption('region');
+        await page.getByRole('checkbox', { name: 'Totals', exact: true }).check();
+        await page.getByLabel('Search sales').fill('Americas');
+        await page.getByRole('button', { name: 'Restore state', exact: true }).click();
+        await expect(page.getByRole('treegrid')).toHaveCount(1);
+        await expect(page.getByLabel('Group by')).toHaveValue('team');
+        await expect(page.getByRole('checkbox', { name: 'Totals', exact: true })).not.toBeChecked();
+        await expect(page.getByLabel('Search sales')).toHaveValue('');
+        await expect(page.locator('.grid-cell-error')).toHaveCount(0);
+        await page.screenshot({
+            path: info.outputPath(`client-pivot-${theme}.png`),
+            fullPage: true,
+        });
+        await openStory(page, 'grid--basic', theme);
+        await expect(page.getByRole('treegrid')).toHaveCount(0);
+        expect(errors).toEqual([]);
+    });
+
 for (const story of ['pinned-rows-and-recovery', 'pinned-totals'])
     test(`WP5 Storybook same-document cleanup (${story})`, async ({ page }) => {
         await page.goto(`/?path=/story/grid-advanced-layout--${story}`);

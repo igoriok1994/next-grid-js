@@ -67,12 +67,30 @@ function options(extra: Record<string, unknown> = {}): GridOptions<{ id: string 
 }
 
 test('uninstalled Phase 8 capability options never silently activate', () => {
-    for (const extra of [
-        { pivot: { pivotColumns: ['id'], measures: [] }, treeData: {} },
-        { cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }] }] },
-        { pivotColumnLimit: 256 },
-    ])
+    for (const extra of [{ cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }] }] }])
         assert.throws(() => normalizeGridOptions(options(extra)), /not installed/);
+});
+
+test('WP7 admits inert runtime adapters without source scans and rejects nonclient/tree pivot before reads', () => {
+    const callback = (): never => {
+        throw new Error('must not run');
+    };
+    const inert = normalizeGridOptions(
+        options({ pivotColumnLimit: 256, pivotKeyGetter: callback, pivotValueFormatter: callback }),
+    );
+    assert.equal(inert.pivot, false);
+    const pivot = {
+        pivotColumns: ['id'],
+        rowGroupColumns: [],
+        measures: [{ measureId: 'sum', colId: 'id', aggFunc: 'sum' }],
+    };
+    assert.notEqual(normalizeGridOptions(options({ pivot })).pivot, false);
+    for (const extra of [
+        { treeData: {}, pivot },
+        { rowSource: { getRowCount: callback, getRow: callback }, rowData: undefined, pivot },
+        { rowModelType: 'serverSide', rowData: undefined, pivot },
+    ])
+        assert.throws(() => normalizeGridOptions(options(extra)), /client|treeData/);
 });
 
 test('WP5 admits supplied rows, projection and vertical budget only with installed contracts', () => {

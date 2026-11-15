@@ -1,8 +1,20 @@
 import { Grid } from '../src';
-import type { GridOptions } from '../src';
+import type { GridOptions, SelectionState, SelectionStateV3 } from '../src';
+
+export function sourceStorySelection(
+    state: Readonly<SelectionState | SelectionStateV3>,
+): Readonly<SelectionState> {
+    if (state.version === 3) throw new Error('This story requires source row selection');
+    return state;
+}
 
 const owners = new Map<string, Array<() => void>>();
 let activeOwner: Array<() => void> | null = null;
+
+export function registerStoryCleanup(cleanup: () => void): void {
+    if (!activeOwner) throw new Error('Story cleanup requires the preview lifecycle decorator');
+    activeOwner.push(cleanup);
+}
 
 function destroyOwner(cleanups: Array<() => void>): void {
     for (const destroy of cleanups.splice(0)) destroy();

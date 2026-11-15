@@ -8,12 +8,15 @@ import type {
     SelectionStateV1,
     SelectionStateV2,
     HierarchyNodeKey,
+    SelectionStateV3,
+    PivotResultRowAddress,
 } from '../types.ts';
 import {
     validateHierarchyNodeKey,
     hierarchyNodeKeysEqual,
     type HierarchyKeyContext,
 } from '../data/hierarchy/HierarchyKey.ts';
+import { normalizeResultSelectionState } from '../grid/GridStateV5.ts';
 
 export interface SelectionHierarchyContext {
     readonly schemaKey: string;
@@ -39,6 +42,11 @@ export interface SelectionChange {
     readonly selection: Readonly<SelectionState>;
     readonly previousVersion: number;
 }
+export interface ResultSelectionChange {
+    readonly previousSelection: Readonly<SelectionState | SelectionStateV3>;
+    readonly selection: Readonly<SelectionState | SelectionStateV3>;
+    readonly previousVersion: number;
+}
 
 interface CompiledRange {
     readonly state: Readonly<CellRangeState>;
@@ -59,6 +67,15 @@ const EMPTY_RANGES: SelectionState['ranges'] = Object.freeze([]);
 
 /** Logical membership is source-ordered, independent of the displayed page and pooled DOM. */
 export class SelectionModel {
+    private resultSnapshot: Readonly<SelectionStateV3> | null = null;
+    private resultCandidates = new WeakMap<
+        Readonly<ResultSelectionChange>,
+        {
+            revision: number;
+            result: Readonly<SelectionStateV3> | null;
+            source?: Readonly<SelectionChange>;
+        }
+    >();
     private readonly mode: false | RowSelectionOptions['mode'];
     private readonly cellMode: false | CellSelectionOptions['mode'];
     private readonly maxRanges: number;
@@ -107,6 +124,88 @@ export class SelectionModel {
 
     getSnapshot(): Readonly<SelectionState> {
         return this.snapshot;
+    }
+
+    getActiveSnapshot(): Readonly<SelectionState | SelectionStateV3> {
+        return this.resultSnapshot ?? this.snapshot;
+    }
+    getResultSnapshot(): Readonly<SelectionStateV3> | null {
+        return this.resultSnapshot;
+    }
+    isResultCellSelected(row: Readonly<PivotResultRowAddress>, colId: string): boolean {
+        const key = JSON.stringify(row);
+        return (
+            this.resultSnapshot?.ranges.some(
+                (range) =>
+                    range.columns.some((column) => column.colId === colId) &&
+                    range.rows.some((item) => JSON.stringify(item) === key),
+            ) === true
+        );
+    }
+    prepareResultSelection(
+        result: Readonly<SelectionStateV3> | null,
+        source?: Readonly<SelectionChange> | null,
+    ): Readonly<ResultSelectionChange> | null {
+        this.assertActive();
+        const next = result === null ? null : normalizeResultSelectionState(result, true);
+        if (
+            next &&
+            ((this.cellMode === false && next.ranges.length) ||
+                (this.cellMode === 'single' && next.ranges.length > 1))
+        )
+            throw new Error('Result cell selection is disabled or single');
+        if (next && next.ranges.length > this.maxRanges)
+            throw new Error('Cell range limit exceeded');
+        if (source) this.assertCanCommit(source);
+        const previousSelection = this.getActiveSnapshot();
+        const selection = next ?? source?.selection ?? this.snapshot;
+        if (
+            (next !== null) === (this.resultSnapshot !== null) &&
+            JSON.stringify(selection) === JSON.stringify(previousSelection) &&
+            !source
+        )
+            return null;
+        const change = Object.freeze({
+            previousSelection,
+            selection,
+            previousVersion: this.version,
+        });
+        this.resultCandidates.set(change, {
+            revision: this.revision,
+            result: next,
+            source: source ?? undefined,
+        });
+        return change;
+    }
+    assertResultCanCommit(change: Readonly<ResultSelectionChange>): void {
+        this.assertActive();
+        const prepared = this.resultCandidates.get(change);
+        if (
+            !prepared ||
+            prepared.revision !== this.revision ||
+            change.previousVersion !== this.version ||
+            change.previousSelection !== this.getActiveSnapshot()
+        )
+            throw new Error('Stale or foreign result selection candidate');
+        if (prepared.source) this.assertCanCommit(prepared.source);
+    }
+    commitResultSelection(change: Readonly<ResultSelectionChange>): void {
+        this.assertResultCanCommit(change);
+        const prepared = this.resultCandidates.get(change)!;
+        if (prepared.source) {
+            const source = this.candidates.get(prepared.source)!;
+            this.entries = source.entries;
+            this.membership = source.membership;
+            this.ranges = source.ranges;
+            this.hierarchy = source.hierarchy;
+            this.snapshot = prepared.source.selection;
+            this.candidates.delete(prepared.source);
+        }
+        this.resultSnapshot = prepared.result;
+        this.resultCandidates.delete(change);
+        this.revision++;
+        if (JSON.stringify(change.previousSelection) !== JSON.stringify(change.selection))
+            this.version++;
     }
 
     getVersion(): number {
@@ -463,6 +562,8 @@ export class SelectionModel {
         this.hierarchy = null;
         this.snapshot = createSnapshot(this.snapshot.rowIdentity, this.entries);
         this.candidates = new WeakMap();
+        this.resultCandidates = new WeakMap();
+        this.resultSnapshot = null;
     }
 
     private assertActive(): void {

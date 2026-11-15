@@ -61,7 +61,7 @@ export class HeaderRenderer<T extends object> {
     constructor(
         private readonly columnModel: ColumnModel<T>,
         private readonly headerRow: HTMLElement,
-        private readonly headerRowCount = 1,
+        private headerRowCount = 1,
         private readonly menuId?: string,
         private readonly showCheckbox = false,
     ) {}
@@ -322,6 +322,10 @@ export class HeaderRenderer<T extends object> {
             slot.focusVersion = version;
         }
         return writes;
+    }
+
+    setHeaderRowCount(count: number): void {
+        this.headerRowCount = count;
     }
 
     destroy(): void {

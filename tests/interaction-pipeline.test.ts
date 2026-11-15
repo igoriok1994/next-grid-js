@@ -328,6 +328,7 @@ describe('Atomic interaction restore and reconciliation', () => {
             first.pipeline.selectCellFromUi(0, 'id', 'replace', true);
             first.pipeline.selectCellFromUi(2, 'score', 'extend');
             const saved = first.pipeline.getState();
+            assert.ok(saved.selection.version !== 3);
             const second = harness({ keys });
             second.pipeline.setRowData([data[2], data[0], data[1]]);
             second.pipeline.applyStatePatch(saved, 'stateRestore');
@@ -629,6 +630,8 @@ describe('Atomic interaction restore and reconciliation', () => {
             assert.deepEqual(h.pipeline.getVersions(), versions);
             assert.deepEqual(h.events, []);
         }
+        assert.ok(state.selection.version !== 3);
+        const sourceSelection = state.selection;
         failing = true;
         assert.throws(
             () =>
@@ -636,7 +639,7 @@ describe('Atomic interaction restore and reconciliation', () => {
                     {
                         version: 4,
                         sort: [{ colId: 'score', direction: 'asc' }],
-                        selection: state.selection,
+                        selection: sourceSelection,
                     },
                     'stateRestore',
                 ),
@@ -668,7 +671,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         });
         h.pipeline.setColumnVisibility('score', false, 'api');
         const focus = h.pipeline.getFocusPosition();
-        assert.ok(focus && focus.kind !== 'fullWidth');
+        assert.ok(focus && focus.kind !== 'fullWidth' && focus.kind !== 'pivotResult');
         assert.equal(focus.colId, 'id');
         const generated = harness({ generated: true });
         generated.pipeline.selectCellFromUi(0, 'id', 'replace', true);
@@ -681,6 +684,7 @@ describe('Atomic interaction restore and reconciliation', () => {
         h.pipeline.selectCellFromUi(0, 'id', 'replace', true);
         const live = h.pipeline.getSelectionState();
         const saved = h.pipeline.getState();
+        assert.ok(saved.selection.version !== 3);
         assert.deepEqual(saved.selection.rowIds, []);
         assert.deepEqual(saved.selection.ranges, []);
         h.pipeline.clearSelection();

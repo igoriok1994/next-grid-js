@@ -8,7 +8,8 @@ import type {
     HistoryState,
     ValueChangeOrigin,
 } from './editing';
-import type { FocusPosition, SelectionState } from './interaction';
+import type { FocusPosition, SelectionState, SelectionStateV3 } from './interaction';
+import type { PivotState } from './pivot';
 import type { RowTransactionResult } from './rows';
 import type { PinnedRowsMetadata } from './layout';
 import type { FilterModel, GridState, PaginationState, SortModel } from './state';
@@ -35,6 +36,12 @@ export interface HierarchyChangedEvent extends GridEventBase {
     readonly type: 'hierarchyChanged';
     readonly hierarchy: Readonly<HierarchyState>;
     readonly previousHierarchy: Readonly<HierarchyState>;
+}
+
+export interface PivotChangedEvent extends GridEventBase {
+    readonly type: 'pivotChanged';
+    readonly pivot: Readonly<PivotState>;
+    readonly previousPivot: Readonly<PivotState>;
 }
 
 export interface SortChangedEvent extends GridEventBase {
@@ -98,8 +105,8 @@ export interface FocusChangedEvent extends GridEventBase {
 
 export interface SelectionChangedEvent extends GridEventBase {
     readonly type: 'selectionChanged';
-    readonly selection: Readonly<SelectionState>;
-    readonly previousSelection: Readonly<SelectionState>;
+    readonly selection: Readonly<SelectionState | SelectionStateV3>;
+    readonly previousSelection: Readonly<SelectionState | SelectionStateV3>;
 }
 
 export interface RowDataChangedEvent extends GridEventBase {
@@ -180,6 +187,7 @@ export interface GridErrorEvent extends GridEventBase {
 }
 
 export interface GridEventMap {
+    pivotChanged: PivotChangedEvent;
     pinnedRowsChanged: PinnedRowsChangedEvent;
     detailChanged: DetailChangedEvent;
     datasourceChanged: DatasourceChangedEvent;

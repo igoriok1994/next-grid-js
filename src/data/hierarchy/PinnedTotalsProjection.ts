@@ -1,5 +1,6 @@
 import type { PinnedTotalsOptions, PinnedRowRegion, RegionTotalAddress } from '../../types/layout';
 import type { DisplayNode } from './HierarchyTypes';
+import type { PivotResultNode } from '../../types';
 import type { HierarchyProjection, HierarchyVisibleTotal } from './HierarchyIndex';
 import { snapshotHierarchyNodeKey } from './HierarchyKey.ts';
 import {
@@ -15,6 +16,12 @@ export interface PinnedTotalRow<T extends object> {
     readonly handle: number;
     readonly rank: number;
 }
+export interface PivotPinnedTotalRow {
+    readonly kind: 'pivotTotal';
+    readonly address: Readonly<RegionTotalAddress>;
+    readonly node: Readonly<PivotResultNode>;
+    readonly rank: number;
+}
 export interface PinnedTotalsInput<T extends object> {
     readonly source: Readonly<HierarchyProjection<T>>;
     readonly options: false | Readonly<PinnedTotalsOptions>;
@@ -26,9 +33,9 @@ export interface PinnedTotalsInput<T extends object> {
           }>
         | undefined;
 }
-export interface PinnedTotalsProjection<T extends object> {
-    readonly top: readonly Readonly<PinnedTotalRow<T>>[];
-    readonly bottom: readonly Readonly<PinnedTotalRow<T>>[];
+export interface PinnedTotalsProjection<T extends object, Row = PinnedTotalRow<T>> {
+    readonly top: readonly Readonly<Row>[];
+    readonly bottom: readonly Readonly<Row>[];
     readonly excludedRanks: readonly number[];
 }
 

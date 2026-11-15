@@ -5,6 +5,7 @@ import type {
     PivotResultCellAddress,
     PivotResultColumnAddress,
     PivotResultRowAddress,
+    PivotResultFocusPosition,
 } from './pivot';
 
 export interface CellAddress {
@@ -13,6 +14,7 @@ export interface CellAddress {
 }
 
 export type FocusPosition =
+    | PivotResultFocusPosition
     | ({
           readonly kind: 'cell';
           readonly displayIndex: number;

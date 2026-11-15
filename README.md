@@ -57,6 +57,55 @@ recordings do not establish universal scroll synchronization.
 - Themeable global SCSS styles based on `--next-grid-*` CSS custom properties.
 - Storybook stress scenarios plus Node and Playwright regression suites.
 
+## Client Pivot (Phase 8 WP7)
+
+Client pivot computes synthetic read-only result rows from the complete owned
+source. Source filters determine result membership; aggregates use the default
+`filtered` scope or explicit `all`. Its package gate is recorded in
+the [WP7 plan](./planning/phase-8-wp7-implementation.md); Phase 8 is not complete.
+
+```ts
+grid.setPivot({
+    rowGroupColumns: ['region'],
+    pivotColumns: ['quarter'],
+    measures: [{ measureId: 'revenue', colId: 'revenue', aggFunc: 'sum' }],
+    rowTotals: true,
+    columnTotals: true,
+    groupTotals: false,
+});
+const snapshot = grid.getState();
+grid.setPivot(false);
+grid.applyState(snapshot);
+```
+
+Configure `pivot` at construction for initial activation. Runtime
+`pivotAggregateFunctions`, `pivotKeyGetter`, `pivotValueFormatter` and layout-only
+`pivotGroupColumn` are independent of ordinary hierarchy callbacks and never
+serialized. Result values do not invoke source cell getters/formatters/editors.
+Source quick filters still use source formatting under their normal contract.
+
+`getPivotState()`, `getPivotCounts()` and `getDisplayedPivotNode(index)` expose
+result metadata. `setPivotGroupExpanded`, `expandAllGroups` and `collapseAllGroups`
+control indexed expansion. Generated columns support normal layout commands;
+`setSortModel` targets result columns while active, whereas source filter colIds
+retain their meaning. Defaults are collapsed groups and at most256 generated
+measure columns, including row totals; `setPivotColumnLimit` accepts1..4096.
+Inactive result-column state has a global512-entry LRU limit.
+
+`setFocusedPivotCell`, `ensurePivotCellVisible` and `setPivotCellRange` accept typed
+result addresses. Selection getters/events can return version3 result ranges;
+check the version before reading source-only `rowIds`. Results support raw/formatted
+copy, not row selection, editing, paste/cut/delete or fill. Explicit source-domain
+transactions and undo/redo still update real rows and rebuild results atomically.
+
+On entry, source columns/sort/interaction are retained once. On exit, valid source
+state is restored and removed IDs/epoch-local addresses stay retired. Supplied
+pinned rows and source full-width/detail presentation are suspended during pivot;
+complete pivot totals can be copied/moved into the existing pinned regions.
+Source payloads and callbacks never appear in saved v5 state. Tree/direct/infinite/
+viewport/server pivot activation remains rejected; the explicit server protocol
+belongs to WP8. Inspect `Grid / Pivot / Client Pivot` in Storybook.
+
 ## Full-Width Rows (Phase 8 In Progress)
 
 `getFullWidth` selects real data rows for `fullWidthRenderer`; synthetic hierarchy
@@ -73,8 +122,8 @@ accepted corrections per causal epoch. Offscreen application content is disposed
 
 Full-width targets participate in row selection and v5 focus state, but contain no
 addressable grid cells: intersecting cell ranges/edit/clipboard/fill commands reject.
-Source-row data mutations remain separate. Pinned regions, spans
-and pivot combinations remain guarded until their owning packages. WP3 passed its
+Source-row data mutations remain separate. Full-width content is not a pinned-row
+or span operand; client pivot suspends source content until exit. WP3 passed its
 desktop-first functional gate on2026-11-06; exact verification and limitations are
 in the [execution record](./planning/phase-8-progress.md#wp3-final-closure-2026-11-06).
 This does not declare Phase8 complete or actual touch/screen-reader support.

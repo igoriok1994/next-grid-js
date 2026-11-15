@@ -108,6 +108,7 @@ export function prepareHierarchyFocusParticipant<T extends object>(
     inputContext: Readonly<HierarchyFocusInput<T>>,
 ): Readonly<FocusChange> | null {
     const { focus, view, layout } = inputContext;
+    if (focus.kind === 'pivotResult') return inputContext.model.prepareFocus(null);
     const columns = reconciliationColumns(layout);
     const context = {
         rowCount: view.getCounts().pageNodes,

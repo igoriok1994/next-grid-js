@@ -13,7 +13,7 @@ import type {
     ViewportSubscription,
     CellValueChangeRecord,
 } from '../src';
-import { createStoryGrid } from './lifecycle';
+import { createStoryGrid, sourceStorySelection } from './lifecycle';
 import { createClientDataView } from '../src/data/client/ClientDataPipeline';
 import { ClientSideRowModel } from '../src/model/RowModel';
 import { ColumnModel } from '../src/model/ColumnModel';
@@ -88,7 +88,7 @@ function render(scene: Scene): HTMLElement {
             countKind: state?.rowCount.kind,
             requests,
             frames,
-            selected: api.getSelectionState().rowIds.length,
+            selected: sourceStorySelection(api.getSelectionState()).rowIds.length,
             disconnects,
             editReason,
             editSession: api.getEditSession()?.colId ?? '',

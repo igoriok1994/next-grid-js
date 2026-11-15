@@ -84,7 +84,25 @@ import type {
     EditSessionChangeReason,
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
-import { phase8StateSnapshot } from './GridStateV5.ts';
+import { phase8StateSnapshot, normalizeResultSelectionState } from './GridStateV5.ts';
+import { GridPivotCommands } from './GridPivotCommands.ts';
+import { normalizePivotRuntime, type PivotRuntime } from './GridPivotState.ts';
+import type {
+    PivotOptions,
+    PivotState,
+    PivotResultNode,
+    PivotCounts,
+    PivotResultRowAddress,
+    PivotResultCellAddress,
+    PivotExpansionState,
+    SelectionStateV3,
+    SuspendedGridViewState,
+    SourceViewFocusPosition,
+} from '../types';
+import type { NavigationTarget } from '../model/GridNavigation';
+import { encodeTsv } from '../data/clipboard/TsvCodec.ts';
+import type { PivotResultView } from '../data/pivot/PivotResultView';
+import { RowHeightIndex } from '../model/RowHeightIndex.ts';
 import {
     GridPinnedRowsController,
     type PinnedRowsSnapshot,
@@ -279,6 +297,9 @@ export interface VisibilityRequest {
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
+    readonly initialPivot?: false | Readonly<PivotOptions>;
+    readonly initialPivotRestore?: ReturnType<typeof splitGridStateInput>;
+    readonly pivotRuntime?: Readonly<PivotRuntime<T>>;
     readonly rowHeight?: number;
     readonly rowHeightBounds?: Readonly<import('../types/layout').RowHeightBounds>;
     readonly pinnedRows?: Readonly<{
@@ -353,6 +374,9 @@ const EMPTY_PIN_PROJECTION = Object.freeze({
 type AdvancedFocusPosition = FullWidthFocusPosition | RegionFocusPosition;
 
 export class GridCommandPipeline<T extends object> {
+    private initialPivot: false | Readonly<PivotOptions>;
+    private initialPivotRestore: ReturnType<typeof splitGridStateInput> | undefined;
+    private readonly pivotCommands: GridPivotCommands<T>;
     declare private pinnedRowsController?: GridPinnedRowsController<T>;
     declare private pendingPins?: Readonly<{
         top: readonly Readonly<PinnedRow<T>>[];
@@ -437,6 +461,11 @@ export class GridCommandPipeline<T extends object> {
     } | null = null;
 
     constructor(options: GridCommandPipelineOptions<T>) {
+        this.initialPivot = options.initialPivot ?? false;
+        this.initialPivotRestore = options.initialPivotRestore;
+        this.pivotCommands = new GridPivotCommands(
+            options.pivotRuntime ?? normalizePivotRuntime<T>({}),
+        );
         this.fillOptions = normalizeFillOptions(options.fill);
         this.historyOptions = normalizeHistoryOptions(options.history);
         this.rowModel = options.rowModel;
@@ -506,6 +535,47 @@ export class GridCommandPipeline<T extends object> {
             this.initialSelection = this.captureSelectionRestore(this.initialSelection);
         const identity = this.prepareIdentity(this.rowModel, this.identityModel);
         let state = this.stateModel.getSnapshot();
+        if (this.initialPivot) {
+            if (
+                !(this.rowModel instanceof ClientSideRowModel) ||
+                this.hierarchyRuntime?.mode === 'tree'
+            )
+                throw new Error('Pivot constructor requires non-tree client source rows');
+            if (this.hierarchyRuntime) {
+                const columns = this.columnModel.prepareHierarchyColumn(
+                    this.hierarchyRuntime.autoColumn,
+                    { ...this.columnModel.getLayoutSnapshot().context, isMeasurable: false },
+                    this.initialColumns,
+                );
+                if (columns) this.columnModel.commitPrepared(columns);
+            } else if (this.initialColumns) {
+                const columns = this.columnModel.prepareColumnRestore(this.initialColumns);
+                if (columns) this.columnModel.commitPrepared(columns);
+            }
+            this.commitIdentity(identity);
+            const initial = this.prepareInitialSelection(
+                identity,
+                this.columnModel.getLayoutSnapshot(),
+            );
+            this.selectionModel = initial.model;
+            if (initial.change) initial.model!.commitPrepared(initial.change);
+            const restore = this.initialPivotRestore;
+            this.commitPivotCommand(
+                this.initialPivot,
+                'stateRestore',
+                restore?.processing,
+                undefined,
+                restore?.columns,
+                restore?.pivot?.enabled ? restore.pivot.expansion : undefined,
+                restore,
+                true,
+            );
+            this.initialPivot = false;
+            this.initialPivotRestore = undefined;
+            this.initialSelection = undefined;
+            this.initialDetails = undefined;
+            return this.getState();
+        }
         if (this.hierarchyRuntime) return this.initializeHierarchy(identity, state);
         if (isAsyncRowModel(this.rowModel)) {
             const candidate = this.rowModel.prepareState(state);
@@ -732,6 +802,12 @@ export class GridCommandPipeline<T extends object> {
             ranges: Object.freeze([]),
         }));
     }
+    getActiveSelectionState(): Readonly<SelectionState | SelectionStateV3> {
+        return this.getPivotView()
+            ? (this.selectionModel?.getResultSnapshot() ??
+                  Object.freeze({ version: 3, ranges: Object.freeze([]) }))
+            : this.getSelectionState();
+    }
 
     private getSavedSelection(): Readonly<SelectionState> {
         if (!this.identityModel)
@@ -787,6 +863,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     applySelectionState(state: Readonly<SelectionState>, source: GridEventSource = 'api'): void {
+        if (this.getPivotView()) throw new Error('Pivot selection requires result addresses');
         this.assertCanMutate();
         const captured = this.captureSelectionRestore(state);
         const pending = this.prepareSelectionSource(source);
@@ -1010,6 +1087,7 @@ export class GridCommandPipeline<T extends object> {
         page?: Readonly<{ windowStart: number; windowLength: number }>,
         onlyFullWidth = false,
     ): Readonly<FocusChange> | null {
+        if (focus.kind === 'pivotResult') return this.focusModel.prepareFocus(null);
         if (focus.kind === 'region') {
             const snapshot = presentation.pinnedRows?.snapshot ?? this.getPinnedRowsSnapshot();
             const rank = this.getPinnedRegionRank(
@@ -1180,6 +1258,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     getRowSelectionSummary(): Readonly<RowSelectionSummary> {
+        if (this.getPivotView()) return DISABLED_ROW_SELECTION;
         if (
             !this.selectionModel ||
             this.rowSelection === false ||
@@ -1404,6 +1483,7 @@ export class GridCommandPipeline<T extends object> {
         selected: boolean,
         source: GridEventSource = 'api',
     ): boolean {
+        if (this.getPivotView()) return false;
         this.assertCanMutate();
         if (typeof selected !== 'boolean') throw new Error('Row selected flag must be boolean');
         const model = this.assertRowSelection();
@@ -1448,6 +1528,7 @@ export class GridCommandPipeline<T extends object> {
         scope: 'filtered' | 'page' | 'all' = 'filtered',
         source: GridEventSource = 'api',
     ): void {
+        if (this.getPivotView()) throw new Error('Pivot result rows are not selectable');
         this.assertCanMutate();
         const selection = this.assertRowSelection();
         if (scope !== 'filtered' && scope !== 'page' && scope !== 'all')
@@ -1522,6 +1603,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     clearRowSelection(source: GridEventSource = 'api'): void {
+        if (this.getPivotView()) return;
         this.assertCanMutate();
         this.rowAnchor = null;
         if (!this.selectionModel) return;
@@ -1537,6 +1619,14 @@ export class GridCommandPipeline<T extends object> {
         hit: Readonly<{ displayIndex: number; colId: string }>,
         add: boolean,
     ): boolean {
+        if (this.getPivotView())
+            return (
+                this.cellSelection !== false &&
+                this.cellSelection.mode === 'range' &&
+                this.getDisplayedPivotNode(hit.displayIndex) !== undefined &&
+                this.columnModel.getVisualColumnById(hit.colId)?.isVisible === true &&
+                (!add || this.canAddCellRange())
+            );
         this.assertCanMutate();
         if (
             this.cellSelection === false ||
@@ -1559,14 +1649,24 @@ export class GridCommandPipeline<T extends object> {
         return (
             this.cellSelection !== false &&
             this.cellSelection.mode === 'range' &&
-            (this.selectionModel?.getSnapshot().ranges.length ?? 0) <
-                (this.cellSelection.maxRanges ?? 64)
+            this.getActiveSelectionState().ranges.length < (this.cellSelection.maxRanges ?? 64)
         );
     }
 
     getCellGestureAnchor(
         fallback: Readonly<{ displayIndex: number; colId: string }>,
     ): Readonly<{ displayIndex: number; colId: string; rangeId?: string | null }> {
+        const pivot = this.getPivotView();
+        const result = this.selectionModel?.getResultSnapshot()?.ranges.at(-1);
+        if (pivot && result) {
+            const index = pivot.getDisplayIndex(result.anchor.row);
+            if (index !== undefined)
+                return {
+                    displayIndex: index,
+                    colId: result.anchor.column.colId,
+                    rangeId: result.rangeId,
+                };
+        }
         const anchor = this.cellAnchor;
         const current = this.getFocusPosition();
         const index =
@@ -1587,6 +1687,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     getCellGestureRowKey(displayIndex: number): string | undefined {
+        if (this.getPivotView()) return this.getDisplayedPivotNode(displayIndex)?.nodeId;
         return this.withIdentityErrors('ui', () => {
             const hierarchy = this.getHierarchyView();
             if (hierarchy) {
@@ -1614,6 +1715,19 @@ export class GridCommandPipeline<T extends object> {
         ensureVisible = false,
         gestureStart?: Readonly<DisplayCellAddress>,
     ): boolean {
+        if (this.getPivotView()) {
+            const cell = this.pivotCellAt(displayIndex, colId);
+            if (!cell) return false;
+            const focus = this.getFocusPosition();
+            const previous = this.selectionModel?.getResultSnapshot()?.ranges.at(-1);
+            const anchor =
+                gestureStart && 'displayIndex' in gestureStart.row
+                    ? this.pivotCellAt(gestureStart.row.displayIndex!, gestureStart.colId)
+                    : action === 'extend'
+                      ? (previous?.anchor ?? (focus?.kind === 'pivotResult' ? focus.cell : cell))
+                      : cell;
+            return anchor ? this.setPivotCellRange(anchor, cell, action === 'add', 'ui') : false;
+        }
         this.assertCanMutate();
         const model = this.assertCellSelection();
         if (action !== 'replace' && action !== 'add' && action !== 'extend')
@@ -1833,11 +1947,26 @@ export class GridCommandPipeline<T extends object> {
     }
 
     selectAllCells(source: GridEventSource = 'ui'): void {
+        const view = this.getPivotView();
+        if (view) {
+            const columns = getReachableLeafIds(this.columnModel.getLayoutSnapshot());
+            const first = this.pivotCellAt(0, columns[0]),
+                last = this.pivotCellAt(view.getCounts().pageRows - 1, columns.at(-1)!);
+            if (first && last) this.setPivotCellRange(first, last, false, source);
+            return;
+        }
         this.assertCanMutate();
         this.selectExtentCells(this.getSelectableColumns(), source);
     }
 
     selectColumnCells(colId: string, source: GridEventSource = 'ui'): void {
+        const view = this.getPivotView();
+        if (view) {
+            const first = this.pivotCellAt(0, colId),
+                last = this.pivotCellAt(view.getCounts().pageRows - 1, colId);
+            if (first && last) this.setPivotCellRange(first, last, false, source);
+            return;
+        }
         this.assertCanMutate();
         this.assertVisibleColumn(colId);
         if (!this.columnModel.hasColumn(colId))
@@ -1924,6 +2053,10 @@ export class GridCommandPipeline<T extends object> {
     }
 
     clearCellSelection(source: GridEventSource = 'api'): void {
+        if (this.getPivotView()) {
+            this.commitPivotInteraction({ version: 3, ranges: [] }, undefined, source);
+            return;
+        }
         this.assertCanMutate();
         this.cellAnchor = null;
         if (this.selectionModel) {
@@ -1937,6 +2070,10 @@ export class GridCommandPipeline<T extends object> {
     }
 
     clearSelection(source: GridEventSource = 'api'): void {
+        if (this.getPivotView()) {
+            this.clearCellSelection(source);
+            return;
+        }
         this.assertCanMutate();
         this.cellAnchor = null;
         this.rowAnchor = null;
@@ -2619,7 +2756,9 @@ export class GridCommandPipeline<T extends object> {
                     preferredColId === undefined
                         ? previous?.kind === 'fullWidth'
                             ? previous.preferredColId
-                            : (previous?.colId ?? null)
+                            : previous?.kind === 'pivotResult'
+                              ? null
+                              : (previous?.colId ?? null)
                         : preferredColId,
             },
             normalized,
@@ -2632,6 +2771,8 @@ export class GridCommandPipeline<T extends object> {
         options: Readonly<FocusOptions> = {},
         source: GridEventSource = 'api',
     ): boolean {
+        if (this.getPivotView())
+            return cell === null ? this.setFocusedPivotCell(null, options, source) : false;
         if (this.hierarchy) return this.setFocusedDisplayCell(cell, options, source);
         this.assertCanMutate();
         const normalized = normalizeFocusOptions(options);
@@ -2749,13 +2890,20 @@ export class GridCommandPipeline<T extends object> {
             if (
                 options.ensureVisible &&
                 !this.requestVisibility({
-                    colId: focus.kind === 'fullWidth' ? undefined : focus.colId,
-                    displayIndex:
+                    colId:
                         focus.kind === 'fullWidth'
-                            ? this.getFullWidthDisplayIndex(focus.row)
-                            : focus.kind === 'cell'
-                              ? focus.displayIndex
-                              : undefined,
+                            ? undefined
+                            : focus.kind === 'pivotResult'
+                              ? focus.cell.column.colId
+                              : focus.colId,
+                    displayIndex:
+                        focus.kind === 'pivotResult'
+                            ? this.getPivotView()?.getDisplayIndex(focus.cell.row)
+                            : focus.kind === 'fullWidth'
+                              ? this.getFullWidthDisplayIndex(focus.row)
+                              : focus.kind === 'cell'
+                                ? focus.displayIndex
+                                : undefined,
                     header: focus.kind === 'header' || focus.kind === 'region',
                     alignment: 'nearest',
                 })
@@ -2977,11 +3125,11 @@ export class GridCommandPipeline<T extends object> {
     private assertVisibleColumn(colId: string): void {
         if (typeof colId !== 'string' || colId.length === 0)
             throw new Error('Visibility requires a nonempty column ID');
-        const column = this.columnModel.getColumnById(colId);
+        const column = this.columnModel.getVisualColumnById(colId);
         if (!column || !column.isVisible) throw new Error(`Unknown or hidden column "${colId}"`);
     }
 
-    getState(): Readonly<GridState> & { readonly selection: Readonly<SelectionState> } {
+    getState(): Readonly<GridState> {
         const focus = this.getFocusPosition();
         return Object.freeze({
             ...this.stateModel.getSnapshot(),
@@ -2990,6 +3138,10 @@ export class GridCommandPipeline<T extends object> {
                 this.hooks.getDetailState?.(),
                 focus?.kind === 'fullWidth' || focus?.kind === 'region' ? focus : null,
             ),
+            pivot: this.pivotCommands.getState(),
+            suspended: this.pivotCommands.getSuspended(),
+            dormantColumns: this.pivotCommands.getDormantColumns(),
+            ...(focus?.kind === 'pivotResult' ? { focus } : {}),
             ...(this.pinnedRowsController
                 ? { pinnedTotals: this.pinnedRowsController.getSnapshot().totals }
                 : {}),
@@ -2998,7 +3150,9 @@ export class GridCommandPipeline<T extends object> {
                 this.hierarchyState?.getSnapshot() ??
                 FLAT_HIERARCHY_STATE,
             columns: this.columnModel.getColumnState(),
-            selection: this.getSavedSelection(),
+            selection: this.getPivotView()
+                ? this.getActiveSelectionState()
+                : this.getSavedSelection(),
         });
     }
 
@@ -3013,7 +3167,7 @@ export class GridCommandPipeline<T extends object> {
             rank === undefined
                 ? undefined
                 : this.getPinnedRowsSnapshot()?.[rowAddress.region].rows[rank];
-        const column = this.columnModel.getColumnById(colId);
+        const column = this.columnModel.getVisualColumnById(colId);
         if (!row || !column) return undefined;
         if (column.kind === 'selection') return '';
         if (row.kind === 'supplied') {
@@ -3021,6 +3175,8 @@ export class GridCommandPipeline<T extends object> {
             const value = this.valueService.resolvePinnedCell(column, row.data, row.address, !raw);
             return raw ? value.value : value.formattedValue;
         }
+        if (row.kind === 'pivotTotal')
+            return this.getPivotView()?.getNodeCellValue(row.node, colId, raw);
         const view = this.getHierarchyView();
         const current = view
             ?.getPinnedTotals?.()
@@ -3182,6 +3338,7 @@ export class GridCommandPipeline<T extends object> {
     preparePinnedRowsPresentation(
         hierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>,
         retainHeights = false,
+        pivot = this.getPivotView(),
     ): PreparedPinnedRowsCommit<T> | undefined {
         const controller = this.pinnedRowsController;
         if (!controller) return undefined;
@@ -3193,6 +3350,7 @@ export class GridCommandPipeline<T extends object> {
             bottom: pending?.bottom ?? before.bottom.supplied,
             totals: pending?.totals ?? before.totals,
             projection: hierarchy?.getPinnedTotals() ?? EMPTY_PIN_PROJECTION,
+            ...(pivot ? { projection: pivot.getPinnedTotals(), suspendSupplied: true } : {}),
             getHeight: this.rowHeights?.getHeight,
         });
         return Object.freeze({
@@ -3221,6 +3379,10 @@ export class GridCommandPipeline<T extends object> {
             totals: captured.snapshot.totals,
         };
         try {
+            if (this.getPivotView()) {
+                this.commitPivotCommand(this.getPivotView()!.kernel.config, source);
+                return;
+            }
             const current = this.getHierarchyView();
             if (current instanceof ClientHierarchy) {
                 const options = this.pinnedHierarchyOptions()!;
@@ -3386,7 +3548,7 @@ export class GridCommandPipeline<T extends object> {
 
     moveColumn(colId: string, targetIndex: number, source: GridEventSource): void {
         this.assertCanMutate();
-        const column = this.columnModel.getColumnById(colId);
+        const column = this.columnModel.getVisualColumnById(colId);
         if (!column) throw new Error(`Unknown column "${colId}"`);
         if (!column.isMovable) throw new Error(`Column "${colId}" is not movable`);
         this.applyColumnStatePatch(
@@ -3488,7 +3650,7 @@ export class GridCommandPipeline<T extends object> {
         if (!Array.isArray(ids)) throw new Error('Column sizing IDs must be an array');
         const seen = new Set<string>();
         return ids.map((id) => {
-            const column = this.columnModel.getColumnById(id);
+            const column = this.columnModel.getVisualColumnById(id);
             if (!column) throw new Error(`Unknown column "${id}"`);
             if (column.kind === 'selection') throw new Error('Selection column cannot be sized');
             if (seen.has(id)) throw new Error(`Duplicate column "${id}"`);
@@ -3498,6 +3660,8 @@ export class GridCommandPipeline<T extends object> {
     }
 
     private captureDisplayedRowCount(): number {
+        const pivot = this.pivotCommands.getView();
+        if (pivot) return pivot.getCounts().pageRows;
         if (this.rowModel instanceof RemoteRowModel && this.rowModel.getHierarchyStore())
             return this.rowModel.getDisplayedRowCount();
         if (this.hierarchy) return this.hierarchy.getCounts().pageNodes;
@@ -3506,6 +3670,998 @@ export class GridCommandPipeline<T extends object> {
 
     getRowModel(): OwnedRowModel<T> {
         return this.rowModel;
+    }
+
+    getPivotView(): PivotResultView | null {
+        return this.pivotCommands.getView();
+    }
+    completePivotPresentation(): void {
+        this.pivotCommands.completePresentation();
+    }
+    getPivotState(): Readonly<PivotState> {
+        return this.pivotCommands.getState();
+    }
+    getDisplayedPivotNode(index: number): Readonly<PivotResultNode> | undefined {
+        return this.getPivotView()?.getDisplayedRowNode(index);
+    }
+    getPivotCounts(): Readonly<PivotCounts> | null {
+        return this.getPivotView()?.getCounts() ?? null;
+    }
+    setPivotColumnLimit(limit: number): boolean {
+        this.assertCanMutate();
+        return this.pivotCommands.setColumnLimit(limit);
+    }
+
+    private pivotCellAt(
+        index: number,
+        colId: string,
+    ): Readonly<PivotResultCellAddress> | undefined {
+        const view = this.getPivotView();
+        const row = view?.getRowAddress(index);
+        return row && this.columnModel.getVisualColumnById(colId)?.isVisible
+            ? Object.freeze({
+                  row,
+                  column: Object.freeze({
+                      kind: 'pivotColumn',
+                      schemaKey: view!.kernel.schema.schemaKey,
+                      colId,
+                  }),
+              })
+            : undefined;
+    }
+    setFocusedPivotCell(
+        cell: Readonly<PivotResultCellAddress> | null,
+        options: Readonly<FocusOptions> = {},
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const view = this.getPivotView();
+        if (!view) return false;
+        if (
+            cell &&
+            (cell.column.schemaKey !== view.kernel.schema.schemaKey ||
+                cell.column.kind !== 'pivotColumn' ||
+                view.getDisplayIndex(cell.row) === undefined ||
+                !this.columnModel.getVisualColumnById(cell.column.colId)?.isVisible)
+        )
+            return false;
+        return this.commitFocus(
+            cell ? { kind: 'pivotResult', cell } : null,
+            normalizeFocusOptions(options),
+            source,
+        );
+    }
+    ensurePivotCellVisible(cell: Readonly<PivotResultCellAddress>): boolean {
+        const view = this.getPivotView();
+        const index = view?.getDisplayIndex(cell.row);
+        return (
+            view !== null &&
+            cell.column.schemaKey === view.kernel.schema.schemaKey &&
+            index !== undefined &&
+            this.columnModel.getVisualColumnById(cell.column.colId)?.isVisible === true &&
+            this.requestVisibility({
+                displayIndex: index,
+                colId: cell.column.colId,
+                alignment: 'nearest',
+            })
+        );
+    }
+    setPivotCellRange(
+        anchor: Readonly<PivotResultCellAddress>,
+        focus: Readonly<PivotResultCellAddress>,
+        add = false,
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        if (this.cellSelection === false) throw new Error('Cell selection is disabled');
+        const view = this.getPivotView();
+        if (
+            !view ||
+            anchor.column.schemaKey !== view.kernel.schema.schemaKey ||
+            focus.column.schemaKey !== view.kernel.schema.schemaKey
+        )
+            return false;
+        const first = view.getDisplayIndex(anchor.row),
+            last = view.getDisplayIndex(focus.row);
+        const columns = getReachableLeafIds(this.columnModel.getLayoutSnapshot());
+        const a = columns.indexOf(anchor.column.colId),
+            b = columns.indexOf(focus.column.colId);
+        if (first === undefined || last === undefined || a < 0 || b < 0) return false;
+        const rows = Array.from(
+            { length: Math.abs(first - last) + 1 },
+            (_, i) => view.getRowAddress(Math.min(first, last) + i)!,
+        );
+        const cols = columns.slice(Math.min(a, b), Math.max(a, b) + 1).map((colId) =>
+            Object.freeze({
+                kind: 'pivotColumn' as const,
+                schemaKey: view.kernel.schema.schemaKey,
+                colId,
+            }),
+        );
+        const current = this.getActiveSelectionState();
+        const ranges = add && current.version === 3 ? current.ranges : [];
+        const serial = this.rangeSerial + 1;
+        const state: Readonly<SelectionStateV3> = {
+            version: 3,
+            ranges: [...ranges, { rangeId: `pivot:${serial}`, rows, columns: cols, anchor, focus }],
+        };
+        const accepted = this.commitPivotInteraction(
+            state,
+            { kind: 'pivotResult', cell: focus },
+            source,
+        );
+        if (accepted) this.rangeSerial = serial;
+        return accepted;
+    }
+    private commitPivotInteraction(
+        selection: Readonly<SelectionStateV3>,
+        focus: Readonly<FocusPosition> | undefined,
+        source: GridEventSource,
+    ): boolean {
+        const model = this.selectionModel;
+        if (!model) throw new Error('Cell selection is disabled');
+        const next = model.prepareResultSelection(selection);
+        const nextFocus = focus === undefined ? null : this.focusModel.prepareFocus(focus);
+        if (!next && !nextFocus) return false;
+        if (next) model.assertResultCanCommit(next);
+        if (nextFocus) this.focusModel.assertCanCommit(nextFocus);
+        const previousState = this.getState();
+        if (next) model.commitResultSelection(next);
+        if (nextFocus) {
+            this.focusModel.commitPrepared(nextFocus);
+            this.stampFocusProjection(nextFocus.focus);
+        }
+        if (source === 'ui' && this.hooks.focusDom) this.runDomFocus(this.hooks.focusDom);
+        this.finishMutation({
+            source,
+            previousState,
+            state: this.stateModel.getCommittedState(),
+            rowMutation: false,
+            resultSelection: next,
+            focus: nextFocus,
+        });
+        return true;
+    }
+    applyPivotSelectionState(state: Readonly<SelectionStateV3>): void {
+        this.assertCanMutate();
+        const view = this.getPivotView();
+        if (!view) throw new Error('Result selection requires an enabled pivot');
+        const normalized = normalizeResultSelectionState(state, true);
+        const columns = getReachableLeafIds(this.columnModel.getLayoutSnapshot());
+        for (const range of normalized.ranges)
+            if (
+                range.rows.some((row) => view.getDisplayIndex(row) === undefined) ||
+                range.columns.some(
+                    (column) =>
+                        column.schemaKey !== view.kernel.schema.schemaKey ||
+                        !columns.includes(column.colId),
+                )
+            )
+                throw new Error('Result selection contains an unavailable row or column');
+        this.commitPivotInteraction(normalized, undefined, 'api');
+    }
+    navigatePivot(target: Readonly<NavigationTarget>, extend: boolean): boolean {
+        if (target?.kind === 'header')
+            return this.setFocusedHeader(target.colId, { focusDom: false }, 'ui');
+        if (target?.kind === 'region')
+            return (
+                !extend &&
+                this.setFocusedRegionCell(target.row, target.colId, { focusDom: false }, 'ui')
+            );
+        if (!target) return this.setFocusedPivotCell(null, { focusDom: false }, 'ui');
+        const cell = this.pivotCellAt(target.displayIndex, target.colId);
+        return cell
+            ? extend
+                ? this.selectCellFromUi(target.displayIndex, target.colId, 'extend')
+                : this.setFocusedPivotCell(cell, { focusDom: false }, 'ui')
+            : false;
+    }
+    setPivotGroupExpanded(
+        row: Readonly<PivotResultRowAddress>,
+        expanded: boolean,
+        source: GridEventSource = 'api',
+    ): boolean {
+        this.assertCanMutate();
+        const view = this.getPivotView(),
+            node = view?.getNode(row);
+        if (
+            !view ||
+            !node ||
+            node.address.key.totalKind !== 'none' ||
+            !node.childCount.count ||
+            node.expanded === expanded
+        )
+            return false;
+        const overrides = [
+            ...view.expansion.overrides.filter(
+                (item) => JSON.stringify(item.groupPath) !== JSON.stringify(row.key.groupPath),
+            ),
+            { groupPath: row.key.groupPath, expanded },
+        ];
+        return this.commitPivotCommand(
+            view.kernel.config,
+            source,
+            undefined,
+            undefined,
+            undefined,
+            { ...view.expansion, overrides },
+        );
+    }
+    getPivotClipboardText(raw: boolean, maxCells: number, maxTextLength: number): string | null {
+        const view = this.getPivotView();
+        if (!view) return null;
+        const state = this.getActiveSelectionState();
+        const ranges = state.version === 3 ? state.ranges : [];
+        const focus = this.getFocusPosition();
+        if (!ranges.length) {
+            if (focus?.kind !== 'pivotResult') return null;
+            const rank = view.getDisplayIndex(focus.cell.row);
+            const value =
+                rank === undefined
+                    ? undefined
+                    : view.getCellValue(rank, focus.cell.column.colId, raw);
+            return rank === undefined
+                ? null
+                : encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
+        }
+        const ranks = new Set<number>(),
+            colIds = new Set<string>();
+        for (const range of ranges) {
+            for (const row of range.rows) {
+                const rank = view.getDisplayIndex(row);
+                if (rank !== undefined) ranks.add(rank);
+            }
+            for (const column of range.columns) colIds.add(column.colId);
+        }
+        const columns = getReachableLeafIds(this.columnModel.getLayoutSnapshot()).filter((id) =>
+            colIds.has(id),
+        );
+        const rows = [...ranks].sort((a, b) => a - b);
+        if (rows.length * columns.length > maxCells)
+            throw new RangeError('Clipboard cell limit exceeded');
+        return encodeTsv(
+            rows.map((rank) =>
+                columns.map((colId) => {
+                    const address = view.getRowAddress(rank)!;
+                    const selected = ranges.some(
+                        (range) =>
+                            range.rows.some(
+                                (row) => JSON.stringify(row) === JSON.stringify(address),
+                            ) && range.columns.some((column) => column.colId === colId),
+                    );
+                    const value = selected ? view.getCellValue(rank, colId, raw) : '';
+                    return value == null ? '' : String(value);
+                }),
+            ),
+            maxCells,
+            maxTextLength,
+        );
+    }
+
+    setPivot(options: false | Readonly<PivotOptions>): void {
+        this.assertCanMutate();
+        if (!(this.rowModel instanceof ClientSideRowModel))
+            throw new Error('Pivot requires client source rows');
+        if (options !== false && this.hierarchyRuntime?.mode === 'tree')
+            throw new Error('Pivot is incompatible with treeData');
+        if (options === false && !this.getPivotView()) return;
+        this.commitPivotCommand(options, 'api');
+    }
+
+    private captureSuspendedSource(): Readonly<SuspendedGridViewState> {
+        const focus = this.getFocusPosition();
+        let saved: Readonly<SourceViewFocusPosition> = null;
+        if (focus?.kind === 'header' || focus?.kind === 'fullWidth') saved = focus;
+        else if (focus?.kind === 'cell') {
+            const sourceIndex =
+                this.hierarchy?.getSourceIndex(focus.displayIndex) ??
+                this.rowModel.getSourceIndex(focus.displayIndex);
+            const row =
+                focus.node ??
+                (focus.rowId !== null
+                    ? { rowId: focus.rowId }
+                    : sourceIndex === undefined
+                      ? undefined
+                      : {
+                            kind: 'source' as const,
+                            sourceIndex,
+                            dataEpoch: this.getIdentityModel().getDataEpoch(),
+                        });
+            if (row) saved = Object.freeze({ kind: 'cell', row, colId: focus.colId });
+        }
+        return Object.freeze({
+            columns: this.columnModel.getColumnState(),
+            selection: this.getSelectionState(),
+            sort: this.stateModel.getCommittedState().sort,
+            focus: saved,
+        });
+    }
+
+    private commitPivotCommand(
+        options: false | Readonly<PivotOptions>,
+        source: GridEventSource,
+        processingPatch?: Readonly<import('../types').LegacyGridStatePatch>,
+        mutation?: Readonly<HierarchySourceCommit<T>>,
+        restoreColumns?: Readonly<ColumnState>,
+        expansion?: Readonly<PivotExpansionState>,
+        restore?: ReturnType<typeof splitGridStateInput>,
+        initializing = false,
+    ): boolean {
+        const rows = mutation?.candidate.rowModel ?? this.rowModel;
+        if (!(rows instanceof ClientSideRowModel))
+            throw new Error('Pivot requires client source rows');
+        const identity = mutation?.candidate.identity ?? this.getIdentityModel();
+        const previousState = this.getState();
+        const previousView = this.getPivotView();
+        const suspended = this.pivotCommands.getSuspended();
+        const baseVersion = this.transactionVersion;
+        const baseRows = this.rowModel;
+        const current = this.stateModel.getCommittedState();
+        const requested = {
+            ...current,
+            ...processingPatch,
+            version: 1 as const,
+            sort:
+                options === false
+                    ? (suspended?.sort ?? current.sort)
+                    : restore
+                      ? (processingPatch?.sort ?? current.sort)
+                      : previousView
+                        ? (processingPatch?.sort ?? current.sort)
+                        : [],
+        };
+        let change = this.stateModel.preparePatch(requested, (id) =>
+            restore
+                ? true
+                : options === false
+                  ? this.columnModel.hasColumn(id)
+                  : previousView?.kernel.schema.columns.some((column) => column.colId === id) ===
+                    true,
+        );
+        let transition: ReturnType<GridPivotCommands<T>['prepare']> | undefined;
+        let hierarchyCommand: Readonly<PreparedGridHierarchy<T>> | undefined;
+        let sourceRuntime = this.hierarchyRuntime;
+        let sourceHierarchyState = this.hierarchyState;
+        let accepted = false;
+        try {
+            if (restore?.hierarchy !== undefined) {
+                if (restore.hierarchy.mode === 'flat') {
+                    sourceRuntime = undefined;
+                    sourceHierarchyState = null;
+                } else {
+                    const restored = this.runValueProcessing(() =>
+                        prepareHierarchyRestore(
+                            restore.hierarchy!,
+                            {
+                                columns: this.columnModel,
+                                identity: this.identityConfig,
+                                rowMode: 'client',
+                                runtime: sourceRuntime,
+                                getBranchStatus: () => 'present',
+                            },
+                            this.hierarchyAdapters,
+                        ),
+                    );
+                    if (options !== false && restored.runtime.mode === 'tree')
+                        throw new Error('Pivot is incompatible with treeData');
+                    sourceRuntime = restored.runtime;
+                    sourceHierarchyState = new HierarchyStateModel(restored.state);
+                }
+            }
+            let retainedSuspended = restore?.suspended;
+            if (retainedSuspended === undefined && mutation && suspended) {
+                const selection = this.prunePivotSourceSelection(
+                    suspended.selection,
+                    rows,
+                    identity,
+                );
+                let focus = suspended.focus;
+                if (focus?.kind === 'cell' || focus?.kind === 'fullWidth') {
+                    const row = focus.row;
+                    const present =
+                        'rowId' in row
+                            ? typeof row.rowId === 'string' &&
+                              identity.getSourceIndexById(row.rowId) !== undefined
+                            : row.kind === 'source'
+                              ? row.dataEpoch === identity.getDataEpoch() &&
+                                row.sourceIndex < rows.getSourceRowCount()
+                              : row.key.kind !== 'data' ||
+                                (row.key.dataIdentity.kind === 'stable'
+                                    ? identity.getSourceIndexById(row.key.dataIdentity.rowId) !==
+                                      undefined
+                                    : row.key.dataIdentity.dataEpoch === identity.getDataEpoch() &&
+                                      row.key.dataIdentity.sourceIndex < rows.getSourceRowCount());
+                    if (!present) focus = null;
+                }
+                retainedSuspended =
+                    JSON.stringify(selection) === JSON.stringify(suspended.selection) &&
+                    focus === suspended.focus
+                        ? suspended
+                        : Object.freeze({ ...suspended, selection, focus });
+            }
+            const sourceColumns =
+                restore?.hierarchy === undefined
+                    ? undefined
+                    : this.columnModel.preparePivotSourceColumns(
+                          sourceRuntime?.autoColumn ?? null,
+                          options === false ? restoreColumns : restore?.suspended?.columns,
+                      );
+            transition = this.runValueProcessing(() =>
+                this.pivotCommands.prepare({
+                    options,
+                    rows,
+                    dataEpoch: identity.getDataEpoch(),
+                    columns: this.columnModel,
+                    values: this.valueService,
+                    processing: change?.state ?? requested,
+                    captureSource: () => this.captureSuspendedSource(),
+                    captureLayout: (count) => this.captureColumnContext(count),
+                    rowHeight: this.pinRowHeight,
+                    runCallback: <R>(work: () => R): R => this.runDatasourceCallback(work),
+                    assertCurrent: (): void => {
+                        if (this.transactionVersion !== baseVersion || this.rowModel !== baseRows)
+                            throw new Error('Stale pivot command context');
+                    },
+                    restoreColumns,
+                    expansion,
+                    restorePivot: restore?.pivot,
+                    sourceColumns,
+                    suspended: retainedSuspended,
+                    dormantColumns: restore?.dormantColumns,
+                    pinnedTotals:
+                        this.pendingPins?.totals ??
+                        this.pinnedRowsController?.getSnapshot().totals ??
+                        false,
+                    rebuild: mutation !== undefined || change?.filterChanged === true,
+                }),
+            );
+            const view = transition.nextView;
+            let sourceView: Readonly<ClientDataResult> | undefined;
+            if (
+                !view ||
+                mutation ||
+                change?.filterChanged ||
+                restore?.hierarchy !== undefined ||
+                (sourceRuntime && !this.hierarchy)
+            ) {
+                const processing = {
+                    ...(change?.state ?? requested),
+                    sort: view ? (suspended?.sort ?? []) : requested.sort,
+                };
+                if (sourceRuntime && sourceHierarchyState) {
+                    const previous =
+                        this.hierarchy instanceof ClientHierarchy ? this.hierarchy : undefined;
+                    const authored = sourceHierarchyState.getSnapshot();
+                    if (authored.mode === 'flat')
+                        throw new Error('Suspended hierarchy requires its source state');
+                    hierarchyCommand = this.runValueProcessing(() =>
+                        prepareGridHierarchy(
+                            {
+                                rowModel: rows,
+                                identity,
+                                columnModel: this.columnModel,
+                                valueService: this.valueService,
+                                runtime: sourceRuntime!,
+                                state: authored,
+                                processing,
+                                rowHeights: this.rowHeights,
+                                ...this.pinnedHierarchyOptions(),
+                            },
+                            sourceHierarchyState!,
+                            previous,
+                        ),
+                    );
+                } else sourceView = this.createClientView(rows, processing, source);
+            }
+            const pagination =
+                view?.pagination ?? hierarchyCommand?.view.pagination ?? sourceView!.pagination;
+            const sort = view?.sort ?? requested.sort;
+            change = this.stateModel.preparePatch({ ...requested, pagination, sort }, (id) =>
+                view
+                    ? view.kernel.schema.columns.some((column) => column.colId === id)
+                    : this.columnModel.hasColumn(id),
+            );
+            const state = change?.state ?? current;
+            const columns = transition.columns;
+            const rowCount =
+                view?.getCounts().pageRows ??
+                hierarchyCommand?.view.counts.pageNodes ??
+                sourceView!.view.windowLength;
+            if (
+                !restore &&
+                !mutation &&
+                !change &&
+                !columns &&
+                this.pendingPins === undefined &&
+                JSON.stringify(previousState.pivot) === JSON.stringify(transition.nextState)
+            )
+                return false;
+            if (view && this.rowHeights?.getHeight) {
+                let geometry = new RowHeightIndex(
+                    view.getCounts().pageRows,
+                    this.pinRowHeight,
+                    this.rowHeights.minHeight,
+                    this.rowHeights.maxHeight,
+                );
+                for (let index = 0; index < geometry.dataCount; index++) {
+                    const node = view.getDisplayedRowNode(index)!;
+                    const height = this.runValueProcessing(() =>
+                        this.rowHeights!.getHeight!({
+                            kind: 'synthetic',
+                            address: node.address,
+                            node,
+                        }),
+                    );
+                    if (height !== undefined) geometry = geometry.withHeight(index, height);
+                }
+                view.setPreparedGeometry(geometry);
+            }
+            const presentation = view
+                ? this.preparePivotPresentation(view, state, columns, {
+                      rows,
+                      identity,
+                      details: restore?.details ?? this.initialDetails,
+                      hierarchy: hierarchyCommand?.view.hierarchy,
+                  })
+                : this.preparePresentation(
+                      state,
+                      columns,
+                      rowCount,
+                      hierarchyCommand?.view.counts.visibleNodes ?? sourceView?.view.totalRowCount,
+                      rows,
+                      undefined,
+                      rows.getSourceRowCount(),
+                      sourceView?.view,
+                      undefined,
+                      hierarchyCommand?.view.hierarchy,
+                      undefined,
+                      { pivot: null },
+                  );
+            let restoredFocus: Readonly<FocusPosition> = null;
+            if (view) {
+                const requestedFocus =
+                    restore?.focus === undefined ? this.getFocusPosition() : restore.focus;
+                if (requestedFocus?.kind === 'pivotResult') {
+                    if (
+                        requestedFocus.cell.column.schemaKey !== view.kernel.schema.schemaKey &&
+                        restore?.focus
+                    )
+                        throw new Error('Pivot focus belongs to a foreign schema');
+                    const original = requestedFocus.cell.row;
+                    let row = original;
+                    let rank = view.getDisplayIndex(row);
+                    while (rank === undefined && row.key.groupPath.length > 1) {
+                        row = {
+                            kind: 'pivotResult',
+                            key: {
+                                ...row.key,
+                                groupPath: row.key.groupPath.slice(0, -1),
+                                totalKind: 'none',
+                            },
+                        };
+                        rank = view.getDisplayIndex(row);
+                    }
+                    const cols = getReachableLeafIds(presentation.layout);
+                    const colId = resolveNearestLeaf(
+                        requestedFocus.cell.column.colId,
+                        cols,
+                        getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
+                    );
+                    if (rank !== undefined && colId)
+                        restoredFocus = {
+                            kind: 'pivotResult',
+                            cell: {
+                                row,
+                                column: {
+                                    kind: 'pivotColumn',
+                                    schemaKey: view.kernel.schema.schemaKey,
+                                    colId,
+                                },
+                            },
+                        };
+                } else if (
+                    requestedFocus?.kind === 'header' &&
+                    getReachableLeafIds(presentation.layout).includes(requestedFocus.colId)
+                )
+                    restoredFocus = requestedFocus;
+                else if (requestedFocus?.kind === 'region') {
+                    const snapshot = presentation.pinnedRows?.snapshot;
+                    const rank = snapshot?.[requestedFocus.row.region].rows.findIndex(
+                        (row) => JSON.stringify(row.address) === JSON.stringify(requestedFocus.row),
+                    );
+                    if (rank !== undefined && rank >= 0) restoredFocus = requestedFocus;
+                }
+            }
+            if (!view && suspended?.focus) {
+                const saved = suspended.focus;
+                const reachable = getReachableLeafIds(presentation.layout);
+                if (saved.kind === 'header' && reachable.includes(saved.colId))
+                    restoredFocus = saved;
+                else if (saved.kind === 'fullWidth')
+                    restoredFocus =
+                        this.prepareContentFocus(
+                            saved,
+                            presentation,
+                            rows,
+                            identity,
+                            sourceView?.view,
+                        )?.focus ?? null;
+                else if (saved.kind === 'cell' && reachable.includes(saved.colId)) {
+                    const row = saved.row;
+                    let index: number | undefined;
+                    if ('kind' in row && row.kind === 'node')
+                        index = hierarchyCommand?.view.hierarchy.getNodeDisplayIndex(row.key);
+                    else {
+                        const sourceIndex =
+                            'kind' in row && row.kind === 'source'
+                                ? row.dataEpoch === identity.getDataEpoch()
+                                    ? row.sourceIndex
+                                    : undefined
+                                : 'rowId' in row
+                                  ? identity.getSourceIndexById(row.rowId)
+                                  : undefined;
+                        if (sourceIndex !== undefined) {
+                            if (hierarchyCommand)
+                                index =
+                                    hierarchyCommand.view.hierarchy.getSourceDisplayIndex(
+                                        sourceIndex,
+                                    );
+                            else if (sourceView) {
+                                const rank =
+                                    sourceView.view.mapping?.indexOf(sourceIndex) ?? sourceIndex;
+                                if (
+                                    rank >= sourceView.view.windowStart &&
+                                    rank <
+                                        sourceView.view.windowStart + sourceView.view.windowLength
+                                )
+                                    index = rank - sourceView.view.windowStart;
+                            }
+                        }
+                    }
+                    if (index !== undefined)
+                        restoredFocus =
+                            'kind' in row && row.kind === 'node'
+                                ? {
+                                      kind: 'cell',
+                                      node: row,
+                                      colId: saved.colId,
+                                      displayIndex: index,
+                                  }
+                                : {
+                                      kind: 'cell',
+                                      rowId: 'rowId' in row ? (row.rowId ?? null) : null,
+                                      colId: saved.colId,
+                                      displayIndex: index,
+                                  };
+                }
+            }
+            const focus = this.focusModel.prepareFocus(restoredFocus);
+            const selection =
+                !view && suspended
+                    ? this.prepareRestoredSelection(
+                          this.prunePivotSourceSelection(
+                              suspended.selection,
+                              rows,
+                              identity,
+                              sourceView?.view,
+                              hierarchyCommand?.view.hierarchy,
+                          ),
+                          rows,
+                          identity,
+                          presentation.layout,
+                          source,
+                          false,
+                          this.selectionModel,
+                          hierarchyCommand?.view.hierarchy ?? null,
+                      )
+                    : null;
+            if (restore?.suspended) {
+                this.stateModel.preparePatch({ ...current, sort: restore.suspended.sort }, (id) =>
+                    this.columnModel.hasColumn(id),
+                );
+                this.prepareRestoredSelection(
+                    restore.suspended.selection,
+                    rows,
+                    identity,
+                    presentation.layout,
+                    source,
+                    true,
+                    this.selectionModel,
+                    null,
+                );
+            }
+            const activeResult =
+                restore?.selection?.version === 3
+                    ? restore.selection
+                    : this.selectionModel?.getResultSnapshot();
+            if (
+                view &&
+                activeResult?.ranges.some(
+                    (range) =>
+                        range.rows.some(
+                            (row) => row.key.schemaKey !== view.kernel.schema.schemaKey,
+                        ) ||
+                        range.columns.some(
+                            (column) => column.schemaKey !== view.kernel.schema.schemaKey,
+                        ),
+                )
+            )
+                throw new Error('Result selection belongs to a foreign schema');
+            const resultSelection = this.selectionModel?.prepareResultSelection(
+                view
+                    ? {
+                          version: 3,
+                          ranges: (activeResult?.ranges ?? []).filter(
+                              (range) =>
+                                  range.rows.every(
+                                      (row) => view.getDisplayIndex(row) !== undefined,
+                                  ) &&
+                                  range.columns.every(
+                                      (column) =>
+                                          column.schemaKey === view.kernel.schema.schemaKey &&
+                                          getReachableLeafIds(presentation.layout).includes(
+                                              column.colId,
+                                          ),
+                                  ),
+                          ),
+                      }
+                    : null,
+                selection,
+            );
+            const history =
+                mutation?.transaction && this.historyOptions !== false && !mutation.replay
+                    ? this.withIdentityErrors(source, () =>
+                          prepareRowHistory(
+                              mutation.transaction!,
+                              mutation.previousEpoch,
+                              this.historyOptions as Readonly<Required<HistoryOptions>>,
+                              mutation.cellChanges?.changes,
+                          ),
+                      )
+                    : null;
+            const renderer =
+                mutation &&
+                mutation.previous instanceof ClientSideRowModel &&
+                this.hooks.prepareRowTransaction
+                    ? this.runValueProcessing(() =>
+                          this.hooks.prepareRowTransaction!(
+                              mutation.previous as ClientSideRowModel<T>,
+                              rows,
+                          ),
+                      )
+                    : undefined;
+            if (
+                !initializing &&
+                !mutation &&
+                !change &&
+                !columns &&
+                !focus &&
+                !resultSelection &&
+                !hierarchyCommand &&
+                restore?.hierarchy === undefined &&
+                !presentation.pinnedRows?.dataChanged &&
+                JSON.stringify(previousState.pivot) === JSON.stringify(transition.nextState) &&
+                JSON.stringify(previousState.suspended) === JSON.stringify(transition.suspended) &&
+                JSON.stringify(previousState.dormantColumns) ===
+                    JSON.stringify(transition.dormantColumns)
+            )
+                return false;
+            transition.assertCanCommit();
+            hierarchyCommand?.assertCanCommit();
+            if (change) this.stateModel.assertCanCommit(change);
+            if (focus) this.focusModel.assertCanCommit(focus);
+            if (selection) this.selectionModel!.assertCanCommit(selection);
+            if (resultSelection) this.selectionModel!.assertResultCanCommit(resultSelection);
+            presentation.pinnedRows?.assertCanCommit();
+            presentation.preparedDetail?.assertCanCommit();
+            transition.accept();
+            accepted = true;
+            if (change) this.stateModel.commitPrepared(change);
+            if (columns) this.columnModel.commitPrepared(columns);
+            if (hierarchyCommand) {
+                const old = this.hierarchy;
+                this.hierarchy = hierarchyCommand.commit();
+                if (old instanceof ClientHierarchy) old.destroy();
+            } else if (restore?.hierarchy?.mode === 'flat') {
+                const old = this.hierarchy;
+                this.hierarchy = null;
+                if (old instanceof ClientHierarchy) old.destroy();
+            }
+            if (sourceHierarchyState !== this.hierarchyState) {
+                this.hierarchyState?.destroy();
+                this.hierarchyState = sourceHierarchyState;
+            }
+            this.hierarchyRuntime = sourceRuntime;
+            if (sourceView)
+                rows.commitDisplayView(sourceView.view, ++this.processingVersion, 'owned');
+            else if (view) this.processingVersion++;
+            if (mutation) {
+                this.replaceRowModel(rows);
+                this.commitIdentity(identity);
+            }
+            if (resultSelection) this.selectionModel!.commitResultSelection(resultSelection);
+            else if (selection) this.selectionModel!.commitPrepared(selection);
+            this.commitReconciledFocus(focus);
+            this.cellAnchor = null;
+            renderer?.();
+            let historyReason: HistoryChangedEvent['reason'] | undefined;
+            if (mutation?.replay) {
+                this.historyModel!.accept(mutation.replay);
+                historyReason = mutation.replay.direction;
+            } else if (history) {
+                this.historyModel ??= new UndoRedoModel(
+                    this.historyOptions as Readonly<Required<HistoryOptions>>,
+                );
+                this.historyModel.push(history, history);
+                historyReason = 'record';
+            } else if (mutation && this.historyModel?.clear()) historyReason = 'dataChange';
+            if (initializing) {
+                presentation.pinnedRows?.accept();
+                presentation.preparedDetail?.commit();
+                presentation.commit?.();
+            } else
+                this.finishMutation({
+                    source,
+                    state,
+                    change,
+                    columns,
+                    previousState,
+                    rowMutation: true,
+                    presentation,
+                    selection,
+                    resultSelection,
+                    focus,
+                    resetScrollTop: !(
+                        previousView &&
+                        view &&
+                        previousView.kernel === view.kernel &&
+                        !restore?.pivot &&
+                        source !== 'stateRestore' &&
+                        !mutation &&
+                        !change?.filterChanged &&
+                        !change?.paginationChanged
+                    ),
+                    rowTransaction: mutation?.report,
+                    cellChanges: mutation?.cellChanges,
+                    historyReason,
+                });
+            this.pivotCommands.retire(previousView);
+            return true;
+        } finally {
+            if (!accepted) {
+                transition?.dispose();
+                hierarchyCommand?.dispose();
+                if (sourceHierarchyState !== this.hierarchyState) sourceHierarchyState?.destroy();
+            }
+        }
+    }
+
+    private prunePivotSourceSelection(
+        saved: Readonly<SelectionState>,
+        rows: ClientSideRowModel<T>,
+        identity: RowIdentityModel<T>,
+        view?: Readonly<ClientDisplayView>,
+        hierarchy?: ClientHierarchy<T>,
+    ): Readonly<SelectionState> {
+        return this.runValueProcessing(() => {
+            const nextIdentity = identity.getSelectionIdentity();
+            const retain =
+                saved.rowIdentity.kind === 'stable'
+                    ? nextIdentity.kind === 'stable'
+                    : nextIdentity.kind === 'generated' &&
+                      saved.rowIdentity.dataEpoch === nextIdentity.dataEpoch &&
+                      saved.rowIdentity.strategy === nextIdentity.strategy;
+            const exists = (id: string): boolean => identity.getSourceIndexById(id) !== undefined;
+            const selected = retain ? saved.rowIds.filter(exists) : [];
+            const visible = new Set<number>();
+            if (
+                view &&
+                this.rowSelection !== false &&
+                !this.rowSelection.retainHiddenSelection &&
+                selected.length
+            ) {
+                const wanted = new Set(selected.map((id) => identity.getSourceIndexById(id)!));
+                for (
+                    let rank = view.windowStart;
+                    rank < view.windowStart + view.windowLength;
+                    rank++
+                ) {
+                    const index = view.mapping?.[rank] ?? rank;
+                    if (wanted.has(index)) visible.add(index);
+                }
+            }
+            const rowIds =
+                view && this.rowSelection !== false && !this.rowSelection.retainHiddenSelection
+                    ? selected.filter((id) => visible.has(identity.getSourceIndexById(id)!))
+                    : selected;
+            const validKey = (key: Readonly<CellKey>): boolean =>
+                key.kind === 'id'
+                    ? exists(key.rowId)
+                    : key.kind === 'node'
+                      ? hierarchy?.hasNode(key.node.key) === true
+                      : key.dataEpoch === identity.getDataEpoch() &&
+                        key.sourceIndex < rows.getSourceRowCount();
+            const ranges = retain
+                ? saved.ranges.filter(
+                      (range) =>
+                          range.colIds.every((id) => this.columnModel.hasColumn(id)) &&
+                          validKey(range.anchor) &&
+                          validKey(range.focus) &&
+                          (range.rows.kind === 'ids'
+                              ? range.rows.rowIds.every(exists)
+                              : range.rows.kind === 'hierarchy' &&
+                                hierarchy !== undefined &&
+                                range.rows.schemaKey ===
+                                    JSON.stringify([
+                                        hierarchy.getState().mode,
+                                        hierarchy.getState().columns,
+                                    ])),
+                  )
+                : [];
+            return Object.freeze({
+                ...saved,
+                rowIdentity: nextIdentity,
+                rowIds: Object.freeze(rowIds),
+                ...(saved.version === 1
+                    ? {
+                          version: 1 as const,
+                          ranges: Object.freeze(
+                              saved.ranges.filter((range) => ranges.includes(range)),
+                          ),
+                      }
+                    : { version: 2 as const, ranges: Object.freeze(ranges) }),
+            });
+        });
+    }
+
+    private preparePivotPresentation(
+        view: PivotResultView,
+        state: Readonly<LegacyGridState>,
+        columns: PreparedColumnTransaction<T> | null,
+        source?: Readonly<{
+            rows: OwnedRowModel<T>;
+            identity: RowIdentityModel<T>;
+            details?: Readonly<import('../types').DetailState>;
+            hierarchy?: ClientHierarchy<T>;
+        }>,
+    ): Readonly<PreparedPresentation<T>> {
+        const counts = view.getCounts();
+        const pins = this.runDatasourceCallback(() =>
+            this.preparePinnedRowsPresentation(undefined, false, view),
+        );
+        const candidate: Readonly<GridPresentationCandidate<T>> = Object.freeze({
+            state,
+            pivotView: view,
+            heightRows: source?.rows ?? this.rowModel,
+            heightIdentity: source?.identity ?? this.getIdentityModel(),
+            heightHierarchy:
+                source?.hierarchy ??
+                (this.hierarchy instanceof ClientHierarchy ? this.hierarchy : undefined),
+            detailState: source?.details,
+            ...(pins
+                ? {
+                      pinnedRows: pins,
+                      pinnedRowsIntent:
+                          this.pendingPins || pins.dataChanged
+                              ? ('command' as const)
+                              : ('external' as const),
+                  }
+                : {}),
+            layout: columns?.layout ?? this.columnModel.getLayoutSnapshot(),
+            rowCount: counts.pageRows,
+            totalRowCount: counts.bodyRows,
+            sourceRowCount: counts.sourceRows,
+            eligibleRowCount: counts.matchingRows,
+        });
+        const commit = this.hooks.preparePresentation
+            ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
+            : undefined;
+        return Object.freeze({
+            ...candidate,
+            commit,
+            ...(commit?.detailChange ? { preparedDetail: commit.detailChange } : {}),
+            ...(commit?.pinnedBudget ? { pinnedBudget: commit.pinnedBudget } : {}),
+        });
     }
 
     getClipboardContext(): Readonly<ClipboardTargetContext> {
@@ -3559,6 +4715,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     getClientHierarchy(): ClientHierarchy<T> | null {
+        if (this.getPivotView()) return null;
         return this.hierarchy instanceof ClientHierarchy ? this.hierarchy : null;
     }
 
@@ -3630,6 +4787,7 @@ export class GridCommandPipeline<T extends object> {
         });
     }
     getHierarchyView(): HierarchyAddressView<T> | null {
+        if (this.getPivotView()) return null;
         const current = this.hierarchy;
         if (!(current instanceof RemoteHierarchyView) || current.isCurrent()) return current;
         if (this.remoteReadView?.isCurrent()) return this.remoteReadView;
@@ -3742,6 +4900,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     getDisplayedRowNode(index: number): Readonly<DisplayNode<T>> | undefined {
+        if (this.pivotCommands.getView()) return undefined;
         return this.getHierarchyView()?.getDisplayedRowNode(index);
     }
 
@@ -3749,6 +4908,38 @@ export class GridCommandPipeline<T extends object> {
         this.assertCanMutate();
         const hierarchy = this.getHierarchyView();
         const focus = this.getFocusPosition();
+        const pivot = this.getPivotView();
+        if (pivot && focus?.kind === 'pivotResult') {
+            if (
+                this.columnModel.getVisualColumnById(focus.cell.column.colId)?.kind !== 'pivotGroup'
+            )
+                return false;
+            const node = pivot.getNode(focus.cell.row);
+            if (!node) return false;
+            const rtl = this.columnModel.getLayoutSnapshot().context.direction === 'rtl';
+            const forward = key === (rtl ? 'ArrowLeft' : 'ArrowRight'),
+                backward = key === (rtl ? 'ArrowRight' : 'ArrowLeft'),
+                toggle = key === 'Enter' || key === ' ';
+            if (
+                node.childCount.count &&
+                (toggle || (forward && !node.expanded) || (backward && node.expanded))
+            ) {
+                this.setPivotGroupExpanded(node.address, toggle ? !node.expanded : forward, 'ui');
+                return true;
+            }
+            const index = pivot.getDisplayIndex(node.address);
+            const target =
+                forward && node.expanded && index !== undefined
+                    ? pivot.getDisplayedRowNode(index + 1)?.address
+                    : backward
+                      ? node.parent
+                      : undefined;
+            if (target) {
+                this.setFocusedPivotCell({ ...focus.cell, row: target }, { focusDom: false }, 'ui');
+                return true;
+            }
+            return false;
+        }
         if (!hierarchy || focus?.kind !== 'cell' || focus.colId !== hierarchy.getAutoColumnId())
             return false;
         const node = hierarchy.getDisplayedRowNode(focus.displayIndex);
@@ -3790,6 +4981,8 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setRowGrouping(options: Readonly<RowGroupingOptions<T>> | false): void {
+        if (this.getPivotView())
+            throw new Error('Source grouping cannot change while pivot is active');
         this.assertCanMutate();
         if (options === false) {
             if (this.hierarchy?.getState().mode === 'group') this.setHierarchyOptions(false);
@@ -3815,6 +5008,8 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setHierarchyOptions(options: Readonly<HierarchyOptions<T>> | false): void {
+        if (this.getPivotView())
+            throw new Error('Source hierarchy cannot change while pivot is active');
         this.assertCanMutate();
         if (options === false) {
             if (this.hierarchy)
@@ -4169,6 +5364,16 @@ export class GridCommandPipeline<T extends object> {
         return this.setKnownExpansion(false, source);
     }
     private setKnownExpansion(expanded: boolean, source: GridEventSource): boolean {
+        const pivot = this.getPivotView();
+        if (pivot)
+            return this.commitPivotCommand(
+                pivot.kernel.config,
+                source,
+                undefined,
+                undefined,
+                undefined,
+                { defaultExpandedDepth: expanded ? 'all' : 0, overrides: [] },
+            );
         this.assertCanMutate();
         if (!this.hierarchy || !this.hierarchyState)
             throw new Error('Expansion requires active hierarchy');
@@ -4811,6 +6016,7 @@ export class GridCommandPipeline<T extends object> {
         source: GridEventSource = 'api',
         focus = false,
     ): boolean {
+        if (this.getPivotView()) return false;
         this.assertCanMutate();
         if (
             !cell ||
@@ -5230,6 +6436,12 @@ export class GridCommandPipeline<T extends object> {
         source: Readonly<FillRange>,
         target: Readonly<FillRange>,
     ): Readonly<CellMutationResult> | null {
+        if (this.getPivotView())
+            return Object.freeze({
+                status: 'readonly',
+                index: 0,
+                message: 'Pivot results are read-only',
+            });
         this.assertCanMutate();
         const options = this.fillOptions;
         if (!options) return null;
@@ -5356,7 +6568,13 @@ export class GridCommandPipeline<T extends object> {
     ): Readonly<CellMutationResult> {
         this.assertCanMutate();
         const config = this.runValueProcessing(() => snapshotCellMutationOptions(options));
-        const hierarchy = this.getHierarchyView();
+        if (this.getPivotView() && config.origin !== 'api')
+            return Object.freeze({
+                status: 'readonly',
+                index: 0,
+                message: 'Pivot results are read-only',
+            });
+        const hierarchy = this.getPivotView() ? this.hierarchy : this.getHierarchyView();
         const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         const dataEpoch = identity.getDataEpoch();
         if (
@@ -5466,6 +6684,33 @@ export class GridCommandPipeline<T extends object> {
         replay?: Readonly<HistoryReplay<RowHistoryEntry<T>>>,
         tree?: Readonly<PreparedTreeTransaction<T>>,
     ): Readonly<RowTransactionResult> {
+        if (this.getPivotView()) {
+            let accepted = false;
+            try {
+                const report = this.withIdentityErrors(source, () =>
+                    describeRowTransaction(candidate, previousEpoch),
+                );
+                if (candidate.kind === 'unchanged') return report;
+                this.commitPivotCommand(this.getPivotView()!.kernel.config, source, undefined, {
+                    previous,
+                    candidate,
+                    transaction: candidate,
+                    previousEpoch,
+                    report,
+                    cellChanges,
+                    replay,
+                });
+                accepted = true;
+                return report;
+            } finally {
+                if (
+                    !accepted &&
+                    candidate.kind === 'changed' &&
+                    this.rowModel !== candidate.rowModel
+                )
+                    candidate.identity.destroy();
+            }
+        }
         if (this.hierarchy) {
             try {
                 const report = this.withIdentityErrors(source, () =>
@@ -5693,6 +6938,25 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setRowData(rowData: readonly T[]): void {
+        if (this.getPivotView()) {
+            this.assertCanMutate();
+            const rows = new ClientSideRowModel(
+                rowData,
+                undefined,
+                this.rowModel.getDataVersion() + 1,
+            );
+            const identity = this.prepareIdentity(rows);
+            try {
+                this.commitPivotCommand(this.getPivotView()!.kernel.config, 'api', undefined, {
+                    previous: this.rowModel,
+                    candidate: { rowModel: rows, identity },
+                    previousEpoch: this.getIdentityModel().getDataEpoch(),
+                });
+            } finally {
+                if (this.rowModel !== rows) identity.destroy();
+            }
+            return;
+        }
         this.assertCanMutate();
         if (this.hierarchy) {
             if (!Array.isArray(rowData)) throw new TypeError('Client row data must be an array');
@@ -5860,6 +7124,14 @@ export class GridCommandPipeline<T extends object> {
 
     refreshRows(): void {
         this.assertCanMutate();
+        if (this.getPivotView() && this.rowModel instanceof ClientSideRowModel) {
+            const rows = Array.from(
+                { length: this.rowModel.getSourceRowCount() },
+                (_, index) => this.rowModel.getSourceRow(index)!,
+            );
+            this.setRowData(rows);
+            return;
+        }
         if (isAsyncRowModel(this.rowModel)) {
             this.resetDatasource(this.rowModel.prepareRefresh());
             return;
@@ -5972,11 +7244,13 @@ export class GridCommandPipeline<T extends object> {
             this.hooks.detailEnabled,
             true,
             true,
+            this.rowModel instanceof ClientSideRowModel && this.hierarchyRuntime?.mode !== 'tree',
         );
         const currentFocus = this.getFocusPosition();
         if (
             input.focus === null &&
             currentFocus?.kind !== 'fullWidth' &&
+            currentFocus?.kind !== 'pivotResult' &&
             currentFocus?.kind !== 'region'
         )
             input = { ...input, focus: undefined };
@@ -6004,6 +7278,33 @@ export class GridCommandPipeline<T extends object> {
         input: ReturnType<typeof splitGridStateInput>,
         source: GridEventSource,
     ): void {
+        if (input.pivot !== undefined || this.getPivotView()) {
+            const options =
+                input.pivot?.enabled === false
+                    ? false
+                    : input.pivot?.enabled
+                      ? input.pivot
+                      : this.getPivotView()!.kernel.config;
+            if (options === false && !this.getPivotView()) {
+                if (input.selection?.version === 3 || input.suspended)
+                    throw new Error(
+                        'Disabled pivot cannot contain result interaction or source suspension',
+                    );
+            } else {
+                this.commitPivotCommand(
+                    options,
+                    source,
+                    input.processing,
+                    undefined,
+                    input.columns,
+                    input.pivot?.enabled ? input.pivot.expansion : undefined,
+                    input,
+                );
+                return;
+            }
+        }
+        if (input.selection?.version === 3 || input.focus?.kind === 'pivotResult')
+            throw new Error('Result interaction requires an enabled pivot');
         const restoredSelection =
             input.selection === undefined
                 ? undefined
@@ -6591,6 +7892,7 @@ export class GridCommandPipeline<T extends object> {
     destroy(): void {
         this.assertCanDestroy();
         if (this.destroyed) return;
+        this.pivotCommands.destroy();
         this.datasourceFrames?.destroy();
         this.datasourceFrames = null;
         this.acceptedDatasourceFrame = null;
@@ -6705,6 +8007,7 @@ export class GridCommandPipeline<T extends object> {
         let failures: unknown[] | undefined;
         try {
             this.emitMutation({
+                resultSelection: context.resultSelection,
                 source,
                 change,
                 columns,
@@ -6791,14 +8094,20 @@ export class GridCommandPipeline<T extends object> {
         heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>,
         heightSourceTransition?: Readonly<SourceHeightTransition>,
         advanced?: Readonly<{
+            pivot?: PivotResultView | null;
             identity?: RowIdentityModel<T>;
             details?: Readonly<import('../types').DetailState>;
         }>,
     ): Readonly<PreparedPresentation<T>> {
+        const pivot = advanced && 'pivot' in advanced ? advanced.pivot : this.getPivotView();
+        if (pivot) return this.preparePivotPresentation(pivot, state, columns);
         const pinnedRows = this.pinnedRowsController
-            ? this.runDatasourceCallback(() => this.preparePinnedRowsPresentation(heightHierarchy))
+            ? this.runDatasourceCallback(() =>
+                  this.preparePinnedRowsPresentation(heightHierarchy, false, null),
+              )
             : undefined;
         const candidate = Object.freeze({
+            pivotView: null,
             state,
             ...(pinnedRows
                 ? {
@@ -7089,6 +8398,19 @@ export class GridCommandPipeline<T extends object> {
                 }),
             );
 
+        const pivotChanged =
+            previousState !== undefined &&
+            JSON.stringify(previousState.pivot) !== JSON.stringify(state.pivot);
+        if (pivotChanged)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'pivotChanged',
+                    pivot: state.pivot,
+                    previousPivot: previousState.pivot,
+                }),
+            );
+
         const hierarchyChanged =
             previousState !== undefined &&
             !hierarchyStatesEqual(previousState.hierarchy, state.hierarchy);
@@ -7147,7 +8469,8 @@ export class GridCommandPipeline<T extends object> {
             );
         }
         const changedSelection =
-            selection?.selection !== selection?.previousSelection ? selection : null;
+            context.resultSelection ??
+            (selection?.selection !== selection?.previousSelection ? selection : null);
         if (changedSelection)
             events.push(
                 Object.freeze({
@@ -7171,6 +8494,7 @@ export class GridCommandPipeline<T extends object> {
             columns ||
             changedSelection ||
             hierarchyChanged ||
+            pivotChanged ||
             detail ||
             pinSettingsChanged
         ) {

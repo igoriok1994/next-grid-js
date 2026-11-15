@@ -29,16 +29,24 @@ export class GroupHeaderRenderer {
     private height = -1;
 
     constructor(
-        private readonly groups: ColumnGroupModel,
+        private groups: ColumnGroupModel,
         private readonly dom: GridDom,
     ) {
+        this.setGroups(groups);
+    }
+
+    setGroups(groups: ColumnGroupModel): void {
+        for (const [key, slot] of this.active) this.release(key, slot);
+        this.groups = groups;
+        this.height = -1;
+        const dom = this.dom;
         const doc = dom.gridContainer.ownerDocument;
         for (const [surface, leaf] of [
             ['start', dom.headerStartRow],
             ['center', dom.headerRow],
             ['end', dom.headerEndRow],
         ] as const) {
-            for (let level = 0; level < groups.getDepth(); level++) {
+            for (let level = this.rows[surface].length; level < groups.getDepth(); level++) {
                 const row = doc.createElement('div');
                 row.className = 'grid-header-group-row';
                 row.dataset.groupLevel = String(level);
@@ -47,6 +55,12 @@ export class GroupHeaderRenderer {
                 leaf.before(row);
                 this.rows[surface].push(row);
             }
+            this.rows[surface].forEach((row, level) => {
+                row.hidden = level >= groups.getDepth();
+                row.removeAttribute('role');
+                row.removeAttribute('aria-owns');
+                row.removeAttribute('aria-rowindex');
+            });
         }
     }
 
@@ -140,6 +154,7 @@ export class GroupHeaderRenderer {
         return this.active.size;
     }
     destroy(): void {
+        this.groups.clearLayoutCache();
         for (const [key, slot] of this.active) this.release(key, slot);
         for (const slot of this.slots) slot.element.remove();
         for (const surface of ['start', 'center', 'end'] as const) {

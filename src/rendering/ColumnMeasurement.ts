@@ -4,6 +4,7 @@ import type { ValueService } from '../model/ValueService';
 import type { SortModel } from '../types';
 import type { HierarchyView } from '../data/hierarchy/HierarchyView';
 import { resolveHierarchyCellText } from './HierarchyCellContent';
+import type { PivotResultView } from '../data/pivot/PivotResultView';
 
 export const AUTOSIZE_SAMPLE_ROWS = 200;
 
@@ -29,6 +30,7 @@ export class ColumnMeasurement<T extends object> {
         rows: RenderableRowModel<T>,
         sort: SortModel = [],
         hierarchy: HierarchyView<T> | null = null,
+        pivot: PivotResultView | null = null,
     ): readonly number[] {
         const container = this.root.ownerDocument.createElement('div');
         container.className = 'grid-column-measurement';
@@ -37,11 +39,13 @@ export class ColumnMeasurement<T extends object> {
         try {
             const count = Math.min(
                 AUTOSIZE_SAMPLE_ROWS,
-                hierarchy?.getCounts().pageNodes ?? rows.getDisplayedRowCount(),
+                pivot?.getCounts().pageRows ??
+                    hierarchy?.getCounts().pageNodes ??
+                    rows.getDisplayedRowCount(),
             );
             const checkboxColId = this.getCheckboxColId?.();
             return ids.map((id) => {
-                const column = this.columns.getColumnById(id);
+                const column = this.columns.getVisualColumnById(id);
                 if (!column) throw new Error(`Unknown column "${id}"`);
                 container.replaceChildren();
                 const texts: {
@@ -51,6 +55,18 @@ export class ColumnMeasurement<T extends object> {
                     hasData: boolean;
                 }[] = [];
                 for (let index = 0; index < count; index++) {
+                    if (pivot) {
+                        const node = pivot.getDisplayedRowNode(index)!;
+                        const value = pivot.getCellValue(index, id, false);
+                        texts.push({
+                            text: value == null ? '' : String(value),
+                            level: node.level + 1,
+                            expandable:
+                                node.childCount.count > 0 && node.address.key.totalKind === 'none',
+                            hasData: false,
+                        });
+                        continue;
+                    }
                     const meta = hierarchy?.getDisplayRow(index);
                     if (hierarchy && meta?.availability !== 'loaded') continue;
                     const sourceIndex = hierarchy
@@ -84,7 +100,7 @@ export class ColumnMeasurement<T extends object> {
                 for (const { text, level, expandable, hasData } of texts) {
                     const cell = this.root.ownerDocument.createElement('div');
                     cell.className = 'grid-cell';
-                    if (column.kind === 'hierarchy') {
+                    if (column.kind === 'hierarchy' || column.kind === 'pivotGroup') {
                         cell.classList.add('grid-hierarchy-cell');
                         cell.style.setProperty(
                             '--next-grid-hierarchy-level',

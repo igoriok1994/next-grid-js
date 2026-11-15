@@ -114,21 +114,37 @@ export class ValueService<T extends object> {
         column: Readonly<NormalizedColumn<T>>,
         data: T,
         sourceIndex: number,
+        runCallback?: <R>(work: () => R) => R,
     ): string {
-        const value = this.getValue(column, data, sourceIndex);
-        if (column.cellDataType !== 'auto')
-            this.assertCellValue(column, value, 'filter', [sourceIndex]);
-        const formattedValue = this.formatResolvedValue(column, data, sourceIndex, value);
+        const value = runCallback
+            ? runCallback(() => this.getValue(column, data, sourceIndex))
+            : this.getValue(column, data, sourceIndex);
+        const formattedValue = runCallback
+            ? runCallback(() => this.formatQuickFilterValue(column, data, sourceIndex, value))
+            : this.formatQuickFilterValue(column, data, sourceIndex, value);
         const quickFilterTextGetter = column.quickFilterTextGetter;
         if (!quickFilterTextGetter) return formattedValue;
-        return this.invokeTextCallback('quickFilterTextGetter', column.colId, [sourceIndex], () =>
-            quickFilterTextGetter({
-                data,
-                colId: column.colId,
-                value,
-                formattedValue,
-            }),
-        );
+        const readText = (): string =>
+            this.invokeTextCallback('quickFilterTextGetter', column.colId, [sourceIndex], () =>
+                quickFilterTextGetter({
+                    data,
+                    colId: column.colId,
+                    value,
+                    formattedValue,
+                }),
+            );
+        return runCallback ? runCallback(readText) : readText();
+    }
+
+    private formatQuickFilterValue(
+        column: Readonly<NormalizedColumn<T>>,
+        data: T,
+        sourceIndex: number,
+        value: unknown,
+    ): string {
+        if (column.cellDataType !== 'auto')
+            this.assertCellValue(column, value, 'filter', [sourceIndex]);
+        return this.formatResolvedValue(column, data, sourceIndex, value);
     }
 
     compareRows(

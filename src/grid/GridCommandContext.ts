@@ -1,7 +1,7 @@
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
 import type { PreparedColumnTransaction } from '../model/ColumnModel';
 import type { FocusChange } from '../model/FocusModel';
-import type { SelectionChange } from '../model/SelectionModel';
+import type { SelectionChange, ResultSelectionChange } from '../model/SelectionModel';
 import type { DatasourceState } from '../data/remote/RemoteTypes';
 import type { GridStateChange } from './GridStateModel';
 import type { DataRowHeightParams } from '../types/layout';
@@ -14,6 +14,7 @@ import type { PreparedDetailChange } from './GridDetailController';
 import type { DetailState } from '../types/layout';
 import type { PreparedPinnedRowsCommit } from './GridPinnedRowsController';
 import type { PinnedRowBudget } from '../model/PinnedRowModel';
+import type { PivotResultView } from '../data/pivot/PivotResultView';
 import type {
     CellValueChangeRecord,
     GridEventSource,
@@ -45,6 +46,8 @@ export interface SourceHeightTransition {
 }
 
 export interface GridPresentationCandidate<T extends object> {
+    readonly headerRowCount?: number;
+    readonly pivotView?: PivotResultView | null;
     readonly pinnedRows?: PreparedPinnedRowsCommit<T>;
     readonly pinnedRowsIntent?: 'command' | 'external';
     readonly retainPinnedHeights?: boolean;
@@ -84,6 +87,7 @@ export interface PreparedPresentation<T extends object> extends GridPresentation
 }
 
 export interface GridMutationContext<T extends object> {
+    readonly resultSelection?: Readonly<ResultSelectionChange> | null;
     readonly source: GridEventSource;
     readonly change?: GridStateChange | null;
     readonly columns?: PreparedColumnTransaction<T> | null;

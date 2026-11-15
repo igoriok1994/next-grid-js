@@ -26,6 +26,19 @@ import {
     normalizeResultSelectionState,
 } from './GridStateV5.ts';
 import type { DetailState } from '../types';
+import type {
+    PivotState,
+    PivotDormantColumnState,
+    SuspendedGridViewState,
+    PivotResultFocusPosition,
+    SelectionStateV3,
+} from '../types';
+import {
+    normalizePivotState,
+    normalizePivotDormantColumns,
+    normalizeSuspendedPivotSource,
+    normalizePivotFocus,
+} from './GridPivotState.ts';
 import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
 import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusModel.ts';
 import { normalizeDetailState } from './GridDetailController.ts';
@@ -51,12 +64,18 @@ export function splitGridStateInput(
     detailRestore = false,
     pinnedTotalsRestore = false,
     regionFocus = false,
+    pivotRestore = false,
 ): {
     readonly processing: Readonly<GridStatePatch>;
     readonly columns?: Readonly<ColumnState>;
-    readonly selection?: Readonly<SelectionState>;
+    readonly selection?: Readonly<SelectionState | SelectionStateV3>;
     readonly hierarchy?: Readonly<HierarchyState>;
-    readonly focus?: Readonly<FullWidthFocusPosition | RegionFocusPosition> | null;
+    readonly focus?: Readonly<
+        FullWidthFocusPosition | RegionFocusPosition | PivotResultFocusPosition
+    > | null;
+    readonly pivot?: Readonly<PivotState>;
+    readonly dormantColumns?: readonly Readonly<PivotDormantColumnState>[];
+    readonly suspended?: Readonly<SuspendedGridViewState> | null;
     readonly details?: Readonly<DetailState>;
     readonly pinnedTotals?: false | Readonly<import('../types/layout').PinnedTotalsOptions>;
 } {
@@ -89,14 +108,20 @@ export function splitGridStateInput(
             detailRestore,
             pinnedTotalsRestore,
             regionFocus,
+            pivotRestore,
         );
         if (input.selection?.version === 3) {
-            normalizeResultSelectionState(input.selection);
-            throw new Error('Selection v3 activation requires the WP7 pivot interaction runtime');
+            normalizeResultSelectionState(input.selection, pivotRestore);
+            if (!pivotRestore)
+                throw new Error(
+                    'Selection v3 activation requires the WP7 pivot interaction runtime',
+                );
         }
         const legacy = Object.fromEntries(
             Object.entries(input).filter(
-                ([key]) => !(PHASE8_STATE_KEYS as readonly string[]).includes(key),
+                ([key]) =>
+                    !(PHASE8_STATE_KEYS as readonly string[]).includes(key) &&
+                    !(pivotRestore && input.selection?.version === 3 && key === 'selection'),
             ),
         );
         const result = splitGridStateInput({ ...legacy, version: 4 } as Extract<
@@ -105,6 +130,22 @@ export function splitGridStateInput(
         >);
         return {
             ...result,
+            ...(pivotRestore
+                ? {
+                      ...(input.pivot === undefined
+                          ? {}
+                          : { pivot: normalizePivotState(input.pivot) }),
+                      ...(input.suspended === undefined
+                          ? {}
+                          : { suspended: normalizeSuspendedPivotSource(input.suspended) }),
+                      ...(input.dormantColumns === undefined
+                          ? {}
+                          : { dormantColumns: normalizePivotDormantColumns(input.dormantColumns) }),
+                      ...(input.selection?.version === 3
+                          ? { selection: normalizeResultSelectionState(input.selection, true) }
+                          : {}),
+                  }
+                : {}),
             ...(pinnedTotalsRestore && Object.prototype.hasOwnProperty.call(input, 'pinnedTotals')
                 ? { pinnedTotals: normalizePinnedTotals(input.pinnedTotals) }
                 : {}),
@@ -112,11 +153,13 @@ export function splitGridStateInput(
             Object.prototype.hasOwnProperty.call(input, 'focus')
                 ? {
                       focus:
-                          input.focus === null
-                              ? null
-                              : input.focus?.kind === 'region'
-                                ? normalizeRegionFocus(input.focus)
-                                : normalizeFullWidthFocus(input.focus as FullWidthFocusPosition),
+                          input.focus?.kind === 'pivotResult' && pivotRestore
+                              ? normalizePivotFocus(input.focus)
+                              : input.focus === null
+                                ? null
+                                : input.focus?.kind === 'region'
+                                  ? normalizeRegionFocus(input.focus)
+                                  : normalizeFullWidthFocus(input.focus as FullWidthFocusPosition),
                   }
                 : undefined),
             ...(detailRestore && Object.prototype.hasOwnProperty.call(input, 'details')
@@ -228,13 +271,20 @@ export class GridStateModel {
         return this.state;
     }
 
-    preparePatch(patch: Readonly<GridStatePatch>): GridStateChange | null {
+    preparePatch(
+        patch: Readonly<GridStatePatch>,
+        hasSortColumn = this.hasColumn,
+    ): GridStateChange | null {
         assertRecord(patch, 'Grid state patch');
         assertKnownKeys(patch, PATCH_KEYS, 'Grid state patch');
         if (patch.version !== 1) throw new Error('Grid state version must be 1');
 
         const previousState = this.state;
-        const nextState = createState({ ...previousState, ...patch }, this.hasColumn);
+        const nextState = createState(
+            { ...previousState, ...patch },
+            this.hasColumn,
+            hasSortColumn,
+        );
         this.validateState(nextState);
         if (statesEqual(previousState, nextState)) return null;
 
@@ -278,6 +328,7 @@ function statesEqual(left: unknown, right: unknown): boolean {
 function createState(
     value: Readonly<GridStatePatch>,
     hasColumn: (colId: string) => boolean,
+    hasSortColumn = hasColumn,
 ): Readonly<GridState> {
     assertRecord(value, 'Grid state');
     assertKnownKeys(value, PATCH_KEYS, 'Grid state');
@@ -292,8 +343,8 @@ function createState(
 
     return Object.freeze({
         version: 1,
-        sort: cloneSortModel(value.sort, hasColumn),
-        filters: cloneFilterModel(value.filters, hasColumn),
+        sort: cloneSortModel(value.sort, hasSortColumn),
+        filters: snapshotFilterModel(value.filters, hasColumn),
         quickFilter: normalizeQuickFilter(value.quickFilter),
         pagination: clonePaginationState(value.pagination),
     });
@@ -303,7 +354,7 @@ function cloneState(state: Readonly<GridState>): Readonly<GridState> {
     return Object.freeze({
         version: 1,
         sort: Object.freeze(state.sort.map((item) => Object.freeze({ ...item }))),
-        filters: cloneFilterModel(state.filters, () => true),
+        filters: snapshotFilterModel(state.filters, () => true),
         quickFilter: state.quickFilter,
         pagination: Object.freeze({ ...state.pagination }),
     });
@@ -330,7 +381,7 @@ function cloneSortModel(sort: SortModel, hasColumn: (colId: string) => boolean):
     );
 }
 
-function cloneFilterModel(
+export function snapshotFilterModel(
     filters: FilterModel,
     hasColumn: (colId: string) => boolean,
 ): FilterModel {

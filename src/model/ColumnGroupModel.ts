@@ -105,6 +105,12 @@ export class ColumnGroupModel {
         this.definitions = Object.freeze(roots);
     }
 
+    clearLayoutCache(): void {
+        this.cachedLayout = null;
+        for (const surface of ['start', 'center', 'end'] as const)
+            this.fragments[surface].length = 0;
+    }
+
     getDepth(): number {
         return this.depth;
     }

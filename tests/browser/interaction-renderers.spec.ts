@@ -867,9 +867,13 @@ test('consumer native button activation is not a row-selection or grid keyboard 
         false,
     ]);
     expect(
-        await page.evaluate(
-            () => (Reflect.get(window, 'rendererProbe') as Probe).grid.getSelectionState().rowIds,
-        ),
+        await page.evaluate(() => {
+            const selection = (
+                Reflect.get(window, 'rendererProbe') as Probe
+            ).grid.getSelectionState();
+            if (selection.version === 3) throw new Error('Expected source selection');
+            return selection.rowIds;
+        }),
     ).toEqual([]);
     await expect(button).toHaveText('#3');
 });

@@ -36,7 +36,7 @@ const CELL_DATA_TYPES = new Set<CellDataType>([
 ]);
 
 export interface NormalizedColumn<T extends object> {
-    readonly kind?: 'selection' | 'hierarchy';
+    readonly kind?: 'selection' | 'hierarchy' | 'pivotGroup' | 'pivotResult';
     readonly colId: string;
     readonly key?: keyof T & string;
     readonly name: string;
@@ -88,7 +88,34 @@ export interface HierarchyColumnDefinition {
     readonly isResizable: boolean;
 }
 
+export interface PivotColumnDefinition {
+    readonly kind: 'pivotGroup' | 'pivotResult';
+    readonly colId: string;
+    readonly name: string;
+    readonly width?: number;
+    readonly minWidth?: number;
+    readonly maxWidth?: number;
+    readonly flex?: number | null;
+    readonly pinned?: ColumnPin;
+    readonly isMovable?: boolean;
+    readonly isResizable?: boolean;
+}
+
+interface PivotSourceColumns<T extends object> {
+    readonly definitions: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+    readonly columns: readonly Readonly<NormalizedColumn<T>>[];
+    readonly hierarchy: Readonly<NormalizedColumn<T>> | null;
+    readonly initial: Readonly<ColumnStateItem> | null;
+    readonly state: Readonly<ColumnState>;
+}
+
 export class ColumnModel<T extends object> {
+    private pivotColumns: readonly Readonly<NormalizedColumn<T>>[] | null = null;
+    private sourceVisualState: Readonly<ColumnState> | null = null;
+    private pivotLookup: {
+        columns: readonly Readonly<NormalizedColumn<T>>[];
+        byId: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+    } | null = null;
     private selectionColumn: Readonly<NormalizedColumn<T>> | null;
     private hierarchyColumn: Readonly<NormalizedColumn<T>> | null = null;
     private hierarchyDefinition: Readonly<NormalizedColumn<T>> | null = null;
@@ -114,6 +141,8 @@ export class ColumnModel<T extends object> {
             readonly hierarchyColumn: Readonly<NormalizedColumn<T>> | null;
             readonly hierarchyDefinition: Readonly<NormalizedColumn<T>> | null;
             readonly hierarchyInitialState: Readonly<ColumnStateItem> | null;
+            readonly pivotColumns: readonly Readonly<NormalizedColumn<T>>[] | null;
+            readonly sourceVisualState: Readonly<ColumnState> | null;
         }
     >();
 
@@ -296,6 +325,226 @@ export class ColumnModel<T extends object> {
         return this.state;
     }
 
+    preparePivotColumns(
+        definitions: readonly Readonly<PivotColumnDefinition>[] | null,
+        context: Readonly<ColumnLayoutContext> = this.layout.context,
+        restore?: Readonly<ColumnState>,
+        source?: Readonly<PivotSourceColumns<T>>,
+    ): PreparedColumnTransaction<T> | null {
+        this.assertActive();
+        if (definitions === null) {
+            if (this.pivotColumns === null && !source)
+                return restore
+                    ? this.prepareColumnRestore(restore, context)
+                    : this.prepareReflow(context);
+            const base = source?.state ?? this.sourceVisualState!;
+            const state = restore ?? base;
+            this.assertCompleteRestore(state, base.columns.length);
+            const normalized = this.normalizeColumnPatch(
+                { version: 1, columns: state.columns, applyOrder: true },
+                base,
+                source?.definitions ?? this.columnsById,
+                source?.hierarchy?.colId ?? this.hierarchyColumn?.colId,
+            );
+            return this.prepare(
+                normalized,
+                context,
+                false,
+                source?.definitions ?? this.columnsById,
+                source ? source.hierarchy : this.hierarchyDefinition,
+                source ? source.initial : this.hierarchyInitialState,
+                null,
+                null,
+                source,
+            );
+        }
+        if (!Array.isArray(definitions)) throw new Error('Pivot columns must be an array');
+        const ids = new Set<string>();
+        const next = Object.freeze(
+            definitions.map((definition: Readonly<PivotColumnDefinition>) => {
+                assertRecord(definition, 'Pivot column');
+                assertProperties(
+                    definition,
+                    [
+                        'kind',
+                        'colId',
+                        'name',
+                        'width',
+                        'minWidth',
+                        'maxWidth',
+                        'flex',
+                        'pinned',
+                        'isMovable',
+                        'isResizable',
+                    ],
+                    'Pivot column',
+                );
+                if (
+                    (definition.kind !== 'pivotGroup' && definition.kind !== 'pivotResult') ||
+                    typeof definition.colId !== 'string' ||
+                    !definition.colId.trim() ||
+                    typeof definition.name !== 'string'
+                )
+                    throw new Error('Invalid pivot visual column');
+                if (
+                    ids.has(definition.colId) ||
+                    this.columnsById.has(definition.colId) ||
+                    this.selectionColumn?.colId === definition.colId
+                )
+                    throw new Error(`Pivot column ID collision "${definition.colId}"`);
+                ids.add(definition.colId);
+                const column: Readonly<NormalizedColumn<T>> = Object.freeze({
+                    kind: definition.kind,
+                    colId: definition.colId,
+                    name: definition.name,
+                    width:
+                        definition.width ??
+                        (definition.kind === 'pivotGroup' ? 220 : DEFAULT_WIDTH),
+                    minWidth: definition.minWidth ?? 40,
+                    maxWidth: definition.maxWidth,
+                    flex: definition.flex ?? null,
+                    pinned: definition.pinned ?? null,
+                    isVisible: true,
+                    isMovable: definition.isMovable ?? true,
+                    isResizable: definition.isResizable ?? true,
+                    isSortable: definition.kind === 'pivotResult',
+                    isFilterable: false,
+                    isEditable: false,
+                    cellDataType: 'auto',
+                    valueVersion: 0,
+                });
+                validateShared(column, column.colId);
+                return column;
+            }),
+        );
+        if (next.filter((column) => column.kind === 'pivotGroup').length > 1)
+            throw new Error('Pivot admits one structural group column');
+        const byId = new Map(next.map((column) => [column.colId, column]));
+        const current = this.pivotColumns ? this.state.columns : [];
+        const items = [
+            ...current.filter((item) => byId.has(item.colId)),
+            ...next
+                .filter((column) => !current.some((item) => item.colId === column.colId))
+                .map(columnStateItem),
+        ];
+        let state = freezeState(items);
+        if (restore) {
+            this.assertCompleteRestore(restore, next.length);
+            // Restore may have all measures hidden; reconciliation reveals the first canonical one.
+            const patched = restore.columns.map((item) => ({ ...item }));
+            const measures = next.filter((column) => column.kind === 'pivotResult');
+            if (
+                measures.length &&
+                !patched.some(
+                    (item) => item.isVisible && byId.get(item.colId)?.kind === 'pivotResult',
+                )
+            ) {
+                const first = patched.find((item) => item.colId === measures[0].colId);
+                if (first) first.isVisible = true;
+            }
+            state = this.normalizeColumnPatch(
+                { version: 1, columns: patched, applyOrder: true },
+                state,
+                byId,
+                next.find((column) => column.kind === 'pivotGroup')?.colId,
+            );
+        }
+        if (
+            !source &&
+            sameState(state.columns, this.state.columns) &&
+            this.pivotColumns &&
+            next.length === this.pivotColumns.length &&
+            next.every((column, i) => {
+                const old = this.pivotColumns![i];
+                return (
+                    column.colId === old.colId &&
+                    column.kind === old.kind &&
+                    column.name === old.name &&
+                    column.minWidth === old.minWidth &&
+                    column.maxWidth === old.maxWidth &&
+                    column.isMovable === old.isMovable &&
+                    column.isResizable === old.isResizable
+                );
+            })
+        )
+            return this.prepareReflow(context);
+        return this.prepare(
+            state,
+            context,
+            false,
+            byId,
+            source ? source.hierarchy : this.hierarchyDefinition,
+            source ? source.initial : this.hierarchyInitialState,
+            next,
+            source?.state ?? this.sourceVisualState ?? this.state,
+            source,
+        );
+    }
+
+    preparePivotSourceColumns(
+        definition: Readonly<HierarchyColumnDefinition> | null,
+        restore?: Readonly<ColumnState>,
+    ): Readonly<PivotSourceColumns<T>> {
+        this.assertActive();
+        const hierarchy = definition ? this.normalizeHierarchyColumn(definition) : null;
+        const initial = hierarchy ? columnStateItem(hierarchy) : null;
+        const base = this.sourceVisualState ?? this.state;
+        const oldId = this.hierarchyColumn?.colId;
+        const definitions = new Map(this.columnsById);
+        if (oldId) definitions.delete(oldId);
+        if (hierarchy) definitions.set(hierarchy.colId, hierarchy);
+        const items = base.columns.filter((item) => item.colId !== oldId);
+        if (hierarchy)
+            items.unshift(base.columns.find((item) => item.colId === hierarchy.colId) ?? initial!);
+        let state = freezeState(items);
+        if (restore) {
+            this.assertCompleteRestore(restore, items.length);
+            state = this.normalizeColumnPatch(
+                { version: 1, columns: restore.columns, applyOrder: true },
+                state,
+                definitions,
+                hierarchy?.colId,
+            );
+        }
+        const stateById = new Map(state.columns.map((item) => [item.colId, item]));
+        const columns = Object.freeze(
+            this.columns.map((column) =>
+                Object.freeze({ ...column, ...stateById.get(column.colId) }),
+            ),
+        );
+        const normalizedHierarchy = hierarchy
+            ? Object.freeze({ ...hierarchy, ...stateById.get(hierarchy.colId) })
+            : null;
+        const lookup = new Map(columns.map((column) => [column.colId, column]));
+        if (normalizedHierarchy) lookup.set(normalizedHierarchy.colId, normalizedHierarchy);
+        return Object.freeze({
+            definitions: lookup,
+            columns,
+            hierarchy: normalizedHierarchy,
+            initial,
+            state,
+        });
+    }
+
+    getVisualColumnById(colId: string): Readonly<NormalizedColumn<T>> | undefined {
+        return this.pivotColumns === null
+            ? this.getColumnById(colId)
+            : this.pivotColumns.find((column) => column.colId === colId);
+    }
+    hasVisualColumn(colId: string): boolean {
+        return this.getVisualColumnById(colId) !== undefined;
+    }
+
+    private visualDefinitions(): ReadonlyMap<string, Readonly<NormalizedColumn<T>>> {
+        if (this.pivotColumns === null) return this.columnsById;
+        if (this.pivotLookup?.columns !== this.pivotColumns)
+            this.pivotLookup = {
+                columns: this.pivotColumns,
+                byId: new Map(this.pivotColumns.map((column) => [column.colId, column])),
+            };
+        return this.pivotLookup.byId;
+    }
+
     prepareHierarchyColumn(
         definition: Readonly<HierarchyColumnDefinition> | null,
         context: Readonly<ColumnLayoutContext> = this.layout.context,
@@ -347,8 +596,9 @@ export class ColumnModel<T extends object> {
         const state = this.normalizeColumnPatch(
             patch,
             this.state,
-            this.columnsById,
-            this.hierarchyColumn?.colId,
+            this.visualDefinitions(),
+            this.pivotColumns?.find((column) => column.kind === 'pivotGroup')?.colId ??
+                this.hierarchyColumn?.colId,
         );
         return this.prepare(state, context, false);
     }
@@ -403,6 +653,13 @@ export class ColumnModel<T extends object> {
             if (!item) throw new Error(`Unknown column "${id}"`);
             return item;
         });
+        if (
+            [...definitions.values()].some((column) => column.kind === 'pivotResult') &&
+            !items.some(
+                (item) => item.isVisible && definitions.get(item.colId)?.kind === 'pivotResult',
+            )
+        )
+            throw new Error('At least one visible measure column is required');
         return sameState(items, base.columns) ? base : freezeState(items);
     }
 
@@ -439,6 +696,21 @@ export class ColumnModel<T extends object> {
     prepareReset(
         context: Readonly<ColumnLayoutContext> = this.layout.context,
     ): PreparedColumnTransaction<T> | null {
+        if (this.pivotColumns)
+            return this.prepareColumnRestore(
+                freezeState(
+                    this.pivotColumns.map((column) =>
+                        columnStateItem({
+                            ...column,
+                            width: column.kind === 'pivotGroup' ? 220 : DEFAULT_WIDTH,
+                            isVisible: true,
+                            pinned: null,
+                            flex: null,
+                        }),
+                    ),
+                ),
+                context,
+            );
         const initial = this.hierarchyInitialState
             ? freezeState([this.hierarchyInitialState, ...this.initialState.columns])
             : this.initialState;
@@ -468,20 +740,25 @@ export class ColumnModel<T extends object> {
         this.hierarchyColumn = prepared.hierarchyColumn;
         this.hierarchyDefinition = prepared.hierarchyDefinition;
         this.hierarchyInitialState = prepared.hierarchyInitialState;
+        this.pivotColumns = prepared.pivotColumns;
+        this.sourceVisualState = prepared.sourceVisualState;
     }
 
     private prepare(
         state: Readonly<ColumnState>,
         context: Readonly<ColumnLayoutContext>,
         external: boolean,
-        definitions: ReadonlyMap<string, Readonly<NormalizedColumn<T>>> = this.columnsById,
+        definitions: ReadonlyMap<string, Readonly<NormalizedColumn<T>>> = this.visualDefinitions(),
         hierarchyDefinition: Readonly<NormalizedColumn<T>> | null = this.hierarchyDefinition,
         hierarchyInitialState: Readonly<ColumnStateItem> | null = this.hierarchyInitialState,
+        pivotColumns: readonly Readonly<NormalizedColumn<T>>[] | null = this.pivotColumns,
+        sourceVisualState: Readonly<ColumnState> | null = this.sourceVisualState,
+        source?: Readonly<PivotSourceColumns<T>>,
     ): PreparedColumnTransaction<T> | null {
         this.assertActive();
         if (
             state === this.state &&
-            definitions === this.columnsById &&
+            definitions === this.visualDefinitions() &&
             hierarchyDefinition === this.hierarchyDefinition &&
             sameLayoutContext(context, this.layout.context)
         )
@@ -493,11 +770,14 @@ export class ColumnModel<T extends object> {
             this.layout.layoutVersion + 1,
             external,
             this.layout,
-            this.selectionColumn ?? undefined,
+            pivotColumns === null ? (this.selectionColumn ?? undefined) : undefined,
         );
         const stateById = new Map(state.columns.map((item) => [item.colId, item]));
-        const columns =
-            state === this.state
+        const columns = source
+            ? source.columns
+            : pivotColumns !== null || this.pivotColumns !== null
+              ? this.columns
+              : state === this.state
                 ? this.columns
                 : Object.freeze(
                       this.columns.map((column) => {
@@ -519,8 +799,11 @@ export class ColumnModel<T extends object> {
                         ...stateById.get(hierarchyDefinition.colId),
                     })
                   : null;
-        const columnsById =
-            state === this.state && definitions === this.columnsById
+        const columnsById = source
+            ? source.definitions
+            : pivotColumns !== null || this.pivotColumns !== null
+              ? this.columnsById
+              : state === this.state && definitions === this.columnsById
                 ? this.columnsById
                 : new Map(columns.map((column) => [column.colId, column]));
         if (columnsById !== this.columnsById && hierarchyColumn)
@@ -534,6 +817,15 @@ export class ColumnModel<T extends object> {
             hierarchyColumn,
             hierarchyDefinition,
             hierarchyInitialState,
+            pivotColumns:
+                pivotColumns === null
+                    ? null
+                    : Object.freeze(
+                          pivotColumns.map((column) =>
+                              Object.freeze({ ...column, ...stateById.get(column.colId) }),
+                          ),
+                      ),
+            sourceVisualState,
         });
         return change;
     }
@@ -542,6 +834,9 @@ export class ColumnModel<T extends object> {
         if (this.destroyed) return;
         this.destroyed = true;
         this.selectionColumn = null;
+        this.pivotColumns = null;
+        this.sourceVisualState = null;
+        this.pivotLookup = null;
         this.hierarchyColumn = null;
         this.hierarchyDefinition = null;
         this.hierarchyInitialState = null;
@@ -580,6 +875,10 @@ export class ColumnModel<T extends object> {
     }
 
     getRenderIndex(colId: string): number | undefined {
+        if (this.pivotColumns) {
+            const index = this.pivotColumns.findIndex((column) => column.colId === colId);
+            return index < 0 ? undefined : index;
+        }
         return this.selectionColumn?.colId === colId
             ? this.columns.length + (this.hierarchyColumn ? 1 : 0)
             : this.hierarchyColumn?.colId === colId
@@ -588,6 +887,7 @@ export class ColumnModel<T extends object> {
     }
 
     getRenderColumn(index: number): Readonly<NormalizedColumn<T>> | undefined {
+        if (this.pivotColumns) return this.pivotColumns[index];
         if (this.hierarchyColumn && index === this.columns.length) return this.hierarchyColumn;
         return index === this.columns.length + (this.hierarchyColumn ? 1 : 0)
             ? (this.selectionColumn ?? undefined)

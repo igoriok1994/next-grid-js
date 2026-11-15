@@ -35,6 +35,8 @@ export type FacadeContracts = [
     Assert<Equal<Public.PivotMeasure, Facade.PivotMeasure>>,
     Assert<Equal<Public.PivotOptions, Facade.PivotOptions>>,
     Assert<Equal<Public.PivotConfig, Facade.PivotConfig>>,
+    Assert<Equal<Public.PivotKeyParams<Invoice>, Facade.PivotKeyParams<Invoice>>>,
+    Assert<Equal<Public.PivotAggregateContext, Facade.PivotAggregateContext>>,
     Assert<Equal<Public.PivotState, Facade.PivotState>>,
     Assert<Equal<Public.PivotSchemaIdentity, Facade.PivotSchemaIdentity>>,
     Assert<Equal<Public.PivotResultRowKey, Facade.PivotResultRowKey>>,
@@ -52,6 +54,33 @@ export type FacadeContracts = [
     Assert<Equal<Public.CellSpanState, Facade.CellSpanState>>,
     Assert<Equal<Public.CellSpanSuppressionReason, Facade.CellSpanSuppressionReason>>,
 ];
+
+export function verifyPivotSourceIsolation(
+    node: Public.PivotResultNode,
+    getSourceKey: (params: Public.PivotKeyParams<Invoice>) => Public.HierarchyKeyValue,
+): void {
+    // @ts-expect-error A result has no application data.
+    void node.data;
+    // @ts-expect-error A result has no source index.
+    void node.sourceIndex;
+    // @ts-expect-error A pivot address cannot address source rows.
+    const source: Public.RowAddress = node.address;
+    // @ts-expect-error A result cannot substitute for T.
+    const invoice: Invoice = node;
+    // @ts-expect-error A result cannot enter a source-only getter.
+    getSourceKey(node);
+    void [source, invoice];
+}
+
+export const legacyAggregate: Public.AggregateDefinition = {
+    compute: ({ colId, node, values }) => (node === null ? colId : Array.from(values).length),
+};
+
+export const reservedPivotKeyGetter: NonNullable<Public.GridOptions<Invoice>['pivotKeyGetter']> = ({
+    axis,
+    colId,
+    data,
+}) => (axis === 'rowGroup' ? data.invoiceId : colId);
 
 export function verifyAddressNamespaces(
     api: Public.GridApi<Invoice>,

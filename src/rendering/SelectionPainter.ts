@@ -6,6 +6,46 @@ import type { GridValueError } from '../model/ValueService';
 import type { CellSelectionPreview } from '../grid/GridSelectionController';
 import type { RowSlot } from './RowPool';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
+import type { PivotResultRowAddress } from '../types';
+
+export function paintPivotRowSelection<T extends object>(
+    slot: RowSlot,
+    address: Readonly<PivotResultRowAddress>,
+    model: SelectionModel | null,
+    columns: ColumnModel<T>,
+): void {
+    for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end])
+        element?.classList.remove('grid-row-selected');
+    slot.element.removeAttribute('aria-selected');
+    if (slot.selection) {
+        slot.selection.rowId = null;
+        slot.selection.selected = null;
+        const checkbox = slot.selection.checkbox;
+        if (checkbox) {
+            checkbox.remove();
+            checkbox.hidden = true;
+            checkbox.disabled = true;
+            checkbox.checked = false;
+        }
+    }
+    const layout = columns.getLayoutSnapshot();
+    const selected = (colId: string | undefined): boolean =>
+        colId !== undefined && model?.isResultCellSelected(address, colId) === true;
+    for (const cell of slot.activeCells.values()) {
+        const active = selected(cell.colId ?? undefined);
+        cell.element.classList.remove('grid-cell-has-checkbox');
+        cell.selectionInlineEdges = active
+            ? (selected(columnAt(layout, cell.logicalColumnIndex - 1)) ? 0 : 4) |
+              (selected(columnAt(layout, cell.logicalColumnIndex + 1)) ? 0 : 8)
+            : 0;
+        if (cell.selectionActive !== active) {
+            cell.element.classList.toggle('grid-cell-selected', active);
+            cell.element.setAttribute('aria-selected', String(active));
+            cell.selectionActive = active;
+        }
+        cell.selectionVersion = model?.getVersion() ?? 0;
+    }
+}
 
 const RANGE_EDGES = [
     [1, 'grid-range-top'],

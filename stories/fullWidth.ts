@@ -8,7 +8,7 @@ import type {
     RemoteDataOptions,
     RemoteDatasource,
 } from '../src';
-import { createStoryGrid } from './lifecycle';
+import { createStoryGrid, sourceStorySelection } from './lifecycle';
 
 type Source = 'client' | 'grouped' | 'direct' | 'infinite';
 interface Shipment {
@@ -148,7 +148,7 @@ export function renderFullWidthStory(options: Readonly<Options> = {}): HTMLEleme
             status.textContent = `Error: ${failure}`;
             return;
         }
-        const selected = grid.getSelectionState().rowIds.length;
+        const selected = sourceStorySelection(grid.getSelectionState()).rowIds.length;
         const remote = grid.getDatasourceState();
         status.textContent = `${count.toLocaleString('en-US')} shipments | ${selected} selected${remote ? ` | ${remote.loadedRows} loaded` : ''}`;
     };

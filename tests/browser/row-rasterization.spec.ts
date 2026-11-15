@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Grid } from '../../src/grid/Grid.ts';
+import type { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
 import type { RowRenderer } from '../../src/rendering/RowRenderer.ts';
 import type { ViewportModel } from '../../src/rendering/ViewportModel.ts';
 import type { GridCommandPipeline } from '../../src/grid/GridCommandPipeline.ts';

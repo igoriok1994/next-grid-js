@@ -141,7 +141,10 @@ export class GridClipboardController<T extends object> {
     }
 
     private isRegionFocus(): boolean {
-        return this.options?.commands.getFocusPosition()?.kind === 'region';
+        return (
+            (this.options?.commands.getPivotView() !== null && this.options !== null) ||
+            this.options?.commands.getFocusPosition()?.kind === 'region'
+        );
     }
 
     private context(): ClipboardTargetContext {
@@ -180,6 +183,14 @@ export class GridClipboardController<T extends object> {
             if (requestedRaw !== undefined && typeof requestedRaw !== 'boolean')
                 throw new TypeError('Clipboard copy options only accept raw boolean');
             const raw = requestedRaw ?? options.config.copyMode === 'raw';
+            if (options.commands.getPivotView()) {
+                const text = options.commands.getPivotClipboardText(
+                    raw,
+                    options.config.maxCells,
+                    options.config.maxTextLength,
+                );
+                return text === null ? null : Object.freeze({ kind: 'region', text });
+            }
             const focus = options.commands.getFocusPosition();
             if (focus?.kind === 'region') {
                 if (options.commands.getPinnedRegionRank(focus.row) === undefined) return null;

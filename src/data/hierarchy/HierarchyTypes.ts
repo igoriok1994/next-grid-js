@@ -1,4 +1,5 @@
 import type { BaseColumnDef, FocusOptions, RowAddress, ScrollAlignment } from '../../types';
+import type { PivotAggregateContext } from '../../types/pivot';
 
 export type HierarchyKeyValue = string | number | boolean | Date | null | undefined;
 export type AggregateValue = string | number | boolean | null;
@@ -123,6 +124,7 @@ export interface AggregateContext {
     readonly node: Readonly<HierarchyBranchKey> | null;
     readonly colId: string;
     readonly scope: AggregationScope;
+    readonly pivot?: Readonly<PivotAggregateContext>;
 }
 
 export interface AggregateParams extends AggregateContext {

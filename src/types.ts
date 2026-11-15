@@ -34,9 +34,15 @@ export type {
     CellSpanState,
 } from './types/layout';
 export type {
+    PivotCounts,
+    PivotExpansionState,
+    PivotGroupColumnOptions,
+    PivotValueFormatterParams,
     PivotMeasure,
     PivotOptions,
     PivotConfig,
+    PivotKeyParams,
+    PivotAggregateContext,
     PivotSchemaIdentity,
     PivotState,
     PivotResultRowKey,
@@ -208,6 +214,7 @@ export type {
     GridEventBase,
     ColumnStateChangedEvent,
     HierarchyChangedEvent,
+    PivotChangedEvent,
     DetailChangedEvent,
     PinnedRowsChangedEvent,
     SortChangedEvent,

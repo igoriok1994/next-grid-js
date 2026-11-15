@@ -22,7 +22,7 @@ export interface GridFocusControllerOptions {
     readonly getBoundTarget: (position: NonNullable<FocusPosition>) => HTMLElement | null;
     readonly getHeaderControls: (colId: string) => readonly HTMLElement[];
     readonly getBodyControl?: (
-        position: Extract<NonNullable<FocusPosition>, { kind: 'cell' }>,
+        position: Extract<NonNullable<FocusPosition>, { kind: 'cell' | 'pivotResult' }>,
     ) => HTMLElement | null;
     readonly getRegionControl?: (position: Readonly<RegionFocusPosition>) => HTMLElement | null;
     readonly onRegionCellClick?: (
@@ -51,7 +51,10 @@ export class GridFocusController {
     private control: { colId: string; key: string; previousColIds: readonly string[] } | null =
         null;
     private pendingControl = false;
-    private bodyControl: Extract<NonNullable<FocusPosition>, { kind: 'cell' }> | null = null;
+    private bodyControl: Extract<
+        NonNullable<FocusPosition>,
+        { kind: 'cell' | 'pivotResult' }
+    > | null = null;
     private pendingBodyControl = false;
     declare private regionControl?: Readonly<RegionFocusPosition>;
     declare private pendingRegionControl?: boolean;
@@ -157,7 +160,11 @@ export class GridFocusController {
                     return true;
                 }
             }
-            if (event.key === 'F2' && !event.shiftKey && position?.kind === 'cell') {
+            if (
+                event.key === 'F2' &&
+                !event.shiftKey &&
+                (position?.kind === 'cell' || position?.kind === 'pivotResult')
+            ) {
                 const control = options.getBodyControl?.(position);
                 if (!control) return false;
                 this.bodyControl = { ...position };
@@ -177,7 +184,10 @@ export class GridFocusController {
         }
         if (target && isBodyControl(target)) {
             const position = options.getPosition();
-            if (position?.kind !== 'cell' || options.getBodyControl?.(position) !== target)
+            if (
+                (position?.kind !== 'cell' && position?.kind !== 'pivotResult') ||
+                options.getBodyControl?.(position) !== target
+            )
                 return false;
             if (event.key === 'Escape' || (event.key === 'F2' && !event.shiftKey)) {
                 this.requestDomFocus();
@@ -308,7 +318,9 @@ export class GridFocusController {
             const current = options.getPosition();
             const previous = this.bodyControl;
             const control =
-                previous && current?.kind === 'cell' && focusPositionsEqual(current, previous)
+                previous &&
+                (current?.kind === 'cell' || current?.kind === 'pivotResult') &&
+                focusPositionsEqual(current, previous)
                     ? options.getBodyControl?.(current)
                     : null;
             if (this.ownsNavigationFocus() && control) this.focusElement(control);
@@ -555,14 +567,16 @@ export class GridFocusController {
             if (colId && Number.isSafeInteger(index) && index >= 0) {
                 const position = options.getPosition();
                 this.bodyControl =
-                    position?.kind === 'cell' && position.displayIndex === index
-                        ? { ...position, colId }
-                        : {
-                              kind: 'cell',
-                              displayIndex: index,
-                              colId,
-                              rowId: null,
-                          };
+                    position?.kind === 'pivotResult'
+                        ? position
+                        : position?.kind === 'cell' && position.displayIndex === index
+                          ? { ...position, colId }
+                          : {
+                                kind: 'cell',
+                                displayIndex: index,
+                                colId,
+                                rowId: null,
+                            };
             }
         }
         const target = this.element(event.target)?.closest<HTMLElement>('[data-header-control]');

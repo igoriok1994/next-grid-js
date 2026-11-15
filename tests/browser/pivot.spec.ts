@@ -1,0 +1,626 @@
+import { expect, test } from '@playwright/test';
+
+for (const direction of ['ltr', 'rtl']) {
+    for (const mode of ['fixed', 'fractional', 'scaled']) {
+        test(`pivot scroll anchor follows expansion, sort and collapsed parent (${direction}/${mode})`, async ({
+            page,
+        }) => {
+            await page.goto(
+                `/pivot.html?initial&direction=${direction}${mode === 'fractional' ? '&heights' : ''}`,
+            );
+            await expect(page.locator('#status')).toHaveText('ready');
+            const result = await page.evaluate(async (mode) => {
+                const f = await import('./pivot.ts');
+                f.recreate(undefined, {
+                    rowData: Array.from({ length: 300 }, (_, i) => ({
+                        id: `a${i}`,
+                        group: `G${String(i).padStart(3, '0')}`,
+                        key: 'Q1',
+                        amount: i + 1,
+                    })),
+                    pivot: f.config,
+                });
+                const frame = (): Promise<void> =>
+                    new Promise((resolve) =>
+                        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                    );
+                await frame();
+                const viewport = Reflect.get(
+                    f.grid,
+                    'viewportModel',
+                ) as import('../../src/rendering/ViewportModel').ViewportModel;
+                const surfaces = Reflect.get(
+                    f.grid,
+                    'surfaceCoordinator',
+                ) as import('../../src/rendering/SurfaceCoordinator').SurfaceCoordinator;
+                const commands = Reflect.get(
+                    f.grid,
+                    'commandPipeline',
+                ) as import('../../src/grid/GridCommandPipeline').GridCommandPipeline<{
+                    id: string;
+                    group: string;
+                    key: string;
+                    amount: number;
+                }>;
+                if (mode === 'scaled') {
+                    Reflect.set(viewport, 'maxPhysicalHeight', 5000);
+                    f.grid.refreshRows();
+                    await frame();
+                }
+                const ids = f.grid
+                    .getState()
+                    .columns.columns.filter((c) => c.colId.startsWith('["pivotColumn"'))
+                    .map((c) => c.colId);
+                for (const id of ids) f.grid.setColumnWidth(id, 800);
+                await frame();
+                let view = commands.getPivotView()!;
+                surfaces.writeOffsets(80, 0);
+                document.querySelector<HTMLElement>('.grid-body-viewport')!.scrollTop =
+                    viewport.getPhysicalScrollTop(
+                        view.getRowGeometry().offsetOf(120) + 13,
+                        view.getCounts().pageRows,
+                    );
+                await frame();
+                const old = view.getRowGeometry();
+                const logical = viewport.getVerticalScrollState(
+                    old.dataCount,
+                    old,
+                ).logicalScrollTop;
+                const rank = old.slotAt(logical)!;
+                const row = view.getRowAddress(rank)!;
+                const intra = logical - old.offsetOf(rank);
+                const keys = f.stats.keys,
+                    values = f.stats.values;
+                const deltas: number[] = [],
+                    horizontal: number[] = [];
+                const check = (
+                    address: Readonly<import('../../src').PivotResultRowAddress>,
+                    intra: number,
+                ): void => {
+                    view = commands.getPivotView()!;
+                    const rank = view.getDisplayIndex(address);
+                    if (rank === undefined)
+                        throw new Error('Expected anchored result to remain on this page');
+                    const expected = viewport.getPhysicalScrollTop(
+                        view.getRowGeometry().offsetOf(rank) + intra,
+                        view.getCounts().pageRows,
+                    );
+                    deltas.push(Math.abs(surfaces.getNativeOffsets().scrollTop - expected));
+                    horizontal.push(Math.abs(surfaces.getViewportSnapshot().scrollLeft - 80));
+                };
+                f.grid.expandAllGroups();
+                await frame();
+                check(row, intra);
+                f.grid.setSortModel([{ colId: ids[0], direction: 'desc' }]);
+                await frame();
+                check(row, intra);
+                const totalRank = view.getDisplayIndex(row)! + 1;
+                const total = view.getRowAddress(totalRank)!;
+                if (total.key.totalKind !== 'groupTotal')
+                    throw new Error('Missing terminal subtotal');
+                document.querySelector<HTMLElement>('.grid-body-viewport')!.scrollTop =
+                    viewport.getPhysicalScrollTop(
+                        view.getRowGeometry().offsetOf(totalRank) + 13,
+                        view.getCounts().pageRows,
+                    );
+                await frame();
+                f.grid.collapseAllGroups();
+                await frame();
+                check(row, 0);
+                f.grid.setPaginationState({ enabled: true, page: 1, pageSize: 100 });
+                await frame();
+                return {
+                    deltas,
+                    horizontal,
+                    top: surfaces.getNativeOffsets().scrollTop,
+                    keys: f.stats.keys - keys,
+                    values: f.stats.values - values,
+                    wrong: f.stats.wrongCallbacks,
+                };
+            }, mode);
+            for (const delta of [...result.deltas, ...result.horizontal])
+                expect(delta, JSON.stringify(result)).toBeLessThanOrEqual(1);
+            expect(result.top).toBe(0);
+            expect(result.keys).toBe(0);
+            expect(result.values).toBe(0);
+            expect(result.wrong).toBe(0);
+        });
+    }
+
+    test(`pivot anchor survives one native repair and yields to a newer scroll (${direction})`, async ({
+        page,
+    }) => {
+        await page.goto(`/pivot.html?initial&heights&direction=${direction}`);
+        await expect(page.locator('#status')).toHaveText('ready');
+        const result = await page.evaluate(async () => {
+            const f = await import('./pivot.ts');
+            f.recreate(undefined, {
+                rowData: Array.from({ length: 300 }, (_, i) => ({
+                    id: `a${i}`,
+                    group: `G${String(i).padStart(3, '0')}`,
+                    key: 'Q1',
+                    amount: i + 1,
+                })),
+                pivot: f.config,
+            });
+            const frame = (): Promise<void> =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                );
+            await frame();
+            const viewport = Reflect.get(
+                f.grid,
+                'viewportModel',
+            ) as import('../../src/rendering/ViewportModel').ViewportModel;
+            const surfaces = Reflect.get(
+                f.grid,
+                'surfaceCoordinator',
+            ) as import('../../src/rendering/SurfaceCoordinator').SurfaceCoordinator;
+            const commands = Reflect.get(
+                f.grid,
+                'commandPipeline',
+            ) as import('../../src/grid/GridCommandPipeline').GridCommandPipeline<{
+                id: string;
+                group: string;
+                key: string;
+                amount: number;
+            }>;
+            const view = commands.getPivotView()!;
+            const start = view.getRowGeometry().offsetOf(120) + 13;
+            document.querySelector<HTMLElement>('.grid-body-viewport')!.scrollTop =
+                viewport.getPhysicalScrollTop(start, view.getCounts().pageRows);
+            await frame();
+            const top = viewport.getVerticalScrollState(
+                view.getCounts().pageRows,
+                view.getRowGeometry(),
+            ).logicalScrollTop;
+            const rank = view.getRowGeometry().slotAt(top)!;
+            const row = view.getRowAddress(rank)!;
+            const intra = top - view.getRowGeometry().offsetOf(rank);
+            const write = surfaces.writeOffsets;
+            let failures = 0;
+            surfaces.writeOffsets = (left, top): void => {
+                if (!failures++) throw new Error('anchor write fault');
+                write.call(surfaces, left, top);
+            };
+            const events = f.stats.events.filter((e) => e === 'pivotChanged').length;
+            f.grid.expandAllGroups();
+            surfaces.writeOffsets = write;
+            await frame();
+            await frame();
+            const next = commands.getPivotView()!;
+            const expected = viewport.getPhysicalScrollTop(
+                next.getRowGeometry().offsetOf(next.getDisplayIndex(row)!) + intra,
+                next.getCounts().pageRows,
+            );
+            const repairDelta = Math.abs(surfaces.getNativeOffsets().scrollTop - expected);
+            const eventDelta = f.stats.events.filter((e) => e === 'pivotChanged').length - events;
+            const presentation = Reflect.get(f.grid, 'presentation');
+            const services = Reflect.get(presentation, 'services') as {
+                validatePoolCapacity: (...args: unknown[]) => void;
+            };
+            const validate = services.validatePoolCapacity;
+            services.validatePoolCapacity = (...args): void => {
+                validate(...args);
+                surfaces.writeOffsets(0, 100);
+            };
+            f.grid.collapseAllGroups();
+            services.validatePoolCapacity = validate;
+            await frame();
+            return {
+                repairDelta,
+                eventDelta,
+                failures,
+                top: surfaces.getNativeOffsets().scrollTop,
+            };
+        });
+        expect(result.repairDelta).toBeLessThanOrEqual(1);
+        expect(result.eventDelta).toBe(1);
+        expect(result.failures).toBe(1);
+        expect(result.top).toBe(100);
+        await expect(page.getByText('Unable to display rows', { exact: true })).toHaveCount(0);
+    });
+}
+
+test('empty, explicit-total and all-filtered pivot schemas bind without fabricated cells', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?initial');
+    await expect(page.locator('#status')).toHaveText('ready');
+    const empty = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.recreate(undefined, {
+            rowData: [],
+            pivot: { ...f.config, rowTotals: false, columnTotals: false, groupTotals: false },
+        });
+        return f.grid.getPivotCounts();
+    });
+    expect(empty).toMatchObject({ sourceRows: 0, matchingRows: 0, pageRows: 0, resultColumns: 0 });
+    await expect(page.locator('.grid-cell[role=gridcell]')).toHaveCount(0);
+    const total = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.grid.setPivot(f.config);
+        return { counts: f.grid.getPivotCounts(), node: f.grid.getDisplayedPivotNode(0) };
+    });
+    expect(total.counts).toMatchObject({ sourceRows: 0, pageRows: 1, resultColumns: 1 });
+    expect(total.node?.address.key.totalKind).toBe('grandTotal');
+    const filtered = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.recreate(undefined, {
+            rowData: f.data,
+            pivot: { ...f.config, rowTotals: false, columnTotals: false, groupTotals: false },
+        });
+        f.grid.setFilterModel({ group: { type: 'text', operator: 'equals', value: 'missing' } });
+        return f.grid.getPivotCounts();
+    });
+    expect(filtered).toMatchObject({
+        sourceRows: 120,
+        matchingRows: 0,
+        pageRows: 0,
+        resultColumns: 4,
+    });
+    await expect(page.locator('.grid-cell[role=gridcell]')).toHaveCount(0);
+});
+
+test('pivot formatter failure remains cell-local and recovers on refresh', async ({ page }) => {
+    await page.goto('/pivot.html?initial');
+    await expect(page.locator('#status')).toHaveText('ready');
+    await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.stats.failFormatter = true;
+        f.grid.refreshRows();
+    });
+    await expect(page.locator('.grid-cell-error').first()).toBeVisible();
+    await expect(page.getByText('Unable to display rows', { exact: true })).toHaveCount(0);
+    await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.stats.failFormatter = false;
+        f.grid.refreshRows();
+    });
+    await expect(page.locator('.grid-cell-error')).toHaveCount(0);
+    expect(await page.evaluate(async () => (await import('./pivot.ts')).stats.wrongCallbacks)).toBe(
+        0,
+    );
+});
+
+test('retained destroyed pivot releases source rows and accepted result views', async ({
+    page,
+    browserName,
+}) => {
+    await page.goto('/pivot.html');
+    await expect(page.locator('#status')).toHaveText('ready');
+    const hadView = await page.evaluate(async () => {
+        const fixture = await import('./pivot.ts');
+        const Constructor = fixture.grid.constructor as typeof import('../../src').Grid;
+        fixture.grid.destroy();
+        const row = { id: 'retention', group: 'A', key: 'Q1', amount: 1 };
+        const grid = new Constructor({
+            container: document.querySelector<HTMLElement>('#grid')!,
+            rowData: [row],
+            columnDefs: [{ key: 'group' }, { key: 'key' }, { key: 'amount' }],
+            pivot: fixture.config,
+        });
+        await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const hadView = Reflect.get(Reflect.get(grid, 'rowRenderer'), 'activePivot') !== null;
+        grid.destroy();
+        Reflect.set(window, 'retiredPivot', { grid, row: new WeakRef(row) });
+        return hadView;
+    });
+    expect(hadView).toBe(true);
+    expect(
+        await page.evaluate(() =>
+            Reflect.get(
+                Reflect.get(Reflect.get(window, 'retiredPivot').grid, 'rowRenderer'),
+                'activePivot',
+            ),
+        ),
+    ).toBeNull();
+    if (browserName === 'chromium') {
+        const session = await page.context().newCDPSession(page);
+        await session.send('HeapProfiler.collectGarbage');
+        await session.send('HeapProfiler.collectGarbage');
+        expect(
+            await page.evaluate(() => Boolean(Reflect.get(window, 'retiredPivot').row.deref())),
+        ).toBe(false);
+        await session.detach();
+    }
+    expect(
+        await page.evaluate(() => Reflect.get(window, 'retiredPivot').grid.getPivotCounts()),
+    ).toBeNull();
+    await expect(page.locator('.grid-container')).toHaveCount(0);
+});
+
+for (const direction of ['ltr', 'rtl']) {
+    test(`client pivot binds shared pools and headers through public entry/expansion/exit ${direction}`, async ({
+        page,
+    }) => {
+        await page.goto(`/pivot.html?direction=${direction}`);
+        await expect(page.locator('#status')).toHaveText('ready');
+        const before = await page.evaluate(async () => {
+            const f = await import('./pivot.ts');
+            f.enter();
+            return { counts: f.grid.getPivotCounts(), keys: f.stats.keys, values: f.stats.values };
+        });
+        expect(before.counts?.pageRows).toBe(7);
+        await expect(page.locator('[role=treegrid]')).toHaveCount(1);
+        await expect(page.locator('.grid-header-group-cell:visible')).toHaveCount(5);
+        await expect(page.locator('.grid-row[data-node-kind=pivotResult][role=row]')).toHaveCount(
+            7,
+        );
+        await expect(page.locator('.grid-row[data-node-kind=pivotResult]')).toHaveCount(21);
+        expect(
+            await page.evaluate(async () => (await import('./pivot.ts')).stats.wrongCallbacks),
+        ).toBe(0);
+        await page
+            .locator('.grid-row[role=row][data-row-index="0"] .grid-group-toggle:visible')
+            .click();
+        await expect
+            .poll(async () =>
+                page.evaluate(
+                    async () => (await import('./pivot.ts')).grid.getPivotCounts()?.pageRows,
+                ),
+            )
+            .toBe(8);
+        const after = await page.evaluate(async () => {
+            const f = await import('./pivot.ts');
+            return {
+                keys: f.stats.keys,
+                values: f.stats.values,
+                node: f.grid.getDisplayedPivotNode(1),
+            };
+        });
+        expect(after.keys).toBe(before.keys);
+        expect(after.values).toBe(before.values);
+        expect(after.node?.address.key.totalKind).toBe('groupTotal');
+        await page.evaluate(async () => (await import('./pivot.ts')).grid.setPivot(false));
+        await expect(page.locator('[role=grid]')).toHaveCount(1);
+        await expect(page.locator('.grid-header-group-cell:visible')).toHaveCount(0);
+        await expect(page.locator('.grid-cell[data-column-id=amount]').first()).not.toHaveText('');
+    });
+}
+
+test('client constructor, v5 restore, result focus/range/copy and domain history use the production owners', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?initial&heights&pins');
+    await expect(page.locator('#status')).toHaveText('ready');
+    await expect(page.locator('.grid-pinned-rows-top [role=row]')).toHaveCount(0);
+    await expect(page.locator('.grid-pinned-rows-bottom [role=row]')).toHaveCount(1);
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const state = f.snapshot();
+        const first = f.grid.getDisplayedPivotNode(0)!;
+        const id = state.columns.columns.find((column) =>
+            column.colId.startsWith('["pivotColumn"'),
+        )!.colId;
+        const cell = {
+            row: first.address,
+            column: {
+                kind: 'pivotColumn' as const,
+                schemaKey: first.address.key.schemaKey,
+                colId: id,
+            },
+        };
+        const focus = f.grid.setFocusedPivotCell(cell);
+        const range = f.grid.setPivotCellRange(cell, cell);
+        const text = f.grid.getClipboardText();
+        const raw = f.grid.getClipboardText({ raw: true });
+        const selected = f.grid.getSelectionState();
+        const saved = f.snapshot();
+        f.grid.setPivot(false);
+        f.grid.applyState(saved);
+        const restored = f.snapshot();
+        f.grid.applyCellChanges([
+            { cell: { row: { rowId: 'r0' }, colId: 'amount' }, newValue: 100 },
+        ]);
+        const undo = f.grid.undo();
+        const redo = f.grid.redo();
+        return {
+            focus,
+            range,
+            text,
+            raw,
+            selected,
+            restored,
+            saved,
+            undo: undo.status,
+            redo: redo.status,
+            counts: f.grid.getPivotCounts(),
+            wrong: f.stats.wrongCallbacks,
+        };
+    });
+    expect(result.focus).toBe(true);
+    expect(result.range).toBe(true);
+    expect(result.text).toBe('$550');
+    expect(result.raw).toBe('550');
+    expect(result.selected.version).toBe(3);
+    expect(result.restored).toEqual(result.saved);
+    expect(result.undo).toBe('applied');
+    expect(result.redo).toBe('applied');
+    expect(result.counts?.bodyRows).toBe(6);
+    expect(result.wrong).toBe(0);
+    await expect(page.locator('.grid-cell.grid-cell-error')).toHaveCount(0);
+});
+
+for (const direction of ['ltr', 'rtl']) {
+    test(`result layout, source filters, atomic rejection and read-only clipboard ${direction}`, async ({
+        page,
+    }) => {
+        await page.goto(`/pivot.html?initial&direction=${direction}`);
+        await expect(page.locator('#status')).toHaveText('ready');
+        const result = await page.evaluate(async () => {
+            const f = await import('./pivot.ts');
+            const original = f.snapshot();
+            const columns = original.columns.columns.filter((column) =>
+                column.colId.startsWith('["pivotColumn"'),
+            );
+            const first = columns[0].colId;
+            f.grid.setColumnWidth(first, 190);
+            f.grid.setColumnPinned(first, 'end');
+            f.grid.moveColumn(first, original.columns.columns.length - 1);
+            f.grid.setColumnVisibility(columns[1].colId, false);
+            const layout = f.snapshot();
+            f.grid.setFilterModel({
+                group: { type: 'text', operator: 'equals', value: 'Group 0' },
+            });
+            const filtered = f.grid.getPivotCounts();
+            f.grid.setFilterModel({});
+            const node = f.grid.getDisplayedPivotNode(0)!;
+            const cell = {
+                row: node.address,
+                column: {
+                    kind: 'pivotColumn' as const,
+                    schemaKey: node.address.key.schemaKey,
+                    colId: first,
+                },
+            };
+            f.grid.setFocusedPivotCell(cell);
+            f.grid.setPivotCellRange(cell, cell);
+            const before = f.snapshot();
+            let reads = 0;
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: {
+                    readText: async (): Promise<string> => {
+                        reads++;
+                        return '999';
+                    },
+                },
+            });
+            const pasted = await f.grid.pasteFromClipboard();
+            const deleted = f.grid.deleteSelectedCells();
+            let rejected = false;
+            try {
+                f.grid.setPivotColumnLimit(1);
+            } catch {
+                rejected = true;
+            }
+            const after = f.snapshot();
+            f.grid.applyState(original);
+            return {
+                layout,
+                first,
+                filtered,
+                reads,
+                pasted: pasted?.status,
+                deleted: deleted?.status,
+                rejected,
+                before,
+                after,
+                restored: f.snapshot(),
+                original,
+                wrong: f.stats.wrongCallbacks,
+            };
+        });
+        expect(
+            result.layout.columns.columns.find((column) => column.colId === result.first),
+        ).toMatchObject({ width: 190, pinned: 'end' });
+        expect(result.filtered).toMatchObject({ matchingRows: 20, pageRows: 2 });
+        expect(result.reads).toBe(0);
+        expect(result.pasted).toBe('readonly');
+        expect(result.deleted).toBe('readonly');
+        expect(result.rejected).toBe(true);
+        expect(result.after).toEqual(result.before);
+        expect(result.restored).toEqual(result.original);
+        expect(result.wrong).toBe(0);
+        await expect(page.locator('.grid-cell.grid-cell-error')).toHaveCount(0);
+    });
+}
+
+test('late aggregate failure retains source history and accepted result in the real Grid', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?initial');
+    await expect(page.locator('#status')).toHaveText('ready');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.grid.setPivot({
+            ...f.config,
+            measures: [{ measureId: 'sales', colId: 'amount', aggFunc: 'guardedSum' }],
+        });
+        const before = f.snapshot();
+        const history = f.grid.getHistoryState();
+        const events = f.stats.events.length;
+        let rejected = false;
+        try {
+            f.grid.applyRowTransaction({
+                update: [{ rowId: f.data[0].id, data: { ...f.data[0], amount: -1 } }],
+            });
+        } catch {
+            rejected = true;
+        }
+        const after = f.snapshot();
+        const currentHistory = f.grid.getHistoryState();
+        const eventDelta = f.stats.events.length - events;
+        f.grid.setPivot(false);
+        return { rejected, before, after, history, currentHistory, eventDelta };
+    });
+    expect(result.rejected).toBe(true);
+    expect(result.after).toEqual(result.before);
+    expect(result.currentHistory).toEqual(result.history);
+    expect(result.eventDelta).toBe(0);
+    await expect(
+        page.locator('.grid-row[role=row][data-row-index="0"] .grid-cell[data-column-id=amount]'),
+    ).toHaveText('1');
+});
+
+test('real keyboard navigation and repeated pivot lifecycles retain bounded pools', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?initial&pins');
+    await expect(page.locator('#status')).toHaveText('ready');
+    await page.locator('.grid-row[role=row][data-row-index="0"] .grid-cell').nth(1).click();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    const input = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        return { focus: f.grid.getFocusPosition(), selection: f.grid.getSelectionState() };
+    });
+    expect(input.focus?.kind).toBe('pivotResult');
+    expect(input.selection.version).toBe(3);
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const capacities: number[] = [];
+        for (let i = 0; i < 10; i++) {
+            f.recreate();
+            f.grid.expandAllGroups();
+            f.grid.collapseAllGroups();
+            f.grid.clearPinnedRows();
+            f.grid.setPivot(false);
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+            capacities.push(document.querySelectorAll('.grid-cell').length);
+        }
+        return {
+            capacities,
+            roots: document.querySelectorAll('.grid-container').length,
+            pins: f.grid.getPinnedRows('top').length,
+            wrong: f.stats.wrongCallbacks,
+        };
+    });
+    expect(new Set(result.capacities).size).toBe(1);
+    expect(result.roots).toBe(1);
+    expect(result.pins).toBe(0);
+    expect(result.wrong).toBe(0);
+});
+
+test('source full-width focus is suspended and restored without becoming pivot content', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?fullWidth');
+    await expect(page.locator('#status')).toHaveText('ready');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.grid.setFocusedFullWidthRow({ rowId: 'r0' });
+        const original = f.grid.getFocusPosition();
+        f.enter();
+        const pivotFocus = f.grid.getFocusPosition();
+        f.grid.setPivot(false);
+        return { original, pivotFocus, restored: f.grid.getFocusPosition() };
+    });
+    expect(result.original?.kind).toBe('fullWidth');
+    expect(result.pivotFocus?.kind).not.toBe('fullWidth');
+    expect(result.restored).toEqual(result.original);
+    await expect(page.getByText('Source full-width row', { exact: true })).toBeVisible();
+});

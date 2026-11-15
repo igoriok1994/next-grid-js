@@ -15,7 +15,7 @@ import { createClientDataView } from '../src/data/client/ClientDataPipeline';
 import { ClientSideRowModel } from '../src/model/RowModel';
 import { ColumnModel } from '../src/model/ColumnModel';
 import { ValueService } from '../src/model/ValueService';
-import { createStoryGrid } from './lifecycle';
+import { createStoryGrid, sourceStorySelection } from './lifecycle';
 
 interface SalesRow {
     id: string;
@@ -152,7 +152,7 @@ function renderHierarchy(
     const sync = (): void => {
         const counts = grid?.getHierarchyCounts();
         status.textContent = counts
-            ? `${counts.sourceRows} rows | ${counts.eligibleRows} matching | ${counts.visibleNodes} nodes | ${grid!.getSelectionState().rowIds.length} selected`
+            ? `${counts.sourceRows} rows | ${counts.eligibleRows} matching | ${counts.visibleNodes} nodes | ${sourceStorySelection(grid!.getSelectionState()).rowIds.length} selected`
             : 'Flat view';
         const state = grid?.getGroupingState();
         if (state && state.mode !== 'flat') {

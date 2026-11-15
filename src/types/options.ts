@@ -1,6 +1,7 @@
 import type {
     DisplayCellAddress,
     HierarchyApi,
+    HierarchyKeyValue,
     HierarchyOptions,
 } from '../data/hierarchy/HierarchyTypes';
 import type {
@@ -51,6 +52,7 @@ import type {
     RowSelectionOptions,
     ScrollAlignment,
     SelectionState,
+    SelectionStateV3,
 } from './interaction';
 import type {
     AsyncRowTransactionResult,
@@ -61,10 +63,38 @@ import type {
     RowTransactionResult,
 } from './rows';
 import type { FilterModel, GridState, GridStatePatch, PaginationState, SortModel } from './state';
+import type {
+    PivotKeyParams,
+    PivotOptions,
+    PivotGroupColumnOptions,
+    PivotValueFormatterParams,
+    PivotState,
+    PivotCounts,
+    PivotResultNode,
+    PivotResultRowAddress,
+    PivotResultCellAddress,
+} from './pivot';
+import type { AggregateDefinition } from '../data/hierarchy/HierarchyTypes';
 
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
+    setPivot(options: false | Readonly<PivotOptions>): void;
+    getPivotState(): Readonly<PivotState>;
+    setPivotColumnLimit(limit: number): boolean;
+    getDisplayedPivotNode(index: number): Readonly<PivotResultNode> | undefined;
+    getPivotCounts(): Readonly<PivotCounts> | null;
+    setPivotGroupExpanded(row: Readonly<PivotResultRowAddress>, expanded: boolean): boolean;
+    setFocusedPivotCell(
+        cell: Readonly<PivotResultCellAddress> | null,
+        options?: Readonly<FocusOptions>,
+    ): boolean;
+    ensurePivotCellVisible(cell: Readonly<PivotResultCellAddress>): boolean;
+    setPivotCellRange(
+        anchor: Readonly<PivotResultCellAddress>,
+        focus: Readonly<PivotResultCellAddress>,
+        add?: boolean,
+    ): boolean;
     setPinnedRows(region: PinnedRowRegion, rows: readonly Readonly<PinnedRow<T>>[]): void;
     getPinnedRows(region: PinnedRowRegion): readonly Readonly<PinnedRow<T>>[];
     clearPinnedRows(): void;
@@ -90,8 +120,8 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     getEditSession(): Readonly<EditSession> | null;
     commitEditing(newValue: unknown): Readonly<CellMutationResult> | null;
     cancelEditing(): boolean;
-    getSelectionState(): Readonly<SelectionState>;
-    applySelectionState(state: Readonly<SelectionState>): void;
+    getSelectionState(): Readonly<SelectionState | SelectionStateV3>;
+    applySelectionState(state: Readonly<SelectionState | SelectionStateV3>): void;
     setRowSelected(row: Readonly<RowAddress>, selected: boolean): boolean;
     isRowSelected(row: Readonly<RowAddress>): boolean;
     selectAllRows(scope?: 'filtered' | 'page' | 'all'): void;
@@ -187,6 +217,13 @@ interface GridOptionsBase<T extends object> {
         bottom?: readonly Readonly<PinnedRow<T>>[];
     }>;
     pinnedTotals?: false | Readonly<PinnedTotalsOptions>;
+    pivot?: false | Readonly<PivotOptions>;
+    pivotColumnLimit?: number;
+    pivotAggregateFunctions?: Readonly<Record<string, Readonly<AggregateDefinition>>>;
+    pivotValueFormatter?: (params: Readonly<PivotValueFormatterParams>) => string;
+    pivotGroupColumn?: Readonly<PivotGroupColumnOptions>;
+    /** Independent of hierarchy key resolution. */
+    pivotKeyGetter?: (params: Readonly<PivotKeyParams<T>>) => HierarchyKeyValue;
     rowHeight?: number;
     detail?: Readonly<DetailOptions<T>>;
     variableRowHeights?: false | Readonly<RowHeightOptions<T>>;
@@ -213,6 +250,7 @@ interface GridOptionsBase<T extends object> {
     onError?: GridEventListener<'error'>;
     onDatasourceChanged?: GridEventListener<'datasourceChanged'>;
     onHierarchyChanged?: GridEventListener<'hierarchyChanged'>;
+    onPivotChanged?: GridEventListener<'pivotChanged'>;
     onPinnedRowsChanged?: GridEventListener<'pinnedRowsChanged'>;
 }
 

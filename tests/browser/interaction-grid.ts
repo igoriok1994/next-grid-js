@@ -1,4 +1,4 @@
-import { Grid } from '../../src/grid/Grid';
+import { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
 import type {
     CellSelectionOptions,
     ColumnDef,

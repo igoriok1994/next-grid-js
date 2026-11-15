@@ -304,7 +304,9 @@ describe('Logical focus candidates', () => {
         assert.ok(change);
         model.commitPrepared(change);
         const reconciled = model.getCommittedFocus();
-        assert.ok(reconciled && reconciled.kind !== 'fullWidth');
+        assert.ok(
+            reconciled && reconciled.kind !== 'fullWidth' && reconciled.kind !== 'pivotResult',
+        );
         assert.equal(reconciled.colId, 'c');
         const reorder = model.prepareReconcile({
             rowCount: 3,

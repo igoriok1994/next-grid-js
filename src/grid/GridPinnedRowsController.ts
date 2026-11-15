@@ -11,6 +11,8 @@ import { RowHeightIndex } from '../model/RowHeightIndex.ts';
 import {
     normalizePinnedTotals,
     type PinnedTotalsProjection,
+    type PinnedTotalRow,
+    type PivotPinnedTotalRow,
 } from '../data/hierarchy/PinnedTotalsProjection.ts';
 import type { PinnedDisplayRow } from '../rendering/PinnedRowsRenderContext';
 
@@ -25,15 +27,20 @@ export interface PinnedRowsSnapshot<T extends object> {
     readonly top: Readonly<PinnedRegionSnapshot<T>>;
     readonly bottom: Readonly<PinnedRegionSnapshot<T>>;
     readonly totals: false | Readonly<PinnedTotalsOptions>;
-    readonly projection: Readonly<PinnedTotalsProjection<T>>;
+    readonly projection: Readonly<
+        PinnedTotalsProjection<T, PinnedTotalRow<T> | PivotPinnedTotalRow>
+    >;
     readonly metadata: Readonly<PinnedRowsMetadata>;
 }
 
 export interface PinnedRowsCandidateInput<T extends object> {
+    readonly suspendSupplied?: boolean;
     readonly top: readonly Readonly<PinnedRow<T>>[];
     readonly bottom: readonly Readonly<PinnedRow<T>>[];
     readonly totals: false | Readonly<PinnedTotalsOptions>;
-    readonly projection: Readonly<PinnedTotalsProjection<T>>;
+    readonly projection: Readonly<
+        PinnedTotalsProjection<T, PinnedTotalRow<T> | PivotPinnedTotalRow>
+    >;
     readonly getHeight?: RowHeightCallback<T>;
     readonly forceData?: boolean;
 }
@@ -123,8 +130,8 @@ export class GridPinnedRowsController<T extends object> {
         const top = initial?.top.rows ?? previous.top.supplied;
         const bottom = initial?.bottom.rows ?? previous.bottom.supplied;
         if (
-            top.length + projection.top.length > 100 ||
-            bottom.length + projection.bottom.length > 100
+            (input.suspendSupplied ? 0 : top.length) + projection.top.length > 100 ||
+            (input.suspendSupplied ? 0 : bottom.length) + projection.bottom.length > 100
         )
             throw new Error('Pinned rows exceed 100 entries per region');
         const prepareRegion = (
@@ -133,7 +140,7 @@ export class GridPinnedRowsController<T extends object> {
         ): Readonly<PinnedRegionSnapshot<T>> => {
             const before = previous[region];
             const entries: readonly PinnedDisplayRow<T>[] = Object.freeze([
-                ...rows.map((row) =>
+                ...(input.suspendSupplied ? [] : rows).map((row) =>
                     Object.freeze({
                         kind: 'supplied' as const,
                         address: Object.freeze({ kind: 'pinned' as const, region, id: row.id }),
@@ -164,9 +171,18 @@ export class GridPinnedRowsController<T extends object> {
                             dataVersion,
                         }),
                     );
-                else {
+                else if (row.kind === 'pivotTotal') {
+                    height = input.getHeight?.(
+                        Object.freeze({
+                            kind: 'synthetic',
+                            address: row.node.address,
+                            node: row.node,
+                            region: row.address,
+                        }),
+                    );
+                } else {
                     if (row.address.owner.kind !== 'node')
-                        throw new Error('Pivot totals require the WP7/WP8 runtime');
+                        throw new Error('Hierarchy total owner must be structural');
                     height = input.getHeight?.(
                         Object.freeze({
                             kind: 'synthetic',
@@ -179,7 +195,7 @@ export class GridPinnedRowsController<T extends object> {
                 if (height !== undefined) geometry = geometry.withHeight(index, height);
             }
             if (sameHeights(before.geometry, geometry)) geometry = before.geometry;
-            return !dataChanged && geometry === before.geometry
+            return !dataChanged && geometry === before.geometry && rows === before.supplied
                 ? before
                 : Object.freeze({
                       supplied: rows,
@@ -256,8 +272,8 @@ function sameRows<T extends object>(
                 return false;
             return row.kind === 'supplied' && other.kind === 'supplied'
                 ? row.data === other.data
-                : row.kind === 'total' &&
-                      other.kind === 'total' &&
+                : row.kind !== 'supplied' &&
+                      other.kind !== 'supplied' &&
                       row.node.revision === other.node.revision &&
                       row.node.values === other.node.values;
         })

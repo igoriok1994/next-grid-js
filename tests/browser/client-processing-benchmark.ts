@@ -8,6 +8,7 @@ import {
     GridCommandPipeline,
     type GridCommandVersions,
 } from '../../src/grid/GridCommandPipeline.ts';
+import { sourceFixtureState } from './SourceFixtureGrid';
 import { GridEventService } from '../../src/grid/GridEventService.ts';
 import { GridStateModel } from '../../src/grid/GridStateModel.ts';
 import { ColumnModel } from '../../src/model/ColumnModel.ts';
@@ -160,7 +161,7 @@ interface BenchmarkOperation {
 }
 
 interface CommandSnapshot {
-    readonly state: ReturnType<GridCommandPipeline<BenchmarkRow>['getState']>;
+    readonly state: ReturnType<typeof sourceFixtureState>;
     readonly view: Readonly<ClientDisplayView>;
     readonly versions: Readonly<GridCommandVersions>;
     readonly dataVersion: number;
@@ -728,7 +729,7 @@ function captureCommandSnapshot(pipeline: GridCommandPipeline<BenchmarkRow>): Co
         throw new Error('Benchmark requires a client row model');
     return {
         rowModel,
-        state: pipeline.getState(),
+        state: sourceFixtureState(pipeline.getState()),
         view: readClientView(rowModel),
         versions: pipeline.getVersions(),
         dataVersion: rowModel.getDataVersion(),

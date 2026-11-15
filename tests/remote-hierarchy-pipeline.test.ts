@@ -1040,7 +1040,7 @@ test('column geometry with a stale remote focus projection resolves the same sur
     h.rows.prepareHierarchyExpansion(branch.handle, true)?.commit();
     assert.doesNotThrow(() => h.pipeline.setColumnWidth('amount', 240, 'api'));
     const focus = h.pipeline.getFocusPosition();
-    assert.ok(focus && focus.kind !== 'fullWidth');
+    assert.ok(focus && focus.kind !== 'fullWidth' && focus.kind !== 'pivotResult');
     assert.equal(focus.colId, '__next_grid_group__');
     h.pipeline.destroy();
 });

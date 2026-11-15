@@ -6,7 +6,7 @@ import type {
     RowIdentityStrategy,
     RowSelectionOptions,
 } from '../src';
-import { createStoryGrid } from './lifecycle';
+import { createStoryGrid, sourceStorySelection } from './lifecycle';
 
 interface InventoryRow {
     id: number;
@@ -129,12 +129,14 @@ function renderInteraction(options: Readonly<InteractionOptions> = {}): HTMLElem
         rowInput.max = String(Math.max(1, displayedRows));
         focusRow.disabled = displayedRows === 0;
         lastRow.disabled = displayedRows === 0;
-        const selection = grid.getSelectionState();
+        const selection = sourceStorySelection(grid.getSelectionState());
         const rowCount = selection.rowIds.length;
         const rangeCount = selection.ranges.length;
         const focus = grid.getFocusPosition();
         const columnName =
-            focus && focus.kind !== 'fullWidth' ? (labels.get(focus.colId) ?? 'Row selection') : '';
+            focus && focus.kind !== 'fullWidth' && focus.kind !== 'pivotResult'
+                ? (labels.get(focus.colId) ?? 'Row selection')
+                : '';
         summary.textContent = `${rowCount} ${rowCount === 1 ? 'row' : 'rows'} selected | ${rangeCount} ${rangeCount === 1 ? 'range' : 'ranges'} | ${focus?.kind === 'cell' ? `Row ${focus.displayIndex + 1}, ${columnName}` : focus?.kind === 'header' ? columnName : 'No focus'}`;
     }
     function command(

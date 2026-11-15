@@ -1,5 +1,4 @@
 import {
-    Grid,
     type MountedRowContent,
     type RowContentParams,
     type RowSource,
@@ -12,6 +11,7 @@ import {
     type ViewportSubscription,
     type RemoteRowsResult,
 } from '../../src';
+import { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
 import { encodeHierarchyKey } from '../../src/data/hierarchy/HierarchyKey';
 import { GridRowHeightController } from '../../src/grid/GridRowHeightController';
 import { GridCommandPipeline } from '../../src/grid/GridCommandPipeline';

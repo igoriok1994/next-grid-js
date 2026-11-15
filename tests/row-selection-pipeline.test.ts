@@ -158,7 +158,7 @@ describe('Cell cohort command transactions', () => {
         const counts = h.counts();
         h.eventService.addEventListener('selectionChanged', () => {
             const focus = h.pipeline.getFocusPosition();
-            assert.ok(focus && focus.kind !== 'fullWidth');
+            assert.ok(focus && focus.kind !== 'fullWidth' && focus.kind !== 'pivotResult');
             assert.equal(focus.colId, 'score');
             assert.deepEqual(h.pipeline.getSelectionState().rowIds, ['a']);
             assert.equal(h.pipeline.getSelectionState().ranges.length, 1);

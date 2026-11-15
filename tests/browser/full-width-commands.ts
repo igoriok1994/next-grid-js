@@ -1,4 +1,5 @@
-import { Grid, type GridState, type MountedRowContent, type RowContentParams } from '../../src';
+import { type GridState, type MountedRowContent, type RowContentParams } from '../../src';
+import { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
 
 interface Row {
     id: string;

@@ -72,6 +72,11 @@ export class GridRenderPipeline<T extends object> {
 
     constructor(private services: Readonly<RenderServices<T>> | null) {}
 
+    setHeaderRowCount(count: number): void {
+        const services = this.assertActive();
+        this.services = { ...services, headerRowCount: count };
+    }
+
     render(frame: Readonly<GridFrameContext<T>>): Readonly<RowRenderResult> {
         const services = this.assertActive();
         const { rowModel, viewport: snapshot, rowCount } = frame;
@@ -82,6 +87,7 @@ export class GridRenderPipeline<T extends object> {
         );
         const columnRange = services.viewport.getColumnRange(services.columns);
         const layout = services.columns.getLayoutSnapshot();
+        const pivot = services.commands.getPivotView();
         const pins = services.commands.getPinnedRowsSnapshot();
         services.rows.setAriaRowOffset(services.headerRowCount + (pins?.top.rows.length ?? 0));
         const centerCapacity =
@@ -113,7 +119,7 @@ export class GridRenderPipeline<T extends object> {
             return index >= columnRange.first && index <= columnRange.last;
         });
         const versions = services.commands.getVersions();
-        if (services.detailEnabled) {
+        if (services.detailEnabled && !pivot) {
             const retiring = services.rows.getRetiringDetailFocus(
                 rowModel,
                 rowRange,
@@ -141,7 +147,7 @@ export class GridRenderPipeline<T extends object> {
                       end: services.dom.bodyPinnedEndContent,
                   }
                 : undefined,
-            services.commands.getHierarchyView() !== null,
+            services.commands.getHierarchyView() !== null || pivot !== null,
             services.dom.bodyRowContent,
             services.detailEnabled,
         );
@@ -162,11 +168,13 @@ export class GridRenderPipeline<T extends object> {
                 {
                     centerCanvasWidth: services.surfaces.getGeometry().centerCanvasWidth,
                     rowGeometry: services.viewport.getRowGeometry(rowCount),
-                    fullWidthRows: services.getFullWidthRows?.(rowRange),
-                    detailRows: services.getDetailRows?.(),
-                    masterRows: services.getMasterRows?.(),
+                    pivotView: pivot ?? undefined,
+                    pivotSelection: pivot ? services.commands.getSelectionModel() : undefined,
+                    fullWidthRows: pivot ? undefined : services.getFullWidthRows?.(rowRange),
+                    detailRows: pivot ? undefined : services.getDetailRows?.(),
+                    masterRows: pivot ? undefined : services.getMasterRows?.(),
                 },
-                services.commands.getSelectionModel()
+                services.commands.getSelectionModel() && !pivot
                     ? {
                           model: services.commands.getSelectionModel()!,
                           identity: services.commands.getIdentityModel(),
@@ -211,7 +219,10 @@ export class GridRenderPipeline<T extends object> {
         services.menu?.afterRender();
         services.dom.gridRoot.setAttribute(
             'role',
-            services.commands.getHierarchyView() ? 'treegrid' : 'grid',
+            services.commands.getHierarchyView() ||
+                (pivot && pivot.kernel.config.rowGroupColumns.length)
+                ? 'treegrid'
+                : 'grid',
         );
         services.dom.gridRoot.setAttribute(
             'aria-rowcount',

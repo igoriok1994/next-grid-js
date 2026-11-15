@@ -9,6 +9,9 @@ import type { ColumnModel, NormalizedColumn } from '../../model/ColumnModel';
 import type { ClientSideRowModel } from '../../model/RowModel';
 import type { NormalizedFilterValue, ValueService } from '../../model/ValueService';
 
+type FilterGuard = <R>(work: () => R) => R;
+type FilterColumns<T extends object> = Pick<ColumnModel<T>, 'getColumns' | 'getColumnById'>;
+
 interface CompiledSimpleFilter {
     readonly type: SimpleColumnFilterModel['type'];
     readonly operator: TextFilterOperator | ComparableFilterOperator | 'equals';
@@ -29,7 +32,7 @@ interface QuickFilterScratch {
 }
 
 export function assertFilterModelCompatible<T extends object>(
-    columnModel: ColumnModel<T>,
+    columnModel: FilterColumns<T>,
     filters: FilterModel,
 ): void {
     for (const [colId, model] of Object.entries(filters)) {
@@ -47,10 +50,11 @@ export function assertFilterModelCompatible<T extends object>(
 
 export function createClientFilterMapping<T extends object>(
     rowModel: ClientSideRowModel<T>,
-    columnModel: ColumnModel<T>,
+    columnModel: FilterColumns<T>,
     valueService: ValueService<T>,
     filters: FilterModel,
     quickFilter: string,
+    runCallback?: FilterGuard,
 ): Uint32Array | null {
     const tokens = quickFilter
         .trim()
@@ -77,12 +81,14 @@ export function createClientFilterMapping<T extends object>(
         let matchCount = 0;
 
         for (let sourceIndex = 0; sourceIndex < rowModel.getSourceRowCount(); sourceIndex++) {
-            const data = rowModel.getSourceRow(sourceIndex);
+            const data = runCallback
+                ? runCallback(() => rowModel.getSourceRow(sourceIndex))
+                : rowModel.getSourceRow(sourceIndex);
             if (data === undefined) continue;
             if (
                 compiledFilters.length > 0 &&
                 !compiledFilters.every((filter) =>
-                    matchesColumnFilter(filter, data, sourceIndex, valueService),
+                    matchesColumnFilter(filter, data, sourceIndex, valueService, runCallback),
                 )
             ) {
                 continue;
@@ -95,6 +101,7 @@ export function createClientFilterMapping<T extends object>(
                     sourceIndex,
                     valueService,
                     quickFilterScratch,
+                    runCallback,
                 )
             ) {
                 continue;
@@ -118,7 +125,7 @@ function getModelType(
 }
 
 function requireColumn<T extends object>(
-    columnModel: ColumnModel<T>,
+    columnModel: FilterColumns<T>,
     colId: string,
 ): Readonly<NormalizedColumn<T>> {
     const column = columnModel.getColumnById(colId);
@@ -168,7 +175,23 @@ function matchesColumnFilter<T extends object>(
     data: T,
     sourceIndex: number,
     valueService: ValueService<T>,
+    runCallback?: FilterGuard,
 ): boolean {
+    if (runCallback) {
+        const value = runCallback(() => valueService.getValue(filter.column, data, sourceIndex));
+        if (filter.column.filterPredicate) {
+            return runCallback(() =>
+                valueService.matchesFilterPredicate(
+                    filter.column,
+                    data,
+                    sourceIndex,
+                    filter.model,
+                    value,
+                ),
+            );
+        }
+        return runCallback(() => matchesCompiledFilter(filter, value, sourceIndex, valueService));
+    }
     const value = valueService.getValue(filter.column, data, sourceIndex);
     if (filter.column.filterPredicate) {
         return valueService.matchesFilterPredicate(
@@ -179,6 +202,15 @@ function matchesColumnFilter<T extends object>(
             value,
         );
     }
+    return matchesCompiledFilter(filter, value, sourceIndex, valueService);
+}
+
+function matchesCompiledFilter<T extends object>(
+    filter: CompiledColumnFilter<T>,
+    value: unknown,
+    sourceIndex: number,
+    valueService: ValueService<T>,
+): boolean {
     if (filter.operator === 'and') {
         return filter.conditions.every((condition) =>
             matchesSimpleFilter(condition, filter.column, value, sourceIndex, valueService),
@@ -256,6 +288,7 @@ function matchesQuickFilter<T extends object>(
     sourceIndex: number,
     valueService: ValueService<T>,
     scratch: QuickFilterScratch | null,
+    runCallback?: FilterGuard,
 ): boolean {
     if (tokens.length === 0) return true;
     if (scratch === null) return false;
@@ -267,7 +300,7 @@ function matchesQuickFilter<T extends object>(
             let text = scratch.textByColumn[columnIndex];
             if (scratch.rowGenerationByColumn[columnIndex] !== rowGeneration) {
                 text = valueService
-                    .getQuickFilterText(columns[columnIndex], data, sourceIndex)
+                    .getQuickFilterText(columns[columnIndex], data, sourceIndex, runCallback)
                     .toLowerCase();
                 scratch.textByColumn[columnIndex] = text;
                 scratch.rowGenerationByColumn[columnIndex] = rowGeneration;

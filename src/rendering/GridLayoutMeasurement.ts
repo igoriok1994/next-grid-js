@@ -6,6 +6,7 @@ import { FooterRenderer } from './FooterRenderer';
 import { resolvePinnedRowBudget, type PinnedRowBudget } from '../model/PinnedRowModel';
 
 export interface GridPresentationInput {
+    readonly headerRowCount?: number;
     readonly canvasWidth: number;
     readonly canvasHeight: number;
     readonly totalRowCount: number;
@@ -56,6 +57,11 @@ export function measureGridPresentation(
             if (theme !== null) root.setAttribute('data-theme', theme);
         }
         root.classList.add('grid-separated-surfaces');
+        if (input.headerRowCount !== undefined)
+            root.style.setProperty(
+                '--next-grid-header-height',
+                `calc(var(--next-grid-header-row-height, 30px) * ${input.headerRowCount})`,
+            );
         root.classList.remove('grid-layout-limited');
         root.classList.remove('grid-layout-limited');
         root.dataset.gridPresentationProbe = 'root';

@@ -918,6 +918,107 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         return this.prepareExpansionPolicy(() => expanded);
     }
 
+    /** Independent inventory sharing immutable weighted sequences and payload records. */
+    fork(): HierarchyIndex<T> {
+        this.assertActive();
+        const next = new HierarchyIndex<T>([], {
+            remote: this.remote,
+            ...(this.remote
+                ? { maxMetadataEntries: this.metadataLimit, rootTotalHandle: this.rootTotalHandle }
+                : {}),
+            rowHeights: this.rowHeights,
+        });
+        for (const [handle, record] of this.records) next.records.set(handle, record);
+        next.roots = this.roots;
+        next.rootCount = this.rootCount;
+        next.rootTotalHandle = this.rootTotalHandle;
+        next.metadataCount = this.metadataCount;
+        next.version = this.version;
+        next.rankVersion = this.rankVersion;
+        next.pixelRecords = this.pixelRecords;
+        next.pixelSnapshot = this.pixelSnapshot;
+        return next;
+    }
+
+    prepareSiblingOrder(
+        compare: (a: Readonly<InternalNode<T>>, b: Readonly<InternalNode<T>>) => number,
+    ): Readonly<PreparedHierarchyIndexChange<T>> | null {
+        this.assertActive();
+        if (this.remote) throw new Error('Sibling ordering requires complete client topology');
+        const patches = new Map<number, NodeRecord<T>>();
+        const order: number[] = [];
+        const stack = Array.from(sequenceEntries(this.roots), (entry) => entry.handle);
+        while (stack.length) {
+            const handle = stack.pop()!;
+            order.push(handle);
+            for (const child of sequenceEntries(this.records.get(handle)!.children))
+                stack.push(child.handle);
+        }
+        const sort = (sequence: WeightedSequence | null): WeightedSequence | null => {
+            const entries = Array.from(sequenceEntries(sequence));
+            const sorted = [...entries].sort((a, b) => {
+                const result = compare(
+                    this.records.get(a.handle)!.node,
+                    this.records.get(b.handle)!.node,
+                );
+                if (!Number.isFinite(result))
+                    throw new Error('Sibling ordering must return a finite comparison');
+                return result;
+            });
+            let changed = false;
+            const values = sorted.map((entry, position) => {
+                let record = patches.get(entry.handle) ?? this.records.get(entry.handle)!;
+                if (record.node.siblingIndex !== position) {
+                    record = Object.freeze({
+                        ...record,
+                        node: Object.freeze({ ...record.node, siblingIndex: position }),
+                    });
+                    patches.set(entry.handle, record);
+                }
+                changed ||=
+                    entries[position].handle !== entry.handle ||
+                    entry.weight !== record.weight ||
+                    entry.extent !== record.extent;
+                return {
+                    position,
+                    handle: entry.handle,
+                    weight: record.weight,
+                    extent: record.extent,
+                    ...(record.pixelDelta === undefined ? {} : { pixelDelta: record.pixelDelta }),
+                };
+            });
+            return changed ? buildSequence(values) : sequence;
+        };
+        for (let i = order.length - 1; i >= 0; i--) {
+            const handle = order[i];
+            const record = patches.get(handle) ?? this.records.get(handle)!;
+            const children = sort(record.children);
+            if (children !== record.children) {
+                const next = { ...record, children };
+                patches.set(
+                    handle,
+                    Object.freeze(Object.assign(next, this.metrics(next, patches))),
+                );
+            }
+        }
+        const roots = sort(this.roots);
+        return patches.size || roots !== this.roots
+            ? this.createCandidate(
+                  patches,
+                  roots,
+                  {
+                      nodesVisited: order.length,
+                      recordsPatched: patches.size,
+                      sequenceNodesCopied: order.length,
+                      fullMapCopies: 0,
+                  },
+                  this.rootCount,
+                  new Set(),
+                  true,
+              )
+            : null;
+    }
+
     prepareExpansionPolicy(
         resolve: (node: Readonly<InternalNode<T>>) => boolean,
     ): Readonly<PreparedHierarchyIndexChange<T>> | null {

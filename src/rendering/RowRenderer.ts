@@ -10,6 +10,7 @@ import { CellRendererLifecycle, type CellRendererContext } from './CellRendererL
 import {
     paintRowSelection,
     paintRangeEdges,
+    paintPivotRowSelection,
     type RowSelectionRenderContext,
 } from './SelectionPainter.ts';
 import { resolveRowRenderOffset } from './ViewportNavigation.ts';
@@ -22,6 +23,8 @@ import type { FullWidthRowDescriptor } from '../grid/GridRowContentController';
 import { realRowAddressKey, snapshotRealRowAddress } from '../model/RealRowAddress';
 import type { PinnedRowsRenderContext } from './PinnedRowsRenderContext';
 import { pinnedRegionAddressKey } from '../model/PinnedRegionAddress.ts';
+import type { PivotResultView } from '../data/pivot/PivotResultView';
+import type { SelectionModel } from '../model/SelectionModel';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -34,6 +37,8 @@ export interface RowRenderResult extends RowRenderStats {
 }
 
 export interface RowSurfaceContext<T extends object = object> {
+    readonly pivotView?: PivotResultView;
+    readonly pivotSelection?: SelectionModel | null;
     readonly centerCanvasWidth: number;
     readonly rowGeometry?: RowGeometry;
     readonly fullWidthRows?: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>>;
@@ -63,6 +68,7 @@ export class RowRenderer<T extends object> {
     private canvasHeight = -1;
     private activeRowModel: RenderableRowModel<T> | null = null;
     private activeHierarchy: HierarchyView<T> | null = null;
+    private activePivot: PivotResultView | null = null;
     private hasAsyncStatus = false;
     private rowModelVersion = 0;
     declare private rowContentGeneration?: number;
@@ -297,10 +303,15 @@ export class RowRenderer<T extends object> {
             for (const cell of row.activeCells.values()) {
                 const active =
                     ((position?.kind === 'cell' && position.displayIndex === row.displayIndex) ||
+                        (position?.kind === 'pivotResult' &&
+                            this.activePivot?.getDisplayIndex(position.cell.row) ===
+                                row.displayIndex) ||
                         regionFocused) &&
                     position !== null &&
                     position.kind !== 'fullWidth' &&
-                    position.colId === cell.colId;
+                    (position.kind === 'pivotResult'
+                        ? position.cell.column.colId
+                        : position.colId) === cell.colId;
                 if (cell.focusActive !== active) {
                     cell.element.classList.toggle('grid-focus-active', active);
                     cell.focusActive = active;
@@ -347,10 +358,17 @@ export class RowRenderer<T extends object> {
         this.stats.rowLayoutWrites = 0;
         this.stats.cellLayoutWrites = 0;
         this.stats.cellContentWrites = 0;
-        const clearHierarchy = this.activeHierarchy !== null && hierarchy === null;
+        const pivot = surfaces?.pivotView ?? null;
+        const clearHierarchy =
+            (this.activeHierarchy !== null && hierarchy === null) ||
+            (this.activePivot !== null && pivot === null);
         if ((this.rowContent || this.detailContent) && this.activeRowModel !== rowModel)
             this.rowContentGeneration = (this.rowContentGeneration ?? 0) + 1;
-        if (this.activeRowModel !== rowModel || this.activeHierarchy !== hierarchy) {
+        if (
+            this.activeRowModel !== rowModel ||
+            this.activeHierarchy !== hierarchy ||
+            this.activePivot !== pivot
+        ) {
             if (this.hasAsyncStatus && !rowModel.getRowStatus) {
                 for (const row of this.activeRows.values())
                     for (const cell of row.activeCells.values()) {
@@ -361,6 +379,7 @@ export class RowRenderer<T extends object> {
             this.hasAsyncStatus = rowModel.getRowStatus !== undefined;
             this.activeRowModel = rowModel;
             this.activeHierarchy = hierarchy;
+            this.activePivot = pivot;
             this.rowModelVersion++;
         }
         this.releaseRowsOutside(rowRange, errors);
@@ -383,11 +402,12 @@ export class RowRenderer<T extends object> {
             }
 
             const hierarchyRow = hierarchy?.getDisplayRow(displayIndex);
-            const sourceIndex = this.pinnedRows
-                ? -1
-                : hierarchy
-                  ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
-                  : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
+            const sourceIndex =
+                pivot || this.pinnedRows
+                    ? -1
+                    : hierarchy
+                      ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
+                      : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
             if (this.bindRow(slot, displayIndex, sourceIndex, renderOffset)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
             }
@@ -510,13 +530,14 @@ export class RowRenderer<T extends object> {
                         slot.contentHost.removeAttribute(attribute);
                 }
             }
-            const data = bindings.length
-                ? hierarchy
-                    ? sourceIndex >= 0
-                        ? hierarchy.getSourceRow(sourceIndex)
-                        : undefined
-                    : rowModel.getRow(displayIndex)
-                : undefined;
+            const data =
+                bindings.length && !pivot
+                    ? hierarchy
+                        ? sourceIndex >= 0
+                            ? hierarchy.getSourceRow(sourceIndex)
+                            : undefined
+                        : rowModel.getRow(displayIndex)
+                    : undefined;
             this.syncCells(
                 slot,
                 displayIndex,
@@ -527,10 +548,12 @@ export class RowRenderer<T extends object> {
                 mappingVersion,
                 errors,
                 desired,
-                hierarchyRow?.availability ??
-                    (data !== undefined
-                        ? 'loaded'
-                        : (rowModel.getRowStatus?.(displayIndex) ?? 'idle')),
+                pivot
+                    ? 'loaded'
+                    : (hierarchyRow?.availability ??
+                          (data !== undefined
+                              ? 'loaded'
+                              : (rowModel.getRowStatus?.(displayIndex) ?? 'idle'))),
                 hierarchyRow,
             );
             if (surfaces) this.bindAriaOwnership(slot, bindings);
@@ -546,6 +569,29 @@ export class RowRenderer<T extends object> {
                 if (bindings.length) slot.element.setAttribute('aria-readonly', 'true');
             }
             if (hierarchy || clearHierarchy) this.bindHierarchyRow(slot, hierarchyRow);
+            if (pivot) {
+                const node = pivot.getDisplayedRowNode(displayIndex);
+                for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end])
+                    if (element) {
+                        delete element.dataset.sourceIndex;
+                        element.dataset.nodeKind = 'pivotResult';
+                        element.classList.add('grid-row-synthetic');
+                    }
+                if (node)
+                    paintPivotRowSelection(
+                        slot,
+                        node.address,
+                        surfaces?.pivotSelection ?? null,
+                        this.columnModel,
+                    );
+                if (node && bindings.length) {
+                    slot.element.setAttribute('aria-readonly', 'true');
+                    slot.element.setAttribute('aria-level', String(node.level + 1));
+                    if (node.childCount.count && node.address.key.totalKind === 'none')
+                        slot.element.setAttribute('aria-expanded', String(node.expanded));
+                    else slot.element.removeAttribute('aria-expanded');
+                }
+            }
             if (selection) this.paintRowSelection(slot, data, dataVersion, selection, errors);
             if (slot.detailToggle)
                 this.bindDetailToggle(
@@ -557,10 +603,12 @@ export class RowRenderer<T extends object> {
                         : undefined,
                 );
         }
-        if (selection?.cellEnabled)
+        if (selection?.cellEnabled || pivot)
             paintRangeEdges(
                 this.activeRows,
-                (hierarchy?.getCounts().pageNodes ?? rowModel.getDisplayedRowCount()) - 1,
+                (pivot?.getCounts().pageRows ??
+                    hierarchy?.getCounts().pageNodes ??
+                    rowModel.getDisplayedRowCount()) - 1,
             );
         this.bindRowOwnership(bindings.length ? rowRange : { first: 0, last: -1 });
         return this.createResult(errors);
@@ -645,6 +693,7 @@ export class RowRenderer<T extends object> {
         this.activeRowModel = null;
         this.rowGeometry = null;
         this.activeHierarchy = null;
+        this.activePivot = null;
         this.rowOwner?.removeAttribute('aria-owns');
         this.ownershipRange = null;
         this.hasBodyFocus = false;
@@ -959,7 +1008,38 @@ export class RowRenderer<T extends object> {
         }
 
         const pinned = this.pinnedRows?.rows[displayIndex];
-        if (pinned) {
+        if (this.activePivot && !pinned) {
+            this.rendererLifecycle?.dispose(cell, errors);
+            const view = this.activePivot;
+            const node = view.getDisplayedRowNode(displayIndex);
+            const value = view.getCellValue(displayIndex, column.colId, false);
+            const text = value == null ? '' : String(value);
+            const target = cell.content ?? cell.element;
+            if (column.kind === 'pivotGroup' && node) {
+                const controls = slot.hierarchy;
+                if (!controls)
+                    throw new Error('Pivot group controls require pooled hierarchy capacity');
+                const expandable =
+                    node.childCount.count > 0 && node.address.key.totalKind === 'none';
+                target.textContent = '';
+                controls.label.textContent = text;
+                controls.toggle.hidden = !expandable;
+                if (expandable) {
+                    controls.toggle.setAttribute('aria-expanded', String(node.expanded));
+                    controls.toggle.setAttribute(
+                        'aria-label',
+                        `${node.expanded ? 'Collapse' : 'Expand'} ${text}`,
+                    );
+                } else {
+                    controls.toggle.removeAttribute('aria-expanded');
+                    controls.toggle.removeAttribute('aria-label');
+                }
+                target.append(controls.toggle, controls.label);
+                cell.element.classList.add('grid-hierarchy-cell');
+                cell.element.style.setProperty('--next-grid-hierarchy-level', String(node.level));
+            } else target.textContent = text;
+            cell.element.setAttribute('aria-readonly', 'true');
+        } else if (pinned) {
             if (column.kind === 'selection') {
                 this.rendererLifecycle?.dispose(cell, errors);
                 (cell.content ?? cell.element).textContent = '';
@@ -987,7 +1067,7 @@ export class RowRenderer<T extends object> {
                 this.rendererLifecycle?.dispose(cell, errors);
                 try {
                     const value =
-                        pinned.kind === 'total'
+                        pinned.kind === 'total' || pinned.kind === 'pivotTotal'
                             ? this.pinnedRows!.totalValue(pinned, column.colId, false)
                             : '';
                     (cell.content ?? cell.element).textContent = value == null ? '' : String(value);

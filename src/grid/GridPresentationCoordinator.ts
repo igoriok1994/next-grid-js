@@ -19,6 +19,14 @@ import type { GridPresentationCandidate, PreparedPresentationCommit } from './Gr
 import type { PreparedRowHeights } from './GridRowHeightController';
 import type { RowGeometry } from '../rendering/RowGeometry';
 import type { PinnedRowsSnapshot } from './GridPinnedRowsController';
+import type { PivotResultView, PivotScrollAnchor } from '../data/pivot/PivotResultView';
+
+interface PivotAnchorDebt {
+    readonly anchor: Readonly<PivotScrollAnchor>;
+    readonly fromTop: number;
+    readonly clampTop: number;
+    toTop: number;
+}
 
 interface PresentationServices<T extends object> {
     readonly container: HTMLElement;
@@ -49,6 +57,7 @@ interface PresentationServices<T extends object> {
     readonly pinnedInput: PinnedInputController;
     readonly cancelInteraction: () => void;
     readonly getProjectionStamp: () => string;
+    readonly getPivotView?: () => PivotResultView | null;
     readonly isEstimated: () => boolean;
     readonly setRowCount: (count: number) => void;
     readonly updatePresentation: (state: Readonly<LegacyGridState>) => void;
@@ -69,6 +78,8 @@ export class GridPresentationCoordinator<T extends object> {
     } | null = null;
     private projectionStamp: string | null = null;
     private nativeCommitPending = false;
+    private pivotAnchorDebt: PivotAnchorDebt | null = null;
+    private pivotAnchorIntent = 0;
 
     constructor(
         private services: Readonly<PresentationServices<T>> | null,
@@ -106,11 +117,46 @@ export class GridPresentationCoordinator<T extends object> {
         const services = this.assertActive();
         const calibration = this.calibration;
         const preparedHeights = heightOverride ?? services.prepareRowGeometry?.(candidate) ?? null;
-        const rowGeometry = preparedHeights?.geometry ?? null;
+        const rowGeometry =
+            preparedHeights?.geometry ?? candidate.pivotView?.getRowGeometry() ?? null;
         const canvasHeight = services.viewport.getPhysicalCanvasHeight(
             candidate.rowCount,
             rowGeometry ?? undefined,
         );
+        const pivot = candidate.pivotView;
+        const previousPivot = pivot ? services.getPivotView?.() : null;
+        const capturedPivot = previousPivot ? services.surfaces.getViewportSnapshot() : null;
+        const pivotIntent = this.pivotAnchorIntent;
+        let pivotAnchor: Readonly<PivotScrollAnchor> | undefined;
+        if (pivot && previousPivot && capturedPivot) {
+            const debt = this.pivotAnchorDebt;
+            if (
+                debt &&
+                // Native scroll extents round fractional clamps by up to one CSS pixel.
+                (capturedPivot.scrollTop === debt.fromTop ||
+                    Math.abs(capturedPivot.scrollTop - debt.toTop) <= 1 ||
+                    Math.abs(capturedPivot.scrollTop - debt.clampTop) <= 1)
+            ) {
+                pivotAnchor = debt.anchor;
+            } else {
+                const old = previousPivot.getRowGeometry();
+                const physicalMax = Math.max(
+                    0,
+                    services.viewport.getPhysicalCanvasHeight(old.dataCount, old) -
+                        capturedPivot.height,
+                );
+                const logicalMax = Math.max(0, old.totalHeight - capturedPivot.height);
+                const top = Math.min(capturedPivot.scrollTop, physicalMax);
+                const logical =
+                    physicalMax === 0
+                        ? 0
+                        : physicalMax === logicalMax
+                          ? top
+                          : (top / physicalMax) * logicalMax;
+                pivotAnchor = previousPivot.captureScrollAnchor(logical);
+            }
+        }
+        const pivotTarget = pivotAnchor ? pivot?.resolveScrollAnchor(pivotAnchor) : undefined;
         const geometry = resolvePinnedSurfaceGeometry({
             ...this.calibration,
             startClipWidth: candidate.layout.start.clipWidth,
@@ -122,6 +168,7 @@ export class GridPresentationCoordinator<T extends object> {
             this.calibration,
             {
                 canvasWidth: geometry.nativeCanvasWidth,
+                headerRowCount: candidate.headerRowCount,
                 canvasHeight,
                 totalRowCount: candidate.totalRowCount,
                 pagination: candidate.state.pagination,
@@ -164,11 +211,27 @@ export class GridPresentationCoordinator<T extends object> {
             candidate.heightInvalidation?.accept();
             candidate.pinnedRows?.accept();
             this.nativeCommitPending = true;
+            const pivotDebt =
+                pivotAnchor &&
+                capturedPivot &&
+                pivotTarget !== undefined &&
+                pivotIntent === this.pivotAnchorIntent &&
+                services.surfaces.getNativeOffsets().scrollTop === capturedPivot.scrollTop
+                    ? {
+                          anchor: pivotAnchor,
+                          fromTop: capturedPivot.scrollTop,
+                          clampTop: Math.min(
+                              capturedPivot.scrollTop,
+                              Math.max(0, canvasHeight - metrics.nativeHeight),
+                          ),
+                          toTop: capturedPivot.scrollTop,
+                      }
+                    : null;
+            this.pivotAnchorDebt = pivotDebt;
             services.cancelInteraction();
-            if (services.prepareRowGeometry)
-                services.viewport.setRowGeometry(
-                    preparedHeights?.getCommittedGeometry?.() ?? rowGeometry,
-                );
+            services.viewport.setRowGeometry(
+                preparedHeights?.getCommittedGeometry?.() ?? rowGeometry,
+            );
             this.metrics = metrics;
             // Prepared callbacks/maps are transient; retain only reuse-validation metadata.
             const retained =
@@ -202,6 +265,22 @@ export class GridPresentationCoordinator<T extends object> {
                 services.commitPinnedRowsLayout?.(candidate.pinnedRows.snapshot, metrics);
             services.surfaces.commitLayout(candidate.layout, metrics, canvasHeight);
             preparedHeights?.commit(metrics.nativeHeight);
+            if (pivotDebt && pivotTarget !== undefined) {
+                const current = services.surfaces.getViewportSnapshot();
+                if (
+                    pivotIntent === this.pivotAnchorIntent &&
+                    (current.scrollTop === pivotDebt.fromTop ||
+                        Math.abs(current.scrollTop - pivotDebt.clampTop) <= 1)
+                ) {
+                    services.viewport.update({ ...current, height: metrics.nativeHeight });
+                    pivotDebt.toTop = services.viewport.getPhysicalScrollTop(
+                        pivotTarget,
+                        candidate.rowCount,
+                    );
+                    services.surfaces.writeOffsets(current.scrollLeft, pivotDebt.toTop);
+                }
+                this.pivotAnchorDebt = null;
+            }
             services.pinnedInput.setEnabled(
                 candidate.layout.start.clipWidth + candidate.layout.end.clipWidth > 0 ||
                     (metrics.pinnedRows?.topClip ?? 0) + (metrics.pinnedRows?.bottomClip ?? 0) > 0,
@@ -236,6 +315,7 @@ export class GridPresentationCoordinator<T extends object> {
     canReuse(candidate: Readonly<GridPresentationCandidate<T>>): boolean {
         const services = this.assertActive();
         const accepted = this.accepted;
+        if ((candidate.pivotView ?? null) !== (accepted?.candidate.pivotView ?? null)) return false;
         if (services.prepareRowGeometry || candidate.pinnedRows || this.nativeCommitPending)
             return false;
         const metrics = this.metrics;
@@ -286,7 +366,13 @@ export class GridPresentationCoordinator<T extends object> {
         this.nativeCommitPending = false;
     }
 
+    cancelPivotAnchor(): void {
+        this.pivotAnchorDebt = null;
+        this.pivotAnchorIntent++;
+    }
+
     destroy(): void {
+        this.cancelPivotAnchor();
         this.accepted = null;
         this.metrics = null;
         this.projectionStamp = null;

@@ -1,4 +1,5 @@
-import { Grid, encodeHierarchyKey } from '../../src';
+import { encodeHierarchyKey } from '../../src';
+import { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
 import type {
     GridOptions,
     GridRenderDiagnostics,

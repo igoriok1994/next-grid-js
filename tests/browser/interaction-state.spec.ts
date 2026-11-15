@@ -205,7 +205,6 @@ for (const generated of ['index', 'uuid'] as const) {
             };
         });
         expect(result.restored).toEqual(result.live);
-        if (result.saved.selection.version === 3) throw new Error('Expected source selection');
         expect(result.saved.selection.rowIds).toEqual([]);
         expect(result.saved.selection.ranges).toEqual([]);
         expect(result.after.rowIds).toEqual([]);

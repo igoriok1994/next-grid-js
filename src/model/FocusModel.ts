@@ -1,4 +1,5 @@
 import type { FocusPosition } from '../types.ts';
+import { normalizeResultSelectionState } from '../grid/GridStateV5.ts';
 import type { FullWidthFocusPosition, RealRowAddress, RegionFocusPosition } from '../types/layout';
 import {
     snapshotPinnedRegionAddress,
@@ -74,6 +75,7 @@ export class FocusModel {
                 throw new Error('Focus row projection is outside the final displayed page');
         }
         if (this.focus === null) return null;
+        if (this.focus.kind === 'pivotResult') return this.prepareFocus(null);
         if (this.focus.kind === 'region') {
             const colId = resolveNearestLeaf(
                 this.focus.colId,
@@ -145,6 +147,23 @@ function normalizeFocus(value: Readonly<FocusPosition>): Readonly<FocusPosition>
         throw new Error('Focus must be a cell, leaf header or null');
     if (value.kind === 'fullWidth') return normalizeFullWidthFocus(value);
     if (value.kind === 'region') return normalizeRegionFocus(value);
+    if (value.kind === 'pivotResult') {
+        if (Object.keys(value).some((key) => key !== 'kind' && key !== 'cell'))
+            throw new Error('Unknown pivot focus property');
+        const selection = normalizeResultSelectionState({
+            version: 3,
+            ranges: [
+                {
+                    rangeId: 'focus',
+                    rows: [value.cell.row],
+                    columns: [value.cell.column],
+                    anchor: value.cell,
+                    focus: value.cell,
+                },
+            ],
+        });
+        return Object.freeze({ kind: 'pivotResult', cell: selection.ranges[0].anchor });
+    }
     if (value.kind !== 'cell' && value.kind !== 'header') throw new Error('Invalid focus kind');
     if (typeof value.colId !== 'string' || value.colId.length === 0)
         throw new Error('Focus requires a nonempty column ID');
@@ -203,6 +222,12 @@ export function focusPositionsEqual(
     b: Readonly<FocusPosition>,
 ): boolean {
     if (a === null || b === null) return a === b;
+    if (a.kind === 'pivotResult' || b.kind === 'pivotResult')
+        return (
+            a.kind === 'pivotResult' &&
+            b.kind === 'pivotResult' &&
+            JSON.stringify(a.cell) === JSON.stringify(b.cell)
+        );
     if (a.kind === 'region' || b.kind === 'region')
         return (
             a.kind === 'region' &&

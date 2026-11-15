@@ -25,6 +25,7 @@ import type {
     FocusPosition,
     FocusOptions,
     SelectionState,
+    SelectionStateV3,
     RowSelectionOptions,
     RowDataTransaction,
     RowTransactionResult,
@@ -48,6 +49,12 @@ import type {
     HierarchyOptions,
     RowGroupingOptions,
     IndexRange,
+    PivotOptions,
+    PivotState,
+    PivotCounts,
+    PivotResultNode,
+    PivotResultRowAddress,
+    PivotResultCellAddress,
 } from '../types';
 import { ColumnModel, SELECTION_COLUMN_WIDTH, type NormalizedColumn } from '../model/ColumnModel';
 import { ColumnGroupModel } from '../model/ColumnGroupModel';
@@ -154,6 +161,7 @@ import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController, type SelectionFrame } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
 import { EMPTY_DETAIL_STATE } from './GridStateV5';
+import { createPivotColumnGroups } from '../model/PivotColumnState';
 
 interface GridHierarchyScrollAnchor<T extends object> {
     readonly model: RemoteRowModel<T>;
@@ -179,8 +187,10 @@ export class Grid<T extends object> implements GridApi<T> {
     declare private rendererOwnership?: RendererOwnership;
     declare private pinnedHostObserved?: boolean;
     private readonly headerRenderer: HeaderRenderer<T>;
-    private readonly groupHeaderRenderer: GroupHeaderRenderer | null;
-    private readonly headerRowCount: number;
+    private readonly groupHeaderRenderer: GroupHeaderRenderer;
+    private headerRowCount: number;
+    private readonly sourceHeaderGroups: ColumnGroupModel;
+    private headerSchema = '';
     private readonly footerRenderer: FooterRenderer;
     private readonly overlayRenderer: OverlayRenderer;
     private readonly headerInteractionController: HeaderInteractionController;
@@ -324,6 +334,7 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.columnGroups,
             this.columnModel.getColumnState().columns.map((column) => column.colId),
         );
+        this.sourceHeaderGroups = groups;
         this.headerRowCount = groups.getDepth() + 1;
         const initialState = options.initialState
             ? structuredClone(
@@ -334,6 +345,8 @@ export class Grid<T extends object> implements GridApi<T> {
                       detailEnabled,
                       true,
                       true,
+                      normalized.rowMode === 'client' &&
+                          normalized.hierarchy?.treeData === undefined,
                   ),
               )
             : undefined;
@@ -366,15 +379,19 @@ export class Grid<T extends object> implements GridApi<T> {
             ...captureConstructionViewportMetrics(this.container, this.direction),
             minCenterWidth: this.minCenterWidth,
         });
+        const restoredPivot = initialState?.pivot;
+        const sourceInitialColumns = restoredPivot?.enabled
+            ? initialState?.suspended?.columns
+            : initialState?.columns;
         if (hierarchy.mode !== 'flat')
             this.columnModel.prepareHierarchyColumn(
                 hierarchy.autoColumn,
                 { ...calibration, isMeasurable: false },
-                initialState?.columns,
+                sourceInitialColumns,
             );
         else
             this.columnModel.prepareColumnRestore(
-                initialState?.columns ?? this.columnModel.getColumnState(),
+                sourceInitialColumns ?? this.columnModel.getColumnState(),
                 calibration,
             );
         let currentRowModel = createGridRowModel(
@@ -384,13 +401,17 @@ export class Grid<T extends object> implements GridApi<T> {
             hierarchy,
         );
         this.stateModel = new GridStateModel(
-            initialState?.processing,
+            restoredPivot?.enabled
+                ? { ...initialState!.processing, sort: initialState?.suspended?.sort ?? [] }
+                : initialState?.processing,
             (colId) => this.columnModel.hasColumn(colId),
             (state) => this.assertStateCompatible(state, currentRowModel),
         );
-        const initialSelection = initialState?.selection
-            ? structuredClone(initialState.selection)
-            : undefined;
+        const sourceSelection =
+            initialState?.selection?.version === 3
+                ? initialState.suspended?.selection
+                : initialState?.selection;
+        const initialSelection = sourceSelection ? structuredClone(sourceSelection) : undefined;
         const tree =
             hierarchy.mode === 'tree' && normalized.rowMode === 'client'
                 ? prepareTreeInput(normalized.rowData, {
@@ -440,8 +461,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 `calc(var(--next-grid-header-row-height, 30px) * ${this.headerRowCount})`,
             );
         }
-        this.groupHeaderRenderer =
-            groups.getDepth() > 0 ? new GroupHeaderRenderer(groups, this.dom) : null;
+        this.groupHeaderRenderer = new GroupHeaderRenderer(groups, this.dom);
         this.surfaceCoordinator = new SurfaceCoordinator(this.dom);
         this.dom.gridContainer.style.setProperty(
             '--next-grid-row-height',
@@ -533,6 +553,14 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.overlayLoading,
         );
         this.commandPipeline = new GridCommandPipeline({
+            initialPivot:
+                restoredPivot === undefined
+                    ? normalized.pivot
+                    : restoredPivot.enabled
+                      ? restoredPivot
+                      : false,
+            initialPivotRestore: restoredPivot?.enabled ? initialState : undefined,
+            pivotRuntime: normalized.pivotRuntime,
             rowHeight,
             rowHeightBounds: heightBounds,
             pinnedRows: normalized.pinnedRows,
@@ -583,6 +611,7 @@ export class Grid<T extends object> implements GridApi<T> {
                         this.commandPipeline.getRowModel(),
                         this.stateModel.getCommittedState().sort,
                         this.commandPipeline.getHierarchyView(),
+                        this.commandPipeline.getPivotView(),
                     ),
                 captureColumnContext: (): Readonly<ColumnLayoutContext> =>
                     this.captureColumnContext(),
@@ -647,7 +676,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     : undefined,
                 focusDom: (): void => this.focusController.requestDomFocus(),
             },
-            initialColumns: initialState?.columns,
+            initialColumns: sourceInitialColumns,
             initialDetails: initialState?.details,
             initialSelection,
         });
@@ -661,7 +690,7 @@ export class Grid<T extends object> implements GridApi<T> {
                       getLayoutVersion: (): number =>
                           this.columnModel.getLayoutSnapshot().layoutVersion,
                       isAnchorVisible: (id): boolean =>
-                          this.columnModel.hasColumn(id) && this.isMenuAnchorVisible(id),
+                          this.hasActiveContentColumn(id) && this.isMenuAnchorVisible(id),
                       getDirection: (): 'ltr' | 'rtl' => this.direction,
                       requestFrame: (): void => this.scheduleRender(),
                       onReturnFocus: (id): void => this.focusController.restoreHeaderFocus(id),
@@ -682,7 +711,7 @@ export class Grid<T extends object> implements GridApi<T> {
             root: this.dom.header,
             isClientSide: (): boolean => this.supportsProcessing(),
             getColumn: (colId): Readonly<NormalizedColumn<T>> | undefined =>
-                this.columnModel.getColumnById(colId),
+                this.columnModel.getVisualColumnById(colId),
             getSortModel: (): SortModel => this.stateModel.getSnapshot().sort,
             onCommand: (command): void =>
                 this.applyUiState({
@@ -739,7 +768,8 @@ export class Grid<T extends object> implements GridApi<T> {
                     this.columnModel.getLayoutSnapshot().end,
                 ]
                     .flatMap((partition) => partition.columns)
-                    .find((column) => column.colId === id) ?? this.columnModel.getColumnById(id),
+                    .find((column) => column.colId === id) ??
+                this.columnModel.getVisualColumnById(id),
             getLayoutVersion: (): number => this.columnModel.getLayoutSnapshot().layoutVersion,
             getDirection: (): 'ltr' | 'rtl' => this.direction,
             onWidth: (id, width): void => this.commandPipeline.setColumnWidth(id, width, 'ui'),
@@ -755,16 +785,16 @@ export class Grid<T extends object> implements GridApi<T> {
             root: this.dom.gridContainer,
             header: this.dom.header,
             getColumn: (id): Readonly<NormalizedColumn<T>> | undefined =>
-                this.columnModel.getColumnById(id),
+                this.columnModel.getVisualColumnById(id),
             getState: (): Readonly<ColumnState> => this.columnModel.getColumnState(),
             getLayout: (id): Readonly<ColumnPartition<T>> => {
-                const pin = this.columnModel.getColumnById(id)?.pinned;
+                const pin = this.columnModel.getVisualColumnById(id)?.pinned;
                 const layout = this.columnModel.getLayoutSnapshot();
                 return pin === 'start' ? layout.start : pin === 'end' ? layout.end : layout.center;
             },
             getDirection: (): 'ltr' | 'rtl' => this.direction,
             getSurface: (id): Readonly<{ left: number; right: number; scrollable: boolean }> => {
-                const pin = this.columnModel.getColumnById(id)?.pinned;
+                const pin = this.columnModel.getVisualColumnById(id)?.pinned;
                 const node =
                     pin === 'start'
                         ? this.dom.headerPinnedStart
@@ -775,7 +805,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 return { left: rect.left, right: rect.right, scrollable: !pin };
             },
             getScrollOffset: (id): number => {
-                const pin = this.columnModel.getColumnById(id)?.pinned;
+                const pin = this.columnModel.getVisualColumnById(id)?.pinned;
                 const layout = this.columnModel.getLayoutSnapshot();
                 return pin === 'start'
                     ? layout.start.clipOffset
@@ -1052,6 +1082,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 pinnedInput: this.pinnedInput,
                 cancelInteraction: (): void => this.cancelPresentationInteraction(),
                 getProjectionStamp: (): string => this.commandPipeline.getRowProjectionStamp(),
+                getPivotView: (): ReturnType<GridCommandPipeline<T>['getPivotView']> =>
+                    this.commandPipeline.getPivotView(),
                 isEstimated: (): boolean => this.hasEstimatedCount(),
                 setRowCount: (count): void => {
                     this.displayedRowCount = count;
@@ -1108,15 +1140,29 @@ export class Grid<T extends object> implements GridApi<T> {
             getPosition: (): Readonly<FocusPosition> => this.commandPipeline.getFocusPosition(),
             getBoundTarget: (position): HTMLElement | null => this.getBoundFocusTarget(position),
             getBodyControl: (position): HTMLElement | null =>
-                this.getBoundFocusTarget(position)
-                    ? this.columnModel.getColumnById(position.colId)?.kind === 'hierarchy'
-                        ? this.rowRenderer.getBoundGroupToggle(position.displayIndex)
-                        : (this.rowRenderer.getBoundDetailToggle(
-                              position.displayIndex,
-                              position.colId,
-                          ) ??
-                          this.rowRenderer.getBoundCheckbox(position.displayIndex, position.colId))
-                    : null,
+                position.kind === 'pivotResult'
+                    ? this.columnModel.getVisualColumnById(position.cell.column.colId)?.kind !==
+                          'pivotGroup' ||
+                      this.commandPipeline.getPivotView()?.getDisplayIndex(position.cell.row) ===
+                          undefined
+                        ? null
+                        : this.rowRenderer.getBoundGroupToggle(
+                              this.commandPipeline
+                                  .getPivotView()!
+                                  .getDisplayIndex(position.cell.row)!,
+                          )
+                    : this.getBoundFocusTarget(position)
+                      ? this.columnModel.getColumnById(position.colId)?.kind === 'hierarchy'
+                          ? this.rowRenderer.getBoundGroupToggle(position.displayIndex)
+                          : (this.rowRenderer.getBoundDetailToggle(
+                                position.displayIndex,
+                                position.colId,
+                            ) ??
+                            this.rowRenderer.getBoundCheckbox(
+                                position.displayIndex,
+                                position.colId,
+                            ))
+                      : null,
             getHeaderControls: (id): readonly HTMLElement[] =>
                 this.isMenuAnchorVisible(id)
                     ? Array.from(
@@ -1133,7 +1179,7 @@ export class Grid<T extends object> implements GridApi<T> {
             getColumnOrder: (): readonly string[] =>
                 getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
             hasHeaderControls: (id): boolean => {
-                const column = this.columnModel.getColumnById(id);
+                const column = this.columnModel.getVisualColumnById(id);
                 return (
                     this.canFocus({ kind: 'header', colId: id }) &&
                     Boolean(
@@ -1147,10 +1193,10 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             canOpenMenu: (id): boolean =>
                 this.columnMenuController !== null &&
-                this.columnModel.hasColumn(id) &&
+                this.hasActiveContentColumn(id) &&
                 this.canFocus({ kind: 'header', colId: id }),
             openMenu: (id): boolean =>
-                this.columnModel.hasColumn(id) && (this.columnMenuController?.open(id) ?? false),
+                this.hasActiveContentColumn(id) && (this.columnMenuController?.open(id) ?? false),
             onHeaderReturn: (id, previous): string | null => {
                 const resolved = resolveNearestLeaf(
                     id,
@@ -1201,7 +1247,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 commands: this.commandPipeline,
                 events: this.eventService,
                 getColumn: (id): Readonly<NormalizedColumn<T>> | undefined =>
-                    this.columnModel.getColumnById(id),
+                    this.columnModel.getVisualColumnById(id),
                 getBoundCell: (session): HTMLElement | null =>
                     this.getBoundFocusTarget({
                         kind: 'cell',
@@ -1246,6 +1292,14 @@ export class Grid<T extends object> implements GridApi<T> {
             root: this.dom.gridRoot,
             getPosition: (): Readonly<NavigationTarget> => {
                 const focus = this.commandPipeline.getFocusPosition();
+                if (focus?.kind === 'pivotResult') {
+                    const index = this.commandPipeline
+                        .getPivotView()
+                        ?.getDisplayIndex(focus.cell.row);
+                    return index === undefined
+                        ? null
+                        : { kind: 'cell', displayIndex: index, colId: focus.cell.column.colId };
+                }
                 if (focus?.kind !== 'fullWidth') return focus;
                 const displayIndex = this.commandPipeline.getFullWidthDisplayIndex(focus.row);
                 const colId =
@@ -1270,7 +1324,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 cellSelection !== false && cellSelection.mode === 'range'
                     ? (): Readonly<NavigationContext> => ({
                           colIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()).filter(
-                              (id) => this.columnModel.hasColumn(id),
+                              (id) => this.hasActiveContentColumn(id),
                           ),
                           rowCount: this.displayedRowCount,
                           direction: this.direction,
@@ -1280,49 +1334,51 @@ export class Grid<T extends object> implements GridApi<T> {
                       })
                     : undefined,
             onNavigate: (target, extend): boolean =>
-                target?.kind === 'region'
-                    ? !extend &&
-                      this.commandPipeline.setFocusedRegionCell(
-                          target.row,
-                          target.colId,
-                          { focusDom: false },
-                          'ui',
-                      )
-                    : extend && this.commandPipeline.getFocusPosition()?.kind === 'fullWidth'
-                      ? false
-                      : !extend &&
-                          target?.kind === 'cell' &&
-                          this.getFullWidthFocusAddress(target.displayIndex)
-                        ? this.commandPipeline.setFocusedFullWidthRow(
-                              { displayIndex: target.displayIndex },
-                              { focusDom: false },
-                              'ui',
-                              target.colId,
-                          )
-                        : extend && target?.kind === 'cell'
-                          ? this.commandPipeline.selectCellFromUi(
-                                target.displayIndex,
+                this.commandPipeline.getPivotView()
+                    ? this.commandPipeline.navigatePivot(target, extend)
+                    : target?.kind === 'region'
+                      ? !extend &&
+                        this.commandPipeline.setFocusedRegionCell(
+                            target.row,
+                            target.colId,
+                            { focusDom: false },
+                            'ui',
+                        )
+                      : extend && this.commandPipeline.getFocusPosition()?.kind === 'fullWidth'
+                        ? false
+                        : !extend &&
+                            target?.kind === 'cell' &&
+                            this.getFullWidthFocusAddress(target.displayIndex)
+                          ? this.commandPipeline.setFocusedFullWidthRow(
+                                { displayIndex: target.displayIndex },
+                                { focusDom: false },
+                                'ui',
                                 target.colId,
-                                'extend',
-                                false,
-                                true,
                             )
-                          : target?.kind === 'header'
-                            ? this.commandPipeline.setFocusedHeader(
+                          : extend && target?.kind === 'cell'
+                            ? this.commandPipeline.selectCellFromUi(
+                                  target.displayIndex,
                                   target.colId,
-                                  { focusDom: false },
-                                  'ui',
+                                  'extend',
+                                  false,
+                                  true,
                               )
-                            : this.commandPipeline.setFocusedCell(
-                                  target
-                                      ? {
-                                            row: { displayIndex: target.displayIndex },
-                                            colId: target.colId,
-                                        }
-                                      : null,
-                                  { focusDom: false },
-                                  'ui',
-                              ),
+                            : target?.kind === 'header'
+                              ? this.commandPipeline.setFocusedHeader(
+                                    target.colId,
+                                    { focusDom: false },
+                                    'ui',
+                                )
+                              : this.commandPipeline.setFocusedCell(
+                                    target
+                                        ? {
+                                              row: { displayIndex: target.displayIndex },
+                                              colId: target.colId,
+                                          }
+                                        : null,
+                                    { focusDom: false },
+                                    'ui',
+                                ),
             onControlKey: (event): boolean =>
                 (this.editController?.handleActiveKey(event) ?? false) ||
                 this.focusController.handleControlKey(event) ||
@@ -1389,18 +1445,18 @@ export class Grid<T extends object> implements GridApi<T> {
                     !event.shiftKey &&
                     cellSelection !== false &&
                     cellSelection.mode === 'range' &&
-                    this.columnModel.hasColumn(position.colId)
+                    this.hasActiveContentColumn(position.colId)
                 ) {
                     this.commandPipeline.selectColumnCells(position.colId, 'ui');
                     return true;
                 }
                 if (event.key === 'Escape' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-                    const selection = this.commandPipeline.getSelectionState();
+                    const selection = this.commandPipeline.getActiveSelectionState();
                     if (selection.ranges.length > 0) {
                         this.commandPipeline.clearCellSelection('ui');
                         return true;
                     }
-                    if (selection.rowIds.length === 0) return false;
+                    if (selection.version === 3 || selection.rowIds.length === 0) return false;
                     this.commandPipeline.clearRowSelection('ui');
                     return true;
                 }
@@ -1488,6 +1544,12 @@ export class Grid<T extends object> implements GridApi<T> {
                       onHeaderCheckbox: (): void =>
                           this.commandPipeline.toggleFilteredRowSelection(),
                       onRowClick: (index, id, action): boolean => {
+                          if (this.commandPipeline.getPivotView())
+                              return this.commandPipeline.selectCellFromUi(
+                                  index,
+                                  id,
+                                  action === 'toggle' ? 'add' : action,
+                              );
                           if (
                               !this.getBoundFocusTarget({
                                   kind: 'cell',
@@ -1578,7 +1640,7 @@ export class Grid<T extends object> implements GridApi<T> {
         }
         try {
             this.commandPipeline.initialize();
-            if (initialState?.focus !== undefined)
+            if (initialState?.focus !== undefined && !this.commandPipeline.getPivotView())
                 this.commandPipeline.applyStatePatch(
                     { version: 5, focus: initialState.focus },
                     'api',
@@ -1683,6 +1745,15 @@ export class Grid<T extends object> implements GridApi<T> {
         if (!Number.isSafeInteger(index) || this.rowRenderer.getBoundGroupToggle(index) !== button)
             return;
         const hierarchy = this.commandPipeline.getHierarchyView();
+        const pivot = this.commandPipeline.getPivotView();
+        if (pivot) {
+            const node = pivot.getDisplayedRowNode(index);
+            if (node) {
+                event.preventDefault();
+                this.commandPipeline.setPivotGroupExpanded(node.address, !node.expanded, 'ui');
+            }
+            return;
+        }
         if (!hierarchy) return;
         const colId = hierarchy.getAutoColumnId();
         if (!this.getBoundFocusTarget({ kind: 'cell', displayIndex: index, colId, rowId: null }))
@@ -1853,6 +1924,7 @@ export class Grid<T extends object> implements GridApi<T> {
     };
 
     private resetCommandScrollTop(): void {
+        this.presentation.cancelPivotAnchor();
         this.rowHeightController?.cancelAnchor();
         this.pendingHeightVisibility = null;
         const command = this.pendingCommandPresentation;
@@ -1987,14 +2059,20 @@ export class Grid<T extends object> implements GridApi<T> {
                     datasourceFrame?.hierarchy?.getCounts() ??
                     this.commandPipeline.getHierarchyCounts();
                 const candidate = {
+                    pivotView: this.commandPipeline.getPivotView(),
                     state: datasourceFrame?.state ?? this.stateModel.getCommittedState(),
                     layout: this.columnModel.getLayoutSnapshot(),
                     rowCount,
-                    totalRowCount: hierarchyCounts?.visibleNodes ?? rowModel.getTotalRowCount(),
+                    totalRowCount:
+                        this.commandPipeline.getPivotCounts()?.bodyRows ??
+                        hierarchyCounts?.visibleNodes ??
+                        rowModel.getTotalRowCount(),
                     sourceRowCount: hierarchyCounts
                         ? hierarchyCounts.sourceRows
                         : rowModel.getSourceRowCount(),
-                    eligibleRowCount: hierarchyCounts?.eligibleRows,
+                    eligibleRowCount:
+                        this.commandPipeline.getPivotCounts()?.matchingRows ??
+                        hierarchyCounts?.eligibleRows,
                     heightHierarchy: this.rowHeightController
                         ? (remoteHeightView ??
                           this.commandPipeline.getClientHierarchy() ??
@@ -2194,6 +2272,7 @@ export class Grid<T extends object> implements GridApi<T> {
         let rowStats: Readonly<RowRenderResult>;
         try {
             rowStats = this.renderPipeline.render(frameContext);
+            this.commandPipeline.completePivotPresentation();
         } finally {
             frameContext.rowModel = null;
             frameContext.viewport = null;
@@ -2536,6 +2615,21 @@ export class Grid<T extends object> implements GridApi<T> {
         candidate: Readonly<GridPresentationCandidate<T>>,
         heights?: PreparedRowHeights,
     ): import('./GridCommandContext').PreparedPresentationCommit<T> {
+        const pivot = candidate.pivotView;
+        const headerSchema = pivot?.kernel.schema.schemaRevision ?? '';
+        const groups =
+            headerSchema === this.headerSchema
+                ? null
+                : pivot
+                  ? new ColumnGroupModel(
+                        createPivotColumnGroups(pivot.kernel.schema),
+                        pivot.kernel.schema.columns.map((column) => column.colId),
+                    )
+                  : this.sourceHeaderGroups;
+        candidate = {
+            ...candidate,
+            headerRowCount: groups ? groups.getDepth() + 1 : this.headerRowCount,
+        };
         if (!candidate.pinnedRows && this.commandPipeline.getPinnedRowsSnapshot()) {
             const view = candidate.heightHierarchy ?? this.commandPipeline.getHierarchyView();
             const pinnedRows = this.commandPipeline.runDatasourceCallback(() =>
@@ -2576,6 +2670,24 @@ export class Grid<T extends object> implements GridApi<T> {
             this.calibration.hostWidth === this.container.clientWidth &&
             this.calibration.hostHeight === this.container.clientHeight;
         const apply: import('./GridCommandContext').PreparedPresentationCommit<T> = (): void => {
+            this.setHierarchyInputEnabled(
+                Boolean(pivot || this.commandPipeline.getHierarchyView()),
+            );
+            if (groups) {
+                this.headerSchema = headerSchema;
+                this.headerRowCount = groups.getDepth() + 1;
+                this.groupHeaderRenderer.setGroups(groups);
+                this.headerRenderer.setHeaderRowCount(this.headerRowCount);
+                this.renderPipeline?.setHeaderRowCount(this.headerRowCount);
+                this.dom.gridContainer.classList.toggle(
+                    'grid-grouped-headers',
+                    this.headerRowCount > 1,
+                );
+                this.dom.gridContainer.style.setProperty(
+                    '--next-grid-header-height',
+                    `calc(var(--next-grid-header-row-height, 30px) * ${this.headerRowCount})`,
+                );
+            }
             if (clearsLimit) this.clearLayoutLimit();
             commit();
         };
@@ -2629,6 +2741,7 @@ export class Grid<T extends object> implements GridApi<T> {
     private prepareFullWidthRows(
         range: Readonly<IndexRange>,
     ): ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>> | undefined {
+        if (this.commandPipeline.getPivotView()) return undefined;
         const controller = this.rowContentController;
         const heights = this.rowHeightController;
         if (!controller || !heights) return undefined;
@@ -2762,6 +2875,40 @@ export class Grid<T extends object> implements GridApi<T> {
     private prepareAdvancedRowGeometry(
         candidate: Readonly<GridPresentationCandidate<T>>,
     ): PreparedRowHeights {
+        if (candidate.pivotView) {
+            const base = { geometry: candidate.pivotView.getRowGeometry(), commit: (): void => {} };
+            if (!this.detailController) return base;
+            const rows = candidate.heightRows ?? this.commandPipeline.getRowModel();
+            const source = {
+                ...candidate,
+                pivotView: null,
+                rowCount:
+                    candidate.heightHierarchy?.getCounts().pageNodes ?? rows.getDisplayedRowCount(),
+            };
+            const projection = createDetailProjection({
+                candidate: source,
+                rows,
+                acceptedRows: this.commandPipeline.getRowModel(),
+                owner: this.getDetailOwner(rows, candidate.state),
+                viewport: this.viewportModel,
+                identity: () => candidate.heightIdentity ?? this.commandPipeline.getIdentityModel(),
+                key: this.detailRowKey!,
+                context: () => this.commandPipeline.getRowProjectionStamp(),
+                fingerprint: () => this.getDetailFingerprint(),
+            });
+            const detail = candidate.detailState
+                ? this.detailController.prepareRestore(
+                      candidate.detailState,
+                      (address) => projection.resolve(address)?.params,
+                  )
+                : this.detailController.prepareKnownState(
+                      this.detailController.getState().expanded.filter((address) => {
+                          const params = projection.resolve(address)?.params;
+                          return params !== undefined && this.detailController!.isMaster(params);
+                      }),
+                  );
+            return { ...base, detailChange: detail };
+        }
         const base = this.prepareBaseRowGeometry(candidate);
         if (!this.detailRows) return base;
         const rows =
@@ -3079,6 +3226,10 @@ export class Grid<T extends object> implements GridApi<T> {
         const hierarchy = this.commandPipeline.getHierarchyView();
         const totalValue: import('../rendering/PinnedRowsRenderContext').PinnedRowsRenderContext<T>['totalValue'] =
             (row, colId, raw) => {
+                if (row.kind === 'pivotTotal')
+                    return this.commandPipeline
+                        .getPivotView()
+                        ?.getNodeCellValue(row.node, colId, raw);
                 if (!hierarchy?.getPinnedTotalCellValue)
                     throw new Error('Pinned total owner is unavailable');
                 return hierarchy.getPinnedTotalCellValue(row, colId, raw);
@@ -3473,9 +3624,44 @@ export class Grid<T extends object> implements GridApi<T> {
         return this.commandPipeline.getFocusPosition();
     }
 
-    getSelectionState(): Readonly<SelectionState> {
+    setPivot(options: false | Readonly<PivotOptions>): void {
+        this.commandPipeline.setPivot(options);
+    }
+    getPivotState(): Readonly<PivotState> {
+        return this.commandPipeline.getPivotState();
+    }
+    setPivotColumnLimit(limit: number): boolean {
+        return this.commandPipeline.setPivotColumnLimit(limit);
+    }
+    getDisplayedPivotNode(index: number): Readonly<PivotResultNode> | undefined {
+        return this.commandPipeline.getDisplayedPivotNode(index);
+    }
+    getPivotCounts(): Readonly<PivotCounts> | null {
+        return this.commandPipeline.getPivotCounts();
+    }
+    setPivotGroupExpanded(row: Readonly<PivotResultRowAddress>, expanded: boolean): boolean {
+        return this.commandPipeline.setPivotGroupExpanded(row, expanded);
+    }
+    setFocusedPivotCell(
+        cell: Readonly<PivotResultCellAddress> | null,
+        options?: Readonly<FocusOptions>,
+    ): boolean {
+        return this.commandPipeline.setFocusedPivotCell(cell, options);
+    }
+    ensurePivotCellVisible(cell: Readonly<PivotResultCellAddress>): boolean {
+        return this.commandPipeline.ensurePivotCellVisible(cell);
+    }
+    setPivotCellRange(
+        anchor: Readonly<PivotResultCellAddress>,
+        focus: Readonly<PivotResultCellAddress>,
+        add = false,
+    ): boolean {
+        return this.commandPipeline.setPivotCellRange(anchor, focus, add);
+    }
+
+    getSelectionState(): Readonly<SelectionState | SelectionStateV3> {
         this.assertActive();
-        return this.commandPipeline.getSelectionState();
+        return this.commandPipeline.getActiveSelectionState();
     }
 
     setRowSelected(row: Readonly<RowAddress>, selected: boolean): boolean {
@@ -3494,7 +3680,11 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.clearRowSelection();
     }
 
-    applySelectionState(state: Readonly<SelectionState>): void {
+    applySelectionState(state: Readonly<SelectionState | SelectionStateV3>): void {
+        if (state.version === 3) {
+            this.commandPipeline.applyPivotSelectionState(state);
+            return;
+        }
         this.commandPipeline.applySelectionState(state);
     }
 
@@ -3566,6 +3756,7 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private getCheckboxColumnId(): string | null {
+        if (this.commandPipeline.getPivotView()) return null;
         const options = this.rowSelectionOptions;
         if (options === false || !options.showCheckbox) return null;
         if (options.checkboxPlacement === 'selectionColumn')
@@ -3581,6 +3772,17 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private canFocus(position: NonNullable<FocusPosition>): boolean {
+        if (position.kind === 'pivotResult')
+            return (
+                this.calibration.isMeasurable &&
+                this.container.clientWidth > 0 &&
+                this.dom.bodyViewport.clientHeight > 0 &&
+                this.commandPipeline.getPivotView()?.getDisplayIndex(position.cell.row) !==
+                    undefined &&
+                getReachableLeafIds(this.columnModel.getLayoutSnapshot()).includes(
+                    position.cell.column.colId,
+                )
+            );
         if (position.kind === 'region')
             return (
                 this.calibration.isMeasurable &&
@@ -3626,6 +3828,10 @@ export class Grid<T extends object> implements GridApi<T> {
                 this.focusController.afterBind();
                 return;
             }
+            if (existing.kind === 'pivotResult') {
+                this.commandPipeline.setFocusedPivotCell(existing.cell, { focusDom: false }, 'ui');
+                return;
+            }
             const accepted =
                 existing.kind === 'header'
                     ? this.commandPipeline.setFocusedHeader(
@@ -3643,6 +3849,11 @@ export class Grid<T extends object> implements GridApi<T> {
         const colId = getReachableLeafIds(this.columnModel.getLayoutSnapshot())[0];
         if (!colId) return;
         const count = this.commandPipeline.getDisplayedRowCount();
+        const pivot = this.commandPipeline.getPivotView();
+        if (pivot && count > 0) {
+            this.commandPipeline.navigatePivot({ kind: 'cell', displayIndex: 0, colId }, false);
+            return;
+        }
         if (count === 0 || this.dom.bodyViewport.clientHeight === 0) {
             const regions = this.commandPipeline.getPinnedNavigationRegions();
             const row = regions?.top[0] ?? regions?.bottom[0];
@@ -3665,6 +3876,22 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private getBoundFocusTarget(position: NonNullable<FocusPosition>): HTMLElement | null {
+        const pivot = this.commandPipeline.getPivotView();
+        const pivotIndex =
+            position.kind === 'pivotResult' ? pivot?.getDisplayIndex(position.cell.row) : undefined;
+        const boundIndex =
+            position.kind === 'pivotResult'
+                ? pivotIndex
+                : position.kind === 'cell'
+                  ? position.displayIndex
+                  : undefined;
+        const boundColId =
+            position.kind === 'pivotResult'
+                ? position.cell.column.colId
+                : position.kind !== 'fullWidth'
+                  ? position.colId
+                  : undefined;
+        if (position.kind === 'pivotResult' && pivotIndex === undefined) return null;
         if (!this.calibration.isMeasurable || !this.commandPipeline.isFocusProjectionCurrent())
             return null;
         if (position.kind === 'fullWidth') {
@@ -3709,7 +3936,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 ? this.headerRenderer.getBoundHeaderInfo(position.colId)
                 : position.kind === 'region'
                   ? this.getBoundRegionCellInfo(position)
-                  : this.rowRenderer.getBoundCellInfo(position.displayIndex, position.colId);
+                  : this.rowRenderer.getBoundCellInfo(boundIndex!, boundColId!);
         const layout = this.columnModel.getLayoutSnapshot();
         if (!target || target.layoutVersion !== layout.layoutVersion) return null;
         const snapshot = this.captureViewport();
@@ -3733,10 +3960,11 @@ export class Grid<T extends object> implements GridApi<T> {
         const verticalScroll = this.viewportModel.getVerticalScrollState(this.displayedRowCount);
         const geometry = this.viewportModel.getRowGeometry(this.displayedRowCount);
         if (
+            !pivot &&
             !this.rowRenderer.isBindingCurrent(
                 this.commandPipeline.getRowModel(),
-                position.displayIndex,
-                position.colId,
+                boundIndex!,
+                boundColId!,
                 verticalScroll,
                 geometry,
                 this.commandPipeline.getHierarchyView(),
@@ -3744,7 +3972,7 @@ export class Grid<T extends object> implements GridApi<T> {
         )
             return null;
         const logical = this.rowRenderer.getRenderedScrollTop(verticalScroll);
-        const slot = geometry.slotOfDataRank(position.displayIndex)!;
+        const slot = geometry.slotOfDataRank(boundIndex!)!;
         const top = geometry.offsetOf(slot);
         if (top >= logical + snapshot.height || top + geometry.heightOf(slot) <= logical)
             return null;
@@ -3815,6 +4043,7 @@ export class Grid<T extends object> implements GridApi<T> {
     private getFullWidthFocusAddress(
         index: number,
     ): Readonly<import('../types/layout').RealRowAddress> | undefined {
+        if (this.commandPipeline.getPivotView()) return undefined;
         if (!this.rowContentController) return undefined;
         const params = this.rowHeightController?.getCommandFullWidthRow(
             index,
@@ -4101,6 +4330,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.destroy();
         this.headerRenderer.destroy();
         this.groupHeaderRenderer?.destroy();
+        this.sourceHeaderGroups.clearLayoutCache();
         this.footerRenderer.destroy();
         this.overlayRenderer.destroy();
         this.rowPool.destroy();
@@ -4139,9 +4369,15 @@ export class Grid<T extends object> implements GridApi<T> {
             throw editCleanupError ?? rendererCleanupError;
     }
 
+    private hasActiveContentColumn(id: string): boolean {
+        return this.commandPipeline.getPivotView()
+            ? this.columnModel.hasVisualColumn(id)
+            : this.columnModel.hasColumn(id);
+    }
+
     private isMenuAnchorVisible(id: string): boolean {
         if (this.destroyed || !this.calibration.isMeasurable) return false;
-        const column = this.columnModel.getColumnById(id);
+        const column = this.columnModel.getVisualColumnById(id);
         if (!column?.isVisible) return false;
         const layout = this.columnModel.getLayoutSnapshot();
         const partition =
@@ -4169,7 +4405,7 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private getMenuEntries(id: string): readonly ColumnMenuEntry[] {
-        const column = this.columnModel.getColumnById(id);
+        const column = this.columnModel.getVisualColumnById(id);
         if (!column) throw new Error(`Unknown menu column "${id}"`);
         const columns = this.columnModel.getColumnState().columns;
         const authored = columns.find((item) => item.colId === id)!;
@@ -4278,7 +4514,7 @@ export class Grid<T extends object> implements GridApi<T> {
     ): void {
         assertFilterModelCompatible(this.columnModel, state.filters);
         for (const item of state.sort) {
-            const column = this.columnModel.getColumnById(item.colId);
+            const column = this.columnModel.getVisualColumnById(item.colId);
             if (column && !column.isSortable) {
                 throw new Error(`Column "${item.colId}" is not sortable`);
             }
@@ -4295,6 +4531,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private registerOptionListeners(options: GridOptions<T>): void {
+        if (options.onPivotChanged)
+            this.eventService.addEventListener('pivotChanged', options.onPivotChanged);
         if (options.onPinnedRowsChanged)
             this.eventService.addEventListener('pinnedRowsChanged', options.onPinnedRowsChanged);
         if (options.onHierarchyChanged)

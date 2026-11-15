@@ -33,6 +33,11 @@ import {
 import type { RowHeightOptions, RowHeightBounds } from '../types/layout';
 import { PinnedRowModel } from '../model/PinnedRowModel.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
+import {
+    normalizePivotRuntime,
+    snapshotPivotOptions,
+    type PivotRuntime,
+} from './GridPivotState.ts';
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
@@ -40,6 +45,8 @@ const DEFAULT_COLUMN_OVERSCAN = 2;
 type RowIdGetter<T extends object> = (row: T, index: number) => string;
 
 interface NormalizedGridOptionsBase<T extends object> {
+    readonly pivot: false | Readonly<import('../types').PivotOptions>;
+    readonly pivotRuntime: Readonly<PivotRuntime<T>>;
     container: HTMLElement;
     columnDefs: readonly ColumnDef<T>[];
     defaultColDef?: Readonly<BaseColumnDef<T>>;
@@ -105,6 +112,15 @@ export function normalizeGridOptions<T extends object>(
 ): NormalizedGridOptions<T> {
     assertOptionsRecord(options);
     assertInstalledLayoutOptions(options);
+    if (
+        options.pivot !== undefined &&
+        options.pivot !== false &&
+        (options.rowSource !== undefined ||
+            options.rowModelType !== undefined ||
+            options.treeData !== undefined)
+    )
+        throw new Error('Pivot requires client rows and is incompatible with treeData');
+    const pivot = snapshotPivotOptions(options.pivot);
     if (!isHtmlElement(options.container)) {
         throw new Error('Grid options container must be an HTMLElement');
     }
@@ -343,6 +359,8 @@ export function normalizeGridOptions<T extends object>(
         }
     }
     const common: NormalizedGridOptionsBase<T> = {
+        pivot,
+        pivotRuntime: normalizePivotRuntime<T>(options as unknown as Record<string, unknown>),
         pinnedRows,
         pinnedTotals:
             options.pinnedTotals === undefined
@@ -642,13 +660,7 @@ function assertInstalledLayoutOptions(options: Record<PropertyKey, unknown>): vo
     const body = options.minBodyHeight;
     if (body !== undefined && (typeof body !== 'number' || !Number.isFinite(body) || body <= 0))
         throw new Error('minBodyHeight must be finite and positive');
-    for (const key of [
-        'pivot',
-        'cellSpans',
-        'pinnedTopRows',
-        'pinnedBottomRows',
-        'pivotColumnLimit',
-    ]) {
+    for (const key of ['cellSpans', 'pinnedTopRows', 'pinnedBottomRows']) {
         if (options[key] !== undefined && options[key] !== false)
             throw new Error(`Grid ${key} capability is not installed`);
     }

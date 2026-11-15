@@ -1,3 +1,8 @@
+import {
+    assertAggregateValue,
+    copyCallbackValue,
+    snapshotAccumulator,
+} from './AggregateCallback.ts';
 import type { ClientSideRowModel } from '../../model/RowModel';
 import type { ColumnModel, NormalizedColumn } from '../../model/ColumnModel';
 import type { ValueService } from '../../model/ValueService';
@@ -906,37 +911,4 @@ function snapshotBranchKey(key: Readonly<HierarchyBranchKey>): Readonly<Hierarch
     return result.mode === 'group'
         ? Object.freeze({ ...result, kind: 'branch' })
         : Object.freeze({ ...result, kind: 'branch' });
-}
-function copyCallbackValue(value: unknown): unknown {
-    if (typeof value === 'function' || typeof value === 'symbol')
-        throw new Error('Custom aggregate input must be structured-cloneable');
-    return value === null || typeof value !== 'object' ? value : structuredClone(value);
-}
-function assertAggregateValue(value: unknown): AggregateValue {
-    if (
-        value === null ||
-        typeof value === 'string' ||
-        typeof value === 'boolean' ||
-        (typeof value === 'number' && Number.isFinite(value))
-    )
-        return value;
-    throw new Error('Aggregate result must be a scalar null/string/boolean/finite number');
-}
-function snapshotAccumulator(value: AggregateAccumulatorState): AggregateAccumulatorState {
-    if (
-        !value ||
-        typeof value !== 'object' ||
-        Array.isArray(value) ||
-        (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
-    )
-        throw new Error('Aggregate accumulator requires a scalar record');
-    const result: Record<string, AggregateValue> = Object.create(null) as Record<
-        string,
-        AggregateValue
-    >;
-    for (const key of Reflect.ownKeys(value)) {
-        if (typeof key !== 'string') throw new Error('Aggregate accumulator keys must be strings');
-        result[key] = assertAggregateValue(value[key]);
-    }
-    return Object.freeze(result);
 }

@@ -4,6 +4,12 @@ import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusMod
 import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
 import { normalizeDetailState } from './GridDetailController.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
+import {
+    normalizePivotState,
+    normalizePivotDormantColumns,
+    normalizeSuspendedPivotSource,
+    normalizePivotFocus,
+} from './GridPivotState.ts';
 
 export const EMPTY_DETAIL_STATE: Readonly<DetailState> = Object.freeze({
     version: 1,
@@ -93,12 +99,17 @@ export function assertInstalledPhase8State(
     detailRestore = false,
     pinnedTotalsRestore = false,
     regionFocus = false,
+    pivotRestore = false,
 ): void {
     for (const key of PHASE8_STATE_KEYS) {
         if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
         const value = input[key];
         if (value === undefined) throw new Error(`Supplied grid ${key} must be complete`);
         if (key === 'pivot') {
+            if (pivotRestore) {
+                normalizePivotState(value);
+                continue;
+            }
             const pivot = record(value, ['enabled']);
             if (pivot.enabled !== false)
                 throw new Error('Pivot state activation requires the WP7/WP8 runtime');
@@ -123,6 +134,15 @@ export function assertInstalledPhase8State(
                 );
         } else if (key === 'pinnedTotals' && pinnedTotalsRestore) {
             normalizePinnedTotals(value);
+        } else if (key === 'suspended' && pivotRestore) {
+            normalizeSuspendedPivotSource(value);
+        } else if (
+            key === 'focus' &&
+            pivotRestore &&
+            value !== null &&
+            (value as { kind?: unknown }).kind === 'pivotResult'
+        ) {
+            normalizePivotFocus(value);
         } else if (key === 'focus' && (fullWidthFocus || regionFocus) && value !== null) {
             const focus = record(value, ['kind', 'row', 'preferredColId', 'colId']);
             if (focus.kind === 'region' && regionFocus)
@@ -131,6 +151,10 @@ export function assertInstalledPhase8State(
                 normalizeFullWidthFocus(focus as unknown as FullWidthFocusPosition);
             else throw new Error('Advanced focus requires its installed runtime');
         } else if (key === 'dormantColumns') {
+            if (pivotRestore) {
+                normalizePivotDormantColumns(value);
+                continue;
+            }
             if (!Array.isArray(value) || value.length !== 0)
                 throw new Error('Dormant pivot columns require the WP7 runtime');
         } else if (value !== DISABLED_PHASE8_STATE[key]) {
@@ -140,10 +164,17 @@ export function assertInstalledPhase8State(
 }
 
 /** Pure result-range validation. It does not install pivot selection in SelectionModel. */
-export function normalizeResultSelectionState(input: unknown): Readonly<SelectionStateV3> {
+export function normalizeResultSelectionState(
+    input: unknown,
+    allowEmpty = false,
+): Readonly<SelectionStateV3> {
     assertSerializableState(input);
     const state = record(input, ['version', 'ranges']);
-    if (state.version !== 3 || !Array.isArray(state.ranges) || state.ranges.length === 0)
+    if (
+        state.version !== 3 ||
+        !Array.isArray(state.ranges) ||
+        (!allowEmpty && state.ranges.length === 0)
+    )
         throw new Error('Selection v3 requires pivot-result ranges');
     const ids = new Set<string>();
     for (const item of state.ranges) {

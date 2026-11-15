@@ -9,7 +9,7 @@ import type {
     GridApi,
     GridOptions,
 } from '../src';
-import { createStoryGrid } from './lifecycle';
+import { createStoryGrid, sourceStorySelection } from './lifecycle';
 
 interface InventoryRow {
     id: string;
@@ -86,7 +86,7 @@ function renderEditing(mode: Mode, direction: 'ltr' | 'rtl' = 'ltr'): HTMLElemen
         syncResources();
         if (!grid) return;
         const history = grid.getHistoryState();
-        const selection = grid.getSelectionState();
+        const selection = sourceStorySelection(grid.getSelectionState());
         if (multipleRangesInput) multipleRangesInput.checked = selection.ranges.length > 1;
         summary.textContent = `${displayedRows} rows | ${history.undoCount} undo | ${history.redoCount} redo | ${selection.ranges.length} ranges`;
         const undo = buttons.get('Undo');
@@ -484,11 +484,13 @@ function renderEditing(mode: Mode, direction: 'ltr' | 'rtl' = 'ltr'): HTMLElemen
             nextId++;
         });
         command('Remove selected', (): void => {
-            api.applyRowTransaction({ remove: api.getSelectionState().rowIds });
+            api.applyRowTransaction({
+                remove: sourceStorySelection(api.getSelectionState()).rowIds,
+            });
         });
         command('Replace selected', (): void => {
             api.applyRowTransaction({
-                update: api.getSelectionState().rowIds.map((rowId) => ({
+                update: sourceStorySelection(api.getSelectionState()).rowIds.map((rowId) => ({
                     rowId,
                     data: { ...inventoryRow(Number(rowId) - 1), quantity: 10 },
                 })),
