@@ -1,4 +1,5 @@
 import { assertAdvancedPoolLimits, assertSafeCapacity } from './LayoutCapacity.ts';
+import type { ProjectedSpan } from '../model/SpanIndex';
 
 export type RowSurface = 'start' | 'center' | 'end';
 
@@ -8,6 +9,9 @@ export interface RowFragmentContainers {
 }
 
 export interface CellSlot {
+    span?: Readonly<ProjectedSpan>;
+    rangeTop?: string;
+    rangeBottom?: string;
     element: HTMLElement;
     content: HTMLElement | null;
     columnIndex: number;
@@ -424,6 +428,12 @@ export class RowPool {
     }
 
     private resetCell(cell: CellSlot): void {
+        cell.rangeTop = undefined;
+        cell.rangeBottom = undefined;
+        if (cell.span) {
+            cell.element.removeAttribute('aria-colspan');
+            cell.span = undefined;
+        }
         cell.columnIndex = -1;
         cell.displayIndex = -1;
         cell.rowModelVersion = -1;

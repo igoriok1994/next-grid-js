@@ -2,6 +2,7 @@ import type { ScrollAlignment, VerticalScrollState } from '../types.ts';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import type { PinnedSurfaceGeometry } from '../model/PinnedSurfaceGeometry.ts';
 import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
+import type { ProjectedSpan, SpanProjection } from '../model/SpanIndex';
 
 /** Quantize only the shared scaled-canvas compensation, never row spacing or logical scroll. */
 export function resolveRowRenderOffset(
@@ -23,6 +24,7 @@ export interface SelectionHit {
     readonly colId: string;
 }
 export interface SelectionHitContext<T extends object> {
+    readonly spans?: Readonly<SpanProjection>;
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
     readonly geometry: Readonly<PinnedSurfaceGeometry>;
     readonly rowCount: number;
@@ -87,14 +89,14 @@ export function hitTestSelectionCell<T extends object>(
         if (!column) return null;
     }
     const rowOffset = Math.max(0, context.logicalTop + y);
-    return {
-        displayIndex: context.rowGeometry
-            ? context.rowGeometry.dataRankOf(
-                  context.rowGeometry.slotAt(rowOffset) ?? context.rowGeometry.slotCount - 1,
-              )
-            : Math.min(context.rowCount - 1, Math.floor(rowOffset / context.rowHeight)),
-        colId: column.colId,
-    };
+    const displayIndex = context.rowGeometry
+        ? context.rowGeometry.dataRankOf(
+              context.rowGeometry.slotAt(rowOffset) ?? context.rowGeometry.slotCount - 1,
+          )
+        : Math.min(context.rowCount - 1, Math.floor(rowOffset / context.rowHeight));
+    const colId =
+        context.spans?.getSpanForCell(displayIndex, column.colId)?.anchor.colId ?? column.colId;
+    return { displayIndex, colId };
 }
 
 export interface SelectionScrollInput {
@@ -250,6 +252,7 @@ export function resolveColumnVisibility<T extends object>(
     colId: string,
     logicalScrollLeft: number,
     alignment: ScrollAlignment = 'nearest',
+    span?: Readonly<ProjectedSpan>,
 ): number | null {
     assertAlignment(alignment);
     assertMetric(logicalScrollLeft);
@@ -257,8 +260,8 @@ export function resolveColumnVisibility<T extends object>(
         const index = partition.columns.findIndex((column) => column.colId === colId);
         if (index < 0) continue;
         if (!layout.context.isMeasurable || partition.clipWidth === 0) return null;
-        const start = partition.offsets[index];
-        const size = partition.columns[index].width;
+        const start = span?.logicalStart ?? partition.offsets[index];
+        const size = span ? span.logicalEnd - start : partition.columns[index].width;
         if (partition !== layout.center) {
             return start < partition.clipOffset + partition.clipWidth &&
                 start + size > partition.clipOffset

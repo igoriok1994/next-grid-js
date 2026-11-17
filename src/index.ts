@@ -113,6 +113,7 @@ export type {
     PivotChangedEvent,
     DetailChangedEvent,
     PinnedRowsChangedEvent,
+    CellSpansChangedEvent,
     CurrentGridStatePatch,
     GridStateV3,
     GridStateV3Patch,

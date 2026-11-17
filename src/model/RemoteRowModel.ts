@@ -59,6 +59,7 @@ export interface PreparedRemoteConfiguration<T extends object> extends PreparedR
     readonly getSourcePosition?: (
         id: string,
     ) => Readonly<{ sourceIndex: number; displayIndex?: number }> | undefined;
+    readonly getSourceRow?: (sourceIndex: number) => T | undefined;
     assertCanCommit(): void;
     dispose(): void;
 }
@@ -507,6 +508,12 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 };
                 const prepared: Readonly<PreparedRemoteConfiguration<T>> = Object.freeze({
                     hierarchyStore: next instanceof RemoteHierarchyStore ? next : null,
+                    getSourceRow: (sourceIndex: number): T | undefined =>
+                        next instanceof RemoteHierarchyStore
+                            ? next.getSourceRow(sourceIndex)
+                            : next instanceof RemoteBlockStore
+                              ? next.getRow(sourceIndex)
+                              : undefined,
                     getSourcePosition: (id: string) => {
                         const sourceIndex = next.getSourceIndexById(id);
                         if (sourceIndex === undefined) return undefined;

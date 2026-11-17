@@ -14,6 +14,20 @@ import {
 } from '../model/ColumnModel.ts';
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import { distributeColumnWidths } from '../model/ColumnLayout.ts';
+import {
+    GridSpanCommands,
+    readSpanRowAddress,
+    resolveSpanRow,
+    type PreparedSpanChange,
+    type ResolvedSpanColumn,
+    type StagedSpanRows,
+} from './GridSpanCommands.ts';
+import {
+    EMPTY_CELL_SPAN_STATE,
+    EMPTY_SPAN_PROJECTION,
+    type SpanProjection,
+} from '../model/SpanIndex.ts';
+import type { CellSpan, CellSpanState, RealRowAddress, RealRowParams } from '../types/layout';
 import { ClientSideRowModel, DirectRowModel, type ClientDisplayView } from '../model/RowModel.ts';
 import type { OwnedRowModel } from '../model/RowModel.ts';
 import { isAsyncRowModel } from '../model/AsyncRowModel.ts';
@@ -318,6 +332,7 @@ export interface VisibilityRequest {
 }
 
 export interface GridCommandPipelineOptions<T extends object> {
+    readonly cellSpans?: readonly Readonly<CellSpan>[];
     readonly initialPivot?: false | Readonly<PivotOptions>;
     readonly initialPivotRestore?: ReturnType<typeof splitGridStateInput>;
     readonly pivotRuntime?: Readonly<PivotRuntime<T>>;
@@ -411,6 +426,9 @@ const EMPTY_PIN_PROJECTION = Object.freeze({
 type AdvancedFocusPosition = FullWidthFocusPosition | RegionFocusPosition;
 
 export class GridCommandPipeline<T extends object> {
+    declare private spanCommands?: GridSpanCommands;
+    declare private initialSpans?: readonly Readonly<CellSpan>[];
+    declare private remoteSpanScope?: Readonly<{ filters: string; sort: string }>;
     private initialPivot: false | Readonly<PivotOptions>;
     private initialPivotRestore: ReturnType<typeof splitGridStateInput> | undefined;
     private readonly pivotCommands: GridPivotCommands<T>;
@@ -454,6 +472,7 @@ export class GridCommandPipeline<T extends object> {
         readonly sourceIndex: number | undefined;
         readonly dataEpoch: string;
         readonly rangeId: string | null;
+        readonly spanRangeIds?: readonly string[];
     } | null = null;
     private selectionModel: SelectionModel | null = null;
     private emptySelection: Readonly<SelectionState> | null = null;
@@ -503,6 +522,7 @@ export class GridCommandPipeline<T extends object> {
     } | null = null;
 
     constructor(options: GridCommandPipelineOptions<T>) {
+        if (options.cellSpans?.length) this.initialSpans = options.cellSpans;
         this.initialPivot = options.initialPivot ?? false;
         this.initialPivotRestore = options.initialPivotRestore;
         this.pivotCommands = new GridPivotCommands(
@@ -573,6 +593,8 @@ export class GridCommandPipeline<T extends object> {
     }
 
     initialize(): Readonly<GridState> {
+        if (this.initialPivot && this.initialSpans)
+            throw new Error('Cell span declarations cannot target a pivot result (synthetic)');
         if (this.initialSelection !== undefined)
             this.initialSelection = this.captureSelectionRestore(this.initialSelection);
         const identity = this.prepareIdentity(this.rowModel, this.identityModel);
@@ -646,6 +668,14 @@ export class GridCommandPipeline<T extends object> {
                 columns,
                 candidate.rowCount,
                 candidate.totalRowCount,
+                this.rowModel,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                this.initialSpans ? { identity } : undefined,
             );
             const initial = this.prepareInitialSelection(
                 identity,
@@ -655,6 +685,7 @@ export class GridCommandPipeline<T extends object> {
             candidate.commit();
             if (change) this.stateModel.commitPrepared(change);
             if (columns) this.columnModel.commitPrepared(columns);
+            this.acceptSpanChange(presentation.spans);
             presentation.pinnedRows?.accept();
             presentation.commit?.();
             this.selectionModel = initial.model;
@@ -667,13 +698,27 @@ export class GridCommandPipeline<T extends object> {
         if (!(this.rowModel instanceof ClientSideRowModel)) {
             const count = this.captureDisplayedRowCount();
             const columns = this.prepareColumns(this.initialColumns, count);
-            const presentation = this.preparePresentation(state, columns, count);
+            const presentation = this.preparePresentation(
+                state,
+                columns,
+                count,
+                undefined,
+                this.rowModel,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                this.initialSpans ? { identity } : undefined,
+            );
             const initial = this.prepareInitialSelection(
                 identity,
                 columns?.layout ?? this.columnModel.getLayoutSnapshot(),
                 presentation,
             );
             if (columns) this.columnModel.commitPrepared(columns);
+            this.acceptSpanChange(presentation.spans);
             presentation.pinnedRows?.accept();
             presentation.commit?.();
             this.selectionModel = initial.model;
@@ -703,6 +748,10 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             result.view,
+            undefined,
+            undefined,
+            undefined,
+            this.initialSpans ? { identity } : undefined,
         );
         const initial = this.prepareInitialSelection(
             identity,
@@ -712,6 +761,7 @@ export class GridCommandPipeline<T extends object> {
         if (change) this.stateModel.commitPrepared(change);
         this.rowModel.commitDisplayView(result.view, ++this.processingVersion, 'owned');
         if (columns) this.columnModel.commitPrepared(columns);
+        this.acceptSpanChange(presentation.spans);
         presentation.pinnedRows?.accept();
         presentation.commit?.();
         this.selectionModel = initial.model;
@@ -824,6 +874,7 @@ export class GridCommandPipeline<T extends object> {
             if (initial.change) initial.model!.commitPrepared(initial.change);
             this.retainSelectedIdentities();
             interaction?.commit();
+            this.acceptSpanChange(presentation.spans);
             presentation.pinnedRows?.accept();
             presentation.commit?.();
             this.initialSelection = undefined;
@@ -849,6 +900,79 @@ export class GridCommandPipeline<T extends object> {
     getIdentityModel(): RowIdentityModel<T> {
         if (!this.identityModel) throw new Error('Grid row identity is not initialized');
         return this.identityModel;
+    }
+
+    getRowAddress(displayIndex: number): Readonly<RealRowAddress> | null {
+        if (this.getPivotView() || this.destroyed) return null;
+        const hierarchy = this.hierarchy;
+        if (hierarchy instanceof RemoteHierarchyView && !hierarchy.isCurrent()) return null;
+        const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
+        if (!identity.isSourceCurrent()) return null;
+        return this.runValueProcessing(() =>
+            readSpanRowAddress(displayIndex, this.rowModel, identity, hierarchy),
+        );
+    }
+
+    getCellSpanState(): Readonly<CellSpanState> {
+        return this.spanCommands?.state ?? EMPTY_CELL_SPAN_STATE;
+    }
+
+    getSpanProjection(): Readonly<SpanProjection> {
+        return this.spanCommands?.projection ?? EMPTY_SPAN_PROJECTION;
+    }
+
+    setCellSpans(declarations: readonly Readonly<CellSpan>[]): void {
+        this.assertCanMutate();
+        if (!Array.isArray(declarations)) throw new Error('Cell spans must be an array');
+        const previousState = this.getState();
+        const hierarchy = this.getHierarchyView();
+        const layout = this.columnModel.getLayoutSnapshot();
+        const count = this.captureDisplayedRowCount();
+        const spans = this.prepareSpanChange(layout, count, this.rowModel, {
+            declarations,
+            hierarchy,
+            pivot: Boolean(this.getPivotView()),
+        })!;
+        if (spans.state === spans.previousState) {
+            spans.dispose();
+            return;
+        }
+        const presentation = this.preparePresentation(
+            this.stateModel.getCommittedState(),
+            null,
+            count,
+            undefined,
+            this.rowModel,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            hierarchy instanceof ClientHierarchy || hierarchy instanceof RemoteHierarchyView
+                ? hierarchy
+                : undefined,
+            undefined,
+            { spans },
+        );
+        this.finishMutation({
+            source: 'api',
+            state: presentation.state,
+            previousState,
+            rowMutation: false,
+            presentation,
+        });
+    }
+
+    getCheckboxColumnId(layout: Readonly<ColumnLayoutSnapshot<T>>): string | null {
+        const options = this.rowSelection;
+        if (!options || !options.showCheckbox) return null;
+        const columns = [...layout.start.columns, ...layout.center.columns, ...layout.end.columns];
+        if (options.checkboxPlacement === 'selectionColumn')
+            return columns.find((column) => column.kind === 'selection')?.colId ?? null;
+        if (options.checkboxColId !== undefined)
+            return columns.some((column) => column.colId === options.checkboxColId)
+                ? options.checkboxColId
+                : null;
+        return columns.find((column) => column.kind !== 'hierarchy')?.colId ?? null;
     }
 
     getSelectionState(): Readonly<SelectionState> {
@@ -1901,11 +2025,19 @@ export class GridCommandPipeline<T extends object> {
                 : -1;
         const activeRange =
             activeIndex < 0 ? range : { ...range, rangeId: previousRanges[activeIndex].rangeId };
+        const supplementIds = activeIndex < 0 ? undefined : anchor?.spanRangeIds;
+        const supplements = supplementIds?.length ? new Set(supplementIds) : null;
+        const retained = supplements
+            ? previousRanges.filter((item) => !supplements.has(item.rangeId))
+            : previousRanges;
+        const expanded = this.expandSpanRange(activeRange, 'ui', retained);
         const ranges = adding
-            ? [...previousRanges, activeRange]
+            ? [...retained, ...expanded]
             : activeIndex < 0
-              ? [activeRange]
-              : previousRanges.map((item, index) => (index === activeIndex ? activeRange : item));
+              ? expanded
+              : retained.flatMap((item) =>
+                    item.rangeId === activeRange.rangeId ? expanded : [item],
+                );
         let entries = model.getRowEntries(pending?.selection);
         const rowGesture =
             selectRow &&
@@ -1937,6 +2069,8 @@ export class GridCommandPipeline<T extends object> {
             sourceIndex: anchor?.sourceIndex ?? sourceIndex,
             dataEpoch: identity.getDataEpoch(),
             rangeId: activeRange.rangeId,
+            spanRangeIds:
+                expanded.length > 1 ? expanded.slice(1).map((item) => item.rangeId) : undefined,
         });
         if (ensureVisible && !this.requestVisibility({ colId, displayIndex, alignment: 'nearest' }))
             return false;
@@ -2178,6 +2312,8 @@ export class GridCommandPipeline<T extends object> {
         end: Readonly<{ displayIndex: number; key: Readonly<CellKey> }>,
         colId: string,
     ): Exclude<FocusPosition, null | { kind: 'header' }> {
+        colId =
+            this.getSpanProjection().getSpanForCell(end.displayIndex, colId)?.anchor.colId ?? colId;
         const hierarchy = this.getHierarchyView();
         if (hierarchy) {
             const row = this.hierarchyFocusRow(hierarchy, end.displayIndex);
@@ -2274,6 +2410,34 @@ export class GridCommandPipeline<T extends object> {
         source: GridEventSource,
         add: boolean,
     ): Readonly<CellRangeState> {
+        if (first === last && this.getSpanProjection().revision) {
+            const spans = this.getSpanProjection();
+            for (const partition of ['start', 'center', 'end'] as const) {
+                const layout = this.columnModel.getLayoutSnapshot()[partition];
+                const intersections = spans.getIntersectingSpans(
+                    first,
+                    partition,
+                    0,
+                    layout.columns.length - 1,
+                );
+                for (const span of intersections) {
+                    if (!span.colIds.some((id) => colIds.includes(id))) continue;
+                    if (
+                        this.cellSelection &&
+                        this.cellSelection.mode === 'single' &&
+                        colIds.length === 1
+                    ) {
+                        const colId = span.anchor.colId;
+                        colIds = [colId];
+                        anchor = { ...anchor, colId };
+                        focus = { ...focus, colId };
+                    } else {
+                        const selected = new Set([...colIds, ...span.colIds]);
+                        colIds = this.getSelectableColumns().filter((id) => selected.has(id));
+                    }
+                }
+            }
+        }
         if (this.hooks.assertCellRows)
             this.runValueProcessing(() => this.hooks.assertCellRows!(first, last));
         const identity = this.getIdentityModel();
@@ -2337,6 +2501,78 @@ export class GridCommandPipeline<T extends object> {
         return { rangeId, rows: { kind: 'ids', rowIds }, colIds, anchor, focus };
     }
 
+    private expandSpanRange(
+        range: Readonly<CellRangeState>,
+        source: GridEventSource,
+        reserved: readonly Readonly<CellRangeState>[],
+    ): readonly Readonly<CellRangeState>[] {
+        const spans = this.getSpanProjection().spans;
+        if (!spans.length || !this.cellSelection || this.cellSelection.mode === 'single')
+            return [range];
+        const hierarchy = this.getHierarchyView();
+        const identity = this.getIdentityModel();
+        const rank = (key: Readonly<CellKey>): number | undefined => {
+            if (key.kind === 'node') return hierarchy?.getNodeDisplayIndex(key.node.key);
+            const sourceIndex =
+                key.kind === 'sourceIndex'
+                    ? key.sourceIndex
+                    : identity.getSourceIndexById(key.rowId);
+            return sourceIndex === undefined
+                ? undefined
+                : this.rowModel.getDisplayIndex(sourceIndex);
+        };
+        const a = rank(range.anchor);
+        const b = rank(range.focus);
+        if (a === undefined || b === undefined) return [range];
+        const selected = new Set(range.colIds);
+        const rows = new Map<number, Set<string>>();
+        // Visit bounded declarations, not every row in a potentially million-row range.
+        for (const span of spans) {
+            if (span.displayIndex < Math.min(a, b) || span.displayIndex > Math.max(a, b)) continue;
+            if (
+                !span.colIds.some((id) => selected.has(id)) ||
+                span.colIds.every((id) => selected.has(id))
+            )
+                continue;
+            let columns = rows.get(span.displayIndex);
+            if (!columns) rows.set(span.displayIndex, (columns = new Set()));
+            span.colIds.forEach((id) => columns.add(id));
+        }
+        const result = [range];
+        if (!rows.size) return result;
+        const selectable = this.getSelectableColumns();
+        const used = new Set([...reserved.map((item) => item.rangeId), range.rangeId]);
+        for (const [displayIndex, columns] of rows) {
+            const colIds = selectable.filter((id) => columns.has(id));
+            const anchor = this.resolveRangeEndpoint(
+                { row: { displayIndex }, colId: colIds[0] },
+                source,
+            );
+            const focus = this.resolveRangeEndpoint(
+                { row: { displayIndex }, colId: colIds.at(-1)! },
+                source,
+            );
+            if (!anchor || !focus) throw new Error('Span selection row is unavailable');
+            const baseId = `${range.rangeId}:span:${displayIndex}`;
+            let rangeId = baseId;
+            for (let suffix = 1; used.has(rangeId); suffix++) rangeId = `${baseId}:${suffix}`;
+            used.add(rangeId);
+            result.push({
+                ...this.createCellRange(
+                    displayIndex,
+                    displayIndex,
+                    colIds,
+                    anchor.key,
+                    focus.key,
+                    source,
+                    true,
+                ),
+                rangeId,
+            });
+        }
+        return result;
+    }
+
     private publishCellRange(
         model: SelectionModel,
         range: Readonly<CellRangeState>,
@@ -2345,7 +2581,8 @@ export class GridCommandPipeline<T extends object> {
     ): void {
         const pending = this.prepareSelectionSource(source);
         const previous = pending?.selection.selection ?? model.getSnapshot();
-        const ranges = add ? [...previous.ranges, range] : [range];
+        const expanded = this.expandSpanRange(range, source, previous.ranges);
+        const ranges = add ? [...previous.ranges, ...expanded] : expanded;
         const hierarchy = this.getHierarchyView();
         const change = pending
             ? model.prepareRanges(ranges, pending.selection)
@@ -2940,6 +3177,11 @@ export class GridCommandPipeline<T extends object> {
         options: Required<FocusOptions>,
         source: GridEventSource,
     ): boolean {
+        if (focus?.kind === 'cell') {
+            const colId = this.getSpanProjection().getSpanForCell(focus.displayIndex, focus.colId)
+                ?.anchor.colId;
+            if (colId && colId !== focus.colId) focus = Object.freeze({ ...focus, colId });
+        }
         const pending = focus?.kind === 'region' ? null : this.prepareInteractionSource(source);
         const change = this.focusModel.prepareFocus(focus);
         if (focus) {
@@ -4293,6 +4535,25 @@ export class GridCommandPipeline<T extends object> {
                 }),
             );
             const { nextView: view, columns } = transition;
+            const spanScope = this.spanCommands?.hasDeclarations
+                ? previousView
+                    ? this.remoteSpanScope
+                    : {
+                          filters: JSON.stringify([
+                              previousState.filters,
+                              previousState.quickFilter,
+                          ]),
+                          sort: JSON.stringify(previousState.sort),
+                      }
+                : undefined;
+            const sameSpanSource =
+                spanScope &&
+                intent.replacement === undefined &&
+                intent.context === undefined &&
+                sourceHierarchy === undefined &&
+                spanScope.filters ===
+                    JSON.stringify([processing.filters, processing.quickFilter]) &&
+                (view || spanScope.sort === JSON.stringify(processing.sort));
             const pagination = view?.pagination ?? pending?.pagination ?? processing.pagination;
             const change = this.stateModel.preparePatch({ ...processing, pagination }, (id) =>
                 view
@@ -4308,6 +4569,7 @@ export class GridCommandPipeline<T extends object> {
                               new RemoteHierarchyView({
                                   model: rows,
                                   configuration: pending,
+                                  ...(sameSpanSource ? { identity: nextIdentity ?? identity } : {}),
                                   autoColumnId: runtime.autoColumn.colId,
                                   aggregateFormatter: runtime.aggregateFormatter,
                                   ...this.pinnedHierarchyOptions(),
@@ -4319,6 +4581,9 @@ export class GridCommandPipeline<T extends object> {
                       rows,
                       identity,
                       details: restore?.details,
+                      spanSourceEpoch: sameSpanSource
+                          ? this.spanCommands?.sourceEpoch
+                          : nextIdentity?.getDataEpoch(),
                   })
                 : this.preparePresentation(
                       state,
@@ -4332,7 +4597,13 @@ export class GridCommandPipeline<T extends object> {
                       undefined,
                       hierarchy ?? undefined,
                       undefined,
-                      { pivot: null, details: restore?.details },
+                      {
+                          pivot: null,
+                          details: restore?.details,
+                          identity: nextIdentity ?? identity,
+                          spanHierarchy: hierarchy,
+                          resumeSpanRows: sameSpanSource ? pending : undefined,
+                      },
                   );
             const reachable = getReachableLeafIds(presentation.layout);
             const restoredFocus =
@@ -4486,6 +4757,7 @@ export class GridCommandPipeline<T extends object> {
             this.pivotCommands.retire(previousView);
             if (generation?.releasePreviousSource)
                 this.runDatasourceCallback(generation.releasePreviousSource);
+            this.remoteSpanScope = view && sameSpanSource ? spanScope : undefined;
             this.finishMutation({
                 source,
                 state,
@@ -4790,7 +5062,11 @@ export class GridCommandPipeline<T extends object> {
                       undefined,
                       hierarchyCommand?.view.hierarchy,
                       undefined,
-                      { pivot: null },
+                      {
+                          pivot: null,
+                          identity,
+                          spanHierarchy: hierarchyCommand?.view.hierarchy ?? null,
+                      },
                   );
             let restoredFocus: Readonly<FocusPosition> = null;
             if (view) {
@@ -5198,7 +5474,9 @@ export class GridCommandPipeline<T extends object> {
             identity: RowIdentityModel<T>;
             details?: Readonly<import('../types').DetailState>;
             hierarchy?: ClientHierarchy<T>;
+            spanSourceEpoch?: string;
         }>,
+        preparedSpans?: Readonly<PreparedSpanChange>,
     ): Readonly<PreparedPresentation<T>> {
         const counts = view.getCounts();
         const pins = this.runDatasourceCallback(() =>
@@ -5231,9 +5509,27 @@ export class GridCommandPipeline<T extends object> {
         const commit = this.hooks.preparePresentation
             ? this.runValueProcessing(() => this.hooks.preparePresentation!(candidate))
             : undefined;
+        const spans =
+            preparedSpans ??
+            (this.spanCommands?.hasDeclarations
+                ? this.prepareSpanChange(
+                      candidate.layout,
+                      counts.pageRows,
+                      source?.rows ?? this.rowModel,
+                      {
+                          pivot: true,
+                          identity: source?.identity,
+                          sourceEpoch:
+                              source?.spanSourceEpoch ??
+                              (this.remoteSpanScope ? this.spanCommands.sourceEpoch : undefined),
+                      },
+                  )
+                : undefined);
+        spans?.assertCanCommit();
         return Object.freeze({
             ...candidate,
             commit,
+            ...(spans ? { spans } : {}),
             ...(commit?.detailChange ? { preparedDetail: commit.detailChange } : {}),
             ...(commit?.pinnedBudget ? { pinnedBudget: commit.pinnedBudget } : {}),
         });
@@ -5244,6 +5540,7 @@ export class GridCommandPipeline<T extends object> {
         const hierarchy = this.getHierarchyView();
         const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         return {
+            spans: this.getSpanProjection(),
             columns: this.getSelectableColumns(),
             assertCellRows: this.hooks.assertCellRows,
             rowCount: hierarchy ? hierarchy.getCounts().pageNodes : model.getDisplayedRowCount(),
@@ -6344,7 +6641,9 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             sourceTransition?.transition,
-            this.hooks.detailEnabled ? { identity } : undefined,
+            this.hooks.detailEnabled || this.spanCommands?.hasDeclarations
+                ? { identity }
+                : undefined,
         );
         const selection =
             this.selectionModel?.prepareSelection([], [], identity.getSelectionIdentity()) ?? null;
@@ -6448,6 +6747,14 @@ export class GridCommandPipeline<T extends object> {
                         const preparedPins = presentation?.pinnedRows;
                         frames.assertCurrent(token);
                         assertCommandCurrent();
+                        const spans = this.spanCommands?.hasDeclarations
+                            ? this.prepareSpanChange(
+                                  layout,
+                                  hierarchy?.getCounts().pageNodes ?? rows.getDisplayedRowCount(),
+                                  rows,
+                                  { hierarchy, identity },
+                              )
+                            : undefined;
                         const entries =
                             this.selectionModel?.getRowEntries().flatMap((entry) => {
                                 const sourceIndex = identity.getSourceIndexById(entry.rowId);
@@ -6526,6 +6833,7 @@ export class GridCommandPipeline<T extends object> {
                                 assertCommandCurrent();
                                 preparedDetail?.assertCanCommit();
                                 preparedPins?.assertCanCommit();
+                                spans?.assertCanCommit();
                                 if (
                                     this.acceptedDatasourceFrame &&
                                     !this.acceptedDatasourceFrame.isDelivered()
@@ -6547,6 +6855,7 @@ export class GridCommandPipeline<T extends object> {
                                             : rows.getSourceRowCount(),
                                         eligibleRowCount: counts?.eligibleRows,
                                         ...(preparedPins ? { pinnedRows: preparedPins } : {}),
+                                        ...(spans ? { spans } : {}),
                                     });
                                     if (change) this.stateModel.commitPrepared(change);
                                     if (identity !== acceptedIdentity)
@@ -6562,6 +6871,7 @@ export class GridCommandPipeline<T extends object> {
                                     this.commitReconciledFocus(focus);
                                     preparedDetail?.commit();
                                     preparedPins?.accept();
+                                    this.acceptSpanChange(spans);
                                     transactionVersion = ++this.transactionVersion;
                                     this.modelVersion++;
                                     deliver = this.prepareMutationDelivery({
@@ -6756,17 +7066,22 @@ export class GridCommandPipeline<T extends object> {
             Reflect.ownKeys(cell).some((key) => key !== 'row' && key !== 'colId')
         )
             throw new TypeError('Edit address requires row and colId');
-        const colId = cell.colId;
+        const requested = cell.colId;
         assertRowAddress(cell.row);
         const address: Readonly<RowAddress> =
             cell.row.rowId !== undefined
                 ? { rowId: cell.row.rowId }
                 : { displayIndex: cell.row.displayIndex! };
-        const column = this.columnModel.getColumnById(colId);
-        if (!column) throw new Error(`Unknown column "${colId}"`);
-        if (!column.isVisible || column.kind !== undefined) return false;
+        const requestedColumn = this.columnModel.getColumnById(requested);
+        if (!requestedColumn) throw new Error(`Unknown column "${requested}"`);
+        if (!requestedColumn.isVisible || requestedColumn.kind !== undefined) return false;
         const displayIndex = this.resolveRowAddress(address, true);
         if (displayIndex === undefined) return false;
+        const colId =
+            this.getSpanProjection().getSpanForCell(displayIndex, requested)?.anchor.colId ??
+            requested;
+        const column =
+            colId === requested ? requestedColumn : this.columnModel.getColumnById(colId)!;
         if (
             this.hooks.getFullWidthAddress &&
             this.runValueProcessing(() => this.hooks.getFullWidthAddress!(displayIndex))
@@ -7513,7 +7828,9 @@ export class GridCommandPipeline<T extends object> {
                 undefined,
                 undefined,
                 undefined,
-                this.hooks.detailEnabled ? { identity: candidate.identity } : undefined,
+                this.hooks.detailEnabled || this.spanCommands?.hasDeclarations
+                    ? { identity: candidate.identity }
+                    : undefined,
             );
             const selection = this.prepareSelectionReconcile(
                 candidate.rowModel,
@@ -7731,7 +8048,9 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             undefined,
-            this.hooks.detailEnabled ? { identity } : undefined,
+            this.hooks.detailEnabled || this.spanCommands?.hasDeclarations
+                ? { identity }
+                : undefined,
         );
         const selection = this.prepareSelectionReconcile(
             nextRowModel,
@@ -7808,7 +8127,9 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             undefined,
-            this.hooks.detailEnabled ? { identity } : undefined,
+            this.hooks.detailEnabled || this.spanCommands?.hasDeclarations
+                ? { identity }
+                : undefined,
         );
         const selection = this.prepareSelectionReconcile(
             nextRowModel,
@@ -7931,7 +8252,9 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             undefined,
-            this.hooks.detailEnabled ? { identity } : undefined,
+            this.hooks.detailEnabled || this.spanCommands?.hasDeclarations
+                ? { identity }
+                : undefined,
         );
         const selection = this.prepareSelectionReconcile(
             this.rowModel,
@@ -8360,8 +8683,12 @@ export class GridCommandPipeline<T extends object> {
                 candidatePage,
                 undefined,
                 sourceTransition?.transition,
-                this.hooks.detailEnabled
-                    ? { identity: asyncIdentity, details: input.details }
+                this.hooks.detailEnabled || this.spanCommands?.hasDeclarations
+                    ? {
+                          identity: asyncIdentity,
+                          details: input.details,
+                          ...(disableHierarchy ? { spanHierarchy: null } : {}),
+                      }
                     : undefined,
             );
             if (
@@ -8706,6 +9033,10 @@ export class GridCommandPipeline<T extends object> {
         this.cancelServerPivot();
         this.assertCanDestroy();
         if (this.destroyed) return;
+        this.spanCommands?.clear();
+        this.spanCommands = undefined;
+        this.initialSpans = undefined;
+        this.remoteSpanScope = undefined;
         this.pivotCommands.destroy();
         this.datasourceFrames?.destroy();
         this.datasourceFrames = null;
@@ -8755,7 +9086,7 @@ export class GridCommandPipeline<T extends object> {
     applyDetailLayout(
         prepare: () => Readonly<{
             presentation: PreparedPresentation<T>;
-            change: import('./GridDetailController').PreparedDetailChange;
+            change?: import('./GridDetailController').PreparedDetailChange;
         }> | null,
         source: GridEventSource = 'api',
     ): boolean {
@@ -8763,17 +9094,48 @@ export class GridCommandPipeline<T extends object> {
         const prepared = this.runValueProcessing(prepare);
         if (!prepared) return false;
         const previousState = this.getState();
-        prepared.change.assertCanCommit();
-        prepared.change.commit();
+        prepared.presentation.spans?.assertCanCommit();
+        prepared.change?.assertCanCommit();
+        prepared.change?.commit();
         this.finishMutation({
             state: this.stateModel.getCommittedState(),
             source,
             previousState,
-            rowMutation: true,
+            rowMutation: Boolean(prepared.change),
             presentation: prepared.presentation,
-            detail: { state: prepared.change.state, previousState: prepared.change.previousState },
+            detail: prepared.change
+                ? { state: prepared.change.state, previousState: prepared.change.previousState }
+                : undefined,
         });
         return true;
+    }
+
+    prepareFrameSpanChange(
+        candidate: Readonly<
+            Pick<
+                GridPresentationCandidate<T>,
+                'layout' | 'rowCount' | 'heightHierarchy' | 'pivotView'
+            >
+        >,
+    ): Readonly<PreparedSpanChange> | undefined {
+        if (!this.spanCommands?.hasDeclarations) return undefined;
+        const change = this.prepareSpanChange(candidate.layout, candidate.rowCount, this.rowModel, {
+            hierarchy: candidate.heightHierarchy ?? this.getHierarchyView(),
+            pivot: Boolean(candidate.pivotView),
+            sourceEpoch:
+                candidate.pivotView && this.remoteSpanScope
+                    ? this.spanCommands.sourceEpoch
+                    : undefined,
+        });
+        if (
+            change &&
+            change.state === change.previousState &&
+            change.projection === change.previousProjection
+        ) {
+            change.dispose();
+            return undefined;
+        }
+        return change;
     }
 
     private finishMutation(context: Readonly<GridFinishMutationContext<T>>): void {
@@ -8796,8 +9158,27 @@ export class GridCommandPipeline<T extends object> {
         const preparedPins = presentation?.pinnedRows;
         preparedPins?.assertCanCommit();
         preparedDetail?.assertCanCommit();
+        presentation?.spans?.assertCanCommit();
         preparedDetail?.commit();
         preparedPins?.accept();
+        this.acceptSpanChange(presentation?.spans);
+        let reconciledFocus = focus;
+        const currentFocus = presentation?.spans ? this.focusModel.getCommittedFocus() : null;
+        if (currentFocus?.kind === 'cell' && this.isFocusProjectionCurrent()) {
+            const anchor = presentation!.spans!.projection.getSpanForCell(
+                currentFocus.displayIndex,
+                currentFocus.colId,
+            )?.anchor.colId;
+            if (anchor && anchor !== currentFocus.colId) {
+                const adjusted = this.focusModel.prepareFocus({ ...currentFocus, colId: anchor });
+                this.commitReconciledFocus(adjusted);
+                if (adjusted)
+                    reconciledFocus = {
+                        ...adjusted,
+                        previousFocus: focus?.previousFocus ?? adjusted.previousFocus,
+                    };
+            }
+        }
         const detail =
             suppliedDetail ??
             (preparedDetail
@@ -8829,7 +9210,7 @@ export class GridCommandPipeline<T extends object> {
                 rowMutation,
                 presentation,
                 selection,
-                focus,
+                focus: reconciledFocus,
                 committedVersion,
                 rowTransaction,
                 cellChanges,
@@ -8911,10 +9292,14 @@ export class GridCommandPipeline<T extends object> {
             pivot?: PivotResultView | null;
             identity?: RowIdentityModel<T>;
             details?: Readonly<import('../types').DetailState>;
+            spans?: Readonly<PreparedSpanChange>;
+            spanHierarchy?: HierarchyAddressView<T> | null;
+            resumeSpanRows?: Readonly<StagedSpanRows<T>>;
         }>,
     ): Readonly<PreparedPresentation<T>> {
         const pivot = advanced && 'pivot' in advanced ? advanced.pivot : this.getPivotView();
-        if (pivot) return this.preparePivotPresentation(pivot, state, columns);
+        if (pivot)
+            return this.preparePivotPresentation(pivot, state, columns, undefined, advanced?.spans);
         const pinnedRows = this.pinnedRowsController
             ? this.runDatasourceCallback(() =>
                   this.preparePinnedRowsPresentation(heightHierarchy, false, null),
@@ -9009,13 +9394,148 @@ export class GridCommandPipeline<T extends object> {
                 : pinnedRows
                   ? (): void => pinnedRows.accept()
                   : undefined;
+        const spans =
+            advanced?.spans ??
+            (this.initialSpans || this.spanCommands?.hasDeclarations
+                ? this.prepareSpanChange(candidate.layout, rowCount, model, {
+                      declarations: this.initialSpans,
+                      identity: advanced?.identity,
+                      hierarchy:
+                          advanced && 'spanHierarchy' in advanced
+                              ? advanced.spanHierarchy
+                              : (heightHierarchy ??
+                                (this.getPivotView() ? null : this.getHierarchyView())),
+                      view: preparedView,
+                      page: preparedPage,
+                      staged: advanced?.resumeSpanRows,
+                  })
+                : undefined);
+        spans?.assertCanCommit();
         return Object.freeze({
             ...candidate,
             commit,
+            ...(spans ? { spans } : undefined),
             ...(commit?.fullWidth ? { fullWidth: commit.fullWidth } : undefined),
             ...(commit?.detailChange ? { preparedDetail: commit.detailChange } : undefined),
             ...(commit?.pinnedBudget ? { pinnedBudget: commit.pinnedBudget } : undefined),
         });
+    }
+
+    private prepareSpanChange(
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
+        rowCount: number,
+        model: OwnedRowModel<T>,
+        input: Readonly<{
+            declarations?: readonly Readonly<CellSpan>[];
+            pivot?: boolean;
+            identity?: RowIdentityModel<T>;
+            hierarchy?: HierarchyAddressView<T> | null;
+            view?: Readonly<ClientDisplayView>;
+            page?: Readonly<{ windowStart: number; windowLength: number }>;
+            sourceEpoch?: string;
+            staged?: Readonly<StagedSpanRows<T>>;
+        }> = {},
+    ): Readonly<PreparedSpanChange> | undefined {
+        if (input.declarations === undefined && !this.spanCommands?.hasDeclarations)
+            return undefined;
+        const { view, page, hierarchy } = input;
+        const identity = hierarchy?.getIdentity() ?? input.identity ?? this.getIdentityModel();
+        const owner = (this.spanCommands ??= new GridSpanCommands());
+        const columns = new Map<string, ResolvedSpanColumn>();
+        let order = 0;
+        for (const partition of ['start', 'center', 'end'] as const) {
+            const { columns: leaves, offsets } = layout[partition];
+            for (const [index, column] of leaves.entries()) {
+                if (!column.kind)
+                    columns.set(column.colId, {
+                        partition,
+                        index,
+                        order,
+                        offset: offsets[index],
+                        width: column.width,
+                    });
+                order++;
+            }
+        }
+        const displayIndex = (sourceIndex: number): number | undefined => {
+            if (hierarchy) return hierarchy.getSourceDisplayIndex(sourceIndex);
+            if (view) {
+                const rank =
+                    model instanceof ClientSideRowModel
+                        ? model.getRankInPreparedView(sourceIndex, view)
+                        : sourceIndex;
+                return rank !== undefined &&
+                    rank >= view.windowStart &&
+                    rank < view.windowStart + rowCount
+                    ? rank - view.windowStart
+                    : undefined;
+            }
+            if (page) {
+                if (model instanceof ClientSideRowModel)
+                    return model.getDisplayIndexInWindow(
+                        sourceIndex,
+                        page.windowStart,
+                        page.windowLength,
+                    );
+                const rank = sourceIndex - page.windowStart;
+                return rank >= 0 && rank < rowCount ? rank : undefined;
+            }
+            const rank = model.getDisplayIndex(sourceIndex);
+            return rank !== undefined && rank < rowCount ? rank : undefined;
+        };
+        const isFilteredOut = (index: number): boolean =>
+            hierarchy
+                ? !hierarchy.isSourceEligible(index)
+                : model instanceof ClientSideRowModel &&
+                  (view
+                      ? model.getRankInPreparedView(index, view) === undefined
+                      : model.getDisplayIndexInWindow(index, 0, model.getTotalRowCount()) ===
+                        undefined);
+        const assertSource = this.hooks.assertCellSource;
+        const isFullWidth = assertSource
+            ? (params: Readonly<RealRowParams<T>>): boolean => {
+                  try {
+                      assertSource(params.sourceIndex, params);
+                      return false;
+                  } catch (error) {
+                      if (error instanceof CellEligibilityError) return true;
+                      throw error;
+                  }
+              }
+            : undefined;
+        return this.runValueProcessing(() =>
+            owner.prepare(input.declarations, {
+                sourceEpoch: input.sourceEpoch ?? identity.getDataEpoch(),
+                pivot: Boolean(input.pivot),
+                resumeStableMembers: Boolean(input.staged),
+                checkboxColId: input.pivot ? null : this.getCheckboxColumnId(layout),
+                resolveRow: (address, previous) =>
+                    resolveSpanRow(
+                        address,
+                        {
+                            rows: model,
+                            identity,
+                            hierarchy,
+                            displayIndex,
+                            isFilteredOut,
+                            isFullWidth,
+                            staged: input.staged,
+                        },
+                        previous,
+                    ),
+                resolveColumn: (id) => columns.get(id),
+            }),
+        );
+    }
+
+    private acceptSpanChange(change: Readonly<PreparedSpanChange> | undefined): void {
+        if (!change) return;
+        change.accept();
+        this.initialSpans = undefined;
+        if (!this.spanCommands?.hasDeclarations) {
+            this.spanCommands = undefined;
+            this.remoteSpanScope = undefined;
+        }
     }
 
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
@@ -9190,9 +9710,23 @@ export class GridCommandPipeline<T extends object> {
         } as const;
         const events: GridEventMap[GridEventType][] = [];
 
+        const spanChange = presentation?.spans;
+        const edit = this.getEditSession();
+        const before =
+            edit && spanChange?.previousProjection.getSpanForCell(edit.displayIndex, edit.colId);
+        const after = edit && spanChange?.projection.getSpanForCell(edit.displayIndex, edit.colId);
+        const coveredEdit = edit && after && after.anchor.colId !== edit.colId;
+        const survivingSpanEditor =
+            edit &&
+            !coveredEdit &&
+            (before || after) &&
+            this.columnModel.getColumnById(edit.colId)?.isVisible;
         if (
-            this.getEditSession() &&
-            (rowMutation || columns || (focus && !this.isEditedFocus(focus.focus)))
+            edit &&
+            (rowMutation ||
+                coveredEdit ||
+                (columns && !survivingSpanEditor) ||
+                (focus && !this.isEditedFocus(focus.focus)))
         ) {
             const previous = this.editModel!.stop()!;
             events.push(
@@ -9200,7 +9734,7 @@ export class GridCommandPipeline<T extends object> {
                     previous,
                     this.committingEditToken === previous.token
                         ? 'commit'
-                        : columns
+                        : columns || coveredEdit
                           ? 'columnChange'
                           : rowMutation
                             ? 'dataChange'
@@ -9268,6 +9802,16 @@ export class GridCommandPipeline<T extends object> {
         const pinSettingsChanged =
             pins !== undefined &&
             JSON.stringify(pins.snapshot.totals) !== JSON.stringify(pins.previous.totals);
+        const spans = presentation?.spans;
+        if (spans && spans.previousState !== spans.state)
+            events.push(
+                Object.freeze({
+                    ...base,
+                    type: 'cellSpansChanged',
+                    cellSpans: spans.state,
+                    previousCellSpans: spans.previousState,
+                }),
+            );
         if (change?.sortChanged) {
             events.push(Object.freeze({ ...base, type: 'sortChanged', sort: state.sort }));
         }

@@ -11,7 +11,7 @@ import type {
 import type { FocusPosition, SelectionState, SelectionStateV3 } from './interaction';
 import type { PivotState } from './pivot';
 import type { RowTransactionResult } from './rows';
-import type { PinnedRowsMetadata } from './layout';
+import type { CellSpanState, PinnedRowsMetadata } from './layout';
 import type { FilterModel, GridState, PaginationState, SortModel } from './state';
 
 export type GridEventSource = 'api' | 'ui' | 'stateRestore' | 'datasource';
@@ -59,6 +59,12 @@ export interface PinnedRowsChangedEvent extends GridEventBase {
     readonly type: 'pinnedRowsChanged';
     readonly pinnedRows: Readonly<PinnedRowsMetadata>;
     readonly previousPinnedRows: Readonly<PinnedRowsMetadata>;
+}
+
+export interface CellSpansChangedEvent extends GridEventBase {
+    readonly type: 'cellSpansChanged';
+    readonly cellSpans: Readonly<CellSpanState>;
+    readonly previousCellSpans: Readonly<CellSpanState>;
 }
 
 export interface FilterChangedEvent extends GridEventBase {
@@ -189,6 +195,7 @@ export interface GridErrorEvent extends GridEventBase {
 export interface GridEventMap {
     pivotChanged: PivotChangedEvent;
     pinnedRowsChanged: PinnedRowsChangedEvent;
+    cellSpansChanged: CellSpansChangedEvent;
     detailChanged: DetailChangedEvent;
     datasourceChanged: DatasourceChangedEvent;
     historyChanged: HistoryChangedEvent;

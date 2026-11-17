@@ -32,6 +32,7 @@ import {
 
 import type { RowHeightOptions, RowHeightBounds } from '../types/layout';
 import { PinnedRowModel } from '../model/PinnedRowModel.ts';
+import { snapshotColumnSpans } from '../model/SpanIndex.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 import {
     normalizePivotRuntime,
@@ -45,6 +46,7 @@ const DEFAULT_COLUMN_OVERSCAN = 2;
 type RowIdGetter<T extends object> = (row: T, index: number) => string;
 
 interface NormalizedGridOptionsBase<T extends object> {
+    readonly cellSpans?: GridOptions<T>['cellSpans'];
     readonly pivot: false | Readonly<import('../types').PivotOptions>;
     readonly pivotRuntime: Readonly<PivotRuntime<T>>;
     container: HTMLElement;
@@ -112,6 +114,8 @@ export function normalizeGridOptions<T extends object>(
 ): NormalizedGridOptions<T> {
     assertOptionsRecord(options);
     assertInstalledLayoutOptions(options);
+    const cellSpans =
+        options.cellSpans === undefined ? undefined : snapshotColumnSpans(options.cellSpans);
     if (
         options.pivot !== undefined &&
         options.pivot !== false &&
@@ -361,6 +365,7 @@ export function normalizeGridOptions<T extends object>(
         }
     }
     const common: NormalizedGridOptionsBase<T> = {
+        cellSpans,
         pivot,
         pivotRuntime: normalizePivotRuntime<T>(options as unknown as Record<string, unknown>),
         pinnedRows,
@@ -662,7 +667,7 @@ function assertInstalledLayoutOptions(options: Record<PropertyKey, unknown>): vo
     const body = options.minBodyHeight;
     if (body !== undefined && (typeof body !== 'number' || !Number.isFinite(body) || body <= 0))
         throw new Error('minBodyHeight must be finite and positive');
-    for (const key of ['cellSpans', 'pinnedTopRows', 'pinnedBottomRows']) {
+    for (const key of ['pinnedTopRows', 'pinnedBottomRows']) {
         if (options[key] !== undefined && options[key] !== false)
             throw new Error(`Grid ${key} capability is not installed`);
     }

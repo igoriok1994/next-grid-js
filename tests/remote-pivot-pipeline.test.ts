@@ -87,11 +87,13 @@ function harness(
     maxBlocks = 3,
     isMeasurable = false,
     direction: 'ltr' | 'rtl' = 'ltr',
+    acceptedIds = false,
 ): Readonly<Harness> {
     const calls: Harness['calls'] = [];
     let destroys = 0;
     let fail = false;
     const rows = new ServerSideRowModel<Row>({
+        ...(acceptedIds ? { getRowId: (row: Row): string => row.id } : {}),
         blockSize: 1,
         maxBlocks,
         retryCount: 0,
@@ -203,6 +205,94 @@ function reply(
 async function flush(): Promise<void> {
     for (let attempt = 0; attempt < 6; attempt++) await Promise.resolve();
 }
+
+test('server pivot exit resumes proven stable span members and retires positional keys', async () => {
+    const h = harness(3, true, 'ltr', true);
+    try {
+        h.rows.setRange({ first: 0, last: 0 });
+        const source = h.calls.at(-1)!;
+        source.respond(reply(source.request, 4));
+        await flush();
+        h.frame();
+        const row = h.pipeline.getRowAddress(0)!;
+        assert.deepEqual(row, { rowId: 'source' });
+        const position = {
+            kind: 'source' as const,
+            sourceIndex: 0,
+            dataEpoch: h.pipeline.getIdentityModel().getDataEpoch(),
+        };
+        h.pipeline.setCellSpans([
+            {
+                spanId: 'stable',
+                rows: [row],
+                anchor: { row, colId: 'region' },
+                colIds: ['region', 'amount'],
+            },
+            {
+                spanId: 'positional',
+                rows: [position],
+                anchor: { row: position, colId: 'id' },
+                colIds: ['id'],
+            },
+        ]);
+        h.pipeline.setPivot(pivot);
+        const entry = h.calls.at(-1)!;
+        entry.respond(reply(entry.request, 5));
+        await flush();
+        h.frame();
+        assert.deepEqual(h.pipeline.getCellSpanState().suppressed, [
+            { spanId: 'positional', reason: 'synthetic' },
+            { spanId: 'stable', reason: 'synthetic' },
+        ]);
+        h.pipeline.setPivot(false);
+        const exit = h.calls.at(-1)!;
+        exit.respond(reply(exit.request, 6));
+        await flush();
+        h.frame();
+        assert.deepEqual(h.pipeline.getCellSpanState(), { active: ['stable'], suppressed: [] });
+        assert.equal(h.pipeline.getSpanProjection().getSpanForCell(0, 'amount')?.spanId, 'stable');
+    } finally {
+        h.pipeline.destroy();
+    }
+});
+
+test('remote pivot datasource replacement retires suspended spans even when the row ID reappears', async () => {
+    const h = harness(3, true, 'ltr', true);
+    try {
+        h.rows.setRange({ first: 0, last: 0 });
+        const source = h.calls.at(-1)!;
+        source.respond(reply(source.request, 4));
+        await flush();
+        h.frame();
+        const row = h.pipeline.getRowAddress(0)!;
+        h.pipeline.setCellSpans([
+            {
+                spanId: 'stable',
+                rows: [row],
+                anchor: { row, colId: 'region' },
+                colIds: ['region', 'amount'],
+            },
+        ]);
+        h.pipeline.setPivot(pivot);
+        const entry = h.calls.at(-1)!;
+        entry.respond(reply(entry.request, 5));
+        await flush();
+        h.frame();
+        h.pipeline.setRemoteDatasource({
+            getRows: async (request): Promise<RemoteRowsResult<Row>> => reply(request, 9),
+        });
+        await flush();
+        h.frame();
+        assert.deepEqual(h.pipeline.getCellSpanState(), { active: [], suppressed: [] });
+        h.pipeline.setPivot(false);
+        await flush();
+        h.frame();
+        assert.deepEqual(h.pipeline.getRowAddress(0), row);
+        assert.deepEqual(h.pipeline.getCellSpanState(), { active: [], suppressed: [] });
+    } finally {
+        h.pipeline.destroy();
+    }
+});
 
 test('server pivot exit honors explicit null focus and restores omitted focus', async () => {
     for (const [clear, activeFocus] of [

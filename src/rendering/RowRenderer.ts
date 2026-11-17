@@ -1,6 +1,6 @@
 import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
-import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
-import type { CellSlot, RowPool, RowSlot, RowSurface } from './RowPool';
+import type { ColumnModel } from '../model/ColumnModel';
+import type { CellSlot, RowPool, RowSlot } from './RowPool';
 import type { ClientSideRowModel, RenderableRowModel } from '../model/RowModel';
 import { GridValueError, type ValueService } from '../model/ValueService';
 import type { RowIdentityError } from '../model/RowIdentityModel.ts';
@@ -25,6 +25,8 @@ import type { PinnedRowsRenderContext } from './PinnedRowsRenderContext';
 import { pinnedRegionAddressKey } from '../model/PinnedRegionAddress.ts';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
 import type { SelectionModel } from '../model/SelectionModel';
+import type { SpanProjection } from '../model/SpanIndex';
+import { SpanCellBinding, type RowBinding } from './SpanCellBinding';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -37,6 +39,7 @@ export interface RowRenderResult extends RowRenderStats {
 }
 
 export interface RowSurfaceContext<T extends object = object> {
+    readonly spans?: Readonly<SpanProjection>;
     readonly pivotView?: PivotResultView;
     readonly pivotSelection?: SelectionModel | null;
     readonly centerCanvasWidth: number;
@@ -45,15 +48,6 @@ export interface RowSurfaceContext<T extends object = object> {
     readonly detailRows?: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<T>>>;
     readonly masterRows?: ReadonlyMap<number, Readonly<RealRowParams<T>>>;
     readonly pinnedRows?: Readonly<PinnedRowsRenderContext<T>>;
-}
-
-interface RowBinding<T extends object> {
-    readonly column: Readonly<NormalizedColumn<T>>;
-    readonly columnIndex: number;
-    readonly visualIndex: number;
-    readonly logicalIndex: number;
-    readonly surface: RowSurface;
-    readonly left: number;
 }
 
 let rendererSequence = 0;
@@ -81,6 +75,7 @@ export class RowRenderer<T extends object> {
     private uniformHeight: number | null;
     private ariaRowOffset: number;
     declare private pinnedRows?: Readonly<PinnedRowsRenderContext<T>>;
+    declare private spanBinding?: SpanCellBinding<T>;
 
     constructor(
         private readonly pool: RowPool,
@@ -392,6 +387,8 @@ export class RowRenderer<T extends object> {
         const mappingVersion = rowModel.getMappingVersion();
         const bindings = this.prepareBindings(columnRange, surfaces);
         const desired = new Set(bindings.map((binding) => binding.columnIndex));
+        const spans = surfaces?.spans;
+        const spanLayout = spans ? this.columnModel.getLayoutSnapshot() : undefined;
         const renderOffset = this.getRowRenderOffset(verticalScroll);
         const contentEnabled = this.rowContent !== undefined || this.detailContent !== undefined;
         for (let displayIndex = rowRange.first; displayIndex <= rowRange.last; displayIndex++) {
@@ -538,16 +535,29 @@ export class RowRenderer<T extends object> {
                             : undefined
                         : rowModel.getRow(displayIndex)
                     : undefined;
+            const spanBinding =
+                spans && spanLayout && data !== undefined
+                    ? (this.spanBinding ??= new SpanCellBinding(this.columnModel))
+                    : undefined;
+            if (spanBinding)
+                spanBinding.prepare(
+                    spans!,
+                    displayIndex,
+                    bindings,
+                    spanLayout!,
+                    surfaces!.centerCanvasWidth,
+                );
+            const rowBindings = spanBinding?.bindings ?? bindings;
             this.syncCells(
                 slot,
                 displayIndex,
                 sourceIndex,
                 data,
-                bindings,
+                rowBindings,
                 dataVersion,
                 mappingVersion,
                 errors,
-                desired,
+                spanBinding?.desired ?? desired,
                 pivot
                     ? pivot.getStatus(displayIndex)
                     : (hierarchyRow?.availability ??
@@ -556,7 +566,7 @@ export class RowRenderer<T extends object> {
                               : (rowModel.getRowStatus?.(displayIndex) ?? 'idle'))),
                 hierarchyRow,
             );
-            if (surfaces) this.bindAriaOwnership(slot, bindings);
+            if (surfaces) this.bindAriaOwnership(slot, rowBindings);
             if (this.pinnedRows) {
                 for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end]) {
                     if (!element) continue;
@@ -602,10 +612,11 @@ export class RowRenderer<T extends object> {
                     slot,
                     surfaces?.masterRows?.has(displayIndex) ?? false,
                     detailSlot !== undefined,
-                    bindings.length
-                        ? slot.activeCells.get(bindings[0].columnIndex)?.element
+                    rowBindings.length
+                        ? slot.activeCells.get(rowBindings[0].columnIndex)?.element
                         : undefined,
                 );
+            spanBinding?.clear();
         }
         if (selection?.cellEnabled || pivot)
             paintRangeEdges(
@@ -613,6 +624,8 @@ export class RowRenderer<T extends object> {
                 (pivot?.getCounts().pageRows ??
                     hierarchy?.getCounts().pageNodes ??
                     rowModel.getDisplayedRowCount()) - 1,
+                this.columnModel,
+                spans,
             );
         this.bindRowOwnership(bindings.length ? rowRange : { first: 0, last: -1 });
         return this.createResult(errors);
@@ -686,6 +699,7 @@ export class RowRenderer<T extends object> {
     }
 
     destroy(): readonly GridValueError[] {
+        this.spanBinding = undefined;
         const errors: GridValueError[] = [];
         this.rendererLifecycle?.destroy(errors);
         this.rowContent?.destroy(errors);
@@ -847,25 +861,32 @@ export class RowRenderer<T extends object> {
         const layout = this.columnModel.getLayoutSnapshot();
         const column = binding.column;
         const offset = binding.left;
+        const span = binding.span;
+        const width = span ? span.logicalEnd - span.logicalStart : column.width;
         if (
             cell.layoutVersion === layout.layoutVersion &&
             cell.left === offset &&
-            cell.width === column.width &&
-            cell.colId === column.colId
+            cell.width === width &&
+            cell.colId === column.colId &&
+            cell.span === span
         )
             return false;
         cell.logicalColumnIndex = binding.logicalIndex - 1;
-        const changed =
-            cell.left !== offset || cell.width !== column.width || cell.colId !== column.colId;
+        const changed = cell.left !== offset || cell.width !== width || cell.colId !== column.colId;
         cell.element.style.display = 'flex';
-        if (cell.width !== column.width) cell.element.style.width = `${column.width}px`;
+        if (cell.width !== width) cell.element.style.width = `${width}px`;
         if (cell.left !== offset) cell.element.style.left = `${offset}px`;
         cell.element.dataset.columnIndex = String(binding.visualIndex);
         cell.element.dataset.columnId = column.colId;
         // Pool release clears classes before a slot changes column ownership.
         if (column.kind === 'selection') cell.element.classList.add('grid-selection-column');
         cell.colId = column.colId;
-        cell.width = column.width;
+        if (cell.span !== span) {
+            if (span) cell.element.setAttribute('aria-colspan', String(span.colIds.length));
+            else cell.element.removeAttribute('aria-colspan');
+            cell.span = span;
+        }
+        cell.width = width;
         cell.left = offset;
         cell.layoutVersion = layout.layoutVersion;
         return changed;

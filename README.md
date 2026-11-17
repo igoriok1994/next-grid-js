@@ -290,6 +290,58 @@ Give the container an explicit width and height. The root entry loads the grid s
 
 ## Public Contracts
 
+### Column Spans (Phase 8 WP9)
+
+Use `cellSpans` at construction, or replace the entire declaration set with
+`setCellSpans`. Each declaration has a unique `spanId`, one real body row,
+ordered consecutive source `colIds` in a single partition, and an `anchor`
+that names the first member. `setCellSpans([])` clears the declarations.
+`getCellSpanState()` returns immutable active IDs and suppression reasons.
+`cellSpansChanged` reports current and previous metadata. Declarations stay
+outside saved Grid state and history.
+
+```typescript
+const row = grid.getRowAddress(0);
+if (row) {
+    grid.setCellSpans([
+        {
+            spanId: 'shipment-note',
+            anchor: { row, colId: 'note' },
+            rows: [row],
+            colIds: ['note', 'status'],
+        },
+    ]);
+}
+```
+
+`getRowAddress` resolves a loaded real row on the current page using the existing
+identity resolver. Use it to obtain an epoch-qualified address when the source
+has no stable row ID. Client, direct, infinite, viewport and nonpivot server-side
+sources admit loaded real data. Group summaries, pivot results, pinned rows
+and full-width content are ineligible. A normal master row can have a horizontal
+span with its detail open below. WP9 caps declarations at 1,000, columns per
+span at 100, and total declared cells at 100,000. Multi-row declarations reject.
+
+New invalid or overlapping declarations reject the whole replacement. An accepted
+span can be suppressed when its members leave the current view, become unavailable,
+or cease to be consecutive. Suppression reasons are ordered `sourceEpoch`,
+`rowMissing`, `synthetic`, `unloaded`, `fullWidth`, `detail`, `page`, `sibling`,
+`rowOrder`, `columnMissing`, `columnOrder`, `partition`, `checkbox`. Restoring
+eligible membership can reactivate a span in the same epoch. Source and query
+replacement retire the old declarations.
+
+Focus and editing resolve covered coordinates to the anchor. Copy writes the
+anchor value and empty covered TSV fields. Paste, fill and delete require full
+span coverage and change the anchor once. A covered input must be empty or match
+its anchor input. `applyCellChanges` and row transactions continue addressing
+the named source fields directly. Autosize ignores active span samples, while
+retaining headers and ordinary samples. An embedded row checkbox can occupy the
+anchor. A checkbox on another member suppresses the span. Generated selection
+columns cannot be members.
+
+Storybook includes **Column Spans** and **Column Span Interactions** under
+**Advanced Layout**.
+
 ### Pinned Rows And Totals (WP5)
 
 WP5 passed its admitted desktop gate on2026-11-13; exact results, interrupted

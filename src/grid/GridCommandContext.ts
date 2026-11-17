@@ -15,6 +15,7 @@ import type { DetailState } from '../types/layout';
 import type { PreparedPinnedRowsCommit } from './GridPinnedRowsController';
 import type { PinnedRowBudget } from '../model/PinnedRowModel';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
+import type { PreparedSpanChange } from './GridSpanCommands';
 import type {
     CellValueChangeRecord,
     GridEventSource,
@@ -80,6 +81,7 @@ export interface GridPresentationCandidate<T extends object> {
 }
 
 export interface PreparedPresentation<T extends object> extends GridPresentationCandidate<T> {
+    readonly spans?: Readonly<PreparedSpanChange>;
     readonly pinnedBudget?: Readonly<PinnedRowBudget>;
     readonly commit?: () => void;
     readonly fullWidth?: Readonly<PreparedFullWidthKinds>;

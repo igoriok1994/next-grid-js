@@ -4,6 +4,7 @@ export default defineConfig({
     testDir: './tests/browser',
     testMatch: '**/*.spec.ts',
     testIgnore: [
+        '**/column-spans.spec.ts',
         '**/pivot.spec.ts',
         '**/pivot-remote.spec.ts',
         '**/advanced-layout.spec.ts',

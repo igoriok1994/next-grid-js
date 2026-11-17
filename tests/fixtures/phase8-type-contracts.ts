@@ -10,6 +10,44 @@ interface Invoice {
     amount: number;
 }
 
+export type SpanContracts = [
+    Assert<
+        Equal<
+            Public.GridApi<Invoice>['setCellSpans'],
+            (spans: readonly Readonly<Public.CellSpan>[]) => void
+        >
+    >,
+    Assert<
+        Equal<Public.GridApi<Invoice>['getCellSpanState'], () => Readonly<Public.CellSpanState>>
+    >,
+    Assert<
+        Equal<
+            Public.GridApi<Invoice>['getRowAddress'],
+            (displayIndex: number) => Readonly<Public.RealRowAddress> | null
+        >
+    >,
+    Assert<
+        Equal<
+            Public.GridOptions<Invoice>['cellSpans'],
+            readonly Readonly<Public.CellSpan>[] | undefined
+        >
+    >,
+    Assert<Equal<Public.CellSpansChangedEvent, Facade.CellSpansChangedEvent>>,
+    Assert<Equal<Extract<keyof Public.GridState, 'cellSpans'>, never>>,
+    Assert<Equal<Extract<keyof Public.CellSpanState, 'declarations'>, never>>,
+];
+
+export function verifySpanSourceIsolation(
+    result: Public.PivotResultRowAddress,
+    region: Public.RegionRowAddress,
+): void {
+    // @ts-expect-error Pivot results cannot be span members.
+    const resultMember: Public.RealRowAddress = result;
+    // @ts-expect-error Pinned rows cannot be span members.
+    const regionMember: Public.RealRowAddress = region;
+    void [resultMember, regionMember];
+}
+
 export type FacadeContracts = [
     Assert<Equal<Public.DisplayNodeOrRowAddress, Facade.DisplayNodeOrRowAddress>>,
     Assert<Equal<Public.SourceRowAddress, Facade.SourceRowAddress>>,

@@ -5,6 +5,7 @@ import type { SortModel } from '../types';
 import type { HierarchyView } from '../data/hierarchy/HierarchyView';
 import { resolveHierarchyCellText } from './HierarchyCellContent';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
+import type { SpanProjection } from '../model/SpanIndex';
 
 export const AUTOSIZE_SAMPLE_ROWS = 200;
 
@@ -31,6 +32,7 @@ export class ColumnMeasurement<T extends object> {
         sort: SortModel = [],
         hierarchy: HierarchyView<T> | null = null,
         pivot: PivotResultView | null = null,
+        spans?: Readonly<SpanProjection>,
     ): readonly number[] {
         const container = this.root.ownerDocument.createElement('div');
         container.className = 'grid-column-measurement';
@@ -56,7 +58,8 @@ export class ColumnMeasurement<T extends object> {
                 }[] = [];
                 for (let index = 0; index < count; index++) {
                     if (pivot) {
-                        const node = pivot.getDisplayedRowNode(index)!;
+                        const node = pivot.getDisplayedRowNode(index);
+                        if (!node) continue;
                         const value = pivot.getCellValue(index, id, false);
                         texts.push({
                             text: value == null ? '' : String(value),
@@ -67,6 +70,7 @@ export class ColumnMeasurement<T extends object> {
                         });
                         continue;
                     }
+                    if (spans?.getSpanForCell(index, id)) continue;
                     const meta = hierarchy?.getDisplayRow(index);
                     if (hierarchy && meta?.availability !== 'loaded') continue;
                     const sourceIndex = hierarchy

@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { createStoryGrid } from './lifecycle';
 import { Grid } from '../src';
+import type { CellSpan } from '../src';
 import { renderFullWidthStory } from './fullWidth';
 import { renderPinnedRows } from './pinnedRows';
 
@@ -8,6 +9,103 @@ export default { title: 'Grid/Advanced Layout' } satisfies Meta;
 
 export const PinnedRowsAndRecovery: StoryObj = { render: () => renderPinnedRows(false) };
 export const PinnedTotals: StoryObj = { render: () => renderPinnedRows(true) };
+
+export const ColumnSpans: StoryObj = { render: () => renderColumnSpans(false) };
+export const ColumnSpanInteractions: StoryObj = { render: () => renderColumnSpans(true) };
+
+function renderColumnSpans(interactive: boolean): HTMLElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'next-grid-story';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'next-grid-story-toolbar';
+    const status = document.createElement('output');
+    const host = document.createElement('div');
+    host.style.cssText = 'width:100%;height:100%;min-height:0';
+    wrapper.append(toolbar, host);
+    const columns = ['dispatch', 'packing', 'carrier', 'route', 'arrival', 'notes'] as const;
+    const rows = Array.from({ length: 100 }, (_, index) => ({
+        id: String(index + 1),
+        dispatch:
+            index === 0 ? 'Confirm loading window with the dispatch team' : `Shipment ${index + 1}`,
+        packing: 'Packed',
+        carrier: 'Freight',
+        route: 'North',
+        arrival: 'Friday',
+        notes: 'Standard',
+    }));
+    const grid = createStoryGrid({
+        container: host,
+        rowData: rows,
+        getRowId: (row): string => row.id,
+        columnDefs: [
+            { key: 'id', name: 'Shipment', width: 100, pinned: 'start' },
+            ...columns.map((key) => ({ key, width: 240, isEditable: interactive })),
+        ],
+        cellSelection: { mode: 'range' },
+        clipboard: interactive ? {} : false,
+        fill: interactive ? {} : false,
+    });
+    const spans: readonly CellSpan[] = [0, 1].map((index): CellSpan => {
+        const row = grid.getRowAddress(index)!;
+        return {
+            spanId: `shipment-${index + 1}`,
+            anchor: { row, colId: columns[0] },
+            rows: [row],
+            colIds: columns,
+        };
+    });
+    grid.setCellSpans(spans);
+    const button = (label: string, action: () => void): HTMLButtonElement => {
+        const element = document.createElement('button');
+        element.type = 'button';
+        element.textContent = label;
+        element.addEventListener('click', action);
+        toolbar.insertBefore(element, status);
+        return element;
+    };
+    const cell = (
+        displayIndex: number,
+        colId: string,
+    ): { row: { displayIndex: number }; colId: string } => ({ row: { displayIndex }, colId });
+    toolbar.append(status);
+    if (interactive) {
+        button('Select shipment note', () => {
+            grid.setCellRange(cell(0, 'packing'), cell(0, 'packing'));
+        });
+        button('Edit shipment note', () => {
+            grid.startEditing(cell(0, 'packing'));
+        });
+        button('Copy selection', () => {
+            status.textContent = grid.getClipboardText()?.split('\t')[0] ?? '';
+        });
+        button('Fill next shipment', () => {
+            grid.fillCells(
+                { start: cell(0, 'dispatch'), end: cell(0, 'notes') },
+                { start: cell(0, 'dispatch'), end: cell(1, 'notes') },
+            );
+        });
+        button('Try invalid span', () => {
+            try {
+                grid.setCellSpans([{ ...spans[0], colIds: ['dispatch', 'route'] }]);
+            } catch {
+                status.textContent = 'Invalid span rejected';
+            }
+        });
+    } else {
+        button('Scroll to span end', () => {
+            grid.ensureCellVisible(cell(0, 'notes'), 'end');
+        });
+        let packingVisible = true;
+        const visibility = button('Hide packing', () => {
+            packingVisible = !packingVisible;
+            grid.setColumnVisibility('packing', packingVisible);
+            visibility.textContent = packingVisible ? 'Hide packing' : 'Restore packing';
+        });
+        button('Move carrier before packing', () => grid.moveColumn('carrier', 2));
+        button('Restore column order', () => grid.moveColumn('carrier', 3));
+    }
+    return wrapper;
+}
 
 export const NestedDetailGrid: StoryObj = {
     render: (): HTMLElement => {

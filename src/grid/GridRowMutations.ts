@@ -26,6 +26,7 @@ import {
 import { prepareFillPlan, type FillSelection } from '../data/client/CellFill.ts';
 import {
     prepareClipboardTargets,
+    normalizeSpanWriteChanges,
     type ClipboardTargetContext,
 } from '../data/clipboard/ClipboardTargets.ts';
 
@@ -198,6 +199,7 @@ export function prepareFillMutation<T extends object>(
                 .filter((column) => column.kind !== 'selection')
                 .map((column) => column.colId),
             rowCount: context.rowCount,
+            spans: context.spans,
             assertCellRows: context.assertCellRows,
             getDisplayIndexById: (id): number | undefined => {
                 if (!identity.hasExplicitIdentity())
@@ -228,6 +230,10 @@ export function prepareFillMutation<T extends object>(
     const rows = new Map<number, T>();
     const values: unknown[] = [];
     for (const sample of plan.source) {
+        if (sample.covered) {
+            values.push(null);
+            continue;
+        }
         let data = rows.get(sample.sourceIndex);
         if (data === undefined) {
             data = model.getSourceRow(sample.sourceIndex);
@@ -251,8 +257,11 @@ export function prepareFillMutation<T extends object>(
     }
     return {
         changes: Object.freeze(
-            plan.targets.map((item) =>
-                Object.freeze({ cell: item.cell, newValue: values[item.sample] }),
+            normalizeSpanWriteChanges(
+                plan.targets.map((item) =>
+                    Object.freeze({ cell: item.cell, newValue: values[item.sample] }),
+                ),
+                context.spans,
             ),
         ),
     };

@@ -89,6 +89,7 @@ export class GridRenderPipeline<T extends object> {
         const columnRange = services.viewport.getColumnRange(services.columns);
         const layout = services.columns.getLayoutSnapshot();
         const pivot = services.commands.getPivotView();
+        const spans = services.commands.getSpanProjection();
         const pins = services.commands.getPinnedRowsSnapshot();
         services.rows.setAriaRowOffset(services.headerRowCount + (pins?.top.rows.length ?? 0));
         const centerCapacity =
@@ -117,6 +118,13 @@ export class GridRenderPipeline<T extends object> {
         services.edit?.beforeBind((session) => {
             if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
                 return false;
+            const span = spans.getSpanForCell(session.displayIndex, session.colId);
+            if (span) {
+                if (span.anchor.colId !== session.colId) return false;
+                const range =
+                    span.partition === 'center' ? columnRange : layout[span.partition].renderRange;
+                return span.firstColumn <= range.last && span.lastColumn >= range.first;
+            }
             const column = services.columns.getColumnById(session.colId);
             if (!column?.isVisible || !getReachableLeafIds(layout).includes(session.colId))
                 return false;
@@ -135,7 +143,7 @@ export class GridRenderPipeline<T extends object> {
             if (retiring !== undefined) services.onDetailFocusRetiring?.(retiring);
         }
         services.focus.beforeBind(
-            `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}`,
+            `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}:${spans.revision}`,
         );
         const regions =
             pins && services.renderPinnedRows
@@ -172,6 +180,7 @@ export class GridRenderPipeline<T extends object> {
                 columnRange,
                 verticalScroll,
                 {
+                    spans: spans.revision ? spans : undefined,
                     centerCanvasWidth: services.surfaces.getGeometry().centerCanvasWidth,
                     rowGeometry: services.viewport.getRowGeometry(rowCount),
                     pivotView: pivot ?? undefined,
@@ -183,6 +192,7 @@ export class GridRenderPipeline<T extends object> {
                 services.commands.getSelectionModel() && !pivot
                     ? {
                           model: services.commands.getSelectionModel()!,
+                          spans: spans.revision ? spans : undefined,
                           identity: services.commands.getIdentityModel(),
                           checkboxColId: services.getCheckboxColumnId(),
                           rowEnabled: services.rowSelectionEnabled,

@@ -196,6 +196,57 @@ async function roots(h: ReturnType<typeof harness>, bind = true): Promise<void> 
     if (bind) publish(h);
 }
 
+test('server hierarchy span membership accepts loaded real leaves and rejects a stable-ID alias overlap', async () => {
+    const h = harness();
+    try {
+        h.pipeline.initialize();
+        await roots(h);
+        assert.equal(h.pipeline.getRowAddress(0), null);
+        const node = h.pipeline.getDisplayedRowNode(0)!;
+        h.pipeline.setGroupExpanded({ kind: 'node', key: node.key }, true);
+        h.rows.setRange({ first: 1, last: 2 });
+        h.pending[1].resolve({
+            startRow: 0,
+            rowCount: { kind: 'final', count: 2 },
+            nodes: [1, 2].map((amount) => ({
+                kind: 'leaf',
+                data: { id: `n${amount}`, region: 'North', amount },
+            })),
+            parentAggregate: { revision: 'n', status: 'complete', values: { amount: 3 } },
+        });
+        await flush();
+        publish(h);
+        const row = h.pipeline.getRowAddress(1)!;
+        assert.equal(row.kind, 'node');
+        const span = {
+            spanId: 'leaf',
+            rows: [row],
+            anchor: { row, colId: 'region' },
+            colIds: ['region', 'amount'],
+        };
+        const alias = { rowId: 'n1' };
+        assert.throws(
+            () =>
+                h.pipeline.setCellSpans([
+                    span,
+                    {
+                        ...span,
+                        spanId: 'alias',
+                        rows: [alias],
+                        anchor: { row: alias, colId: 'region' },
+                    },
+                ]),
+            /overlap/,
+        );
+        h.pipeline.setCellSpans([span]);
+        assert.deepEqual(h.pipeline.getCellSpanState().active, ['leaf']);
+        assert.equal(h.pipeline.getSpanProjection().getSpanForCell(1, 'amount')?.spanId, 'leaf');
+        assert.equal(h.pending.length, 2);
+    } finally {
+        h.pipeline.destroy();
+    }
+});
+
 test('server hierarchy initializes through the existing command pipeline without I/O or a second authored owner', async () => {
     const h = harness();
     h.pipeline.initialize();

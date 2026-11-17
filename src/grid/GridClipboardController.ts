@@ -1,5 +1,6 @@
 import type {
     CellMutationResult,
+    CellValueChange,
     ClipboardCopyOptions,
     ClipboardOptions,
     GridEventSource,
@@ -11,6 +12,7 @@ import type { GridCommandPipeline, GridCommandVersions } from './GridCommandPipe
 import {
     prepareClipboardTargets,
     preparePasteChanges,
+    normalizeSpanWriteChanges,
     type ClipboardTargetContext,
     type ClipboardTargets,
 } from '../data/clipboard/ClipboardTargets.ts';
@@ -27,6 +29,7 @@ interface Packet {
     readonly targets: Readonly<ClipboardTargets>;
     readonly epoch: string;
     readonly versions: Readonly<GridCommandVersions>;
+    readonly clear?: readonly Readonly<CellValueChange>[];
 }
 interface CopyPacket extends Packet {
     readonly kind: 'body';
@@ -73,7 +76,7 @@ export class GridClipboardController<T extends object> {
         options?: Readonly<ClipboardCopyOptions>,
     ): Promise<Readonly<CellMutationResult> | null> {
         if (this.isRegionFocus()) return PINNED_READONLY;
-        const packet = this.copyPacket(options, 'api');
+        const packet = this.copyPacket(options, 'api', true);
         if (!packet) return null;
         if (packet.kind === 'region') return PINNED_READONLY;
         await this.write(packet.text);
@@ -168,6 +171,7 @@ export class GridClipboardController<T extends object> {
     private copyPacket(
         input: Readonly<ClipboardCopyOptions> | undefined,
         source: Source,
+        cutting = false,
     ): CopyPacket | RegionCopyPacket | null {
         return this.query(() => {
             const options = this.options!;
@@ -211,7 +215,11 @@ export class GridClipboardController<T extends object> {
                 });
             }
             const context = this.context();
-            const targets = prepareClipboardTargets(context, options.config.maxCells);
+            const selected = cutting
+                ? prepareClipboardTargets(context, options.config.maxCells)
+                : null;
+            const clear = selected ? this.prepareClear(selected, context) : undefined;
+            const targets = prepareClipboardTargets(context, options.config.maxCells, true);
             if (!targets) return null;
             let retainedLength =
                 targets.rows.length * (targets.columns.length - 1) + (targets.rows.length - 1) * 2;
@@ -222,6 +230,8 @@ export class GridClipboardController<T extends object> {
             );
             const rows = new Map<number, T>();
             for (const cell of targets.cells) {
+                const span = context.spans?.getSpanForCell(cell.displayIndex, cell.colId);
+                if (span && cell.colId !== span.anchor.colId) continue;
                 let text: string;
                 try {
                     if (
@@ -271,6 +281,7 @@ export class GridClipboardController<T extends object> {
             return Object.freeze({
                 kind: 'body',
                 targets,
+                clear,
                 epoch: context.dataEpoch,
                 versions: options.commands.getVersions(),
                 text: encodeTsv(matrix, options.config.maxCells, options.config.maxTextLength),
@@ -303,11 +314,23 @@ export class GridClipboardController<T extends object> {
 
     private clear(packet: Packet, origin: 'cut' | 'delete'): Readonly<CellMutationResult> {
         return this.options!.commands.applyCellChanges(
-            packet.targets.cells.map((cell) => ({
-                cell: { row: { displayIndex: cell.displayIndex }, colId: cell.colId },
-                newValue: null,
-            })),
+            packet.clear ?? this.prepareClear(packet.targets, this.context()),
             { origin, dataEpoch: packet.epoch, modelVersion: packet.versions.modelVersion },
+        );
+    }
+
+    private prepareClear(
+        targets: Readonly<ClipboardTargets>,
+        context: ClipboardTargetContext,
+    ): readonly Readonly<CellValueChange>[] {
+        return normalizeSpanWriteChanges(
+            targets.cells.map(
+                (cell): Readonly<CellValueChange> => ({
+                    cell: { row: { displayIndex: cell.displayIndex }, colId: cell.colId },
+                    newValue: null,
+                }),
+            ),
+            context.spans,
         );
     }
 
@@ -418,7 +441,7 @@ export class GridClipboardController<T extends object> {
                 event.preventDefault();
                 this.feedback(this.pastePacket(packet, text, 'ui'));
             } else {
-                const packet = this.copyPacket(undefined, 'ui');
+                const packet = this.copyPacket(undefined, 'ui', event.type === 'cut');
                 if (!packet) return;
                 operation = 'clipboardWrite';
                 data.setData('text/plain', packet.text);

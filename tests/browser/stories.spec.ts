@@ -1245,6 +1245,51 @@ async function openStory(page: Page, id: string, theme = 'light'): Promise<void>
     await expect(page.locator('.grid-row[role="row"][data-row-index="0"]')).toBeVisible();
 }
 
+for (const theme of ['light', 'dark'] as const) {
+    test(`Column Spans clips its anchor and recovers from column changes (${theme})`, async ({
+        page,
+    }) => {
+        await page.setViewportSize({ width: 1050, height: 800 });
+        await openStory(page, 'grid-advanced-layout--column-spans', theme);
+        const anchor = page.locator('.grid-row[data-row-index="0"] [data-column-id="dispatch"]');
+        await expect(anchor).toHaveAttribute('aria-colspan', '6');
+        await page.getByRole('button', { name: 'Scroll to span end' }).click();
+        await expect
+            .poll(() => page.locator('.grid-body-viewport').evaluate((node) => node.scrollLeft))
+            .toBeGreaterThan(100);
+        await expect(anchor).toHaveAttribute('aria-colspan', '6');
+        await page.getByRole('button', { name: 'Hide packing' }).click();
+        await expect(page.locator('.grid-body [aria-colspan]')).toHaveCount(0);
+        await page.getByRole('button', { name: 'Restore packing' }).click();
+        await expect(anchor).toHaveAttribute('aria-colspan', '6');
+        await page.getByRole('button', { name: 'Move carrier before packing' }).click();
+        await expect(page.locator('.grid-body [aria-colspan]')).toHaveCount(0);
+        await page.getByRole('button', { name: 'Restore column order' }).click();
+        await expect(anchor).toHaveAttribute('aria-colspan', '6');
+    });
+
+    test(`Column Span Interactions edits, selects, copies and fills through the anchor (${theme})`, async ({
+        page,
+    }) => {
+        await openStory(page, 'grid-advanced-layout--column-span-interactions', theme);
+        const first = page.locator('.grid-row[data-row-index="0"] [data-column-id="dispatch"]');
+        const second = page.locator('.grid-row[data-row-index="1"] [data-column-id="dispatch"]');
+        await page.getByRole('button', { name: 'Edit shipment note' }).click();
+        await first.locator('input').fill('Updated loading window');
+        await first.locator('input').press('Enter');
+        await expect(first).toHaveText('Updated loading window');
+        await page.getByRole('button', { name: 'Select shipment note' }).click();
+        await expect(first).toHaveAttribute('aria-selected', 'true');
+        await page.getByRole('button', { name: 'Copy selection' }).click();
+        await expect(page.getByRole('status')).toHaveText('Updated loading window');
+        await page.getByRole('button', { name: 'Fill next shipment' }).click();
+        await expect(second).toHaveText('Updated loading window');
+        await page.getByRole('button', { name: 'Try invalid span' }).click();
+        await expect(page.getByRole('status')).toHaveText('Invalid span rejected');
+        await expect(first).toHaveAttribute('aria-colspan', '6');
+    });
+}
+
 test('editing typed values and computed setters preserve raw contracts and conditional read-only rules', async ({
     page,
 }) => {

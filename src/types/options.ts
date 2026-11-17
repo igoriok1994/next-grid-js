@@ -21,7 +21,14 @@ import type {
     ColumnStatePatch,
 } from './columns';
 import type { GridDiagnosticsOptions } from './diagnostics';
-import type { DetailOptions, DetailState, DisplayNodeOrRowAddress } from './layout';
+import type {
+    CellSpan,
+    CellSpanState,
+    DetailOptions,
+    DetailState,
+    DisplayNodeOrRowAddress,
+    RealRowAddress,
+} from './layout';
 import type {
     PinnedRow,
     PinnedRowRegion,
@@ -81,6 +88,9 @@ import type { AggregateDefinition } from '../data/hierarchy/HierarchyTypes';
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
 
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
+    setCellSpans(spans: readonly Readonly<CellSpan>[]): void;
+    getCellSpanState(): Readonly<CellSpanState>;
+    getRowAddress(displayIndex: number): Readonly<RealRowAddress> | null;
     setPivot(options: false | Readonly<PivotOptions>): void;
     getPivotState(): Readonly<PivotState>;
     setPivotColumnLimit(limit: number): boolean;
@@ -221,6 +231,7 @@ interface GridOptionsBase<T extends object> {
         bottom?: readonly Readonly<PinnedRow<T>>[];
     }>;
     pinnedTotals?: false | Readonly<PinnedTotalsOptions>;
+    readonly cellSpans?: readonly Readonly<CellSpan>[];
     pivot?: false | Readonly<PivotOptions>;
     pivotColumnLimit?: number;
     pivotAggregateFunctions?: Readonly<Record<string, Readonly<AggregateDefinition>>>;
@@ -256,6 +267,7 @@ interface GridOptionsBase<T extends object> {
     onHierarchyChanged?: GridEventListener<'hierarchyChanged'>;
     onPivotChanged?: GridEventListener<'pivotChanged'>;
     onPinnedRowsChanged?: GridEventListener<'pinnedRowsChanged'>;
+    onCellSpansChanged?: GridEventListener<'cellSpansChanged'>;
 }
 
 type ArrayGridData<T extends object> = {

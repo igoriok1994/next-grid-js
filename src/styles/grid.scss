@@ -767,6 +767,13 @@
     background: var(--next-grid-row-hover-bg, #f3f6fa);
 }
 
+.grid-cell.grid-cell-selected {
+    --next-grid-range-segment-color: var(
+        --next-grid-current-range-border,
+        var(--next-grid-cell-selected-border, #1a73e8)
+    );
+}
+
 .grid-cell.grid-cell-selected::after {
     position: absolute;
     inset: 0;
@@ -774,6 +781,13 @@
     pointer-events: none;
     border: 0 solid
         var(--next-grid-current-range-border, var(--next-grid-cell-selected-border, #1a73e8));
+    background-image:
+        var(--next-grid-range-top-segments, none), var(--next-grid-range-bottom-segments, none);
+    background-size: 100% 1px;
+    background-position:
+        left top,
+        left bottom;
+    background-repeat: no-repeat;
 }
 
 .grid-cell.grid-range-top::after {
@@ -808,7 +822,11 @@
         background: Highlight;
         color: HighlightText;
     }
+    .grid-cell.grid-cell-selected {
+        --next-grid-range-segment-color: HighlightText;
+    }
     .grid-cell.grid-cell-selected::after {
+        forced-color-adjust: none;
         border-color: HighlightText;
     }
 }

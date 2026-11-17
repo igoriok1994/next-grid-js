@@ -66,9 +66,9 @@ function options(extra: Record<string, unknown> = {}): GridOptions<{ id: string 
     } as GridOptions<{ id: string }>;
 }
 
-test('uninstalled Phase 8 capability options never silently activate', () => {
+test('malformed span options reject during normalization', () => {
     for (const extra of [{ cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }] }] }])
-        assert.throws(() => normalizeGridOptions(options(extra)), /not installed/);
+        assert.throws(() => normalizeGridOptions(options(extra)), /Cell span record/);
 });
 
 test('pivot admits client and serverSide with no source reads during option normalization', () => {
@@ -436,7 +436,14 @@ test('remote row spans reject before reading the datasource or renderer', () => 
     const input = options({
         rowData: undefined,
         rowModelType: 'serverSide',
-        cellSpans: [{ rows: [{ rowId: 'a' }, { rowId: 'b' }], colIds: ['id'] }],
+        cellSpans: [
+            {
+                spanId: 'remote',
+                anchor: { row: { rowId: 'a' }, colId: 'id' },
+                rows: [{ rowId: 'a' }, { rowId: 'b' }],
+                colIds: ['id'],
+            },
+        ],
     });
     Object.defineProperty(input, 'datasource', {
         get: (): never => {
@@ -444,7 +451,7 @@ test('remote row spans reject before reading the datasource or renderer', () => 
             throw new Error('resource acquired');
         },
     });
-    assert.throws(() => normalizeGridOptions(input), /cellSpans.*not installed/);
+    assert.throws(() => normalizeGridOptions(input), /exactly one row/);
     assert.equal(reads, 0);
 });
 

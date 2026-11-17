@@ -221,6 +221,7 @@ export type {
     PivotChangedEvent,
     DetailChangedEvent,
     PinnedRowsChangedEvent,
+    CellSpansChangedEvent,
     SortChangedEvent,
     FilterChangedEvent,
     PaginationChangedEvent,

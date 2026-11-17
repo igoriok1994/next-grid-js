@@ -3,7 +3,7 @@ import type { ClipboardTargetContext } from '../clipboard/ClipboardTargets.ts';
 
 type Context = Pick<
     ClipboardTargetContext,
-    'columns' | 'rowCount' | 'getDisplayIndexById' | 'getSourceIndex' | 'assertCellRows'
+    'columns' | 'rowCount' | 'getDisplayIndexById' | 'getSourceIndex' | 'assertCellRows' | 'spans'
 >;
 
 export interface FillSelection {
@@ -13,6 +13,7 @@ export interface FillSelection {
 interface Sample {
     readonly sourceIndex: number;
     readonly colId: string;
+    readonly covered?: boolean;
 }
 export interface FillPlan {
     readonly source: readonly Readonly<Sample>[];
@@ -74,6 +75,18 @@ export function prepareFillPlan(
         throw new RangeError('Fill target must contain its source rectangle');
     if (t.bottom - t.top + 1 > maxCells / (t.right - t.left + 1))
         throw new RangeError('Fill cell limit exceeded');
+    if (context.spans?.revision) {
+        for (const { top, bottom, left, right } of [s, t]) {
+            const columns = new Set(context.columns.slice(left, right + 1));
+            for (let row = top; row <= bottom; row++) {
+                for (const colId of columns) {
+                    const span = context.spans.getSpanForCell(row, colId);
+                    if (span && !span.colIds.every((id) => columns.has(id)))
+                        throw new Error(`Partial fill of cell span "${span.spanId}"`);
+                }
+            }
+        }
+    }
     context.assertCellRows?.(t.top, t.bottom);
     // Validate the whole target before reading sample values or invoking any setters.
     for (let row = t.top; row <= t.bottom; row++)
@@ -86,8 +99,17 @@ export function prepareFillPlan(
     for (let row = s.top; row <= s.bottom; row++) {
         const sourceIndex = context.getSourceIndex(row);
         if (sourceIndex === undefined) throw new Error('Fill source row is unavailable');
-        for (let col = s.left; col <= s.right; col++)
-            samples.push(Object.freeze({ sourceIndex, colId: context.columns[col] }));
+        for (let col = s.left; col <= s.right; col++) {
+            const colId = context.columns[col];
+            const span = context.spans?.getSpanForCell(row, colId);
+            samples.push(
+                Object.freeze(
+                    span && span.anchor.colId !== colId
+                        ? { sourceIndex, colId, covered: true }
+                        : { sourceIndex, colId },
+                ),
+            );
+        }
     }
     const modulo = (value: number, size: number): number => ((value % size) + size) % size;
     for (let row = t.top; row <= t.bottom; row++)

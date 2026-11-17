@@ -221,7 +221,8 @@ export type CellSpanSuppressionReason =
     | 'fullWidth'
     | 'synthetic'
     | 'unloaded'
-    | 'sourceEpoch';
+    | 'sourceEpoch'
+    | 'checkbox';
 
 export interface CellSpanState {
     readonly active: readonly string[];

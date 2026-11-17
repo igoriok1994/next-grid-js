@@ -49,6 +49,7 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
     private acceptedProcessingVersion = 0;
     private displayMapping: Uint32Array | null = null;
     private reverseDisplayMapping: Uint32Array | null = null;
+    private preparedReverseMappings?: WeakMap<Uint32Array, Uint32Array>;
     private totalRowCount: number;
     private windowStart = 0;
     private windowLength: number;
@@ -123,17 +124,37 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
         let rank = sourceIndex;
         if (this.displayMapping !== null) {
             if (this.reverseDisplayMapping === null) {
-                const reverse = new Uint32Array(this.rows.length);
-                reverse.fill(0xffff_ffff);
-                for (let index = 0; index < this.displayMapping.length; index++)
-                    reverse[this.displayMapping[index]] = index;
-                this.reverseDisplayMapping = reverse;
+                this.reverseDisplayMapping = this.reverseMapping(this.displayMapping);
             }
             rank = this.reverseDisplayMapping[sourceIndex];
         }
         return rank < windowStart || rank >= windowStart + windowLength
             ? undefined
             : rank - windowStart;
+    }
+
+    /** Index the command-owned display mapping without reading source rows. */
+    getRankInPreparedView(
+        sourceIndex: number,
+        view: Readonly<ClientDisplayView>,
+    ): number | undefined {
+        if (!isIndexInRange(sourceIndex, this.rows.length)) return undefined;
+        if (!view.mapping) return sourceIndex;
+        this.preparedReverseMappings ??= new WeakMap();
+        let reverse = this.preparedReverseMappings.get(view.mapping);
+        if (!reverse) {
+            reverse = this.reverseMapping(view.mapping);
+            this.preparedReverseMappings.set(view.mapping, reverse);
+        }
+        const rank = reverse[sourceIndex];
+        return rank === 0xffff_ffff ? undefined : rank;
+    }
+
+    private reverseMapping(mapping: Uint32Array): Uint32Array {
+        const reverse = new Uint32Array(this.rows.length);
+        reverse.fill(0xffff_ffff);
+        for (let index = 0; index < mapping.length; index++) reverse[mapping[index]] = index;
+        return reverse;
     }
 
     getProcessedSourceIndex(rank: number): number | undefined {
@@ -196,7 +217,10 @@ export class ClientSideRowModel<T extends object> implements RenderableRowModel<
         this.acceptedProcessingVersion = processingVersion;
         if (!viewChanged) return false;
 
-        if (!mappingsEqual(this.displayMapping, nextMapping)) this.reverseDisplayMapping = null;
+        if (!mappingsEqual(this.displayMapping, nextMapping))
+            this.reverseDisplayMapping = nextMapping
+                ? (this.preparedReverseMappings?.get(nextMapping) ?? null)
+                : null;
         this.displayMapping = nextMapping;
         this.totalRowCount = view.totalRowCount;
         this.windowStart = view.windowStart;

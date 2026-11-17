@@ -95,7 +95,14 @@ import { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
 import { GridPinnedRowsRenderer } from '../rendering/GridPinnedRowsRenderer';
 import type { RendererOwnership } from '../rendering/CellRendererLifecycle';
 import type { PinnedRowsSnapshot } from './GridPinnedRowsController';
-import type { PinnedRow, PinnedRowRegion, PinnedTotalsOptions } from '../types/layout';
+import type {
+    CellSpan,
+    CellSpanState,
+    PinnedRow,
+    PinnedRowRegion,
+    PinnedTotalsOptions,
+    RealRowAddress,
+} from '../types/layout';
 import type { RegionFocusPosition } from '../types/layout';
 import type { PinnedRegionAddress } from '../model/PinnedRegionAddress';
 import { toLogicalCenterOffset } from '../model/PinnedSurfaceGeometry';
@@ -150,6 +157,7 @@ import { DetailRowGeometry } from '../rendering/DetailRowGeometry';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
 import {
     getReachableLeafIds,
+    getSpanBoundaryIndex,
     resolveNearestLeaf,
     type NavigationContext,
     type NavigationTarget,
@@ -565,6 +573,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.overlayLoading,
         );
         this.commandPipeline = new GridCommandPipeline({
+            cellSpans: normalized.cellSpans,
             initialPivot:
                 restoredPivot === undefined
                     ? normalized.pivot
@@ -624,6 +633,7 @@ export class Grid<T extends object> implements GridApi<T> {
                         this.stateModel.getCommittedState().sort,
                         this.commandPipeline.getHierarchyView(),
                         this.commandPipeline.getPivotView(),
+                        this.commandPipeline.getSpanProjection(),
                     ),
                 captureColumnContext: (): Readonly<ColumnLayoutContext> =>
                     this.captureColumnContext(),
@@ -1267,6 +1277,22 @@ export class Grid<T extends object> implements GridApi<T> {
                         displayIndex: session.displayIndex,
                         colId: session.colId,
                     }),
+                getSpanInsets: (session): Readonly<{ left: number; right: number }> | undefined => {
+                    const span = this.commandPipeline
+                        .getSpanProjection()
+                        .getSpanForCell(session.displayIndex, session.colId);
+                    if (!span) return undefined;
+                    const partition = this.columnModel.getLayoutSnapshot()[span.partition];
+                    const start =
+                        span.partition === 'center'
+                            ? this.captureViewport().scrollLeft
+                            : partition.clipOffset;
+                    const fromStart = Math.max(0, start - span.logicalStart);
+                    const fromEnd = Math.max(0, span.logicalEnd - start - partition.clipWidth);
+                    return this.direction === 'ltr'
+                        ? { left: fromStart, right: fromEnd }
+                        : { left: fromEnd, right: fromStart };
+                },
                 focusRoot: (): void => this.focusController.requestDomFocus(),
                 startEditing: (cell): boolean => this.startCellEditing(cell, 'ui'),
                 nextCell: (session, direction): Readonly<CellAddress> | null => {
@@ -1276,8 +1302,13 @@ export class Grid<T extends object> implements GridApi<T> {
                     const focus = this.commandPipeline.getFocusPosition();
                     let row = focus?.kind === 'cell' ? focus.displayIndex : session.displayIndex;
                     let index =
-                        columns.indexOf(focus?.kind === 'cell' ? focus.colId : session.colId) +
-                        direction;
+                        getSpanBoundaryIndex(
+                            columns,
+                            focus?.kind === 'cell' ? focus.colId : session.colId,
+                            row,
+                            direction,
+                            this.commandPipeline.getSpanProjection(),
+                        ) + direction;
                     if (index < 0) {
                         row--;
                         index = columns.length - 1;
@@ -1322,6 +1353,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     : null;
             },
             getContext: (): Readonly<NavigationContext> => ({
+                spans: this.commandPipeline.getSpanProjection(),
                 regions: this.commandPipeline.getPinnedNavigationRegions(),
                 colIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()),
                 rowCount: this.commandPipeline.getDisplayedRowCount(),
@@ -1335,6 +1367,7 @@ export class Grid<T extends object> implements GridApi<T> {
             getRangeContext:
                 cellSelection !== false && cellSelection.mode === 'range'
                     ? (): Readonly<NavigationContext> => ({
+                          spans: this.commandPipeline.getSpanProjection(),
                           colIds: getReachableLeafIds(this.columnModel.getLayoutSnapshot()).filter(
                               (id) => this.hasActiveContentColumn(id),
                           ),
@@ -2165,12 +2198,22 @@ export class Grid<T extends object> implements GridApi<T> {
                           }
                         : undefined,
                 );
+                const spans =
+                    !datasourceFrame && reflow
+                        ? this.commandPipeline.prepareFrameSpanChange(candidate)
+                        : undefined;
+                spans?.assertCanCommit();
                 dataCommit?.commit();
                 if (reflow) this.columnModel.commitPrepared(reflow);
-                if (!datasourceFrame && commit.detailChange) {
+                if (!datasourceFrame && (commit.detailChange || spans)) {
                     this.commandPipeline.applyDetailLayout(() => ({
-                        change: commit.detailChange!,
-                        presentation: { ...candidate, commit, preparedDetail: commit.detailChange },
+                        change: commit.detailChange ?? undefined,
+                        presentation: {
+                            ...candidate,
+                            commit,
+                            preparedDetail: commit.detailChange,
+                            spans,
+                        },
                     }));
                 } else commit();
                 this.commandPipeline.reconcilePinnedRegionFocus();
@@ -2241,6 +2284,7 @@ export class Grid<T extends object> implements GridApi<T> {
         let releasedSelectionFrame: Readonly<SelectionFrame<T>> | null = null;
         if (selectionRect) {
             const selectionFrame: Readonly<SelectionFrame<T>> = {
+                spans: this.commandPipeline.getSpanProjection(),
                 layout: this.columnModel.getLayoutSnapshot(),
                 geometry: this.surfaceCoordinator.getGeometry(),
                 rowCount,
@@ -3406,10 +3450,30 @@ export class Grid<T extends object> implements GridApi<T> {
                     ),
                 );
             contentChange?.assertCanCommit();
+            const rowCount = counts?.pageNodes ?? rows.getDisplayedRowCount();
+            const layout = this.columnModel.getLayoutSnapshot();
+            const spans = this.commandPipeline.prepareFrameSpanChange({
+                layout,
+                rowCount,
+                heightHierarchy: hierarchy?.view,
+            });
+            spans?.assertCanCommit();
             hierarchy?.commit();
             accepted = true;
             this.rowHeightResetVersion++;
-            commit();
+            if (spans)
+                this.commandPipeline.applyDetailLayout(() => ({
+                    presentation: {
+                        state: this.stateModel.getCommittedState(),
+                        layout,
+                        rowCount,
+                        totalRowCount: counts?.visibleNodes ?? rows.getTotalRowCount(),
+                        sourceRowCount: counts ? counts.sourceRows : rows.getSourceRowCount(),
+                        spans,
+                        commit,
+                    },
+                }));
+            else commit();
         } catch (error) {
             if (accepted) this.handlePresentationFailure(error, 'api');
             throw error;
@@ -3653,6 +3717,20 @@ export class Grid<T extends object> implements GridApi<T> {
         return this.commandPipeline.getFocusPosition();
     }
 
+    setCellSpans(spans: readonly Readonly<CellSpan>[]): void {
+        this.commandPipeline.setCellSpans(spans);
+    }
+
+    getCellSpanState(): Readonly<CellSpanState> {
+        this.assertActive();
+        return this.commandPipeline.getCellSpanState();
+    }
+
+    getRowAddress(displayIndex: number): Readonly<RealRowAddress> | null {
+        this.assertActive();
+        return this.commandPipeline.getRowAddress(displayIndex);
+    }
+
     setPivot(options: false | Readonly<PivotOptions>): void {
         this.commandPipeline.setPivot(options);
     }
@@ -3843,7 +3921,21 @@ export class Grid<T extends object> implements GridApi<T> {
                 ? this.dom.bodyViewport.clientHeight > 0
                 : (this.headerRowCount - 1) * (this.committedMetrics?.headerRowHeight ?? 0) <
                   this.container.clientHeight) &&
-            getReachableLeafIds(this.columnModel.getLayoutSnapshot()).includes(position.colId)
+            (getReachableLeafIds(this.columnModel.getLayoutSnapshot()).includes(position.colId) ||
+                (position.kind === 'cell' &&
+                    this.spanIntersectsReachableSurface(position.displayIndex, position.colId)))
+        );
+    }
+
+    private spanIntersectsReachableSurface(displayIndex: number, colId: string): boolean {
+        const span = this.commandPipeline.getSpanProjection().getSpanForCell(displayIndex, colId);
+        if (!span) return false;
+        const partition = this.columnModel.getLayoutSnapshot()[span.partition];
+        return (
+            partition.clipWidth > 0 &&
+            (span.partition === 'center' ||
+                (span.logicalStart < partition.clipOffset + partition.clipWidth &&
+                    span.logicalEnd > partition.clipOffset))
         );
     }
 
@@ -4150,6 +4242,11 @@ export class Grid<T extends object> implements GridApi<T> {
                       request.colId,
                       snapshot.scrollLeft,
                       request.alignment,
+                      request.displayIndex === undefined
+                          ? undefined
+                          : this.commandPipeline
+                                .getSpanProjection()
+                                .getSpanForCell(request.displayIndex, request.colId),
                   );
         if (left === null) return false;
         let top = snapshot.scrollTop;
@@ -4566,6 +4663,8 @@ export class Grid<T extends object> implements GridApi<T> {
     }
 
     private registerOptionListeners(options: GridOptions<T>): void {
+        if (options.onCellSpansChanged)
+            this.eventService.addEventListener('cellSpansChanged', options.onCellSpansChanged);
         if (options.onPivotChanged)
             this.eventService.addEventListener('pivotChanged', options.onPivotChanged);
         if (options.onPinnedRowsChanged)

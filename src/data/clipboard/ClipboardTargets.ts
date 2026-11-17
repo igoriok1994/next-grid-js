@@ -1,7 +1,9 @@
 import type { CellRangeState, CellValueChange, FocusPosition } from '../../types.ts';
 import type { HierarchyNodeKey } from '../hierarchy/HierarchyTypes';
+import type { ProjectedSpan, SpanProjection } from '../../model/SpanIndex';
 
 export interface ClipboardTargetContext {
+    readonly spans?: Readonly<SpanProjection>;
     readonly columns: readonly string[];
     readonly rowCount: number;
     readonly dataEpoch: string;
@@ -38,6 +40,7 @@ function assertLimit(maxCells: number): void {
 export function prepareClipboardTargets(
     context: ClipboardTargetContext,
     maxCells: number,
+    expandSpans = false,
 ): Readonly<ClipboardTargets> | null {
     assertLimit(maxCells);
     if (!context.columns.length || !context.rowCount) return null;
@@ -60,12 +63,20 @@ export function prepareClipboardTargets(
             row = new Set();
             members.set(displayIndex, row);
         }
-        for (const colId of columns)
-            if (!row.has(colId)) {
+        const addColumn = (colId: string): void => {
+            if (!row!.has(colId)) {
                 if (++count > maxCells) throw new RangeError('Clipboard cell limit exceeded');
-                row.add(colId);
+                row!.add(colId);
                 selectedColumns.add(colId);
             }
+        };
+        for (const colId of columns) {
+            const span = expandSpans
+                ? context.spans?.getSpanForCell(displayIndex, colId)
+                : undefined;
+            if (span) span.colIds.forEach(addColumn);
+            else addColumn(colId);
+        }
     };
     if (!context.ranges.length) {
         const focus = context.focus;
@@ -143,14 +154,25 @@ export function preparePasteChanges(
         colId: string,
         newValue: string,
     ): Readonly<CellValueChange> => {
-        context.assertCellRows?.(displayIndex, displayIndex);
         return Object.freeze({
             cell: Object.freeze({ row: Object.freeze({ displayIndex }), colId }),
             newValue,
         });
     };
+    const complete = (
+        changes: readonly Readonly<CellValueChange>[],
+    ): readonly Readonly<CellValueChange>[] => {
+        const normalized = normalizeSpanWriteChanges(changes, context.spans);
+        if (context.assertCellRows) {
+            for (const item of normalized) {
+                const index = item.cell.row.displayIndex!;
+                context.assertCellRows(index, index);
+            }
+        }
+        return Object.freeze(normalized);
+    };
     if (height === 1 && width === 1)
-        return Object.freeze(
+        return complete(
             targets.cells.map((cell) => change(cell.displayIndex, cell.colId, matrix[0][0])),
         );
     if (targets.cells.length === 1) {
@@ -172,13 +194,52 @@ export function preparePasteChanges(
                         matrix[row][col],
                     ),
                 );
-        return Object.freeze(changes);
+        return complete(changes);
     }
     if (height !== targets.rows.length || width !== targets.columns.length)
         throw new Error('Clipboard matrix shape does not match selection');
-    return Object.freeze(
+    return complete(
         targets.cells.map((cell) =>
             change(cell.displayIndex, cell.colId, matrix[cell.row][cell.column]),
         ),
     );
+}
+
+export function normalizeSpanWriteChanges(
+    changes: readonly Readonly<CellValueChange>[],
+    projection?: Readonly<SpanProjection>,
+): readonly Readonly<CellValueChange>[] {
+    if (!projection?.revision) return changes;
+    const grouped = new Map<Readonly<ProjectedSpan>, Map<string, Readonly<CellValueChange>>>();
+    const targets: Readonly<CellValueChange>[] = [];
+    for (const change of changes) {
+        const { row, colId } = change.cell;
+        const span =
+            row.displayIndex === undefined
+                ? undefined
+                : projection.getSpanForCell(row.displayIndex, colId);
+        if (!span) {
+            targets.push(change);
+            continue;
+        }
+        let members = grouped.get(span);
+        if (!members) {
+            members = new Map();
+            grouped.set(span, members);
+        }
+        if (members.has(colId)) throw new Error(`Duplicate write to cell span "${span.spanId}"`);
+        members.set(colId, change);
+        if (colId === span.anchor.colId) targets.push(change);
+    }
+    for (const [span, members] of grouped) {
+        const anchor = members.get(span.anchor.colId);
+        if (!anchor || members.size !== span.colIds.length)
+            throw new Error(`Partial write to cell span "${span.spanId}"`);
+        for (const [id, item] of members) {
+            if (id === span.anchor.colId || item.newValue == null || item.newValue === '') continue;
+            if (!Object.is(item.newValue, anchor.newValue))
+                throw new Error(`Conflicting values for cell span "${span.spanId}"`);
+        }
+    }
+    return Object.freeze(targets);
 }

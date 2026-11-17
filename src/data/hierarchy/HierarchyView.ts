@@ -46,6 +46,7 @@ export interface HierarchyAddressView<T extends object> extends HierarchyView<T>
     getIdentity(): RowIdentityModel<T>;
     getSourceModel(): OwnedRowModel<T>;
     getSourceDisplayIndex(sourceIndex: number): number | undefined;
+    getSourceIndexById?(rowId: string): number | undefined;
     getSourceNodeKey(sourceIndex: number): Readonly<HierarchyNodeKey> | undefined;
     getDisplayNodeKey(index: number): Readonly<HierarchyNodeKey> | undefined;
     getNodeKey(handle: number): Readonly<HierarchyNodeKey> | undefined;

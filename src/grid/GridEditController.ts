@@ -18,6 +18,9 @@ interface Options<T extends object> {
     readonly events: GridEventService;
     readonly getColumn: (id: string) => Readonly<NormalizedColumn<T>> | undefined;
     readonly getBoundCell: (session: Readonly<EditSession>) => HTMLElement | null;
+    readonly getSpanInsets?: (
+        session: Readonly<EditSession>,
+    ) => Readonly<{ left: number; right: number }> | undefined;
     readonly focusRoot: () => void;
     readonly nextCell: (
         session: Readonly<EditSession>,
@@ -110,7 +113,11 @@ export class GridEditController<T extends object> {
     afterBind(): void {
         const options = this.options;
         const entry = this.entry;
-        if (!options || !entry || entry.wrapper) return;
+        if (!options || !entry) return;
+        if (entry.wrapper) {
+            this.updateSpanClip(entry);
+            return;
+        }
         const cell = options.getBoundCell(entry.session);
         if (!cell) {
             options.commands.cancelEditing('recycle', 'ui');
@@ -129,6 +136,7 @@ export class GridEditController<T extends object> {
         entry.errorNode = errorNode;
         cell.classList.add('grid-cell-editing');
         cell.appendChild(wrapper);
+        this.updateSpanClip(entry);
         const focus = entry.editor.focusTarget;
         entry.target = focus;
         entry.originalDescription = focus.getAttribute('aria-describedby');
@@ -159,6 +167,15 @@ export class GridEditController<T extends object> {
         } finally {
             this.suppressBlur = false;
         }
+    }
+
+    private updateSpanClip(entry: Entry): void {
+        const insets = this.options?.getSpanInsets?.(entry.session);
+        const style = entry.wrapper!.style;
+        const left = insets ? `${insets.left}px` : '';
+        const right = insets ? `${insets.right}px` : '';
+        if (style.left !== left) style.left = left;
+        if (style.right !== right) style.right = right;
     }
 
     handleActiveKey(event: KeyboardEvent): boolean {

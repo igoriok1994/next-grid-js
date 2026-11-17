@@ -132,6 +132,67 @@ test('server pivot publishes entry, result sort, child rows and exit atomically'
     await expect(page.getByRole('columnheader', { name: /quarter/i })).toBeVisible();
 });
 
+test('autosize measures loaded pivot values without requesting missing blocks', async ({
+    page,
+}) => {
+    await open(page);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.recreate({ pivot: f.config }, (server) => {
+            const original = server.datasource.getRows.bind(server.datasource);
+            server.datasource.getRows = async (request): ReturnType<typeof original> => {
+                const result = await original(request);
+                if (result.kind !== 'pivot') return result;
+                server.hold();
+                return {
+                    ...result,
+                    nodes: result.nodes.map((node) => ({
+                        ...node,
+                        values: Object.fromEntries(
+                            Object.keys(node.values).map((id) => [id, 123456789012345670000]),
+                        ),
+                    })),
+                };
+            };
+        });
+    });
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    const sample = await page
+        .getByText('123456789012345670000', { exact: true })
+        .first()
+        .evaluate((cell) => {
+            const range = document.createRange();
+            range.selectNodeContents(cell);
+            return range.getBoundingClientRect().width;
+        });
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const id = f.measureId();
+        const column = (): number =>
+            f.grid.getColumnState().columns.find((col) => col.colId === id)!.width!;
+        const before = column();
+        const calls = f.server.calls.length;
+        const loaded = Boolean(f.grid.getDisplayedPivotNode(0));
+        const missing = !f.grid.getDisplayedPivotNode(4);
+        const count = f.grid.getServerPivotCounts()?.rootRows.count;
+        const held = f.server.counts().held;
+        f.grid.autoSizeColumns([id]);
+        return {
+            before,
+            after: column(),
+            requests: f.server.calls.length - calls,
+            loaded,
+            missing,
+            count,
+            held,
+        };
+    });
+    expect(result).toMatchObject({ loaded: true, missing: true, count: 36, requests: 0 });
+    expect(result.held).toBeGreaterThan(0);
+    expect(result.after).toBeGreaterThan(result.before);
+    expect(result.after).toBeGreaterThanOrEqual(sample);
+});
+
 test('unavailable copy preserves the clipboard payload and never requests data', async ({
     page,
 }) => {

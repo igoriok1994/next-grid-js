@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
     testDir: './tests/browser',
     testMatch: [
+        'column-spans.spec.ts',
         'pivot.spec.ts',
         'pivot-remote.spec.ts',
         'advanced-layout.spec.ts',

@@ -4,9 +4,10 @@ import { RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { SelectionModel } from '../model/SelectionModel';
 import type { GridValueError } from '../model/ValueService';
 import type { CellSelectionPreview } from '../grid/GridSelectionController';
-import type { RowSlot } from './RowPool';
+import type { CellSlot, RowSlot } from './RowPool';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
 import type { PivotResultRowAddress } from '../types';
+import type { SpanProjection } from '../model/SpanIndex';
 
 export function paintPivotRowSelection<T extends object>(
     slot: RowSlot,
@@ -68,24 +69,70 @@ function columnAt<T extends object>(
 }
 
 /** Second bounded pass: neighbors have finished painting; no source/identity reads. */
-export function paintRangeEdges(rows: ReadonlyMap<number, RowSlot>, lastRow: number): void {
+export function paintRangeEdges<T extends object>(
+    rows: ReadonlyMap<number, RowSlot>,
+    lastRow: number,
+    columns?: ColumnModel<T>,
+    spans?: Readonly<SpanProjection>,
+): void {
+    const layout = spans ? columns?.getLayoutSnapshot() : undefined;
+    const neighborSelected = (neighbor: RowSlot, colId: string): boolean => {
+        const anchor = spans!.getSpanForCell(neighbor.displayIndex, colId)?.anchor.colId ?? colId;
+        const index = columns!.getRenderIndex(anchor);
+        return index !== undefined && neighbor.activeCells.get(index)?.selectionActive === true;
+    };
     for (const [index, row] of rows) {
         const before = rows.get(index - 1);
         const after = rows.get(index + 1);
         for (const cell of row.activeCells.values()) {
             let edges = 0;
+            let top = '';
+            let bottom = '';
             if (cell.selectionActive) {
                 edges = cell.selectionInlineEdges;
-                if (
-                    index === 0 ||
-                    (before && !before.activeCells.get(cell.columnIndex)?.selectionActive)
-                )
-                    edges |= 1;
-                if (
-                    index === lastRow ||
-                    (after && !after.activeCells.get(cell.columnIndex)?.selectionActive)
-                )
-                    edges |= 2;
+                if (index === 0) edges |= 1;
+                else if (before) {
+                    if (layout && cell.span) {
+                        top = spanEdge(cell, before, layout, neighborSelected);
+                        if (top === 'full') {
+                            edges |= 1;
+                            top = '';
+                        }
+                    } else if (
+                        !(layout && cell.colId
+                            ? neighborSelected(before, cell.colId)
+                            : before.activeCells.get(cell.columnIndex)?.selectionActive)
+                    )
+                        edges |= 1;
+                }
+                if (index === lastRow) edges |= 2;
+                else if (after) {
+                    if (layout && cell.span) {
+                        bottom = spanEdge(cell, after, layout, neighborSelected);
+                        if (bottom === 'full') {
+                            edges |= 2;
+                            bottom = '';
+                        }
+                    } else if (
+                        !(layout && cell.colId
+                            ? neighborSelected(after, cell.colId)
+                            : after.activeCells.get(cell.columnIndex)?.selectionActive)
+                    )
+                        edges |= 2;
+                }
+            }
+            if ((top || cell.rangeTop) && cell.rangeTop !== top) {
+                if (top) cell.element.style.setProperty('--next-grid-range-top-segments', top);
+                else if (cell.rangeTop)
+                    cell.element.style.removeProperty('--next-grid-range-top-segments');
+                cell.rangeTop = top;
+            }
+            if ((bottom || cell.rangeBottom) && cell.rangeBottom !== bottom) {
+                if (bottom)
+                    cell.element.style.setProperty('--next-grid-range-bottom-segments', bottom);
+                else if (cell.rangeBottom)
+                    cell.element.style.removeProperty('--next-grid-range-bottom-segments');
+                cell.rangeBottom = bottom;
             }
             const changed = cell.selectionEdges ^ edges;
             if (changed) {
@@ -97,7 +144,38 @@ export function paintRangeEdges(rows: ReadonlyMap<number, RowSlot>, lastRow: num
     }
 }
 
+/** Paint any exposed subinterval using the existing selected-cell pseudo-element. */
+function spanEdge<T extends object>(
+    cell: CellSlot,
+    row: RowSlot,
+    layout: Readonly<ColumnLayoutSnapshot<T>>,
+    selected: (row: RowSlot, colId: string) => boolean,
+): string {
+    const span = cell.span!;
+    const offsets = layout[span.partition].offsets;
+    const color = 'var(--next-grid-range-segment-color)';
+    let exposed = 0;
+    let gradient = '';
+    let left = 0;
+    let segmentSelected = selected(row, span.colIds[0]);
+    for (let index = 0; index < span.colIds.length; index++) {
+        if (!segmentSelected) exposed++;
+        const final = index === span.colIds.length - 1;
+        const next = !final && selected(row, span.colIds[index + 1]);
+        if (!final && next === segmentSelected) continue;
+        const right =
+            (final ? span.logicalEnd : offsets[span.firstColumn + index + 1]) - span.logicalStart;
+        gradient += `, ${segmentSelected ? 'transparent' : color} ${left}px ${right}px`;
+        left = right;
+        segmentSelected = next;
+    }
+    if (exposed === 0) return '';
+    if (exposed === span.colIds.length) return 'full';
+    return `linear-gradient(to ${layout.context.direction === 'rtl' ? 'left' : 'right'}${gradient})`;
+}
+
 export interface RowSelectionRenderContext<T extends object> {
+    readonly spans?: Readonly<SpanProjection>;
     readonly model: SelectionModel;
     readonly identity: RowIdentityModel<T>;
     readonly checkboxColId?: string | null;
@@ -185,12 +263,26 @@ export function paintRowSelection<T extends object>(
                           (preview.add && committed)
                     : committed;
             };
+            const isProjectedSelected = (colId: string | undefined): boolean => {
+                if (!colId) return false;
+                const span = context.spans?.getSpanForCell(slot.displayIndex, colId);
+                return span ? span.colIds.some(isSelected) : isSelected(colId);
+            };
             for (const cell of slot.activeCells.values()) {
                 if (columns.getColumnById(cell.colId!)?.kind === 'selection') continue;
-                const active = isSelected(cell.colId!);
+                const active = cell.span
+                    ? cell.span.colIds.some(isSelected)
+                    : isSelected(cell.colId!);
                 cell.selectionInlineEdges = active
-                    ? (isSelected(columnAt(layout, cell.logicalColumnIndex - 1)) ? 0 : 4) |
-                      (isSelected(columnAt(layout, cell.logicalColumnIndex + 1)) ? 0 : 8)
+                    ? (isProjectedSelected(columnAt(layout, cell.logicalColumnIndex - 1)) ? 0 : 4) |
+                      (isProjectedSelected(
+                          columnAt(
+                              layout,
+                              cell.logicalColumnIndex + (cell.span?.colIds.length ?? 1),
+                          ),
+                      )
+                          ? 0
+                          : 8)
                     : 0;
                 if (cell.selectionActive !== active) {
                     cell.element.classList.toggle('grid-cell-selected', active);

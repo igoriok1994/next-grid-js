@@ -264,6 +264,10 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
             ? undefined
             : this.displayIndexOf(node.handle);
     }
+    getSourceIndexById(rowId: string): number | undefined {
+        this.assertCurrent();
+        return this.store.getSourceIndexById(rowId);
+    }
     getSourceNodeKey(sourceIndex: number): Readonly<HierarchyNodeKey> | undefined {
         this.assertCurrent();
         const node = this.store.getNodeBySourceIndex(sourceIndex);

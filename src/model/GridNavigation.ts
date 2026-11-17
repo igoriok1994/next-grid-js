@@ -2,6 +2,7 @@ import type { ColumnLayoutSnapshot, ColumnPartition } from './ColumnLayout.ts';
 import { UniformRowGeometry, type RowGeometry } from '../rendering/RowGeometry.ts';
 import type { RegionFocusPosition } from '../types/layout';
 import { pinnedRegionAddressKey, type PinnedRegionAddress } from './PinnedRegionAddress.ts';
+import type { SpanProjection } from './SpanIndex';
 
 export type NavigationTarget =
     | { readonly kind: 'cell'; readonly displayIndex: number; readonly colId: string }
@@ -20,6 +21,7 @@ export type NavigationKey =
     | 'PageDown';
 
 export interface NavigationContext {
+    readonly spans?: Readonly<SpanProjection>;
     readonly colIds: readonly string[];
     readonly rowCount: number;
     readonly direction: 'ltr' | 'rtl';
@@ -62,6 +64,18 @@ export function navigateGrid(
     context: Readonly<NavigationContext>,
     toBoundary = false,
 ): Readonly<NavigationTarget> {
+    const target = navigate(position, key, context, toBoundary);
+    if (target?.kind !== 'cell') return target;
+    const colId = context.spans?.getSpanForCell(target.displayIndex, target.colId)?.anchor.colId;
+    return colId && colId !== target.colId ? { ...target, colId } : target;
+}
+
+function navigate(
+    position: Readonly<NavigationTarget>,
+    key: NavigationKey,
+    context: Readonly<NavigationContext>,
+    toBoundary: boolean,
+): Readonly<NavigationTarget> {
     assertContext(context);
     if (!KEYS.has(key)) throw new Error('Unknown grid navigation key');
     if (context.regions) {
@@ -71,6 +85,14 @@ export function navigateGrid(
     if (position === null || context.colIds.length === 0) return getEntryTarget(context);
     if (position.kind === 'region') return getEntryTarget(context);
     let index = context.colIds.indexOf(position.colId);
+    if (index < 0 && position.kind === 'cell' && context.spans)
+        index = getSpanBoundaryIndex(
+            context.colIds,
+            position.colId,
+            position.displayIndex,
+            -1,
+            context.spans,
+        );
     if (index === -1) return getEntryTarget(context);
     const lastRow = context.rowCount - 1;
     if (toBoundary && (key === 'Home' || key === 'End')) {
@@ -81,6 +103,14 @@ export function navigateGrid(
     }
     if (key === 'ArrowLeft' || key === 'ArrowRight') {
         const step = (key === 'ArrowRight' ? 1 : -1) * (context.direction === 'rtl' ? -1 : 1);
+        if (position.kind === 'cell')
+            index = getSpanBoundaryIndex(
+                context.colIds,
+                position.colId,
+                position.displayIndex,
+                step,
+                context.spans,
+            );
         index = Math.max(0, Math.min(context.colIds.length - 1, index + step));
     } else if (key === 'Home' || key === 'End') {
         index = key === 'Home' ? 0 : context.colIds.length - 1;
@@ -120,6 +150,24 @@ export function navigateGrid(
         }
     }
     return { kind: 'cell', colId, displayIndex: Math.max(0, Math.min(lastRow, displayIndex)) };
+}
+
+export function getSpanBoundaryIndex(
+    columns: readonly string[],
+    colId: string,
+    row: number,
+    step: number,
+    spans?: Readonly<SpanProjection>,
+): number {
+    const members = spans?.getSpanForCell(row, colId)?.colIds;
+    if (members) {
+        for (let offset = 0; offset < members.length; offset++) {
+            const member = members[step < 0 ? offset : members.length - offset - 1];
+            const index = columns.indexOf(member);
+            if (index >= 0) return index;
+        }
+    }
+    return columns.indexOf(colId);
 }
 
 function navigateRegions(
