@@ -381,6 +381,38 @@ for (const direction of ['ltr', 'rtl']) {
     });
 }
 
+test('client pivot leaf headers fit the grouped clip on entry, restore and exit', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?initial');
+    await expect(page.locator('#status')).toHaveText('ready');
+    const viewport = page.locator('.grid-header-viewport');
+    const leafRow = viewport.locator('.grid-header-row');
+    const groupRow = viewport.locator('.grid-header-group-row:not([hidden])').first();
+    const assertGroupedHeader = async (): Promise<void> => {
+        await expect(groupRow).toHaveCSS('height', '30px');
+        await expect(leafRow).toHaveCSS('height', '30px');
+        await expect(viewport).toHaveCSS('height', '60px');
+        const visibleHeight = await leafRow.evaluate((row) => {
+            const clip = row.closest('.grid-header-viewport')!;
+            const clipTop = clip.getBoundingClientRect().top;
+            const { top, bottom } = row.getBoundingClientRect();
+            return Math.min(bottom, clipTop + clip.clientHeight) - Math.max(top, clipTop);
+        });
+        expect(visibleHeight).toBeGreaterThanOrEqual(29); // The viewport has a 1px bottom border.
+    };
+    await assertGroupedHeader();
+    const saved = await page.evaluate(async () => (await import('./pivot.ts')).snapshot());
+    await page.evaluate(async () => (await import('./pivot.ts')).grid.setPivot(false));
+    await expect(groupRow).toHaveCount(0);
+    await expect(viewport).toHaveCSS('height', '30px');
+    await page.evaluate(
+        async (state) => (await import('./pivot.ts')).grid.applyState(state),
+        saved,
+    );
+    await assertGroupedHeader();
+});
+
 test('client constructor, v5 restore, result focus/range/copy and domain history use the production owners', async ({
     page,
 }) => {

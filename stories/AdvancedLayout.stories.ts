@@ -13,17 +13,10 @@ export const PinnedTotals: StoryObj = { render: () => renderPinnedRows(true) };
 export const ColumnSpans: StoryObj = { render: () => renderColumnSpans(false) };
 export const ColumnSpanInteractions: StoryObj = { render: () => renderColumnSpans(true) };
 
-function renderColumnSpans(interactive: boolean): HTMLElement {
-    const wrapper = document.createElement('div');
-    wrapper.className = 'next-grid-story';
-    const toolbar = document.createElement('div');
-    toolbar.className = 'next-grid-story-toolbar';
-    const status = document.createElement('output');
-    const host = document.createElement('div');
-    host.style.cssText = 'width:100%;height:100%;min-height:0';
-    wrapper.append(toolbar, host);
-    const columns = ['dispatch', 'packing', 'carrier', 'route', 'arrival', 'notes'] as const;
-    const rows = Array.from({ length: 100 }, (_, index) => ({
+const shipmentColumns = ['dispatch', 'packing', 'carrier', 'route', 'arrival', 'notes'] as const;
+
+function shipmentRows(): Array<{ id: string } & Record<(typeof shipmentColumns)[number], string>> {
+    return Array.from({ length: 100 }, (_, index) => ({
         id: String(index + 1),
         dispatch:
             index === 0 ? 'Confirm loading window with the dispatch team' : `Shipment ${index + 1}`,
@@ -33,9 +26,21 @@ function renderColumnSpans(interactive: boolean): HTMLElement {
         arrival: 'Friday',
         notes: 'Standard',
     }));
+}
+
+function renderColumnSpans(interactive: boolean): HTMLElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'next-grid-story';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'next-grid-story-toolbar';
+    const status = document.createElement('output');
+    const host = document.createElement('div');
+    host.style.cssText = 'width:100%;height:100%;min-height:0';
+    wrapper.append(toolbar, host);
+    const columns = shipmentColumns;
     const grid = createStoryGrid({
         container: host,
-        rowData: rows,
+        rowData: shipmentRows(),
         getRowId: (row): string => row.id,
         columnDefs: [
             { key: 'id', name: 'Shipment', width: 100, pinned: 'start' },
@@ -92,8 +97,8 @@ function renderColumnSpans(interactive: boolean): HTMLElement {
             }
         });
     } else {
-        button('Scroll to span end', () => {
-            grid.ensureCellVisible(cell(0, 'notes'), 'end');
+        button('Scroll to end column', () => {
+            grid.ensureCellVisible(cell(2, 'notes'), 'end');
         });
         let packingVisible = true;
         const visibility = button('Hide packing', () => {
@@ -106,6 +111,180 @@ function renderColumnSpans(interactive: boolean): HTMLElement {
     }
     return wrapper;
 }
+
+const dispatchRows = [{ rowId: '1' }, { rowId: '2' }, { rowId: '3' }];
+const dispatchSpan: CellSpan = {
+    spanId: 'dispatch-window',
+    anchor: { row: dispatchRows[0], colId: 'dispatch' },
+    rows: dispatchRows,
+    colIds: ['dispatch', 'packing'],
+};
+
+function shipmentStory(label: string): {
+    wrapper: HTMLElement;
+    host: HTMLElement;
+    status: HTMLOutputElement;
+    button: (label: string, action: () => void) => HTMLButtonElement;
+} {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'next-grid-story';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'next-grid-story-toolbar';
+    const status = document.createElement('output');
+    status.className = 'next-grid-story-status';
+    status.setAttribute('aria-label', label);
+    toolbar.append(status);
+    const host = document.createElement('div');
+    host.className = 'next-grid-story-host';
+    wrapper.append(toolbar, host);
+    const button = (label: string, action: () => void): HTMLButtonElement => {
+        const control = document.createElement('button');
+        control.type = 'button';
+        control.textContent = label;
+        control.addEventListener('click', action);
+        toolbar.insertBefore(control, status);
+        return control;
+    };
+    return { wrapper, host, status, button };
+}
+
+export const RowAndColumnSpans: StoryObj = {
+    render: (): HTMLElement => {
+        const { wrapper, host, status, button } = shipmentStory('Span status');
+        const grid = createStoryGrid({
+            container: host,
+            ariaLabel: 'Shipment spans',
+            rowData: shipmentRows(),
+            getRowId: (row) => row.id,
+            columnDefs: [
+                { key: 'id', name: 'Shipment', width: 100, pinned: 'start', isFilterable: true },
+                { key: 'dispatch', name: 'Dispatch window', width: 220, isEditable: true },
+                { key: 'packing', name: 'Packing', width: 130 },
+                { key: 'carrier', name: 'Carrier', width: 110 },
+                { key: 'route', name: 'Route', width: 120 },
+                { key: 'arrival', name: 'Arrival', width: 140 },
+            ],
+            cellSelection: { mode: 'range' },
+            variableRowHeights: {
+                getHeight: (params) =>
+                    params.kind === 'data' ? 32 + (params.sourceIndex % 3) * 10 : undefined,
+            },
+            cellSpans: [
+                dispatchSpan,
+                {
+                    spanId: 'shared-carrier',
+                    anchor: { row: dispatchRows[0], colId: 'carrier' },
+                    rows: dispatchRows,
+                    colIds: ['carrier'],
+                },
+            ],
+        });
+        const update = (): void => {
+            const { active, suppressed } = grid.getCellSpanState();
+            status.value = suppressed.length
+                ? `Spans suspended · ${suppressed[0].reason}`
+                : `${active.length} active spans · Double-click the dispatch window to edit`;
+        };
+        button('Filter out shipment 2', () =>
+            grid.setFilterModel({ id: { type: 'text', operator: 'notEqual', value: '2' } }),
+        );
+        button('Clear filter', () => grid.setFilterModel({}));
+        button('Try span across pinned edge', () => {
+            try {
+                grid.setCellSpans([
+                    {
+                        ...dispatchSpan,
+                        anchor: { row: dispatchRows[0], colId: 'id' },
+                        colIds: ['id', 'dispatch'],
+                    },
+                ]);
+            } catch (error) {
+                status.value = error instanceof Error ? error.message : String(error);
+            }
+        });
+        grid.addEventListener('cellSpansChanged', update);
+        update();
+        return wrapper;
+    },
+};
+
+export const ShipmentOperations: StoryObj = {
+    render: (): HTMLElement => {
+        const { wrapper, host, status, button } = shipmentStory('Dispatch status');
+        const rows = shipmentRows();
+        const grid = createStoryGrid({
+            container: host,
+            ariaLabel: 'Shipment operations',
+            rowData: rows,
+            getRowId: (row) => row.id,
+            columnDefs: [
+                { key: 'id', name: 'Shipment', width: 100, pinned: 'start' },
+                { key: 'dispatch', name: 'Dispatch window', width: 220 },
+                { key: 'packing', name: 'Packing', width: 130 },
+                { key: 'carrier', name: 'Carrier', width: 120 },
+                { key: 'arrival', name: 'Arrival', width: 120, pinned: 'end' },
+            ],
+            pinnedRows: {
+                top: [
+                    {
+                        id: 'shift',
+                        data: {
+                            ...rows[0],
+                            id: 'Shift brief',
+                            dispatch: 'North dock opens at 08:00',
+                        },
+                    },
+                ],
+                bottom: [
+                    {
+                        id: 'handoff',
+                        data: {
+                            ...rows[0],
+                            id: 'Handoff',
+                            dispatch: 'File manifests before 17:00',
+                        },
+                    },
+                ],
+            },
+            variableRowHeights: {
+                getHeight: (params) => (params.kind === 'data' && params.data.id === '2' ? 52 : 32),
+            },
+            getFullWidth: ({ data }) => data.id === '4',
+            fullWidthHeight: { estimatedHeight: 48 },
+            fullWidthRenderer: ({ document }) => {
+                const element = document.createElement('div');
+                element.className = 'next-grid-full-width-content';
+                element.textContent = 'Dock notice · Reserve bay 2 for the afternoon handoff.';
+                return { element, destroy: (): void => element.remove() };
+            },
+            detail: {
+                isMaster: ({ data }) => data.id === '1',
+                estimatedHeight: 68,
+                renderer: ({ document }) => {
+                    const element = document.createElement('div');
+                    element.className = 'next-grid-full-width-content';
+                    element.textContent =
+                        'Shipment 1 checklist · Inspect the seal and bring the signed manifest.';
+                    return { element, destroy: (): void => element.remove() };
+                },
+            },
+            cellSpans: [dispatchSpan],
+        });
+        const detail = button('Toggle shipment 1 detail', () => {
+            grid.setDetailExpanded(dispatchRows[0], grid.getDetailState().expanded.length === 0);
+        });
+        const update = (): void => {
+            detail.setAttribute('aria-expanded', String(grid.getDetailState().expanded.length > 0));
+            status.value = grid.getCellSpanState().active.length
+                ? 'Shipments 1–3 share a dispatch window'
+                : 'Shared window paused while shipment 1 detail is open';
+        };
+        grid.addEventListener('detailChanged', update);
+        grid.addEventListener('cellSpansChanged', update);
+        update();
+        return wrapper;
+    },
+};
 
 export const NestedDetailGrid: StoryObj = {
     render: (): HTMLElement => {

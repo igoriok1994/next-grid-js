@@ -464,12 +464,12 @@ export class GridSpanCommands {
             if (first.reason !== undefined) throw new Error('Unresolved span anchor');
             for (const [index, member] of resolved.entries()) {
                 if (member.reason !== undefined) continue;
-                if (member.displayIndex !== first.displayIndex + index)
-                    reason = preferredReason(reason, 'rowOrder');
+                const rankDelta = member.displayIndex - first.displayIndex;
+                if (rankDelta !== index) reason = preferredReason(reason, 'rowOrder');
                 if (member.sibling !== first.sibling) reason = preferredReason(reason, 'sibling');
                 if (
                     first.geometrySlot !== undefined &&
-                    member.geometrySlot !== first.geometrySlot + index
+                    member.geometrySlot !== first.geometrySlot + rankDelta
                 )
                     reason = preferredReason(reason, 'detail');
             }

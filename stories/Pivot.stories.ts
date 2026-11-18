@@ -45,6 +45,7 @@ function renderServerPivot(recovery: boolean): HTMLElement {
         pivotValueFormatter: ({ value }) =>
             Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' }),
     });
+    if (recovery) registerStoryCleanup(() => server.release());
     const button = (label: string, action: () => void): HTMLButtonElement => {
         const control = document.createElement('button');
         control.type = 'button';
@@ -62,6 +63,21 @@ function renderServerPivot(recovery: boolean): HTMLElement {
               server.fail();
               if (grid.getPivotState().enabled) grid.refreshRows();
               else grid.setPivot(serverPivotOptions);
+          })
+        : null;
+    let responseHeld = false;
+    const hold = recovery
+        ? button('Hold refresh response', () => {
+              responseHeld = true;
+              server.hold();
+              grid.refreshRows();
+          })
+        : null;
+    const release = recovery
+        ? button('Release response', () => {
+              responseHeld = false;
+              server.release();
+              update();
           })
         : null;
     const search = document.createElement('input');
@@ -88,6 +104,8 @@ function renderServerPivot(recovery: boolean): HTMLElement {
         if (retry)
             retry.disabled = request.status !== 'error' || request.code === 'revisionConflict';
         if (fail) fail.disabled = request.status === 'pending';
+        if (hold) hold.disabled = responseHeld || !accepted || request.status === 'pending';
+        if (release) release.disabled = !responseHeld;
     };
     grid.addEventListener('datasourceChanged', update);
     grid.addEventListener('pivotChanged', update);
@@ -174,6 +192,7 @@ export const ClientPivot: Story = {
             change: (value: boolean) => void,
         ): HTMLInputElement => {
             const label = document.createElement('label');
+            label.className = 'next-grid-story-toggle';
             const input = document.createElement('input');
             input.type = 'checkbox';
             input.checked = checked;

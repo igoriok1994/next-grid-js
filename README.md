@@ -59,6 +59,8 @@ recordings do not establish universal scroll synchronization.
 
 ## Client Pivot (Phase 8 WP7)
 
+See the [Pivot guide](./docs/pivot.md) for configuration, state restore and the server protocol.
+
 Client pivot computes synthetic read-only result rows from the complete owned
 source. Source filters determine result membership; aggregates use the default
 `filtered` scope or explicit `all`. Its package gate is recorded in
@@ -179,6 +181,8 @@ includes mock server examples in `Grid / Pivot / Server Pivot` and
 `Grid / Pivot / Server Pivot Recovery`.
 
 ## Full-Width Rows (Phase 8 In Progress)
+
+See the [Advanced layout guide](./docs/advanced-layout.md) for heights, full-width rows, detail ownership, pinned rows and spans.
 
 `getFullWidth` selects real data rows for `fullWidthRenderer`; synthetic hierarchy
 rows and unloaded source holes never reach these callbacks. Direct, infinite,
@@ -354,8 +358,8 @@ or editing an already visible clipped intersection keeps the scroll position.
 The three-engine DOM/ARIA prototype includes Chromium native AX inspection;
 actual screen-reader/device/compositor acceptance remains separate.
 
-Storybook includes **Column Spans** and **Column Span Interactions** under
-**Advanced Layout**.
+Storybook includes **Column Spans**, **Column Span Interactions**,
+**Row And Column Spans** and **Shipment Operations** under **Advanced Layout**.
 
 ### Pinned Rows And Totals (WP5)
 

@@ -19,15 +19,27 @@ for (const theme of ['light', 'dark']) {
     });
 
     test(`WP8 Server Pivot Recovery story (${theme})`, async ({ page }, info) => {
+        await page.setViewportSize({ width: 760, height: 680 });
         await openStory(page, 'grid-pivot--server-pivot-recovery', theme);
         await expect(page.locator('html')).toHaveAttribute('data-next-grid-theme', theme);
         const status = page.getByLabel('Server pivot status');
         await expect(status).toHaveText('Source rows · Temporary server outage');
         await page.getByRole('button', { name: 'Retry rows' }).click();
         await expect(status).toHaveText('36 result groups');
+        await page.getByRole('button', { name: 'Hold refresh response' }).click();
+        await expect(status).toHaveText('36 result groups · Loading server pivot');
+        await expect(page.getByRole('treegrid')).toBeVisible();
+        const release = page.getByRole('button', { name: 'Release response' });
+        await expect(release).toBeInViewport({ ratio: 1 });
+        await expect(release).toHaveCSS('color-scheme', theme);
+        await expect(page.getByRole('button', { name: 'Retry rows' })).toBeDisabled();
+        await page.screenshot({ path: info.outputPath(`server-pivot-loading-${theme}.png`) });
+        await release.click();
+        await expect(status).toHaveText('36 result groups');
         await page.getByRole('button', { name: 'Simulate failed refresh' }).click();
         await expect(status).toHaveText('36 result groups · Temporary server outage');
         await expect(page.getByRole('treegrid')).toHaveCount(1);
+        await page.screenshot({ path: info.outputPath(`server-pivot-error-${theme}.png`) });
         await page.getByRole('button', { name: 'Retry rows' }).click();
         await expect(status).toHaveText('36 result groups');
         await page.screenshot({
@@ -39,6 +51,7 @@ for (const theme of ['light', 'dark']) {
 
 for (const theme of ['light', 'dark'])
     test(`WP7 Client Pivot story (${theme})`, async ({ page }, info) => {
+        await page.setViewportSize({ width: 760, height: 680 });
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
         await openStory(page, 'grid-pivot--client-pivot', theme);
@@ -46,18 +59,32 @@ for (const theme of ['light', 'dark'])
         await expect(page.getByLabel('Pivot results')).toContainText('96 sales');
         await page.getByLabel('Group by').selectOption('team');
         await page.getByRole('checkbox', { name: 'Totals', exact: true }).uncheck();
+        const search = page.getByRole('searchbox', { name: 'Search sales' });
+        await expect(search).toHaveCSS('color-scheme', theme);
+        await expect(page.getByLabel('Group by')).toHaveCSS('color-scheme', theme);
+        await search.fill('Americas');
+        await expect(page.getByLabel('Pivot results')).toContainText('32 sales');
         await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+        const expanded = page.getByRole('button', { name: 'Collapse Americas', exact: true });
+        await expect(expanded).toBeVisible();
         await page.getByRole('button', { name: 'Save state', exact: true }).click();
+        await search.fill('No matching shipment');
+        await expect(page.getByLabel('Pivot results')).toContainText('0 sales');
+        await expect(page.getByText('No matching rows', { exact: true })).toBeVisible();
+        await page.screenshot({ path: info.outputPath(`client-pivot-empty-${theme}.png`) });
         await page.getByRole('checkbox', { name: 'Pivot', exact: true }).uncheck();
         await expect(page.getByRole('grid')).toHaveCount(1);
         await page.getByLabel('Group by').selectOption('region');
         await page.getByRole('checkbox', { name: 'Totals', exact: true }).check();
-        await page.getByLabel('Search sales').fill('Americas');
+        await search.fill('Europe');
         await page.getByRole('button', { name: 'Restore state', exact: true }).click();
         await expect(page.getByRole('treegrid')).toHaveCount(1);
         await expect(page.getByLabel('Group by')).toHaveValue('team');
         await expect(page.getByRole('checkbox', { name: 'Totals', exact: true })).not.toBeChecked();
-        await expect(page.getByLabel('Search sales')).toHaveValue('');
+        await expect(search).toHaveValue('Americas');
+        await expect(expanded).toBeVisible();
+        await expect(page.getByLabel('Pivot results')).toContainText('32 sales');
+        await expect(page.getByText('No matching rows', { exact: true })).toHaveCount(0);
         await expect(page.locator('.grid-cell-error')).toHaveCount(0);
         await page.screenshot({
             path: info.outputPath(`client-pivot-${theme}.png`),
@@ -1246,6 +1273,73 @@ async function openStory(page: Page, id: string, theme = 'light'): Promise<void>
 }
 
 for (const theme of ['light', 'dark'] as const) {
+    test(`WP12 Row And Column Spans (${theme})`, async ({ page }, info) => {
+        await page.setViewportSize({ width: 760, height: 680 });
+        await openStory(page, 'grid-advanced-layout--row-and-column-spans', theme);
+        const grid = page.getByRole('grid', { name: 'Shipment spans' });
+        const anchor = grid.getByRole('gridcell', {
+            name: 'Confirm loading window with the dispatch team',
+        });
+        await expect(anchor).toHaveAttribute('aria-rowspan', '3');
+        await expect(anchor).toHaveAttribute('aria-colspan', '2');
+        await expect(
+            grid.getByRole('gridcell', { name: 'Freight' }).and(grid.locator('[aria-rowspan="3"]')),
+        ).toHaveCount(1);
+        const bounds = (await anchor.boundingBox())!;
+        await anchor.dblclick({ position: { x: bounds.width - 20, y: bounds.height - 20 } });
+        const editor = anchor.locator('input');
+        await expect(editor).toHaveCSS('color-scheme', theme);
+        await editor.fill('Dispatch confirmed for 08:00');
+        await page.screenshot({
+            path: info.outputPath(`row-and-column-spans-editor-${theme}.png`),
+        });
+        await editor.press('Enter');
+        const edited = grid.getByRole('gridcell', { name: 'Dispatch confirmed for 08:00' });
+        await expect(edited).toHaveAttribute('aria-rowspan', '3');
+        await page.getByRole('button', { name: 'Filter out shipment 2' }).click();
+        const status = page.getByLabel('Span status');
+        await expect(status).toHaveText('Spans suspended · rowMissing');
+        await expect(grid.locator('[aria-rowspan]')).toHaveCount(0);
+        await page.getByRole('button', { name: 'Clear filter' }).click();
+        await expect(edited).toHaveAttribute('aria-colspan', '2');
+        const invalid = page.getByRole('button', { name: 'Try span across pinned edge' });
+        await expect(invalid).toBeInViewport({ ratio: 1 });
+        await invalid.click();
+        await expect(status).toContainText('ineligible (partition)');
+        await expect(edited).toHaveAttribute('aria-rowspan', '3');
+        await page.screenshot({ path: info.outputPath(`row-and-column-spans-${theme}.png`) });
+    });
+
+    test(`WP12 Shipment Operations (${theme})`, async ({ page }, info) => {
+        await page.setViewportSize({ width: 760, height: 680 });
+        await openStory(page, 'grid-advanced-layout--shipment-operations', theme);
+        const grid = page.getByRole('grid', { name: 'Shipment operations' });
+        const anchor = grid.locator('[aria-rowspan="3"][aria-colspan="2"]');
+        await expect(anchor).toBeVisible();
+        await expect(grid.getByText('Shift brief', { exact: true })).toBeVisible();
+        await expect(grid.getByText('Handoff', { exact: true })).toBeVisible();
+        await expect(grid.getByText('Dock notice', { exact: false })).toBeVisible();
+        const toggle = page.getByRole('button', { name: 'Toggle shipment 1 detail' });
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        await expect(toggle).toHaveCSS('color-scheme', theme);
+        await toggle.focus();
+        await toggle.press('Enter');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        const detail = grid.getByRole('region', { name: 'Details for row 1' });
+        await expect(detail).toContainText('Inspect the seal');
+        await expect(anchor).toHaveCount(0);
+        await expect(page.getByLabel('Dispatch status')).toContainText('Shared window paused');
+        await page.screenshot({ path: info.outputPath(`shipment-operations-detail-${theme}.png`) });
+        await toggle.press('Space');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(detail).toHaveCount(0);
+        await expect(anchor).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+            true,
+        );
+        await page.screenshot({ path: info.outputPath(`shipment-operations-${theme}.png`) });
+    });
+
     test(`Column Spans clips its anchor and recovers from column changes (${theme})`, async ({
         page,
     }) => {
@@ -1253,7 +1347,7 @@ for (const theme of ['light', 'dark'] as const) {
         await openStory(page, 'grid-advanced-layout--column-spans', theme);
         const anchor = page.locator('.grid-row[data-row-index="0"] [data-column-id="dispatch"]');
         await expect(anchor).toHaveAttribute('aria-colspan', '6');
-        await page.getByRole('button', { name: 'Scroll to span end' }).click();
+        await page.getByRole('button', { name: 'Scroll to end column' }).click();
         await expect
             .poll(() => page.locator('.grid-body-viewport').evaluate((node) => node.scrollLeft))
             .toBeGreaterThan(100);

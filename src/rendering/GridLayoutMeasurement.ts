@@ -57,11 +57,13 @@ export function measureGridPresentation(
             if (theme !== null) root.setAttribute('data-theme', theme);
         }
         root.classList.add('grid-separated-surfaces');
-        if (input.headerRowCount !== undefined)
+        if (input.headerRowCount !== undefined) {
+            root.classList.toggle('grid-grouped-headers', input.headerRowCount > 1);
             root.style.setProperty(
                 '--next-grid-header-height',
                 `calc(var(--next-grid-header-row-height, 30px) * ${input.headerRowCount})`,
             );
+        }
         root.classList.remove('grid-layout-limited');
         root.classList.remove('grid-layout-limited');
         root.dataset.gridPresentationProbe = 'root';

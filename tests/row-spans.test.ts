@@ -79,9 +79,9 @@ test('checks every member for eligibility, aliases, boundaries and restoration',
             {
                 resolveRow: (a): ReturnType<SpanPreparationContext['resolveRow']> => {
                     const r = context().resolveRow(a);
-                    return r && r.reason === undefined
-                        ? { ...r, displayIndex: 2 - r.displayIndex }
-                        : r;
+                    if (!r || r.reason !== undefined) return r;
+                    const rank = 2 - r.displayIndex;
+                    return { ...r, displayIndex: rank, geometrySlot: rank };
                 },
             },
         ],
