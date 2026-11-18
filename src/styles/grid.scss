@@ -619,6 +619,41 @@
     z-index: 2;
 }
 
+// A retained anchor stays in its real row; transparent row space must not cover
+// unrelated cells on the ordinary rows beneath it.
+.grid-row.grid-span-anchor-row {
+    z-index: 1;
+    background: transparent;
+    border-bottom-color: transparent;
+    pointer-events: none;
+
+    .grid-cell {
+        pointer-events: auto;
+    }
+
+    .grid-cell:not(.grid-cell-error, .grid-cell-data-error, .grid-cell-selected) {
+        background: var(--next-grid-row-bg, #ffffff);
+    }
+
+    &.grid-row-selected
+        .grid-cell:not(.grid-cell-error, .grid-cell-data-error, .grid-cell-selected) {
+        background: var(
+            --next-grid-current-row-selected-bg,
+            var(--next-grid-row-selected-bg, #eaf2fb)
+        );
+    }
+
+    &.grid-row-hover:not(.grid-row-selected)
+        .grid-cell:not(.grid-cell-error, .grid-cell-data-error, .grid-cell-selected) {
+        background: var(--next-grid-row-hover-bg, #f3f6fa);
+    }
+}
+
+.grid-container .grid-row.grid-span-anchor-row.grid-row-selected,
+.grid-container .grid-row.grid-span-anchor-row.grid-row-hover {
+    background: transparent;
+}
+
 .grid-row-content-shell {
     position: absolute;
     top: 0;
@@ -782,12 +817,27 @@
     border: 0 solid
         var(--next-grid-current-range-border, var(--next-grid-cell-selected-border, #1a73e8));
     background-image:
-        var(--next-grid-range-top-segments, none), var(--next-grid-range-bottom-segments, none);
-    background-size: 100% 1px;
+        var(--next-grid-range-top-segments, none), var(--next-grid-range-bottom-segments, none),
+        var(--next-grid-range-start-segments, none), var(--next-grid-range-end-segments, none);
+    background-size:
+        100% 1px,
+        100% 1px,
+        1px 100%,
+        1px 100%;
     background-position:
         left top,
-        left bottom;
+        left bottom,
+        left top,
+        right top;
     background-repeat: no-repeat;
+}
+
+.grid-container[dir='rtl'] .grid-cell.grid-cell-selected::after {
+    background-position:
+        left top,
+        left bottom,
+        right top,
+        left top;
 }
 
 .grid-cell.grid-range-top::after {

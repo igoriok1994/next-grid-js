@@ -432,27 +432,29 @@ test('legacy pools do not acquire advanced ceilings', () => {
 });
 
 test('remote row spans reject before reading the datasource or renderer', () => {
-    let reads = 0;
-    const input = options({
-        rowData: undefined,
-        rowModelType: 'serverSide',
-        cellSpans: [
-            {
-                spanId: 'remote',
-                anchor: { row: { rowId: 'a' }, colId: 'id' },
-                rows: [{ rowId: 'a' }, { rowId: 'b' }],
-                colIds: ['id'],
+    for (const rowModelType of ['infinite', 'viewport', 'serverSide'] as const) {
+        let reads = 0;
+        const input = options({
+            rowData: undefined,
+            rowModelType,
+            cellSpans: [
+                {
+                    spanId: 'remote',
+                    anchor: { row: { rowId: 'a' }, colId: 'id' },
+                    rows: [{ rowId: 'a' }, { rowId: 'b' }],
+                    colIds: ['id'],
+                },
+            ],
+        });
+        Object.defineProperty(input, 'datasource', {
+            get: (): never => {
+                reads++;
+                throw new Error('resource acquired');
             },
-        ],
-    });
-    Object.defineProperty(input, 'datasource', {
-        get: (): never => {
-            reads++;
-            throw new Error('resource acquired');
-        },
-    });
-    assert.throws(() => normalizeGridOptions(input), /exactly one row/);
-    assert.equal(reads, 0);
+        });
+        assert.throws(() => normalizeGridOptions(input), /Remote row spans/);
+        assert.equal(reads, 0);
+    }
 });
 
 test('missing content renderer and unstable nonclient detail reject without invoking callbacks', () => {

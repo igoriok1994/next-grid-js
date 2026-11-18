@@ -27,11 +27,14 @@ export class SpanCellBinding<T extends object> {
         ordinary: readonly RowBinding<T>[],
         layout: Readonly<ColumnLayoutSnapshot<T>>,
         centerCanvasWidth: number,
+        anchorOnly = false,
     ): void {
         this.clear();
         let previous: Readonly<ProjectedSpan> | undefined;
         for (const binding of ordinary) {
             const span = projection.getSpanForCell(displayIndex, binding.column.colId);
+            if (span && span.displayIndex !== displayIndex) continue;
+            if (anchorOnly && !span) continue;
             if (span && span === previous) continue;
             previous = span;
             const next = span ? this.anchor(span, layout, centerCanvasWidth, binding) : binding;

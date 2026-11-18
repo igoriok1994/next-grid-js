@@ -290,10 +290,10 @@ Give the container an explicit width and height. The root entry loads the grid s
 
 ## Public Contracts
 
-### Column Spans (Phase 8 WP9)
+### Cell Spans (Phase 8 WP9/WP10)
 
 Use `cellSpans` at construction, or replace the entire declaration set with
-`setCellSpans`. Each declaration has a unique `spanId`, one real body row,
+`setCellSpans`. Each declaration has a unique `spanId`, ordered consecutive real body rows,
 ordered consecutive source `colIds` in a single partition, and an `anchor`
 that names the first member. `setCellSpans([])` clears the declarations.
 `getCellSpanState()` returns immutable active IDs and suppression reasons.
@@ -319,8 +319,12 @@ identity resolver. Use it to obtain an epoch-qualified address when the source
 has no stable row ID. Client, direct, infinite, viewport and nonpivot server-side
 sources admit loaded real data. Group summaries, pivot results, pinned rows
 and full-width content are ineligible. A normal master row can have a horizontal
-span with its detail open below. WP9 caps declarations at 1,000, columns per
-span at 100, and total declared cells at 100,000. Multi-row declarations reject.
+span with its detail open below. Multi-row rectangles support client/direct data
+and real client grouping/path-tree/nested-tree siblings in one page and partition.
+Remote multi-row declarations reject before source requests. Interior detail,
+synthetic or full-width boundaries are ineligible; a detail after the last member
+is allowed. Limits are 1,000 declarations, 100 rows and 100 columns per rectangle,
+10,000 cells per rectangle and 100,000 total declared cells.
 
 New invalid or overlapping declarations reject the whole replacement. An accepted
 span can be suppressed when its members leave the current view, become unavailable,
@@ -336,8 +340,19 @@ span coverage and change the anchor once. A covered input must be empty or match
 its anchor input. `applyCellChanges` and row transactions continue addressing
 the named source fields directly. Autosize ignores active span samples, while
 retaining headers and ordinary samples. An embedded row checkbox can occupy the
-anchor. A checkbox on another member suppresses the span. Generated selection
-columns cannot be members.
+anchor of a horizontal span. Multi-row rectangles cannot contain the current
+checkbox-bearing column, including the anchor. Automatic checkbox placement
+re-evaluates eligibility. Generated selection columns cannot be members.
+
+An intersecting rectangle retains its original pooled anchor row and one semantic
+cell/renderer, even when the anchor is offscreen. Its height sums existing member
+heights. Pointer row selection follows the real row under the pointer; cell focus
+and editing follow the anchor. Selection includes the complete merged membership
+without selecting unrelated neighbors. Explicit focus/reveal shows the whole
+rectangle when it fits and aligns oversized axes to their logical start. Clicking
+or editing an already visible clipped intersection keeps the scroll position.
+The three-engine DOM/ARIA prototype includes Chromium native AX inspection;
+actual screen-reader/device/compositor acceptance remains separate.
 
 Storybook includes **Column Spans** and **Column Span Interactions** under
 **Advanced Layout**.

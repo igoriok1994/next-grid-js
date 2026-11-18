@@ -34,6 +34,8 @@ export interface PreparedFullWidthKinds {
 
 export interface PreparedPresentationCommit<T extends object = object> {
     (): void;
+    readonly rowGeometry?: import('../rendering/RowGeometry').RowGeometry;
+    readonly validateSpanCapacity?: (retainedRows: number) => void;
     readonly fullWidth?: Readonly<PreparedFullWidthKinds>;
     readonly detailChange?: PreparedDetailChange | null;
     readonly pinnedRows?: PreparedPinnedRowsCommit<T>;
@@ -47,6 +49,7 @@ export interface SourceHeightTransition {
 }
 
 export interface GridPresentationCandidate<T extends object> {
+    readonly spanRowReserve?: number;
     readonly headerRowCount?: number;
     readonly pivotView?: PivotResultView | null;
     readonly pinnedRows?: PreparedPinnedRowsCommit<T>;

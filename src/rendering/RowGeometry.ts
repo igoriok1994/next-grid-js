@@ -12,6 +12,28 @@ export interface RowGeometry {
     slotOfDataRank(rank: number): number | undefined;
 }
 
+/** Reads the current geometry, never declaration-time or measured merged content. */
+export function spanRowBounds(
+    span: Readonly<{ displayIndex: number; lastDisplayIndex: number }>,
+    geometry: RowGeometry,
+): Readonly<{ start: number; size: number }> {
+    const first = geometry.slotOfDataRank(span.displayIndex);
+    const last = geometry.slotOfDataRank(span.lastDisplayIndex);
+    if (first === undefined || last === undefined || last < first)
+        throw new Error('Span members are outside the current row geometry');
+    const start = geometry.offsetOf(first);
+    const size = geometry.offsetOf(last) + geometry.heightOf(last) - start;
+    if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(size) ||
+        size <= 0 ||
+        start < 0 ||
+        start + size > Number.MAX_SAFE_INTEGER
+    )
+        throw new Error('Span geometry exceeds safe finite pixel bounds');
+    return { start, size };
+}
+
 /** The disabled-feature path stays arithmetic, even for million-row sources. */
 export class UniformRowGeometry implements RowGeometry {
     readonly revision: number;

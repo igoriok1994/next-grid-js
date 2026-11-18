@@ -1,6 +1,7 @@
 import type { CellRangeState, CellValueChange, FocusPosition } from '../../types.ts';
 import type { HierarchyNodeKey } from '../hierarchy/HierarchyTypes';
 import type { ProjectedSpan, SpanProjection } from '../../model/SpanIndex';
+import { realRowAddressKey } from '../../model/RealRowAddress.ts';
 
 export interface ClipboardTargetContext {
     readonly spans?: Readonly<SpanProjection>;
@@ -48,8 +49,14 @@ export function prepareClipboardTargets(
     const available = new Set(context.columns);
     const members = new Map<number, Set<string>>();
     const selectedColumns = new Set<string>();
+    const expanded =
+        expandSpans && context.spans?.revision ? new Set<Readonly<ProjectedSpan>>() : undefined;
     let count = 0;
-    const add = (displayIndex: number | undefined, columns: readonly string[]): void => {
+    const add = (
+        displayIndex: number | undefined,
+        columns: readonly string[],
+        expand = expandSpans,
+    ): void => {
         if (
             displayIndex === undefined ||
             !Number.isSafeInteger(displayIndex) ||
@@ -71,11 +78,14 @@ export function prepareClipboardTargets(
             }
         };
         for (const colId of columns) {
-            const span = expandSpans
-                ? context.spans?.getSpanForCell(displayIndex, colId)
-                : undefined;
-            if (span) span.colIds.forEach(addColumn);
-            else addColumn(colId);
+            const span = expand ? context.spans?.getSpanForCell(displayIndex, colId) : undefined;
+            if (span) {
+                if (!expanded!.has(span)) {
+                    expanded!.add(span);
+                    for (let rank = span.displayIndex; rank <= span.lastDisplayIndex; rank++)
+                        add(rank, span.colIds, false);
+                }
+            } else addColumn(colId);
         }
     };
     if (!context.ranges.length) {
@@ -227,19 +237,26 @@ export function normalizeSpanWriteChanges(
             members = new Map();
             grouped.set(span, members);
         }
-        if (members.has(colId)) throw new Error(`Duplicate write to cell span "${span.spanId}"`);
-        members.set(colId, change);
-        if (colId === span.anchor.colId) targets.push(change);
+        const key = spanMemberKey(span, row.displayIndex!, colId);
+        if (members.has(key)) throw new Error(`Duplicate write to cell span "${span.spanId}"`);
+        members.set(key, change);
+        if (colId === span.anchor.colId && row.displayIndex === span.displayIndex)
+            targets.push(change);
     }
     for (const [span, members] of grouped) {
-        const anchor = members.get(span.anchor.colId);
-        if (!anchor || members.size !== span.colIds.length)
+        const anchorKey = spanMemberKey(span, span.displayIndex, span.anchor.colId);
+        const anchor = members.get(anchorKey);
+        if (!anchor || members.size !== span.colIds.length * span.rows.length)
             throw new Error(`Partial write to cell span "${span.spanId}"`);
         for (const [id, item] of members) {
-            if (id === span.anchor.colId || item.newValue == null || item.newValue === '') continue;
+            if (id === anchorKey || item.newValue == null || item.newValue === '') continue;
             if (!Object.is(item.newValue, anchor.newValue))
                 throw new Error(`Conflicting values for cell span "${span.spanId}"`);
         }
     }
     return Object.freeze(targets);
+}
+
+function spanMemberKey(span: Readonly<ProjectedSpan>, row: number, colId: string): string {
+    return JSON.stringify([realRowAddressKey(span.rows[row - span.displayIndex]), colId]);
 }

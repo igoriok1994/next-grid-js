@@ -126,7 +126,8 @@ test('covered input focuses the anchor and Arrow keys leave the merged boundary'
     const root = page.getByRole('grid');
     const id = await anchor.getAttribute('id');
     await expect(root).toHaveAttribute('aria-activedescendant', id!);
-    expect(await viewport.evaluate((node) => node.scrollLeft)).toBe(330);
+    // D-WP10-2: explicit focus aligns an oversized rectangle to its logical start.
+    expect(await viewport.evaluate((node) => node.scrollLeft)).toBe(0);
     await root.press('ArrowRight');
     const next = row.locator('[data-column-id="c8"]');
     await expect(next).toHaveClass(/grid-focus-active/);

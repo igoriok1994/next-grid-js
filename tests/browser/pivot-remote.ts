@@ -1,5 +1,12 @@
 import { Grid } from '../../src/grid/Grid';
-import type { GridState, GridOptions, GridEventType, PivotResultCellAddress } from '../../src';
+import type {
+    GridState,
+    GridOptions,
+    GridEventType,
+    PivotResultCellAddress,
+    MountedRowContent,
+    RowContentParams,
+} from '../../src';
 import {
     createServerPivotFixture,
     serverPivotOptions,
@@ -12,6 +19,12 @@ export let grid: Grid<ServerSales>;
 export let server: ReturnType<typeof createServerPivotFixture>;
 export const events: GridEventType[] = [];
 export let failBindings = 0;
+export const measured = {
+    height: 64,
+    mounts: 0,
+    disposals: 0,
+    element: null as HTMLElement | null,
+};
 
 export function failNextBindings(attempts: number): void {
     failBindings = attempts;
@@ -60,6 +73,31 @@ export function recreate(
         },
         pinnedTotals: { grand: 'bottom', placement: 'move' },
         pivotGroupColumn: { pinned: 'start' },
+        ...(params.has('measured')
+            ? {
+                  getFullWidth: ({ data }: { data: ServerSales }): boolean => data.id === '0',
+                  fullWidthHeight: { estimatedHeight: 26, measureHeight: true },
+                  fullWidthRenderer: ({
+                      document,
+                  }: Readonly<RowContentParams<ServerSales>>): MountedRowContent<
+                      ServerSales,
+                      RowContentParams<ServerSales>
+                  > => {
+                      const element = document.createElement('div');
+                      element.style.height = `${measured.height}px`;
+                      element.textContent = 'Measured source';
+                      measured.element = element;
+                      measured.mounts++;
+                      return {
+                          element,
+                          destroy(): void {
+                              measured.disposals++;
+                              if (measured.element === element) measured.element = null;
+                          },
+                      };
+                  },
+              }
+            : {}),
         ...overrides,
     });
     for (const type of ['pivotChanged', 'stateChanged', 'datasourceChanged', 'error'] as const)

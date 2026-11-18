@@ -544,6 +544,268 @@ test('constructor and setter publish prepared spans, with no-op and late rejecti
     pipeline.destroy();
 });
 
+test('rectangular activation is atomic and suppresses ordered members without retargeting', () => {
+    const rectangle: CellSpan = {
+        ...span('rectangle'),
+        rows: [{ rowId: 'original' }, { rowId: 'other' }],
+    };
+    const { pipeline, failure } = commandHarness([rectangle]);
+    try {
+        assert.equal(pipeline.getSpanProjection().getSpanForCell(1, 'b')?.lastDisplayIndex, 1);
+        const before = pipeline.getVersions();
+        const projection = pipeline.getSpanProjection();
+        failure.prepare = true;
+        assert.throws(
+            () => pipeline.setCellSpans([{ ...rectangle, spanId: 'replacement' }]),
+            /late layout/,
+        );
+        assert.deepEqual(pipeline.getVersions(), before);
+        assert.strictEqual(pipeline.getSpanProjection(), projection);
+        failure.prepare = false;
+        pipeline.applyStatePatch({ version: 1, sort: [{ colId: 'a', direction: 'asc' }] }, 'api');
+        assert.deepEqual(pipeline.getCellSpanState().suppressed, [
+            { spanId: 'rectangle', reason: 'rowOrder' },
+        ]);
+        pipeline.applyStatePatch({ version: 1, sort: [] }, 'api');
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+        pipeline.applyStatePatch(
+            { version: 1, pagination: { enabled: true, pageSize: 1, page: 0 } },
+            'api',
+        );
+        assert.deepEqual(pipeline.getCellSpanState().suppressed, [
+            { spanId: 'rectangle', reason: 'page' },
+        ]);
+        pipeline.applyStatePatch(
+            { version: 1, pagination: { enabled: false, pageSize: 1, page: 0 } },
+            'api',
+        );
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('rectangular selection expands lower coverage, focuses the anchor and keeps row selection independent', () => {
+    const rectangle: CellSpan = {
+        ...span('rectangle'),
+        rows: [{ rowId: 'original' }, { rowId: 'other' }],
+    };
+    const { pipeline } = commandHarness([rectangle], false, {
+        cellSelection: { mode: 'range' },
+        rowSelection: { mode: 'multiple', showCheckbox: false },
+    });
+    try {
+        pipeline.selectCellFromUi(1, 'b', 'replace', true);
+        const model = pipeline.getSelectionModel()!;
+        for (const row of [0, 1])
+            for (const col of ['a', 'b'])
+                assert.equal(
+                    model.isCellSelected(
+                        sourceRows[row].id,
+                        row,
+                        pipeline.getIdentityModel().getDataEpoch(),
+                        col,
+                    ),
+                    true,
+                );
+        assert.deepEqual(pipeline.getSelectionState().rowIds, ['other']);
+        assert.deepEqual(pipeline.getFocusPosition(), {
+            kind: 'cell',
+            displayIndex: 0,
+            rowId: 'original',
+            colId: 'a',
+        });
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('rectangular activation expands an existing selection before publishing the span', () => {
+    const rows = [{ rowId: 'original' }, { rowId: 'other' }];
+    const rectangle: CellSpan = { ...span('rectangle'), rows };
+    const { pipeline } = commandHarness(undefined, false, {
+        cellSelection: { mode: 'range' },
+    });
+    try {
+        pipeline.setCellRange(
+            { row: { displayIndex: 1 }, colId: 'b' },
+            { row: { displayIndex: 1 }, colId: 'b' },
+        );
+        pipeline.setCellSpans([rectangle]);
+        const context = pipeline.getClipboardContext();
+        const targets = prepareClipboardTargets(context, 100);
+        assert.ok(targets);
+        assert.equal(targets.cells.length, 4);
+        assert.equal(
+            normalizeSpanWriteChanges(
+                targets.cells.map(({ displayIndex, colId }) => ({
+                    cell: { row: { displayIndex }, colId },
+                    newValue: null,
+                })),
+                context.spans,
+            ).length,
+            1,
+        );
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('rectangular activation rejects selection overflow without publishing any participant', () => {
+    const rows = [{ rowId: 'original' }, { rowId: 'other' }];
+    const { pipeline, events } = commandHarness(undefined, false, {
+        cellSelection: { mode: 'range', maxRanges: 1 },
+    });
+    try {
+        pipeline.selectCellFromUi(1, 'b', 'replace');
+        const selection = pipeline.getSelectionState();
+        const focus = pipeline.getFocusPosition();
+        const projection = pipeline.getSpanProjection();
+        const versions = pipeline.getVersions();
+        events.length = 0;
+        assert.throws(
+            () => pipeline.setCellSpans([{ ...span('rectangle'), rows }]),
+            /range limit/i,
+        );
+        assert.strictEqual(pipeline.getSelectionState(), selection);
+        assert.strictEqual(pipeline.getSpanProjection(), projection);
+        assert.deepEqual(pipeline.getFocusPosition(), focus);
+        assert.deepEqual(pipeline.getVersions(), versions);
+        assert.deepEqual(events, []);
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('restoring a hidden column expands selection against the reactivated rectangle', () => {
+    const rows = [{ rowId: 'original' }, { rowId: 'other' }];
+    const { pipeline } = commandHarness([{ ...span('rectangle'), rows }], false, {
+        cellSelection: { mode: 'range' },
+    });
+    try {
+        pipeline.setColumnVisibility('b', false, 'api');
+        pipeline.setCellRange(
+            { row: { displayIndex: 1 }, colId: 'a' },
+            { row: { displayIndex: 1 }, colId: 'a' },
+        );
+        pipeline.setColumnVisibility('b', true, 'api');
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+        const targets = prepareClipboardTargets(pipeline.getClipboardContext(), 100);
+        assert.ok(targets);
+        assert.equal(targets.cells.length, 4);
+        const selection = pipeline.getSelectionState();
+        for (const width of [120, 130, 140]) pipeline.setColumnWidth('a', width, 'api');
+        assert.strictEqual(pipeline.getSelectionState(), selection);
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('restoring source selection normalizes covered membership to the active rectangle', () => {
+    const rows = [{ rowId: 'original' }, { rowId: 'other' }];
+    const { pipeline } = commandHarness(undefined, false, {
+        cellSelection: { mode: 'range' },
+    });
+    try {
+        pipeline.setCellRange(
+            { row: { displayIndex: 1 }, colId: 'b' },
+            { row: { displayIndex: 1 }, colId: 'b' },
+        );
+        const saved = pipeline.getSelectionState();
+        pipeline.setCellSpans([{ ...span('rectangle'), rows }]);
+        pipeline.clearCellSelection();
+        pipeline.applySelectionState(saved);
+        const targets = prepareClipboardTargets(pipeline.getClipboardContext(), 100);
+        assert.ok(targets);
+        assert.equal(targets.cells.length, 4);
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('rectangular nonanchor mutation eligibility and rollback preserve every accepted participant', () => {
+    const rectangle: CellSpan = {
+        ...span('rectangle'),
+        rows: [{ rowId: 'original' }, { rowId: 'other' }],
+    };
+    const { pipeline } = commandHarness([rectangle], false, {
+        assertCellSource(_index, params): void {
+            if (params?.data.a === 'broken') throw new Error('member callback failed');
+            if (params?.data.a === 'full-width') throw new CellEligibilityError();
+        },
+    });
+    try {
+        const before = pipeline.getVersions();
+        const rows = pipeline.getRowModel();
+        const update = (a: string): void => {
+            pipeline.applyRowTransactions([
+                { update: [{ rowId: 'other', data: { ...sourceRows[1], a } }] },
+            ]);
+        };
+        assert.throws(() => update('broken'), /member callback/);
+        assert.deepEqual(pipeline.getVersions(), before);
+        assert.strictEqual(pipeline.getRowModel(), rows);
+        update('full-width');
+        assert.deepEqual(pipeline.getCellSpanState().suppressed, [
+            { spanId: 'rectangle', reason: 'fullWidth' },
+        ]);
+        update(sourceRows[1].a);
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+        pipeline.applyStatePatch(
+            { version: 1, filters: { a: { type: 'text', operator: 'equals', value: 'first' } } },
+            'api',
+        );
+        assert.deepEqual(pipeline.getCellSpanState().suppressed, [
+            { spanId: 'rectangle', reason: 'rowMissing' },
+        ]);
+        pipeline.applyStatePatch({ version: 1, filters: {} }, 'api');
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+        pipeline.applyRowTransaction({ remove: ['other'] });
+        assert.deepEqual(pipeline.getCellSpanState().suppressed, [
+            { spanId: 'rectangle', reason: 'rowMissing' },
+        ]);
+        pipeline.applyRowTransaction({ add: [sourceRows[1]] });
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+    } finally {
+        pipeline.destroy();
+    }
+});
+
+test('rectangular checkbox placement reprojects and single-cell selection keeps one anchor range', () => {
+    const rows = [{ rowId: 'original' }, { rowId: 'other' }];
+    const declaration: CellSpan = {
+        spanId: 'rectangle',
+        rows,
+        anchor: { row: rows[0], colId: 'b' },
+        colIds: ['b'],
+    };
+    const { pipeline } = commandHarness([declaration], false, {
+        rowSelection: { mode: 'multiple', showCheckbox: true },
+        cellSelection: { mode: 'single' },
+    });
+    try {
+        pipeline.applyColumnStatePatch(
+            { version: 1, columns: [{ colId: 'a', isVisible: false }] },
+            'api',
+        );
+        assert.deepEqual(pipeline.getCellSpanState().suppressed, [
+            { spanId: 'rectangle', reason: 'checkbox' },
+        ]);
+        pipeline.applyColumnStatePatch(
+            { version: 1, columns: [{ colId: 'a', isVisible: true }] },
+            'api',
+        );
+        assert.deepEqual(pipeline.getCellSpanState().active, ['rectangle']);
+        pipeline.selectCellFromUi(1, 'b', 'replace');
+        const ranges = pipeline.getSelectionState().ranges;
+        assert.equal(ranges.length, 1);
+        assert.deepEqual(ranges[0].rows, { kind: 'ids', rowIds: ['original'] });
+        assert.deepEqual(ranges[0].colIds, ['b']);
+    } finally {
+        pipeline.destroy();
+    }
+});
+
 test('accepted column suppression joins the column command and replacement rows retire declarations', () => {
     const { pipeline, events } = commandHarness();
     pipeline.setCellSpans([span('authored')]);

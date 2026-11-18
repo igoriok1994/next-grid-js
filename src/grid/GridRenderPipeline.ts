@@ -116,15 +116,21 @@ export class GridRenderPipeline<T extends object> {
                 else rowModel.setRange(rowRange);
             });
         services.edit?.beforeBind((session) => {
-            if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
-                return false;
             const span = spans.getSpanForCell(session.displayIndex, session.colId);
             if (span) {
-                if (span.anchor.colId !== session.colId) return false;
+                if (
+                    span.anchor.colId !== session.colId ||
+                    span.displayIndex !== session.displayIndex ||
+                    span.lastDisplayIndex < rowRange.first ||
+                    span.displayIndex > rowRange.last
+                )
+                    return false;
                 const range =
                     span.partition === 'center' ? columnRange : layout[span.partition].renderRange;
                 return span.firstColumn <= range.last && span.lastColumn >= range.first;
             }
+            if (session.displayIndex < rowRange.first || session.displayIndex > rowRange.last)
+                return false;
             const column = services.columns.getColumnById(session.colId);
             if (!column?.isVisible || !getReachableLeafIds(layout).includes(session.colId))
                 return false;
@@ -153,7 +159,7 @@ export class GridRenderPipeline<T extends object> {
                 : undefined;
         services.pool.ensureCapacity(
             services.dom.bodyCenterContent,
-            services.viewport.getRequiredRowCapacity(),
+            services.viewport.getRequiredRowCapacity() + spans.retainedRowCapacity,
             cellCapacity,
             layout.start.columns.length + layout.end.columns.length > 0
                 ? {

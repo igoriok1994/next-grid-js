@@ -459,6 +459,87 @@ test('constructor restore holds the accepted empty view until one complete state
         .toEqual({ filter: 'region 01', roots: 1, width: 210 });
 });
 
+test('WP11 remote schema acceptance retires the previous source measurement owner', async ({
+    page,
+}) => {
+    await open(page, 'measured');
+    const source = page.locator('.grid-row-content-shell').filter({ hasText: 'Measured source' });
+    // The measured shell includes the row separator.
+    await expect(source).toHaveCSS('height', '65px');
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        f.measured.height = 180;
+        f.measured.element!.style.height = '180px';
+        f.grid.setPivot(f.config);
+    });
+    await expect
+        .poll(() =>
+            page.evaluate(
+                async () => (await import('./pivot-remote.ts')).grid.getPivotRequestState().status,
+            ),
+        )
+        .toBe('pending');
+    // A source resize can be pending when the new schema takes over. The
+    // retired source's measurement must not carry into result-row geometry.
+    await expect(source.getByText('Measured source', { exact: true })).toHaveCSS('height', '180px');
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.setRevision('wp11-measured-schema');
+        f.server.release();
+    });
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    await expect(source).toHaveCount(0);
+    await expect
+        .poll(() =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                const state = f.grid.getState();
+                const row = document.querySelector('.grid-body-viewport .grid-row[role="row"]');
+                return {
+                    revision: state.pivot.enabled ? state.pivot.schema.schemaRevision : null,
+                    mounted: f.measured.mounts > 0,
+                    live: f.measured.mounts - f.measured.disposals,
+                    height: row?.getBoundingClientRect().height,
+                };
+            }),
+        )
+        .toEqual({ revision: 'wp11-measured-schema', mounted: true, live: 0, height: 26 });
+});
+
+test('WP11 newer whole-state restore supersedes the older restore without publishing it', async ({
+    page,
+}) => {
+    await open(page, 'initial');
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    const staged = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const before = f.grid.getState();
+        f.events.length = 0;
+        f.server.hold();
+        f.restore({ ...before, quickFilter: 'region 01' });
+        f.restore({ ...before, quickFilter: 'region 02' });
+        return { before, after: f.grid.getState(), events: [...f.events] };
+    });
+    expect(staged.after).toEqual(staged.before);
+    expect(staged.events.filter((event) => event === 'stateChanged')).toEqual([]);
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.release());
+    await expect
+        .poll(() =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                return {
+                    query: f.grid.getState().quickFilter,
+                    rows: f.grid.getServerPivotCounts()?.rootRows.count,
+                    stateEvents: f.events.filter((event) => event === 'stateChanged').length,
+                };
+            }),
+        )
+        .toEqual({ query: 'region 02', rows: 1, stateEvents: 1 });
+    await expect(page.getByRole('button', { name: 'Expand Region 02' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toHaveCount(0);
+});
+
 for (const mode of ['fixed', 'fractional&rtl', 'scaled&rtl']) {
     test(`server pivot uses the native viewport and reaches bounded final rows (${mode})`, async ({
         page,

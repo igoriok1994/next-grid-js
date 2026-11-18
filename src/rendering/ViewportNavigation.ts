@@ -1,7 +1,7 @@
 import type { ScrollAlignment, VerticalScrollState } from '../types.ts';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import type { PinnedSurfaceGeometry } from '../model/PinnedSurfaceGeometry.ts';
-import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
+import { UniformRowGeometry, spanRowBounds, type RowGeometry } from './RowGeometry.ts';
 import type { ProjectedSpan, SpanProjection } from '../model/SpanIndex';
 
 /** Quantize only the shared scaled-canvas compensation, never row spacing or logical scroll. */
@@ -94,9 +94,11 @@ export function hitTestSelectionCell<T extends object>(
               context.rowGeometry.slotAt(rowOffset) ?? context.rowGeometry.slotCount - 1,
           )
         : Math.min(context.rowCount - 1, Math.floor(rowOffset / context.rowHeight));
-    const colId =
-        context.spans?.getSpanForCell(displayIndex, column.colId)?.anchor.colId ?? column.colId;
-    return { displayIndex, colId };
+    const span = context.spans?.getSpanForCell(displayIndex, column.colId);
+    return {
+        displayIndex: span?.displayIndex ?? displayIndex,
+        colId: span?.anchor.colId ?? column.colId,
+    };
 }
 
 export interface SelectionScrollInput {
@@ -224,6 +226,8 @@ export function resolveRowVisibility(
     logicalScrollTop: number,
     bodyHeight: number,
     alignment: ScrollAlignment = 'nearest',
+    span?: Readonly<ProjectedSpan>,
+    preserveVisibleSpan = false,
 ): number | null {
     assertAlignment(alignment);
     if (!Number.isSafeInteger(displayIndex) || displayIndex < 0)
@@ -237,13 +241,23 @@ export function resolveRowVisibility(
     if (geometry.dataCount !== rowCount) throw new Error('Visibility geometry count mismatch');
     if (displayIndex >= rowCount || bodyHeight === 0) return null;
     const slot = geometry.slotOfDataRank(displayIndex)!;
+    const bounds = span
+        ? spanRowBounds(span, geometry)
+        : { start: geometry.offsetOf(slot), size: geometry.heightOf(slot) };
+    if (
+        span &&
+        preserveVisibleSpan &&
+        bounds.start < logicalScrollTop + bodyHeight &&
+        bounds.start + bounds.size > logicalScrollTop
+    )
+        return logicalScrollTop;
     return alignVisibleOffset(
-        geometry.offsetOf(slot),
-        geometry.heightOf(slot),
+        bounds.start,
+        bounds.size,
         logicalScrollTop,
         bodyHeight,
         geometry.totalHeight,
-        alignment,
+        span && bounds.size > bodyHeight ? 'start' : alignment,
     );
 }
 
@@ -253,6 +267,7 @@ export function resolveColumnVisibility<T extends object>(
     logicalScrollLeft: number,
     alignment: ScrollAlignment = 'nearest',
     span?: Readonly<ProjectedSpan>,
+    explicitSpan = false,
 ): number | null {
     assertAlignment(alignment);
     assertMetric(logicalScrollLeft);
@@ -268,13 +283,21 @@ export function resolveColumnVisibility<T extends object>(
                 ? logicalScrollLeft
                 : null;
         }
+        if (
+            span &&
+            !explicitSpan &&
+            alignment === 'nearest' &&
+            start < logicalScrollLeft + partition.clipWidth &&
+            start + size > logicalScrollLeft
+        )
+            return logicalScrollLeft;
         return alignVisibleOffset(
             start,
             size,
             logicalScrollLeft,
             partition.clipWidth,
             partition.totalWidth,
-            alignment,
+            span && explicitSpan && size > partition.clipWidth ? 'start' : alignment,
         );
     }
     throw new Error(`Unknown or hidden visibility column "${colId}"`);

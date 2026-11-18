@@ -3,6 +3,9 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
     testDir: './tests/browser',
     testMatch: [
+        'phase8-integration.spec.ts',
+        'phase8-lifecycle.spec.ts',
+        'row-spans.spec.ts',
         'column-spans.spec.ts',
         'pivot.spec.ts',
         'pivot-remote.spec.ts',

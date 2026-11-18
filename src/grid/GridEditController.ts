@@ -20,7 +20,7 @@ interface Options<T extends object> {
     readonly getBoundCell: (session: Readonly<EditSession>) => HTMLElement | null;
     readonly getSpanInsets?: (
         session: Readonly<EditSession>,
-    ) => Readonly<{ left: number; right: number }> | undefined;
+    ) => Readonly<{ left: number; right: number; top?: number; bottom?: number }> | undefined;
     readonly focusRoot: () => void;
     readonly nextCell: (
         session: Readonly<EditSession>,
@@ -176,6 +176,10 @@ export class GridEditController<T extends object> {
         const right = insets ? `${insets.right}px` : '';
         if (style.left !== left) style.left = left;
         if (style.right !== right) style.right = right;
+        const top = insets?.top === undefined ? '' : `${insets.top}px`;
+        const bottom = insets?.bottom === undefined ? '' : `${insets.bottom}px`;
+        if (style.top !== top) style.top = top;
+        if (style.bottom !== bottom) style.bottom = bottom;
     }
 
     handleActiveKey(event: KeyboardEvent): boolean {

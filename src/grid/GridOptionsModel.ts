@@ -32,7 +32,7 @@ import {
 
 import type { RowHeightOptions, RowHeightBounds } from '../types/layout';
 import { PinnedRowModel } from '../model/PinnedRowModel.ts';
-import { snapshotColumnSpans } from '../model/SpanIndex.ts';
+import { snapshotCellSpans } from '../model/SpanIndex.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 import {
     normalizePivotRuntime,
@@ -115,7 +115,11 @@ export function normalizeGridOptions<T extends object>(
     assertOptionsRecord(options);
     assertInstalledLayoutOptions(options);
     const cellSpans =
-        options.cellSpans === undefined ? undefined : snapshotColumnSpans(options.cellSpans);
+        options.cellSpans === undefined ? undefined : snapshotCellSpans(options.cellSpans);
+    if (options.rowModelType !== undefined && cellSpans?.some(({ rows }) => rows.length > 1))
+        throw new Error(
+            'Remote row spans are unsupported; multi-row spans require local real rows',
+        );
     if (
         options.pivot !== undefined &&
         options.pivot !== false &&

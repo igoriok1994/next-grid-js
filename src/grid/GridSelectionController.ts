@@ -34,6 +34,7 @@ interface RowSelectionControllerOptions {
         readonly onFill: (source: Readonly<FillSelection>, target: Readonly<FillSelection>) => void;
     };
     readonly root: HTMLElement;
+    readonly getPointerRow?: (event: MouseEvent) => number | undefined;
     readonly selectOnRowClick: boolean;
     readonly cellSelectionEnabled: boolean;
     readonly showCheckbox?: boolean;
@@ -405,7 +406,7 @@ export class GridSelectionController {
             cell.closest('[role="grid"], [role="treegrid"]') !== options.root
         )
             return null;
-        const displayIndex = Number(row.dataset.rowIndex);
+        const displayIndex = options.getPointerRow?.(event) ?? Number(row.dataset.rowIndex);
         const colId = cell.dataset.columnId;
         if (!colId || !Number.isSafeInteger(displayIndex) || displayIndex < 0) return null;
         return { displayIndex, colId };

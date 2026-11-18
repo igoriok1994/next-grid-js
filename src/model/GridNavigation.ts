@@ -66,8 +66,8 @@ export function navigateGrid(
 ): Readonly<NavigationTarget> {
     const target = navigate(position, key, context, toBoundary);
     if (target?.kind !== 'cell') return target;
-    const colId = context.spans?.getSpanForCell(target.displayIndex, target.colId)?.anchor.colId;
-    return colId && colId !== target.colId ? { ...target, colId } : target;
+    const span = context.spans?.getSpanForCell(target.displayIndex, target.colId);
+    return span ? { ...target, displayIndex: span.displayIndex, colId: span.anchor.colId } : target;
 }
 
 function navigate(
@@ -78,6 +78,20 @@ function navigate(
 ): Readonly<NavigationTarget> {
     assertContext(context);
     if (!KEYS.has(key)) throw new Error('Unknown grid navigation key');
+    if (
+        position?.kind === 'cell' &&
+        (key === 'ArrowDown' || key === 'ArrowUp' || key === 'PageDown' || key === 'PageUp')
+    ) {
+        const span = context.spans?.getSpanForCell(position.displayIndex, position.colId);
+        if (span)
+            position = {
+                ...position,
+                displayIndex:
+                    key === 'ArrowDown' || key === 'PageDown'
+                        ? span.lastDisplayIndex
+                        : span.displayIndex,
+            };
+    }
     if (context.regions) {
         const region = navigateRegions(position, key, context, toBoundary);
         if (region !== undefined) return region;

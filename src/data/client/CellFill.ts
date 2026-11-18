@@ -81,7 +81,12 @@ export function prepareFillPlan(
             for (let row = top; row <= bottom; row++) {
                 for (const colId of columns) {
                     const span = context.spans.getSpanForCell(row, colId);
-                    if (span && !span.colIds.every((id) => columns.has(id)))
+                    if (
+                        span &&
+                        (span.displayIndex < top ||
+                            span.lastDisplayIndex > bottom ||
+                            !span.colIds.every((id) => columns.has(id)))
+                    )
                         throw new Error(`Partial fill of cell span "${span.spanId}"`);
                 }
             }
@@ -104,7 +109,7 @@ export function prepareFillPlan(
             const span = context.spans?.getSpanForCell(row, colId);
             samples.push(
                 Object.freeze(
-                    span && span.anchor.colId !== colId
+                    span && (span.anchor.colId !== colId || span.displayIndex !== row)
                         ? { sourceIndex, colId, covered: true }
                         : { sourceIndex, colId },
                 ),

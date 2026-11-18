@@ -325,6 +325,7 @@ export interface GridCommandPipelineHooks<T extends object> {
 }
 
 export interface VisibilityRequest {
+    readonly preserveVisibleSpan?: boolean;
     readonly displayIndex?: number;
     readonly colId?: string;
     readonly alignment: ScrollAlignment;
@@ -921,6 +922,10 @@ export class GridCommandPipeline<T extends object> {
         return this.spanCommands?.projection ?? EMPTY_SPAN_PROJECTION;
     }
 
+    hasCellSpanDeclarations(): boolean {
+        return Boolean(this.initialSpans?.length || this.spanCommands?.hasDeclarations);
+    }
+
     setCellSpans(declarations: readonly Readonly<CellSpan>[]): void {
         this.assertCanMutate();
         if (!Array.isArray(declarations)) throw new Error('Cell spans must be an array');
@@ -937,6 +942,7 @@ export class GridCommandPipeline<T extends object> {
             spans.dispose();
             return;
         }
+        spans.dispose();
         const presentation = this.preparePresentation(
             this.stateModel.getCommittedState(),
             null,
@@ -951,14 +957,32 @@ export class GridCommandPipeline<T extends object> {
                 ? hierarchy
                 : undefined,
             undefined,
-            { spans },
+            {
+                spanDeclarations: declarations,
+                spanRowReserve: spans.projection.retainedRowCapacity,
+            },
         );
+        let selection: Readonly<SelectionChange> | null = null;
+        try {
+            selection = this.prepareSpanSelection(presentation, 'api');
+            if (selection) this.selectionModel!.assertCanCommit(selection);
+            presentation.spans?.assertCanCommit();
+        } catch (error) {
+            presentation.spans?.dispose();
+            throw error;
+        }
+        if (selection) {
+            this.selectionModel!.commitPrepared(selection);
+            this.retainSelectedIdentities();
+            this.cellAnchor = null;
+        }
         this.finishMutation({
             source: 'api',
             state: presentation.state,
             previousState,
             rowMutation: false,
             presentation,
+            selection,
         });
     }
 
@@ -1057,7 +1081,16 @@ export class GridCommandPipeline<T extends object> {
             source,
             false,
         );
-        this.commitSelection(change, source, pending);
+        const selection = this.prepareSpanSelection(
+            {
+                layout: this.columnModel.getLayoutSnapshot(),
+                spans: { projection: this.getSpanProjection() },
+            },
+            source,
+            change,
+            pending?.model ?? this.selectionModel,
+        );
+        this.commitSelection(selection, source, pending);
     }
 
     private prepareRestoredSelection(
@@ -1567,12 +1600,15 @@ export class GridCommandPipeline<T extends object> {
         const row = this.resolveSelectionRow({ displayIndex }, 'ui');
         if (!row) return false;
         const hierarchy = this.getHierarchyView();
-        const focus = Object.freeze({
-            kind: 'cell' as const,
-            displayIndex,
-            rowId: row.rowId,
-            colId,
-        });
+        const focus = this.normalizeSpanFocus(
+            Object.freeze({
+                kind: 'cell' as const,
+                displayIndex,
+                rowId: row.rowId,
+                colId,
+            }),
+            this.getSpanProjection(),
+        );
         if (!this.hooks.canFocus?.(focus)) return false;
         const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         const anchor =
@@ -2289,8 +2325,9 @@ export class GridCommandPipeline<T extends object> {
         return this.selectionModel;
     }
 
-    private getSelectableColumns(): readonly string[] {
-        const layout = this.columnModel.getLayoutSnapshot();
+    private getSelectableColumns(
+        layout: Readonly<ColumnLayoutSnapshot<T>> = this.columnModel.getLayoutSnapshot(),
+    ): readonly string[] {
         return [...layout.start.columns, ...layout.center.columns, ...layout.end.columns]
             .filter((column) => column.kind !== 'selection')
             .map((column) => column.colId);
@@ -2312,25 +2349,30 @@ export class GridCommandPipeline<T extends object> {
         end: Readonly<{ displayIndex: number; key: Readonly<CellKey> }>,
         colId: string,
     ): Exclude<FocusPosition, null | { kind: 'header' }> {
-        colId =
-            this.getSpanProjection().getSpanForCell(end.displayIndex, colId)?.anchor.colId ?? colId;
         const hierarchy = this.getHierarchyView();
         if (hierarchy) {
             const row = this.hierarchyFocusRow(hierarchy, end.displayIndex);
             if (!row) throw new Error('Cell range endpoint is unavailable');
-            return Object.freeze({ kind: 'cell', ...row, colId });
+            return this.normalizeSpanFocus(
+                Object.freeze({ kind: 'cell', ...row, colId }),
+                this.getSpanProjection(),
+            );
         }
-        return Object.freeze({
-            kind: 'cell',
-            displayIndex: end.displayIndex,
-            colId,
-            rowId: end.key.kind === 'id' ? end.key.rowId : null,
-        });
+        return this.normalizeSpanFocus(
+            Object.freeze({
+                kind: 'cell',
+                displayIndex: end.displayIndex,
+                colId,
+                rowId: end.key.kind === 'id' ? end.key.rowId : null,
+            }),
+            this.getSpanProjection(),
+        );
     }
 
     private resolveRangeEndpoint(
         cell: Readonly<DisplayCellAddress>,
         source: GridEventSource,
+        layout?: Readonly<ColumnLayoutSnapshot<T>>,
     ): { readonly displayIndex: number; readonly key: Readonly<CellKey> } | undefined {
         if (
             cell === null ||
@@ -2339,7 +2381,10 @@ export class GridCommandPipeline<T extends object> {
             Object.keys(cell).some((key) => key !== 'row' && key !== 'colId')
         )
             throw new Error('Cell address must contain only row and colId');
-        this.assertVisibleColumn(cell.colId);
+        if (layout) {
+            if (!this.getSelectableColumns(layout).includes(cell.colId))
+                throw new Error(`Unknown or hidden column "${cell.colId}"`);
+        } else this.assertVisibleColumn(cell.colId);
         if (!this.columnModel.hasColumn(cell.colId))
             throw new Error('Selection utility columns cannot belong to cell ranges');
         if (!cell.row || typeof cell.row !== 'object' || Array.isArray(cell.row))
@@ -2409,11 +2454,12 @@ export class GridCommandPipeline<T extends object> {
         focus: Readonly<CellKey>,
         source: GridEventSource,
         add: boolean,
+        spans: Readonly<SpanProjection> = this.getSpanProjection(),
+        candidateLayout: Readonly<ColumnLayoutSnapshot<T>> = this.columnModel.getLayoutSnapshot(),
     ): Readonly<CellRangeState> {
-        if (first === last && this.getSpanProjection().revision) {
-            const spans = this.getSpanProjection();
+        if (first === last && spans.revision) {
             for (const partition of ['start', 'center', 'end'] as const) {
-                const layout = this.columnModel.getLayoutSnapshot()[partition];
+                const layout = candidateLayout[partition];
                 const intersections = spans.getIntersectingSpans(
                     first,
                     partition,
@@ -2428,12 +2474,21 @@ export class GridCommandPipeline<T extends object> {
                         colIds.length === 1
                     ) {
                         const colId = span.anchor.colId;
+                        first = last = span.displayIndex;
+                        const endpoint = this.resolveRangeEndpoint(
+                            { row: { displayIndex: first }, colId },
+                            source,
+                            candidateLayout,
+                        );
+                        if (!endpoint) throw new Error('Span selection anchor is unavailable');
                         colIds = [colId];
-                        anchor = { ...anchor, colId };
-                        focus = { ...focus, colId };
+                        anchor = endpoint.key;
+                        focus = endpoint.key;
                     } else {
                         const selected = new Set([...colIds, ...span.colIds]);
-                        colIds = this.getSelectableColumns().filter((id) => selected.has(id));
+                        colIds = this.getSelectableColumns(candidateLayout).filter((id) =>
+                            selected.has(id),
+                        );
                     }
                 }
             }
@@ -2505,10 +2560,11 @@ export class GridCommandPipeline<T extends object> {
         range: Readonly<CellRangeState>,
         source: GridEventSource,
         reserved: readonly Readonly<CellRangeState>[],
+        projection: Readonly<SpanProjection> = this.getSpanProjection(),
+        layout: Readonly<ColumnLayoutSnapshot<T>> = this.columnModel.getLayoutSnapshot(),
     ): readonly Readonly<CellRangeState>[] {
-        const spans = this.getSpanProjection().spans;
-        if (!spans.length || !this.cellSelection || this.cellSelection.mode === 'single')
-            return [range];
+        const spans = projection.spans;
+        if (!spans.length || !this.cellSelection) return [range];
         const hierarchy = this.getHierarchyView();
         const identity = this.getIdentityModel();
         const rank = (key: Readonly<CellKey>): number | undefined => {
@@ -2524,33 +2580,65 @@ export class GridCommandPipeline<T extends object> {
         const a = rank(range.anchor);
         const b = rank(range.focus);
         if (a === undefined || b === undefined) return [range];
+        if (this.cellSelection.mode === 'single') {
+            return [
+                {
+                    ...this.createCellRange(
+                        a,
+                        a,
+                        range.colIds,
+                        range.anchor,
+                        range.focus,
+                        source,
+                        true,
+                        projection,
+                        layout,
+                    ),
+                    rangeId: range.rangeId,
+                },
+            ];
+        }
         const selected = new Set(range.colIds);
-        const rows = new Map<number, Set<string>>();
+        const rows = new Map<string, { first: number; last: number; columns: Set<string> }>();
         // Visit bounded declarations, not every row in a potentially million-row range.
         for (const span of spans) {
-            if (span.displayIndex < Math.min(a, b) || span.displayIndex > Math.max(a, b)) continue;
+            if (span.lastDisplayIndex < Math.min(a, b) || span.displayIndex > Math.max(a, b))
+                continue;
             if (
                 !span.colIds.some((id) => selected.has(id)) ||
-                span.colIds.every((id) => selected.has(id))
+                (span.colIds.every((id) => selected.has(id)) &&
+                    span.displayIndex >= Math.min(a, b) &&
+                    span.lastDisplayIndex <= Math.max(a, b))
             )
                 continue;
-            let columns = rows.get(span.displayIndex);
-            if (!columns) rows.set(span.displayIndex, (columns = new Set()));
-            span.colIds.forEach((id) => columns.add(id));
+            const key = `${span.displayIndex}:${span.lastDisplayIndex}`;
+            let item = rows.get(key);
+            if (!item)
+                rows.set(
+                    key,
+                    (item = {
+                        first: span.displayIndex,
+                        last: span.lastDisplayIndex,
+                        columns: new Set(),
+                    }),
+                );
+            span.colIds.forEach((id) => item.columns.add(id));
         }
         const result = [range];
         if (!rows.size) return result;
-        const selectable = this.getSelectableColumns();
+        const selectable = this.getSelectableColumns(layout);
         const used = new Set([...reserved.map((item) => item.rangeId), range.rangeId]);
-        for (const [displayIndex, columns] of rows) {
+        for (const { first: displayIndex, last, columns } of rows.values()) {
             const colIds = selectable.filter((id) => columns.has(id));
             const anchor = this.resolveRangeEndpoint(
                 { row: { displayIndex }, colId: colIds[0] },
                 source,
+                layout,
             );
             const focus = this.resolveRangeEndpoint(
-                { row: { displayIndex }, colId: colIds.at(-1)! },
+                { row: { displayIndex: last }, colId: colIds.at(-1)! },
                 source,
+                layout,
             );
             if (!anchor || !focus) throw new Error('Span selection row is unavailable');
             const baseId = `${range.rangeId}:span:${displayIndex}`;
@@ -2560,17 +2648,55 @@ export class GridCommandPipeline<T extends object> {
             result.push({
                 ...this.createCellRange(
                     displayIndex,
-                    displayIndex,
+                    last,
                     colIds,
                     anchor.key,
                     focus.key,
                     source,
                     true,
+                    projection,
+                    layout,
                 ),
                 rangeId,
             });
         }
         return result;
+    }
+
+    private prepareSpanSelection(
+        presentation: Readonly<{
+            layout: Readonly<ColumnLayoutSnapshot<T>>;
+            spans?: Readonly<Pick<PreparedSpanChange, 'projection'>>;
+        }>,
+        source: GridEventSource,
+        base: Readonly<SelectionChange> | null = null,
+        model: SelectionModel | null = this.selectionModel,
+    ): Readonly<SelectionChange> | null {
+        const projection = presentation.spans?.projection;
+        if (!model || !projection?.spans.length) return base;
+        const previous = base?.selection.ranges ?? model.getSnapshot().ranges;
+        const ranges: Readonly<CellRangeState>[] = [];
+        const extras: Readonly<CellRangeState>[] = [];
+        const key = (range: Readonly<CellRangeState>): string =>
+            JSON.stringify([range.rows, range.colIds]);
+        const members = new Set(previous.map(key));
+        for (const range of previous) {
+            const expanded = this.expandSpanRange(
+                range,
+                source,
+                [...previous, ...extras],
+                projection,
+                presentation.layout,
+            );
+            ranges.push(expanded[0]);
+            for (const extra of expanded.slice(1)) {
+                const membership = key(extra);
+                if (members.has(membership)) continue;
+                members.add(membership);
+                extras.push(extra);
+            }
+        }
+        return model.prepareRanges([...ranges, ...extras], base ?? undefined) ?? base;
     }
 
     private publishCellRange(
@@ -3178,9 +3304,7 @@ export class GridCommandPipeline<T extends object> {
         source: GridEventSource,
     ): boolean {
         if (focus?.kind === 'cell') {
-            const colId = this.getSpanProjection().getSpanForCell(focus.displayIndex, focus.colId)
-                ?.anchor.colId;
-            if (colId && colId !== focus.colId) focus = Object.freeze({ ...focus, colId });
+            focus = this.normalizeSpanFocus(focus, this.getSpanProjection());
         }
         const pending = focus?.kind === 'region' ? null : this.prepareInteractionSource(source);
         const change = this.focusModel.prepareFocus(focus);
@@ -3796,7 +3920,7 @@ export class GridCommandPipeline<T extends object> {
                   undefined,
                   presentation,
               );
-        const selection = presentation.fullWidth
+        const contentSelection = presentation.fullWidth
             ? this.runValueProcessing(() =>
                   this.prepareContentSelection(
                       pending?.selection ?? null,
@@ -3806,6 +3930,12 @@ export class GridCommandPipeline<T extends object> {
                   ),
               )
             : (pending?.selection ?? null);
+        const selection = this.prepareSpanSelection(
+            presentation,
+            source,
+            contentSelection,
+            pending?.model ?? this.selectionModel,
+        );
         pending?.assertCanCommit();
         this.columnModel.assertCanCommit(columns);
         if (selection) (pending?.model ?? this.selectionModel)!.assertCanCommit(selection);
@@ -7075,11 +7205,11 @@ export class GridCommandPipeline<T extends object> {
         const requestedColumn = this.columnModel.getColumnById(requested);
         if (!requestedColumn) throw new Error(`Unknown column "${requested}"`);
         if (!requestedColumn.isVisible || requestedColumn.kind !== undefined) return false;
-        const displayIndex = this.resolveRowAddress(address, true);
+        let displayIndex = this.resolveRowAddress(address, true);
         if (displayIndex === undefined) return false;
-        const colId =
-            this.getSpanProjection().getSpanForCell(displayIndex, requested)?.anchor.colId ??
-            requested;
+        const span = this.getSpanProjection().getSpanForCell(displayIndex, requested);
+        const colId = span?.anchor.colId ?? requested;
+        displayIndex = span?.displayIndex ?? displayIndex;
         const column =
             colId === requested ? requestedColumn : this.columnModel.getColumnById(colId)!;
         if (
@@ -7153,6 +7283,7 @@ export class GridCommandPipeline<T extends object> {
                             colId: position.colId,
                             displayIndex: position.displayIndex,
                             alignment: 'nearest',
+                            preserveVisibleSpan: true,
                         })
                     )
                         candidate = null;
@@ -9115,13 +9246,14 @@ export class GridCommandPipeline<T extends object> {
             Pick<
                 GridPresentationCandidate<T>,
                 'layout' | 'rowCount' | 'heightHierarchy' | 'pivotView'
-            >
+            > & { readonly rowGeometry?: import('../rendering/RowGeometry').RowGeometry }
         >,
     ): Readonly<PreparedSpanChange> | undefined {
         if (!this.spanCommands?.hasDeclarations) return undefined;
         const change = this.prepareSpanChange(candidate.layout, candidate.rowCount, this.rowModel, {
             hierarchy: candidate.heightHierarchy ?? this.getHierarchyView(),
             pivot: Boolean(candidate.pivotView),
+            geometry: candidate.rowGeometry,
             sourceEpoch:
                 candidate.pivotView && this.remoteSpanScope
                     ? this.spanCommands.sourceEpoch
@@ -9159,25 +9291,27 @@ export class GridCommandPipeline<T extends object> {
         preparedPins?.assertCanCommit();
         preparedDetail?.assertCanCommit();
         presentation?.spans?.assertCanCommit();
+        const currentFocus = presentation?.spans ? this.focusModel.getCommittedFocus() : null;
+        const normalizedSpanFocus =
+            currentFocus?.kind === 'cell' && this.isFocusProjectionCurrent()
+                ? this.normalizeSpanFocus(currentFocus, presentation!.spans!.projection)
+                : currentFocus;
+        const spanFocusChange =
+            normalizedSpanFocus !== currentFocus
+                ? this.focusModel.prepareFocus(normalizedSpanFocus)
+                : null;
         preparedDetail?.commit();
         preparedPins?.accept();
         this.acceptSpanChange(presentation?.spans);
         let reconciledFocus = focus;
-        const currentFocus = presentation?.spans ? this.focusModel.getCommittedFocus() : null;
-        if (currentFocus?.kind === 'cell' && this.isFocusProjectionCurrent()) {
-            const anchor = presentation!.spans!.projection.getSpanForCell(
-                currentFocus.displayIndex,
-                currentFocus.colId,
-            )?.anchor.colId;
-            if (anchor && anchor !== currentFocus.colId) {
-                const adjusted = this.focusModel.prepareFocus({ ...currentFocus, colId: anchor });
-                this.commitReconciledFocus(adjusted);
-                if (adjusted)
-                    reconciledFocus = {
-                        ...adjusted,
-                        previousFocus: focus?.previousFocus ?? adjusted.previousFocus,
-                    };
-            }
+        if (spanFocusChange) {
+            const adjusted = spanFocusChange;
+            this.commitReconciledFocus(adjusted);
+            if (adjusted)
+                reconciledFocus = {
+                    ...adjusted,
+                    previousFocus: focus?.previousFocus ?? adjusted.previousFocus,
+                };
         }
         const detail =
             suppliedDetail ??
@@ -9293,6 +9427,8 @@ export class GridCommandPipeline<T extends object> {
             identity?: RowIdentityModel<T>;
             details?: Readonly<import('../types').DetailState>;
             spans?: Readonly<PreparedSpanChange>;
+            spanDeclarations?: readonly Readonly<CellSpan>[];
+            spanRowReserve?: number;
             spanHierarchy?: HierarchyAddressView<T> | null;
             resumeSpanRows?: Readonly<StagedSpanRows<T>>;
         }>,
@@ -9307,6 +9443,8 @@ export class GridCommandPipeline<T extends object> {
             : undefined;
         const candidate = Object.freeze({
             pivotView: null,
+            spanRowReserve:
+                advanced?.spanRowReserve ?? this.getSpanProjection().retainedRowCapacity,
             state,
             ...(pinnedRows
                 ? {
@@ -9396,9 +9534,9 @@ export class GridCommandPipeline<T extends object> {
                   : undefined;
         const spans =
             advanced?.spans ??
-            (this.initialSpans || this.spanCommands?.hasDeclarations
+            (advanced?.spanDeclarations || this.initialSpans || this.spanCommands?.hasDeclarations
                 ? this.prepareSpanChange(candidate.layout, rowCount, model, {
-                      declarations: this.initialSpans,
+                      declarations: advanced?.spanDeclarations ?? this.initialSpans,
                       identity: advanced?.identity,
                       hierarchy:
                           advanced && 'spanHierarchy' in advanced
@@ -9408,9 +9546,11 @@ export class GridCommandPipeline<T extends object> {
                       view: preparedView,
                       page: preparedPage,
                       staged: advanced?.resumeSpanRows,
+                      geometry: commit?.rowGeometry,
                   })
                 : undefined);
         spans?.assertCanCommit();
+        if (spans) commit?.validateSpanCapacity?.(spans.projection.retainedRowCapacity);
         return Object.freeze({
             ...candidate,
             commit,
@@ -9434,6 +9574,7 @@ export class GridCommandPipeline<T extends object> {
             page?: Readonly<{ windowStart: number; windowLength: number }>;
             sourceEpoch?: string;
             staged?: Readonly<StagedSpanRows<T>>;
+            geometry?: import('../rendering/RowGeometry').RowGeometry;
         }> = {},
     ): Readonly<PreparedSpanChange> | undefined {
         if (input.declarations === undefined && !this.spanCommands?.hasDeclarations)
@@ -9503,8 +9644,11 @@ export class GridCommandPipeline<T extends object> {
                   }
               }
             : undefined;
-        return this.runValueProcessing(() =>
+        return this.runDatasourceCallback(() =>
             owner.prepare(input.declarations, {
+                allowRowSpans: true,
+                rowSpansSupported:
+                    model instanceof ClientSideRowModel || model instanceof DirectRowModel,
                 sourceEpoch: input.sourceEpoch ?? identity.getDataEpoch(),
                 pivot: Boolean(input.pivot),
                 resumeStableMembers: Boolean(input.staged),
@@ -9520,6 +9664,7 @@ export class GridCommandPipeline<T extends object> {
                             isFilteredOut,
                             isFullWidth,
                             staged: input.staged,
+                            geometry: input.geometry,
                         },
                         previous,
                     ),
@@ -9536,6 +9681,41 @@ export class GridCommandPipeline<T extends object> {
             this.spanCommands = undefined;
             this.remoteSpanScope = undefined;
         }
+    }
+
+    private normalizeSpanFocus(
+        focus: Readonly<Extract<FocusPosition, { kind: 'cell' }>>,
+        projection: Readonly<SpanProjection>,
+    ): Readonly<Extract<FocusPosition, { kind: 'cell' }>> {
+        const span = projection.getSpanForCell(focus.displayIndex, focus.colId);
+        if (
+            !span ||
+            (span.displayIndex === focus.displayIndex && span.anchor.colId === focus.colId)
+        )
+            return focus;
+        if (span.anchorRow)
+            return Object.freeze({ kind: 'cell', ...span.anchorRow, colId: span.anchor.colId });
+        if (span.displayIndex === focus.displayIndex)
+            return Object.freeze({ ...focus, colId: span.anchor.colId });
+        const displayIndex = span.displayIndex;
+        const hierarchy = this.getHierarchyView();
+        const row = hierarchy
+            ? this.hierarchyFocusRow(hierarchy, displayIndex)
+            : this.runValueProcessing(() => {
+                  const index = this.rowModel.getSourceIndex(displayIndex)!;
+                  const data = this.rowModel.getSourceRow(index);
+                  return {
+                      displayIndex,
+                      rowId:
+                          data === undefined
+                              ? null
+                              : this.getIdentityModel().hasExplicitIdentity()
+                                ? (this.getIdentityModel().getRowId(index, data) ?? null)
+                                : String(index),
+                  };
+              });
+        if (!row) throw new Error('Span anchor row is unavailable');
+        return Object.freeze({ kind: 'cell', ...row, colId: span.anchor.colId });
     }
 
     private replaceRowModel(rowModel: OwnedRowModel<T>): void {
@@ -9715,7 +9895,10 @@ export class GridCommandPipeline<T extends object> {
         const before =
             edit && spanChange?.previousProjection.getSpanForCell(edit.displayIndex, edit.colId);
         const after = edit && spanChange?.projection.getSpanForCell(edit.displayIndex, edit.colId);
-        const coveredEdit = edit && after && after.anchor.colId !== edit.colId;
+        const coveredEdit =
+            edit &&
+            after &&
+            (after.anchor.colId !== edit.colId || after.displayIndex !== edit.displayIndex);
         const survivingSpanEditor =
             edit &&
             !coveredEdit &&

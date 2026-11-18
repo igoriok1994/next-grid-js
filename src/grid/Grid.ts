@@ -154,6 +154,7 @@ import type { DataRowHeightParams } from '../types/layout';
 import { snapshotRealRowAddress } from '../model/RealRowAddress';
 import { DetailContentLifecycle } from '../rendering/DetailContentLifecycle';
 import { DetailRowGeometry } from '../rendering/DetailRowGeometry';
+import { spanRowBounds } from '../rendering/RowGeometry';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
 import {
     getReachableLeafIds,
@@ -1021,14 +1022,15 @@ export class Grid<T extends object> implements GridApi<T> {
                     const pins = candidate.pinnedRows?.snapshot;
                     if (
                         !advancedRows &&
-                        (!pins || pins.top.rows.length + pins.bottom.rows.length === 0)
+                        (!pins || pins.top.rows.length + pins.bottom.rows.length === 0) &&
+                        !candidate.spanRowReserve
                     )
                         return;
                     this.rowPool.assertCanEnsureCapacity(
                         this.viewportModel.getRequiredRowCapacityFor(
                             metrics.nativeHeight,
                             geometry,
-                        ),
+                        ) + (candidate.spanRowReserve ?? 0),
                         cellPoolCapacity(
                             candidate.layout,
                             Math.max(
@@ -1043,7 +1045,7 @@ export class Grid<T extends object> implements GridApi<T> {
                         this.dom.bodyRowContent !== undefined,
                         detailEnabled,
                     );
-                    if (pins) {
+                    if (pins || candidate.spanRowReserve) {
                         const cells = cellPoolCapacity(
                             candidate.layout,
                             Math.max(
@@ -1060,7 +1062,7 @@ export class Grid<T extends object> implements GridApi<T> {
                             this.viewportModel.getRequiredRowCapacityFor(
                                 metrics.nativeHeight,
                                 geometry,
-                            ),
+                            ) + (candidate.spanRowReserve ?? 0),
                         );
                         let shells =
                             bodyRows *
@@ -1075,7 +1077,7 @@ export class Grid<T extends object> implements GridApi<T> {
                                 candidate.layout.end.columns.length >
                             0;
                         for (const region of ['top', 'bottom'] as const) {
-                            if (!pins[region].rows.length) continue;
+                            if (!pins?.[region].rows.length) continue;
                             const range = hasColumns
                                 ? pinnedRowsWindow(
                                       pins[region].geometry,
@@ -1277,7 +1279,11 @@ export class Grid<T extends object> implements GridApi<T> {
                         displayIndex: session.displayIndex,
                         colId: session.colId,
                     }),
-                getSpanInsets: (session): Readonly<{ left: number; right: number }> | undefined => {
+                getSpanInsets: (
+                    session,
+                ):
+                    | Readonly<{ left: number; right: number; top: number; bottom: number }>
+                    | undefined => {
                     const span = this.commandPipeline
                         .getSpanProjection()
                         .getSpanForCell(session.displayIndex, session.colId);
@@ -1289,9 +1295,21 @@ export class Grid<T extends object> implements GridApi<T> {
                             : partition.clipOffset;
                     const fromStart = Math.max(0, start - span.logicalStart);
                     const fromEnd = Math.max(0, span.logicalEnd - start - partition.clipWidth);
+                    const snapshot = this.captureViewport();
+                    this.viewportModel.update(snapshot);
+                    const count = this.commandPipeline.getDisplayedRowCount();
+                    const bounds = spanRowBounds(span, this.viewportModel.getRowGeometry(count));
+                    const logical = this.rowRenderer.getRenderedScrollTop(
+                        this.viewportModel.getVerticalScrollState(count),
+                    );
+                    const top = Math.max(0, logical - bounds.start);
+                    const bottom = Math.max(
+                        0,
+                        bounds.start + bounds.size - logical - snapshot.height,
+                    );
                     return this.direction === 'ltr'
-                        ? { left: fromStart, right: fromEnd }
-                        : { left: fromEnd, right: fromStart };
+                        ? { left: fromStart, right: fromEnd, top, bottom }
+                        : { left: fromEnd, right: fromStart, top, bottom };
                 },
                 focusRoot: (): void => this.focusController.requestDomFocus(),
                 startEditing: (cell): boolean => this.startCellEditing(cell, 'ui'),
@@ -1513,6 +1531,19 @@ export class Grid<T extends object> implements GridApi<T> {
                 ? null
                 : new GridSelectionController({
                       root: this.dom.gridRoot,
+                      getPointerRow: (event): number | undefined => {
+                          const viewport = this.dom.bodyViewport;
+                          const y = event.clientY - viewport.getBoundingClientRect().top;
+                          if (y < 0 || y >= viewport.clientHeight) return undefined;
+                          const count = this.commandPipeline.getDisplayedRowCount();
+                          this.viewportModel.update(this.captureViewport());
+                          const logical = this.rowRenderer.getRenderedScrollTop(
+                              this.viewportModel.getVerticalScrollState(count),
+                          );
+                          const geometry = this.viewportModel.getRowGeometry(count);
+                          const slot = geometry.slotAt(Math.max(0, logical + y));
+                          return slot === null ? undefined : geometry.dataRankOf(slot);
+                      },
                       selectOnRowClick:
                           normalized.rowSelection !== false &&
                           (normalized.rowSelection.selectOnRowClick ?? true),
@@ -1595,11 +1626,14 @@ export class Grid<T extends object> implements GridApi<T> {
                                   id,
                                   action === 'toggle' ? 'add' : action,
                               );
+                          const span = this.commandPipeline
+                              .getSpanProjection()
+                              .getSpanForCell(index, id);
                           if (
                               !this.getBoundFocusTarget({
                                   kind: 'cell',
-                                  displayIndex: index,
-                                  colId: id,
+                                  displayIndex: span?.displayIndex ?? index,
+                                  colId: span?.anchor.colId ?? id,
                                   rowId: null,
                               })
                           )
@@ -2199,10 +2233,14 @@ export class Grid<T extends object> implements GridApi<T> {
                         : undefined,
                 );
                 const spans =
-                    !datasourceFrame && reflow
-                        ? this.commandPipeline.prepareFrameSpanChange(candidate)
+                    !datasourceFrame && (reflow || commit.rowGeometry)
+                        ? this.commandPipeline.prepareFrameSpanChange({
+                              ...candidate,
+                              rowGeometry: commit.rowGeometry,
+                          })
                         : undefined;
                 spans?.assertCanCommit();
+                if (spans) commit.validateSpanCapacity?.(spans.projection.retainedRowCapacity);
                 dataCommit?.commit();
                 if (reflow) this.columnModel.commitPrepared(reflow);
                 if (!datasourceFrame && (commit.detailChange || spans)) {
@@ -2695,6 +2733,9 @@ export class Grid<T extends object> implements GridApi<T> {
                   : this.sourceHeaderGroups;
         candidate = {
             ...candidate,
+            spanRowReserve:
+                candidate.spanRowReserve ??
+                this.commandPipeline.getSpanProjection().retainedRowCapacity,
             headerRowCount: groups ? groups.getDepth() + 1 : this.headerRowCount,
         };
         if (!candidate.pinnedRows && this.commandPipeline.getPinnedRowsSnapshot()) {
@@ -2715,7 +2756,12 @@ export class Grid<T extends object> implements GridApi<T> {
                     (pinnedRows?.dataChanged ? 'command' : 'external'),
             };
         }
-        if (!heights && this.presentation.canReuse(candidate))
+        if (
+            !heights &&
+            !candidate.spanRowReserve &&
+            !this.commandPipeline.hasCellSpanDeclarations() &&
+            this.presentation.canReuse(candidate)
+        )
             return (): void => this.presentation.commitDataOnly(candidate);
         if (heights && this.detailRows && !heights.detailOverlay) {
             const rows =
@@ -2758,6 +2804,9 @@ export class Grid<T extends object> implements GridApi<T> {
             if (clearsLimit) this.clearLayoutLimit();
             commit();
         };
+        if (commit.rowGeometry) Object.assign(apply, { rowGeometry: commit.rowGeometry });
+        if (commit.validateSpanCapacity)
+            Object.assign(apply, { validateSpanCapacity: commit.validateSpanCapacity });
         if (commit.fullWidth) Object.assign(apply, { fullWidth: commit.fullWidth });
         if (commit.detailChange) Object.assign(apply, { detailChange: commit.detailChange });
         if (commit.pinnedRows) Object.assign(apply, { pinnedRows: commit.pinnedRows });
@@ -3199,6 +3248,12 @@ export class Grid<T extends object> implements GridApi<T> {
             if (!change) return null;
             const detailCandidate = { ...candidate, detailChange: change };
             const commit = this.preparePresentation(detailCandidate);
+            const spans = this.commandPipeline.prepareFrameSpanChange({
+                ...detailCandidate,
+                rowGeometry: commit.rowGeometry,
+            });
+            spans?.assertCanCommit();
+            if (spans) commit.validateSpanCapacity?.(spans.projection.retainedRowCapacity);
             return {
                 change,
                 presentation: {
@@ -3207,6 +3262,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     preparedDetail: commit.detailChange,
                     pinnedRows: commit.pinnedRows,
                     pinnedBudget: commit.pinnedBudget,
+                    spans,
                 },
             };
         }, source);
@@ -3456,6 +3512,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 layout,
                 rowCount,
                 heightHierarchy: hierarchy?.view,
+                rowGeometry: commit.rowGeometry,
             });
             spans?.assertCanCommit();
             hierarchy?.commit();
@@ -4101,7 +4158,13 @@ export class Grid<T extends object> implements GridApi<T> {
         const logical = this.rowRenderer.getRenderedScrollTop(verticalScroll);
         const slot = geometry.slotOfDataRank(boundIndex!)!;
         const top = geometry.offsetOf(slot);
-        if (top >= logical + snapshot.height || top + geometry.heightOf(slot) <= logical)
+        const span = this.commandPipeline
+            .getSpanProjection()
+            .getSpanForCell(boundIndex!, boundColId!);
+        const bounds = span
+            ? spanRowBounds(span, geometry)
+            : { start: top, size: geometry.heightOf(slot) };
+        if (bounds.start >= logical + snapshot.height || bounds.start + bounds.size <= logical)
             return null;
         return target.element;
     }
@@ -4247,6 +4310,7 @@ export class Grid<T extends object> implements GridApi<T> {
                           : this.commandPipeline
                                 .getSpanProjection()
                                 .getSpanForCell(request.displayIndex, request.colId),
+                      !request.preserveVisibleSpan,
                   );
         if (left === null) return false;
         let top = snapshot.scrollTop;
@@ -4262,6 +4326,12 @@ export class Grid<T extends object> implements GridApi<T> {
                 currentLogical,
                 height,
                 request.alignment,
+                request.colId === undefined
+                    ? undefined
+                    : this.commandPipeline
+                          .getSpanProjection()
+                          .getSpanForCell(request.displayIndex, request.colId),
+                request.preserveVisibleSpan,
             );
             if (logical === null) return false;
             if (logical !== currentLogical)

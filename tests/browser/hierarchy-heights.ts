@@ -1,4 +1,4 @@
-import { Grid, type GridRenderDiagnostics } from '../../src';
+import { Grid, type GridEventSource, type GridRenderDiagnostics } from '../../src';
 import { SurfaceCoordinator } from '../../src/rendering/SurfaceCoordinator';
 import { encodeHierarchyKey } from '../../src/data/hierarchy/HierarchyKey';
 import type { RemoteRowsRequest, RemoteRowsResult } from '../../src';
@@ -17,7 +17,18 @@ export const rows: Row[] = Array.from({ length: 180 }, (_, index) => ({
 }));
 export const frames: Readonly<GridRenderDiagnostics>[] = [];
 export let modelEvents = 0;
+export const modelEventSources: GridEventSource[] = [];
 export let requests = 0;
+let heldBlock: (() => void) | undefined;
+let holdBlock = new URLSearchParams(location.search).has('hold-block');
+export function hasHeldBlock(): boolean {
+    return heldBlock !== undefined;
+}
+export function releaseHeldBlock(): void {
+    holdBlock = false;
+    heldBlock?.();
+    heldBlock = undefined;
+}
 let callbacks = 0;
 let rejectHeight = false;
 export function heightCalls(): number {
@@ -64,6 +75,16 @@ export const grid = ((): Grid<Row> => {
                               request: Readonly<RemoteRowsRequest>,
                           ): Promise<RemoteRowsResult<Row>> => {
                               requests++;
+                              if (
+                                  holdBlock &&
+                                  request.groupKeys[0] === encodeHierarchyKey('G0') &&
+                                  request.startRow === 20
+                              ) {
+                                  holdBlock = false;
+                                  await new Promise<void>((resolve) => {
+                                      heldBlock = resolve;
+                                  });
+                              }
                               const data = request.groupKeys.length
                                   ? rows.filter(
                                         (row) =>
@@ -155,7 +176,15 @@ export const grid = ((): Grid<Row> => {
         throw error;
     }
 })();
-grid.addEventListener('modelUpdated', (): void => {
+grid.addEventListener('modelUpdated', ({ source }): void => {
     modelEvents++;
+    modelEventSources.push(source);
 });
-window.addEventListener('pagehide', () => grid.destroy(), { once: true });
+window.addEventListener(
+    'pagehide',
+    () => {
+        grid.destroy();
+        releaseHeldBlock();
+    },
+    { once: true },
+);

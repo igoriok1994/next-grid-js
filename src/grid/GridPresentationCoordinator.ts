@@ -303,6 +303,17 @@ export class GridPresentationCoordinator<T extends object> {
             );
             this.nativeCommitPending = false;
         };
+        Object.assign(commit, {
+            validateSpanCapacity: (retainedRows: number): void => {
+                services.validatePoolCapacity?.(
+                    { ...candidate, spanRowReserve: retainedRows },
+                    metrics,
+                    rowGeometry,
+                );
+            },
+        });
+        if (preparedHeights?.geometry)
+            Object.assign(commit, { rowGeometry: preparedHeights.geometry });
         if (preparedHeights?.fullWidth)
             Object.assign(commit, { fullWidth: preparedHeights.fullWidth });
         if (preparedHeights?.detailChange)

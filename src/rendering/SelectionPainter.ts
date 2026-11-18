@@ -77,19 +77,51 @@ export function paintRangeEdges<T extends object>(
 ): void {
     const layout = spans ? columns?.getLayoutSnapshot() : undefined;
     const neighborSelected = (neighbor: RowSlot, colId: string): boolean => {
-        const anchor = spans!.getSpanForCell(neighbor.displayIndex, colId)?.anchor.colId ?? colId;
+        const span = spans!.getSpanForCell(neighbor.displayIndex, colId);
+        const anchor = span?.anchor.colId ?? colId;
+        if (span) neighbor = rows.get(span.displayIndex) ?? neighbor;
         const index = columns!.getRenderIndex(anchor);
         return index !== undefined && neighbor.activeCells.get(index)?.selectionActive === true;
     };
     for (const [index, row] of rows) {
         const before = rows.get(index - 1);
-        const after = rows.get(index + 1);
         for (const cell of row.activeCells.values()) {
+            const last = cell.span?.lastDisplayIndex ?? index;
+            const after = rows.get(last + 1);
             let edges = 0;
             let top = '';
             let bottom = '';
+            let start = '';
+            let end = '';
             if (cell.selectionActive) {
                 edges = cell.selectionInlineEdges;
+                if (layout && cell.span && cell.span.rows.length > 1) {
+                    edges &= ~12;
+                    const firstColumn = cell.logicalColumnIndex;
+                    const lastColumn = firstColumn + cell.span.colIds.length - 1;
+                    start = spanSideEdge(
+                        cell,
+                        row,
+                        rows,
+                        columnAt(layout, firstColumn - 1),
+                        neighborSelected,
+                    );
+                    end = spanSideEdge(
+                        cell,
+                        row,
+                        rows,
+                        columnAt(layout, lastColumn + 1),
+                        neighborSelected,
+                    );
+                    if (start === 'full') {
+                        edges |= 4;
+                        start = '';
+                    }
+                    if (end === 'full') {
+                        edges |= 8;
+                        end = '';
+                    }
+                }
                 if (index === 0) edges |= 1;
                 else if (before) {
                     if (layout && cell.span) {
@@ -105,7 +137,7 @@ export function paintRangeEdges<T extends object>(
                     )
                         edges |= 1;
                 }
-                if (index === lastRow) edges |= 2;
+                if (last === lastRow) edges |= 2;
                 else if (after) {
                     if (layout && cell.span) {
                         bottom = spanEdge(cell, after, layout, neighborSelected);
@@ -134,6 +166,20 @@ export function paintRangeEdges<T extends object>(
                     cell.element.style.removeProperty('--next-grid-range-bottom-segments');
                 cell.rangeBottom = bottom;
             }
+            if (
+                (cell.span?.rows.length && cell.span.rows.length > 1) ||
+                cell.rangeStart ||
+                cell.rangeEnd
+            )
+                for (const [field, value, property] of [
+                    ['rangeStart', start, '--next-grid-range-start-segments'],
+                    ['rangeEnd', end, '--next-grid-range-end-segments'],
+                ] as const) {
+                    if (cell[field] === value) continue;
+                    if (value) cell.element.style.setProperty(property, value);
+                    else if (cell[field]) cell.element.style.removeProperty(property);
+                    cell[field] = value;
+                }
             const changed = cell.selectionEdges ^ edges;
             if (changed) {
                 for (const [bit, name] of RANGE_EDGES)
@@ -142,6 +188,27 @@ export function paintRangeEdges<T extends object>(
             }
         }
     }
+}
+
+function spanSideEdge(
+    cell: CellSlot,
+    anchor: RowSlot,
+    rows: ReadonlyMap<number, RowSlot>,
+    colId: string | undefined,
+    selected: (row: RowSlot, colId: string) => boolean,
+): string {
+    if (!colId) return 'full';
+    const span = cell.span!;
+    let segments = '';
+    // Only bound neighbors can expose a visible edge. Missing offscreen rows
+    // do not manufacture viewport borders or demand source data.
+    for (let rank = span.displayIndex; rank <= span.lastDisplayIndex; rank++) {
+        const row = rows.get(rank);
+        if (!row || selected(row, colId)) continue;
+        const top = row.top - anchor.top;
+        segments += `, transparent ${top}px, var(--next-grid-range-segment-color) ${top}px ${top + row.height}px, transparent ${top + row.height}px`;
+    }
+    return segments ? `linear-gradient(to bottom${segments})` : '';
 }
 
 /** Paint any exposed subinterval using the existing selected-cell pseudo-element. */

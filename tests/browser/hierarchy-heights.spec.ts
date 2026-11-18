@@ -59,7 +59,7 @@ for (const noId of [false, true])
 test('server hierarchy height changes preserve the fractional anchor and bounded end reachability', async ({
     page,
 }) => {
-    await page.goto('/hierarchy-heights.html?mode=remote&direction=rtl');
+    await page.goto('/hierarchy-heights.html?mode=remote&direction=rtl&hold-block');
     await expect(page.locator('#status')).toHaveText('ready');
     await expect(page.locator('.grid-row[data-row-index="1"] [data-column-id="id"]')).toHaveText(
         'r0',
@@ -69,6 +69,11 @@ test('server hierarchy height changes preserve the fractional anchor and bounded
     });
     const anchor = page.locator('.grid-row [data-column-id="id"]').filter({ hasText: /^r7$/ });
     await expect(anchor).toBeVisible();
+    await expect
+        .poll(() =>
+            page.evaluate(async () => (await import('./hierarchy-heights.ts')).hasHeldBlock()),
+        )
+        .toBe(true);
     const before = (await anchor.boundingBox())!.y;
     const mutation = await page.evaluate(async () => {
         const app = await import('./hierarchy-heights.ts');
@@ -76,17 +81,32 @@ test('server hierarchy height changes preserve the fractional anchor and bounded
         const events = app.modelEvents;
         app.rows[0].height = 90.5;
         app.grid.resetRowHeights([{ rowId: 'r0' }]);
-        return { before, events };
+        const afterReset = app.modelEvents;
+        app.releaseHeldBlock();
+        return { before, events, afterReset };
     });
+    expect(mutation.afterReset).toBe(mutation.events);
+    await expect
+        .poll(() => page.evaluate(async () => (await import('./hierarchy-heights.ts')).modelEvents))
+        .toBeGreaterThan(mutation.events);
     await expect
         .poll(async () => Math.abs((await anchor.boundingBox())!.y - before))
         .toBeLessThanOrEqual(1);
-    const after = await page.evaluate(async () => {
+    const after = await page.evaluate(async (events) => {
         const app = await import('./hierarchy-heights.ts');
-        return { state: app.grid.getState(), events: app.modelEvents };
-    });
+        return { state: app.grid.getState(), sources: app.modelEventSources.slice(events) };
+    }, mutation.events);
     expect(after.state).toEqual(mutation.before);
-    expect(after.events).toBe(mutation.events);
+    // The held block is published after the height command, independently of it.
+    expect(after.sources).toContain('datasource');
+    expect(after.sources.filter((source) => source !== 'datasource')).toEqual([]);
+    await page.locator('.grid-body-viewport').evaluate((element) => {
+        element.scrollTop = 0;
+    });
+    await expect(page.locator('.grid-row[data-row-index="1"][role="row"]')).toHaveCSS(
+        'height',
+        '90.5px',
+    );
     await page.locator('.grid-body-viewport').evaluate((element) => {
         element.scrollTop = element.scrollHeight;
     });

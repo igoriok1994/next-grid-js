@@ -231,7 +231,11 @@ export class GridClipboardController<T extends object> {
             const rows = new Map<number, T>();
             for (const cell of targets.cells) {
                 const span = context.spans?.getSpanForCell(cell.displayIndex, cell.colId);
-                if (span && cell.colId !== span.anchor.colId) continue;
+                if (
+                    span &&
+                    (cell.colId !== span.anchor.colId || cell.displayIndex !== span.displayIndex)
+                )
+                    continue;
                 let text: string;
                 try {
                     if (

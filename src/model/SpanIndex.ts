@@ -1,5 +1,6 @@
 import type { CellSpan, CellSpanState } from '../types/layout';
 import { realRowAddressKey, snapshotRealRowAddress } from './RealRowAddress.ts';
+import type { FocusRowProjection } from './FocusModel';
 
 const MAX_DECLARATIONS = 1000;
 const MAX_ROWS = 100;
@@ -16,6 +17,8 @@ export type SpanPartition = 'start' | 'center' | 'end';
 
 export interface ProjectedSpan extends CellSpan {
     readonly displayIndex: number;
+    readonly lastDisplayIndex: number;
+    readonly anchorRow?: Readonly<FocusRowProjection>;
     readonly partition: SpanPartition;
     readonly firstColumn: number;
     readonly lastColumn: number;
@@ -25,7 +28,15 @@ export interface ProjectedSpan extends CellSpan {
 
 export interface SpanProjection {
     readonly revision: number;
+    readonly retainedRowCapacity: number;
     readonly spans: readonly Readonly<ProjectedSpan>[];
+    getIntersectingRectangles(
+        firstRow: number,
+        lastRow: number,
+        partition: SpanPartition,
+        firstColumn: number,
+        lastColumn: number,
+    ): readonly Readonly<ProjectedSpan>[];
     getSpanForCell(displayIndex: number, colId: string): Readonly<ProjectedSpan> | undefined;
     getIntersectingSpans(
         displayIndex: number,
@@ -39,9 +50,11 @@ const EMPTY_INTERVALS: readonly Readonly<ProjectedSpan>[] = Object.freeze([]);
 
 export const EMPTY_SPAN_PROJECTION: Readonly<SpanProjection> = Object.freeze({
     revision: 0,
+    retainedRowCapacity: 0,
     spans: EMPTY_INTERVALS,
     getSpanForCell: () => undefined,
     getIntersectingSpans: () => EMPTY_INTERVALS,
+    getIntersectingRectangles: () => EMPTY_INTERVALS,
 });
 
 interface SpanColumnIndex {
@@ -54,59 +67,96 @@ export function createSpanProjection(
     spans: readonly Readonly<ProjectedSpan>[],
 ): Readonly<SpanProjection> {
     if (spans.length === 0) return EMPTY_SPAN_PROJECTION;
-    const rows = new Map<number, Partial<Record<SpanPartition, Readonly<ProjectedSpan>[]>>>();
+    const partitions: Record<SpanPartition, Readonly<ProjectedSpan>[]> = {
+        start: [],
+        center: [],
+        end: [],
+    };
     const columns = new Map<string, SpanColumnIndex>();
     for (const span of spans) {
-        let partitions = rows.get(span.displayIndex);
-        if (!partitions) {
-            partitions = {};
-            rows.set(span.displayIndex, partitions);
-        }
-        (partitions[span.partition] ??= []).push(span);
+        partitions[span.partition].push(span);
         for (const [offset, colId] of span.colIds.entries()) {
             if (!columns.has(colId))
                 columns.set(colId, { partition: span.partition, index: span.firstColumn + offset });
         }
     }
-    for (const partitions of rows.values()) {
-        for (const intervals of Object.values(partitions)) {
-            intervals.sort((a, b) => a.firstColumn - b.firstColumn);
-            Object.freeze(intervals);
-        }
+    const ends: Record<SpanPartition, number[]> = { start: [], center: [], end: [] };
+    for (const partition of ['start', 'center', 'end'] as const) {
+        const intervals = partitions[partition];
+        intervals.sort((a, b) => a.displayIndex - b.displayIndex || a.firstColumn - b.firstColumn);
+        let end = -1;
+        for (const span of intervals)
+            ends[partition].push((end = Math.max(end, span.lastDisplayIndex)));
+        Object.freeze(intervals);
     }
     const projection: SpanProjection = {
         revision,
+        retainedRowCapacity: new Set(
+            spans.filter((span) => span.rows.length > 1).map((span) => span.displayIndex),
+        ).size,
         spans: Object.freeze([...spans]),
         getSpanForCell(displayIndex, colId) {
             const column = columns.get(colId);
-            const spans = column && rows.get(displayIndex)?.[column.partition];
-            if (!column || !spans) return undefined;
-            const span = spans[firstIntersecting(spans, column.index)];
-            return span && span.firstColumn <= column.index ? span : undefined;
+            if (!column) return undefined;
+            const intervals = partitions[column.partition];
+            const maxima = ends[column.partition];
+            for (
+                let i = firstRowIntersection(maxima, displayIndex);
+                i < intervals.length && intervals[i].displayIndex <= displayIndex;
+                i++
+            ) {
+                const span = intervals[i];
+                if (
+                    span.lastDisplayIndex >= displayIndex &&
+                    span.firstColumn <= column.index &&
+                    span.lastColumn >= column.index
+                )
+                    return span;
+            }
+            return undefined;
         },
         getIntersectingSpans(displayIndex, partition, firstColumn, lastColumn) {
-            const spans = rows.get(displayIndex)?.[partition];
-            if (!spans || lastColumn < firstColumn) return EMPTY_INTERVALS;
-            const first = firstIntersecting(spans, firstColumn);
-            let end = first;
-            while (end < spans.length && spans[end].firstColumn <= lastColumn) end++;
-            if (first === end) return EMPTY_INTERVALS;
-            if (first === 0 && end === spans.length) return spans;
-            return Object.freeze(spans.slice(first, end));
+            return this.getIntersectingRectangles(
+                displayIndex,
+                displayIndex,
+                partition,
+                firstColumn,
+                lastColumn,
+            );
+        },
+        getIntersectingRectangles(firstRow, lastRow, partition, firstColumn, lastColumn) {
+            if (lastRow < firstRow || lastColumn < firstColumn) return EMPTY_INTERVALS;
+            const intervals = partitions[partition];
+            const maxima = ends[partition];
+            const result: Readonly<ProjectedSpan>[] = [];
+            for (
+                let i = firstRowIntersection(maxima, firstRow);
+                i < intervals.length && intervals[i].displayIndex <= lastRow;
+                i++
+            ) {
+                const span = intervals[i];
+                if (
+                    span.lastDisplayIndex >= firstRow &&
+                    span.firstColumn <= lastColumn &&
+                    span.lastColumn >= firstColumn
+                )
+                    result.push(span);
+            }
+            return result.length ? Object.freeze(result) : EMPTY_INTERVALS;
         },
     };
     return Object.freeze(projection);
 }
 
-function firstIntersecting(spans: readonly Readonly<ProjectedSpan>[], column: number): number {
-    let start = 0;
-    let end = spans.length;
-    while (start < end) {
-        const middle = (start + end) >>> 1;
-        if (spans[middle].lastColumn < column) start = middle + 1;
-        else end = middle;
+function firstRowIntersection(maxima: readonly number[], row: number): number {
+    let low = 0;
+    let high = maxima.length;
+    while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (maxima[middle] < row) low = middle + 1;
+        else high = middle;
     }
-    return start;
+    return low;
 }
 
 export function snapshotCellSpans(

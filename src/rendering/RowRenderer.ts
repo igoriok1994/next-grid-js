@@ -377,7 +377,24 @@ export class RowRenderer<T extends object> {
             this.activePivot = pivot;
             this.rowModelVersion++;
         }
-        this.releaseRowsOutside(rowRange, errors);
+        const spans = surfaces?.spans;
+        const retained = spans ? new Set<number>() : undefined;
+        if (spans && rowRange.last >= rowRange.first) {
+            const layout = this.columnModel.getLayoutSnapshot();
+            for (const partition of ['start', 'center', 'end'] as const) {
+                const columns =
+                    partition === 'center' ? columnRange : layout[partition].renderRange;
+                for (const span of spans.getIntersectingRectangles(
+                    rowRange.first,
+                    rowRange.last,
+                    partition,
+                    columns.first,
+                    columns.last,
+                ))
+                    retained!.add(span.displayIndex);
+            }
+        }
+        this.releaseRowsOutside(rowRange, errors, retained);
         if (rowRange.last < rowRange.first) {
             this.bindRowOwnership(rowRange);
             return this.createResult(errors);
@@ -387,11 +404,18 @@ export class RowRenderer<T extends object> {
         const mappingVersion = rowModel.getMappingVersion();
         const bindings = this.prepareBindings(columnRange, surfaces);
         const desired = new Set(bindings.map((binding) => binding.columnIndex));
-        const spans = surfaces?.spans;
         const spanLayout = spans ? this.columnModel.getLayoutSnapshot() : undefined;
         const renderOffset = this.getRowRenderOffset(verticalScroll);
         const contentEnabled = this.rowContent !== undefined || this.detailContent !== undefined;
-        for (let displayIndex = rowRange.first; displayIndex <= rowRange.last; displayIndex++) {
+        const ranks = retained
+            ? [...retained].filter((rank) => rank < rowRange.first || rank > rowRange.last)
+            : undefined;
+        if (ranks) {
+            for (let rank = rowRange.first; rank <= rowRange.last; rank++) ranks.push(rank);
+            ranks.sort((a, b) => a - b);
+        }
+        for (let rank = 0; rank < (ranks?.length ?? rowRange.last - rowRange.first + 1); rank++) {
+            const displayIndex = ranks?.[rank] ?? rowRange.first + rank;
             let slot = this.activeRows.get(displayIndex);
             if (!slot) {
                 slot = this.pool.acquireRow();
@@ -546,8 +570,17 @@ export class RowRenderer<T extends object> {
                     bindings,
                     spanLayout!,
                     surfaces!.centerCanvasWidth,
+                    displayIndex < rowRange.first || displayIndex > rowRange.last,
                 );
             const rowBindings = spanBinding?.bindings ?? bindings;
+            const multiRow =
+                spans &&
+                rowBindings.some((binding) => binding.span && binding.span.rows.length > 1);
+            if (Boolean(multiRow) !== Boolean(slot.spanAnchor)) {
+                for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end])
+                    element?.classList.toggle('grid-span-anchor-row', Boolean(multiRow));
+                slot.spanAnchor = Boolean(multiRow);
+            }
             this.syncCells(
                 slot,
                 displayIndex,
@@ -567,6 +600,17 @@ export class RowRenderer<T extends object> {
                 hierarchyRow,
             );
             if (surfaces) this.bindAriaOwnership(slot, rowBindings);
+            if (spans)
+                for (const binding of rowBindings) {
+                    if (!binding.span || binding.span.rows.length === 1) continue;
+                    const cell = slot.activeCells.get(binding.columnIndex)!;
+                    const height =
+                        this.getRowBottom(binding.span.lastDisplayIndex) -
+                        this.getRowTop(binding.span.displayIndex);
+                    const cssHeight = `${height}px`;
+                    if (cell.element.style.height !== cssHeight)
+                        cell.element.style.height = cssHeight;
+                }
             if (this.pinnedRows) {
                 for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end]) {
                     if (!element) continue;
@@ -671,10 +715,14 @@ export class RowRenderer<T extends object> {
         )
             return;
         const ids: string[] = [];
-        for (let index = range.first; index <= range.last; index++)
-            ids.push(this.activeRows.get(index)!.element.id);
-        if (ids.length) this.rowOwner.setAttribute('aria-owns', ids.join(' '));
-        else this.rowOwner.removeAttribute('aria-owns');
+        if (range.last >= range.first)
+            for (const [index, slot] of [...this.activeRows].sort(([a], [b]) => a - b))
+                if (slot.ariaOwns && index <= range.last) ids.push(slot.element.id);
+        const owns = ids.join(' ');
+        if (ids.length) {
+            if (this.rowOwner.getAttribute('aria-owns') !== owns)
+                this.rowOwner.setAttribute('aria-owns', owns);
+        } else this.rowOwner.removeAttribute('aria-owns');
         this.ownershipRange = { ...range };
     }
 
@@ -724,9 +772,14 @@ export class RowRenderer<T extends object> {
     private releaseRowsOutside(
         range: IndexRange,
         errors: (GridValueError | RowIdentityError)[],
+        retained: ReadonlySet<number> | undefined,
     ): void {
         for (const [displayIndex, slot] of this.activeRows) {
-            if (displayIndex < range.first || displayIndex > range.last) {
+            if (
+                (displayIndex < range.first || displayIndex > range.last) &&
+                !retained?.has(displayIndex)
+            ) {
+                this.ownershipRange = null;
                 this.rowContent?.release(slot, errors);
                 if (slot.detailContent) this.detailContent?.release(slot.detailContent, errors);
                 this.activeRows.delete(displayIndex);
@@ -782,6 +835,13 @@ export class RowRenderer<T extends object> {
         return this.uniformHeight === null
             ? this.rowGeometry!.offsetOf(this.rowGeometry!.slotOfDataRank(displayIndex)!)
             : displayIndex * this.uniformHeight;
+    }
+
+    private getRowBottom(displayIndex: number): number {
+        const height =
+            this.uniformHeight ??
+            this.rowGeometry!.heightOf(this.rowGeometry!.slotOfDataRank(displayIndex)!);
+        return this.getRowTop(displayIndex) + height;
     }
 
     private syncCells(
@@ -882,8 +942,12 @@ export class RowRenderer<T extends object> {
         if (column.kind === 'selection') cell.element.classList.add('grid-selection-column');
         cell.colId = column.colId;
         if (cell.span !== span) {
+            if (cell.span && cell.span.rows.length > 1) cell.element.style.height = '';
             if (span) cell.element.setAttribute('aria-colspan', String(span.colIds.length));
             else cell.element.removeAttribute('aria-colspan');
+            if (span && span.rows.length > 1)
+                cell.element.setAttribute('aria-rowspan', String(span.rows.length));
+            else cell.element.removeAttribute('aria-rowspan');
             cell.span = span;
         }
         cell.width = width;
@@ -949,6 +1013,7 @@ export class RowRenderer<T extends object> {
     private bindAriaOwnership(slot: RowSlot, bindings: readonly RowBinding<T>[]): void {
         if (!bindings.length) {
             if (slot.ariaDisplayIndex !== -1) {
+                this.ownershipRange = null;
                 for (const attribute of [
                     'role',
                     'aria-rowindex',
@@ -973,6 +1038,7 @@ export class RowRenderer<T extends object> {
         }
         const rowKey = pinned ? slot.pinnedKey! : slot.displayIndex;
         if (slot.ariaDisplayIndex !== slot.displayIndex) {
+            this.ownershipRange = null;
             slot.element.id = `${this.idPrefix}-row-${rowKey}`;
             slot.element.setAttribute('role', 'row');
             slot.element.setAttribute(

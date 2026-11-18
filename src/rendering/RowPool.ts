@@ -12,6 +12,8 @@ export interface CellSlot {
     span?: Readonly<ProjectedSpan>;
     rangeTop?: string;
     rangeBottom?: string;
+    rangeStart?: string;
+    rangeEnd?: string;
     element: HTMLElement;
     content: HTMLElement | null;
     columnIndex: number;
@@ -51,6 +53,7 @@ export interface RowSelectionSlot {
 }
 
 export interface RowSlot {
+    spanAnchor?: boolean;
     element: HTMLElement;
     inUse: boolean;
     displayIndex: number;
@@ -190,6 +193,11 @@ export class RowPool {
         slot.height = -1;
         slot.ariaOwns = null;
         slot.ariaDisplayIndex = -1;
+        if (slot.spanAnchor) {
+            for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end])
+                element?.classList.remove('grid-span-anchor-row');
+            slot.spanAnchor = false;
+        }
         if (slot.pinnedAddress) {
             slot.pinnedAddress = undefined;
             slot.pinnedKey = undefined;
@@ -430,8 +438,11 @@ export class RowPool {
     private resetCell(cell: CellSlot): void {
         cell.rangeTop = undefined;
         cell.rangeBottom = undefined;
+        cell.rangeStart = undefined;
+        cell.rangeEnd = undefined;
         if (cell.span) {
             cell.element.removeAttribute('aria-colspan');
+            cell.element.removeAttribute('aria-rowspan');
             cell.span = undefined;
         }
         cell.columnIndex = -1;

@@ -9,6 +9,8 @@ import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel.ts';
 import type { RowIdentityModel } from '../model/RowIdentityModel';
 import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
 import type { RealRowParams } from '../types/layout';
+import type { RowGeometry } from '../rendering/RowGeometry';
+import type { FocusRowProjection } from '../model/FocusModel';
 import {
     createSpanProjection,
     EMPTY_CELL_SPAN_STATE,
@@ -38,7 +40,16 @@ export interface StagedSpanRows<T extends object> {
 }
 
 export type ResolvedSpanRow = Readonly<SpanIdentityWitness> &
-    (Readonly<{ displayIndex: number; reason?: never }> | Readonly<{ reason: RowSuppression }>);
+    (
+        | Readonly<{
+              displayIndex: number;
+              sibling?: number | null;
+              geometrySlot?: number;
+              focusRow?: Readonly<FocusRowProjection>;
+              reason?: never;
+          }>
+        | Readonly<{ reason: RowSuppression }>
+    );
 
 export interface SpanRowLookup<T extends object> {
     readonly rows: OwnedRowModel<T>;
@@ -48,6 +59,7 @@ export interface SpanRowLookup<T extends object> {
     readonly isFilteredOut?: (sourceIndex: number) => boolean;
     readonly isFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
     readonly staged?: Readonly<StagedSpanRows<T>>;
+    readonly geometry?: RowGeometry;
 }
 
 /** Resolve only the declared real row against a command-owned view. */
@@ -148,7 +160,23 @@ export function resolveSpanRow<T extends object>(
               sourceIndex,
               reason: lookup.isFilteredOut?.(sourceIndex) ? 'rowMissing' : 'page',
           }
-        : { identity: key, sourceIndex, displayIndex };
+        : {
+              identity: key,
+              sourceIndex,
+              displayIndex,
+              sibling: hierarchy?.getDisplayRow(displayIndex)?.node.parentHandle ?? null,
+              geometrySlot: lookup.geometry?.slotOfDataRank(displayIndex),
+              focusRow: Object.freeze(
+                  structuralKey
+                      ? { displayIndex, node: { kind: 'node' as const, key: structuralKey } }
+                      : {
+                            displayIndex,
+                            rowId: identity.hasExplicitIdentity()
+                                ? (rowId ?? null)
+                                : String(sourceIndex),
+                        },
+              ),
+          };
 }
 
 function stableMemberId(address: Readonly<RealRowAddress>): string | undefined {
@@ -233,6 +261,8 @@ export interface ResolvedSpanColumn {
 }
 
 export interface SpanPreparationContext {
+    readonly allowRowSpans?: boolean;
+    readonly rowSpansSupported?: boolean;
     readonly sourceEpoch: string;
     readonly pivot: boolean;
     readonly resumeStableMembers?: boolean;
@@ -313,7 +343,13 @@ export class GridSpanCommands {
                             ),
                         )
                       : EMPTY.declarations
-                : snapshotColumnSpans(declarations);
+                : context.allowRowSpans
+                  ? snapshotCellSpans(declarations)
+                  : snapshotColumnSpans(declarations);
+        if (context.rowSpansSupported === false && proposed.some(({ rows }) => rows.length > 1))
+            throw new Error(
+                'Multi-row cell spans require local real rows; remote row spans are unsupported',
+            );
         const sameDeclarations =
             sameEpoch &&
             (proposed === base.declarations ||
@@ -374,52 +410,71 @@ export class GridSpanCommands {
     ): Readonly<SpanSnapshot> {
         const base = this.accepted;
         const identities = new Map<string, Readonly<SpanIdentityWitness>>();
-        const covered = new Map<string, Set<string>>();
+        const covered = new Map<string, ReadonlySet<string>[]>();
         const intervals: Readonly<ProjectedSpan>[] = [];
         const suppressed: CellSpanState['suppressed'][number][] = [];
         for (const declaration of declarations) {
-            const { spanId, anchor, colIds } = declaration;
-            const rowKey = realRowAddressKey(anchor.row);
-            const previous =
-                base.epoch === context.sourceEpoch || context.resumeStableMembers
-                    ? base.identities.get(rowKey)
-                    : undefined;
-            const addressEpoch = getAddressEpoch(anchor.row);
-            const stale = addressEpoch !== undefined && addressEpoch !== context.sourceEpoch;
-            const row =
-                stale || context.pivot ? undefined : context.resolveRow(anchor.row, previous);
-            const identity = previous?.identity ?? row?.identity;
-            if (identity !== undefined)
-                identities.set(rowKey, {
-                    identity,
-                    sourceIndex:
-                        row?.identity === identity
-                            ? (row?.sourceIndex ?? previous?.sourceIndex)
-                            : previous?.sourceIndex,
-                });
-            const key = identity ?? rowKey;
-            let members = covered.get(key);
-            if (!members) {
-                members = new Set<string>();
-                covered.set(key, members);
-            }
-            for (const colId of colIds) {
-                if (members.has(colId)) throw new Error(`Cell spans overlap at "${spanId}"`);
-                members.add(colId);
-            }
+            const { spanId, colIds } = declaration;
+            const columns = new Set(colIds);
+            const resolved: ResolvedSpanRow[] = [];
+            let reason: CellSpanSuppressionReason | undefined;
+            for (const address of declaration.rows) {
+                const rowKey = realRowAddressKey(address);
+                const previous =
+                    base.epoch === context.sourceEpoch || context.resumeStableMembers
+                        ? base.identities.get(rowKey)
+                        : undefined;
+                const addressEpoch = getAddressEpoch(address);
+                const stale = addressEpoch !== undefined && addressEpoch !== context.sourceEpoch;
+                const row =
+                    stale || context.pivot ? undefined : context.resolveRow(address, previous);
+                const identity = previous?.identity ?? row?.identity;
+                if (identity !== undefined)
+                    identities.set(rowKey, {
+                        identity,
+                        sourceIndex:
+                            row?.identity === identity
+                                ? (row?.sourceIndex ?? previous?.sourceIndex)
+                                : previous?.sourceIndex,
+                    });
+                const key = identity ?? rowKey;
+                let owners = covered.get(key);
+                if (!owners) covered.set(key, (owners = []));
+                if (owners.some((previous) => colIds.some((colId) => previous.has(colId))))
+                    throw new Error(`Cell spans overlap at "${spanId}"`);
+                // Each declared row references one shared column set. Never materialize
+                // rows x columns just to detect an overlap, including suppressed spans.
+                owners.push(columns);
 
-            const rowReason = stale
-                ? 'sourceEpoch'
-                : context.pivot
-                  ? 'synthetic'
-                  : !row || row.identity !== identity
-                    ? 'rowMissing'
-                    : row.reason;
-            if (rowReason !== undefined || !row || row.reason !== undefined) {
-                suppressed.push(Object.freeze({ spanId, reason: rowReason ?? 'rowMissing' }));
+                const rowReason = stale
+                    ? 'sourceEpoch'
+                    : context.pivot
+                      ? 'synthetic'
+                      : !row || row.identity !== identity
+                        ? 'rowMissing'
+                        : row.reason;
+                reason = preferredReason(reason, rowReason);
+                if (row && row.reason === undefined) resolved.push(row);
+            }
+            if (reason !== undefined || resolved.length !== declaration.rows.length) {
+                suppressed.push(Object.freeze({ spanId, reason: reason ?? 'rowMissing' }));
                 continue;
             }
-            const interval = projectSpan(declaration, row.displayIndex, context);
+            const first = resolved[0];
+            if (first.reason !== undefined) throw new Error('Unresolved span anchor');
+            for (const [index, member] of resolved.entries()) {
+                if (member.reason !== undefined) continue;
+                if (member.displayIndex !== first.displayIndex + index)
+                    reason = preferredReason(reason, 'rowOrder');
+                if (member.sibling !== first.sibling) reason = preferredReason(reason, 'sibling');
+                if (
+                    first.geometrySlot !== undefined &&
+                    member.geometrySlot !== first.geometrySlot + index
+                )
+                    reason = preferredReason(reason, 'detail');
+            }
+            const interval =
+                reason ?? projectSpan(declaration, first.displayIndex, context, first.focusRow);
             if (typeof interval === 'string')
                 suppressed.push(Object.freeze({ spanId, reason: interval }));
             else intervals.push(interval);
@@ -463,6 +518,33 @@ export class GridSpanCommands {
     }
 }
 
+const SUPPRESSION_ORDER: readonly CellSpanSuppressionReason[] = [
+    'sourceEpoch',
+    'rowMissing',
+    'synthetic',
+    'unloaded',
+    'fullWidth',
+    'detail',
+    'page',
+    'sibling',
+    'rowOrder',
+    'columnMissing',
+    'columnOrder',
+    'partition',
+    'checkbox',
+];
+
+function preferredReason(
+    previous: CellSpanSuppressionReason | undefined,
+    next: CellSpanSuppressionReason | undefined,
+): CellSpanSuppressionReason | undefined {
+    return next === undefined ||
+        (previous !== undefined &&
+            SUPPRESSION_ORDER.indexOf(previous) <= SUPPRESSION_ORDER.indexOf(next))
+        ? previous
+        : next;
+}
+
 function getAddressEpoch(address: Readonly<RealRowAddress>): string | undefined {
     if (address.kind === 'source') return address.dataEpoch;
     if (address.kind === 'node' && address.key.kind === 'data') {
@@ -476,6 +558,7 @@ function projectSpan(
     declaration: Readonly<CellSpan>,
     displayIndex: number,
     context: Readonly<SpanPreparationContext>,
+    anchorRow?: Readonly<FocusRowProjection>,
 ): Readonly<ProjectedSpan> | CellSpanSuppressionReason {
     const columns = declaration.colIds.map(context.resolveColumn);
     if (columns.some((column) => column === undefined)) return 'columnMissing';
@@ -483,12 +566,17 @@ function projectSpan(
     if (columns.some((column, index) => column!.order !== first.order + index))
         return 'columnOrder';
     if (columns.some((column) => column!.partition !== first.partition)) return 'partition';
-    if (context.checkboxColId && declaration.colIds.indexOf(context.checkboxColId) > 0)
+    if (
+        context.checkboxColId &&
+        declaration.colIds.indexOf(context.checkboxColId) >= (declaration.rows.length > 1 ? 0 : 1)
+    )
         return 'checkbox';
     const last = columns[columns.length - 1]!;
     return Object.freeze({
         ...declaration,
         displayIndex,
+        lastDisplayIndex: displayIndex + declaration.rows.length - 1,
+        ...(anchorRow ? { anchorRow } : {}),
         partition: first.partition,
         firstColumn: first.index,
         lastColumn: last.index,
@@ -508,6 +596,7 @@ function sameGeometry(
             return (
                 previous.spanId === next.spanId &&
                 previous.displayIndex === next.displayIndex &&
+                previous.lastDisplayIndex === next.lastDisplayIndex &&
                 previous.partition === next.partition &&
                 previous.firstColumn === next.firstColumn &&
                 previous.lastColumn === next.lastColumn &&
