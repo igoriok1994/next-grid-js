@@ -159,8 +159,11 @@ export class GridDetailGeometryController {
         const ranks = ordered.map((entry) => entry.rank);
         const values = ordered.map((entry) => heights.get(entry.key) ?? services.estimate);
         const revision = Math.max(version + 1, base.geometry.revision);
+        // An empty overlay still carries the monotonic revision so cached geometry cannot be revived.
         const compose = (body: RowGeometry): RowGeometry =>
-            ordered.length ? new DetailRowGeometry(body, ranks, values, revision) : body;
+            ordered.length || body.revision < revision
+                ? new DetailRowGeometry(body, ranks, values, revision)
+                : body;
         const geometry = compose(base.geometry);
         let committedGeometry: RowGeometry | null = null;
         let applied = false;

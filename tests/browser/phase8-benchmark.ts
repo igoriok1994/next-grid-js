@@ -134,7 +134,7 @@ function audit(
     for (const element of elements) {
         const reserve = belongs.get(element);
         if (reserve) counts[reserve]++;
-        else if (element.closest('[data-phase8-app]')) counts.renderers++;
+        else if (ownsRenderer(element, root)) counts.renderers++;
         else if (
             element.closest(
                 '.grid-header-cell,.grid-header-group-cell,.grid-header-row,.grid-header-group-row',
@@ -153,6 +153,12 @@ function audit(
     counts.controls =
         bodyControls.groupToggle + bodyControls.groupLabel + bodyControls.detailToggle;
     return { counts, elements, text: text.size, comments: comments.size, bodyControls };
+}
+
+// Retained renderers may be detached; an attached app outside this grid belongs to an outer one.
+function ownsRenderer(element: Element, root: HTMLElement): boolean {
+    const app = element.closest('[data-phase8-app]');
+    return app !== null && (!app.isConnected || root.contains(app));
 }
 
 function inventory(fixture: ReturnType<typeof createFixture>, id: string): Inventory {

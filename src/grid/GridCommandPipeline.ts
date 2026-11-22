@@ -964,6 +964,8 @@ export class GridCommandPipeline<T extends object> {
             {
                 spanDeclarations: declarations,
                 spanRowReserve: spans.projection.retainedRowCapacity,
+                // Declarations change cell ownership, not row order or callback inputs.
+                heightUnchanged: true,
             },
         );
         let selection: Readonly<SelectionChange> | null = null;
@@ -3857,10 +3859,20 @@ export class GridCommandPipeline<T extends object> {
                 );
             } else {
                 const state = this.stateModel.getCommittedState();
+                // Supplied pins neither reorder rows nor change their data, so heights stay accepted.
                 const presentation = this.preparePresentation(
                     state,
                     null,
                     this.captureDisplayedRowCount(),
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    { heightUnchanged: true },
                 );
                 if (presentation.pinnedRows?.snapshot === presentation.pinnedRows?.previous) return;
                 const focus = this.prepareRegionFocusReconcile(
@@ -3911,6 +3923,9 @@ export class GridCommandPipeline<T extends object> {
             undefined,
             undefined,
             this.getClientHierarchy() ?? undefined,
+            undefined,
+            // Column state never changes row order, membership or height callback inputs.
+            { heightUnchanged: true },
         );
         const focus = pending
             ? pending.focus
@@ -9435,6 +9450,7 @@ export class GridCommandPipeline<T extends object> {
             spanRowReserve?: number;
             spanHierarchy?: HierarchyAddressView<T> | null;
             resumeSpanRows?: Readonly<StagedSpanRows<T>>;
+            heightUnchanged?: true;
         }>,
     ): Readonly<PreparedPresentation<T>> {
         const pivot = advanced && 'pivot' in advanced ? advanced.pivot : this.getPivotView();
@@ -9462,6 +9478,7 @@ export class GridCommandPipeline<T extends object> {
             ...(this.hooks.prepareRowHeights
                 ? { heightOwner: model, heightRows: model }
                 : undefined),
+            ...(advanced?.heightUnchanged ? { heightUnchanged: true as const } : undefined),
             ...(this.hooks.detailEnabled
                 ? {
                       heightIdentity:

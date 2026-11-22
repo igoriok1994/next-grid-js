@@ -1,5 +1,15 @@
 import { expect, test } from '@playwright/test';
 
+// Uncaught page errors must fail the regression even when its probe result still matches.
+const pageErrors: string[] = [];
+test.beforeEach(({ page }) => {
+    pageErrors.length = 0;
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+});
+test.afterEach(() => {
+    expect(pageErrors).toEqual([]);
+});
+
 test('future presentation reads live scrollbar style before attaching its probe', async ({
     page,
 }) => {

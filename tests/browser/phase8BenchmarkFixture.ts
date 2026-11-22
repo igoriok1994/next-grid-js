@@ -619,8 +619,62 @@ export function createFixture(
                 'first pivot aggregate matches source formula',
             );
         }
-        if (fixture === 'V' && operation === 'reset64')
-            invariant(heightAdds.size === 64, '64 height invalidations');
+        if (fixture === 'V') {
+            // Every bound row must carry the height its callback currently reports.
+            const bound = host.querySelectorAll<HTMLElement>(
+                '.grid-body-center-content .grid-row[data-source-index]',
+            );
+            invariant(bound.length > 0, 'bound rows exist for height verification');
+            for (const element of bound) {
+                const sourceIndex = Number(element.dataset.sourceIndex);
+                invariant(
+                    parseFloat(element.style.height) === height(sourceIndex, rows[sourceIndex]),
+                    `row ${sourceIndex} uses its callback height`,
+                );
+            }
+            const idAt = (index: number): string | undefined => {
+                const row = target.getRowAddress(index);
+                return row && 'rowId' in row ? row.rowId : undefined;
+            };
+            if (operation === 'filter') {
+                const even = rows.filter((row) => row.c3 % 2 === 0);
+                invariant(idAt(0) === even[0].id, 'filter keeps the first matching row first');
+                invariant(idAt(even.length - 1) === even.at(-1)!.id, 'filter keeps all matches');
+                invariant(idAt(even.length) === undefined, 'filter removes non-matching rows');
+            }
+            if (operation === 'sort') {
+                const first = rows.reduce((best, row) => (row.c3 < best.c3 ? row : best));
+                invariant(idAt(0) === first.id, 'ascending sort starts with the stable minimum');
+                invariant(idAt(rows.length - 1) !== undefined, 'sort retains every row');
+            }
+            if (operation === 'reset64')
+                invariant(heightAdds.size === 64, '64 height invalidations');
+        }
+        if (fixture === 'P' && operation === 'replace')
+            invariant(
+                target.getPinnedRows('top')[0].data.c2 === rows[0].c2 + 1,
+                'replacement pin carries its new data',
+            );
+        if (isTotals) {
+            const totals = target.getState().pinnedTotals;
+            invariant(
+                totals !== false &&
+                    totals.group === 'top' &&
+                    totals.grand === 'bottom' &&
+                    totals.placement === (operation === 'totals-copy' ? 'copy' : 'move'),
+                'pinned totals configuration is the one requested',
+            );
+        }
+        if (fixture === 'N' && operation === 'dispose')
+            invariant(!child, 'nested grid is disposed with its detail');
+        if (fixture === 'N' && operation !== 'dispose') {
+            invariant(child, 'nested grid exists');
+            const row = child.getRowAddress(0);
+            invariant(row && 'rowId' in row && row.rowId === 'child:0', 'child grid owns its rows');
+            invariant(child.getRowAddress(999) !== null, 'child grid has all 1000 rows');
+            invariant(child.getRowAddress(1000) === null, 'child grid has no extra rows');
+            invariant(child.getColumnState().columns.length === 3, 'child grid has 3 columns');
+        }
         if (fixture === 'X') {
             invariant(
                 JSON.stringify(target.getColumnState()) === savedColumns,
@@ -630,6 +684,13 @@ export function createFixture(
             invariant(present('detail'), 'restored detail expansion');
         }
         if (fixture === 'XQ') {
+            const spanState = target.getCellSpanState();
+            invariant(
+                operation === 'enter'
+                    ? spanState.active.length === 0
+                    : spanState.active.length === 10,
+                'spans are suspended in pivot and restored in source mode',
+            );
             invariant(
                 target.getPivotState().enabled === (operation === 'enter'),
                 'pivot transition',

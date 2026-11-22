@@ -3107,7 +3107,8 @@ export class Grid<T extends object> implements GridApi<T> {
         }
         if (candidate.heightHierarchy) return heights.prepareHierarchy(candidate.heightHierarchy);
         const rows = candidate.heightRows ?? this.commandPipeline.getRowModel();
-        if (candidate.heightRepair) {
+        if (candidate.heightRepair || candidate.heightUnchanged) {
+            // Same projection stamp and count: keep the accepted geometry instead of re-reading rows.
             const repair = heights.prepareRepair(candidate.rowCount);
             if (repair) return repair;
         }

@@ -726,3 +726,15 @@ function verifyAsyncSourceBatch(
         measurements.destroy();
     }
 }
+
+test('measurement capacity never drops below the retained causal roster when the viewport shrinks', () => {
+    let capacity = 3000;
+    const content = new GridRowContentController<Row>(() => capacity);
+    for (let i = 0; i < 2500; i++) assert.ok(content.getCausalEpoch(String(i), 'data:1'));
+    capacity = 100;
+    const measurements = new RowHeightMeasurements(8, 100, 2);
+    assert.ok(content.getMeasurementCapacity() >= content.getMetadataCounts().causal);
+    measurements.setEpochCapacity(content.getMeasurementCapacity());
+    content.destroy();
+    measurements.destroy();
+});

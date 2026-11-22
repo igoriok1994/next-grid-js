@@ -637,6 +637,48 @@ test('real keyboard navigation and repeated pivot lifecycles retain bounded pool
     expect(result.wrong).toBe(0);
 });
 
+test('pivot result focus paints from an unfocused state and reaches a pinned pivot total', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html?initial&heights&pins');
+    await expect(page.locator('#status')).toHaveText('ready');
+    await expect(page.locator('.grid-pinned-rows-bottom [role=row]')).toHaveCount(1);
+    await expect(page.locator('.grid-focus-active')).toHaveCount(0);
+    const focused = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const first = f.grid.getDisplayedPivotNode(0)!;
+        const colId = f
+            .snapshot()
+            .columns.columns.find((column) => column.colId.startsWith('["pivotColumn"'))!.colId;
+        return f.grid.setFocusedPivotCell({
+            row: first.address,
+            column: { kind: 'pivotColumn', schemaKey: first.address.key.schemaKey, colId },
+        });
+    });
+    expect(focused).toBe(true);
+    // Before the fix hasBodyFocus ignored pivot positions, so no cell was ever painted.
+    await expect(page.locator('.grid-body-viewport .grid-focus-active')).toHaveCount(1);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const root = document.querySelector<HTMLElement>('.grid-interaction-root')!;
+        root.focus();
+        const last = f.grid.getPivotCounts()!.pageRows - 1;
+        const node = f.grid.getDisplayedPivotNode(last)!;
+        const colId = f
+            .snapshot()
+            .columns.columns.find((column) => column.colId.startsWith('["pivotColumn"'))!.colId;
+        f.grid.setFocusedPivotCell({
+            row: node.address,
+            column: { kind: 'pivotColumn', schemaKey: node.address.key.schemaKey, colId },
+        });
+    });
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('.grid-pinned-rows-bottom .grid-focus-active')).toHaveCount(1);
+    expect(errors).toEqual([]);
+});
+
 test('source full-width focus is suspended and restored without becoming pivot content', async ({
     page,
 }) => {

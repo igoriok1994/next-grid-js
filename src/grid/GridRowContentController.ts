@@ -352,7 +352,8 @@ export class GridRowContentController<T extends object> {
     };
 
     getMeasurementCapacity(): number {
-        return Math.max(2048, this.getCapacity());
+        // The roster survives unmount, so a smaller viewport must not shrink capacity below it.
+        return Math.max(2048, this.getCapacity(), this.causal.size);
     }
 
     /** Scalar causal roster survives unmount and value-cache eviction; only external invalidation retires it. */

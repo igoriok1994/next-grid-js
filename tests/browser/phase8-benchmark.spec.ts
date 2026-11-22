@@ -223,4 +223,35 @@ if (mode === 'smoke' && !chosen) {
         expect(result.seen).toEqual(['frame', 'mutation', 'promise/microtask', 'resize']);
         expect(result.timing).toEqual({ command: 6, continuation: 41, render: 4 });
     });
+
+    test('WP12 CPU long tasks are delivered once, by callback or takeRecords', async ({ page }) => {
+        await page.goto('/phase8-benchmark.html?memory&smoke');
+        await page.waitForFunction(() => Boolean(window.phase8Benchmark));
+        const result = await page.evaluate(async () => {
+            if (!PerformanceObserver.supportedEntryTypes.includes('longtask')) return null;
+            const nextTask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+            const observed: PerformanceEntry[] = [];
+            const observer = new PerformanceObserver((list) => observed.push(...list.getEntries()));
+            observer.observe({ type: 'longtask' });
+            await nextTask();
+            const began = performance.now();
+            // The entry exists only after the busy task ends, so run it as its own task.
+            await new Promise<void>((resolve) =>
+                setTimeout(() => {
+                    const end = performance.now() + 120;
+                    while (performance.now() < end);
+                    resolve();
+                }, 0),
+            );
+            await nextTask();
+            // Mirrors measureCase: undelivered records are appended after the final task hop.
+            observed.push(...observer.takeRecords());
+            observer.disconnect();
+            return observed.map(({ startTime, duration }) => ({ startTime, duration, began }));
+        });
+        test.skip(result === null, 'Long task entries are unavailable in this browser');
+        expect(result!.length).toBe(1);
+        expect(result![0].duration).toBeGreaterThanOrEqual(50);
+        expect(result![0].startTime + result![0].duration).toBeGreaterThan(result![0].began);
+    });
 }

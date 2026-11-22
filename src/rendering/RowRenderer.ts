@@ -1092,12 +1092,14 @@ export class RowRenderer<T extends object> {
             ids?.push(cell.ariaId!);
         }
         if (!ids) return;
-        slot.ariaCellCount = bindings.length;
         const owns = ids.join(' ');
         if (slot.ariaOwns !== owns) {
+            // Cell caches already moved on; a failed write must force a full rebuild next frame.
+            slot.ariaOwns = null;
             slot.element.setAttribute('aria-owns', owns);
             slot.ariaOwns = owns;
         }
+        slot.ariaCellCount = bindings.length;
     }
 
     private bindCellContent(

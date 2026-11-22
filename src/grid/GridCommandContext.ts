@@ -66,6 +66,8 @@ export interface GridPresentationCandidate<T extends object> {
     readonly detailChange?: PreparedDetailChange;
     readonly heightIdentity?: RowIdentityModel<T>;
     readonly heightRows?: OwnedRowModel<T>;
+    /** Set only by commands that cannot change row order, membership, data or callbacks (supplied pins). */
+    readonly heightUnchanged?: true;
     readonly heightHierarchy?: ClientHierarchy<T> | RemoteHierarchyView<T>;
     readonly heightOwner?: object;
     readonly heightReserveKeys?: ReadonlySet<string>;
