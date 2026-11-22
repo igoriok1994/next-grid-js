@@ -51,13 +51,12 @@ export function discoverPivotSchema<T extends object>(
     let keyReads = 0;
     let sourceRows = 0;
     for (let sourceIndex = 0; sourceIndex < count; sourceIndex++) {
-        const data = input.runCallback(() => input.rowModel.getSourceRow(sourceIndex));
+        // The model read is internal; only value and key callbacks need the staleness guard.
+        const data = input.rowModel.getSourceRow(sourceIndex);
         if (data === undefined) continue;
         sourceRows++;
-        const path = columns.map((column) => {
-            keyReads++;
-            return readPivotSegment(input, column, data, sourceIndex, 'pivot');
-        });
+        keyReads += columns.length;
+        const path = readPivotSegments(input, columns, data, sourceIndex, 'pivot');
         let tuple = root;
         for (const segment of path) {
             let next = tuple.children.get(segment);
@@ -115,6 +114,42 @@ export function discoverPivotSchema<T extends object>(
         pivotPaths: Object.freeze(paths),
     });
     return { schema, pathsByRow, keyReads, sourceRows };
+}
+
+/** Reads every key of one row under a single guarded callback frame, then encodes them. */
+export function readPivotSegments<T extends object>(
+    input: Readonly<PivotWorkInput<T>>,
+    columns: readonly Readonly<NormalizedColumn<T>>[],
+    data: T,
+    sourceIndex: number,
+    axis: PivotKeyParams<T>['axis'],
+): string[] {
+    const getter = input.pivotKeyGetter;
+    const raw = input.runCallback(() => {
+        const keys = new Array<unknown>(columns.length);
+        for (let index = 0; index < columns.length; index++) {
+            const column = columns[index];
+            const value = input.valueService.getValue(column, data, sourceIndex);
+            keys[index] = getter
+                ? getter(Object.freeze({ data, colId: column.colId, sourceIndex, value, axis }))
+                : value;
+        }
+        return keys;
+    });
+    const segments = new Array<string>(columns.length);
+    for (let index = 0; index < columns.length; index++) {
+        try {
+            segments[index] = encodeHierarchyKey(raw[index]);
+        } catch (cause) {
+            throw Object.assign(
+                new TypeError(
+                    `Invalid pivot key for "${columns[index].colId}" at source row ${sourceIndex}`,
+                ),
+                { cause },
+            );
+        }
+    }
+    return segments;
 }
 
 export function readPivotSegment<T extends object>(

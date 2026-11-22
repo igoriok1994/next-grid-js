@@ -22,7 +22,7 @@ import {
 } from '../hierarchy/AggregateBuiltIns.ts';
 import { snapshotAggregateRegistry } from '../hierarchy/HierarchyNormalization.ts';
 import { requirePivotSourceColumn } from './PivotNormalization.ts';
-import { comparePivotPaths, discoverPivotSchema, readPivotSegment } from './PivotSchema.ts';
+import { comparePivotPaths, discoverPivotSchema, readPivotSegments } from './PivotSchema.ts';
 import type {
     PivotWorkInput,
     PivotAggregateGroup,
@@ -151,12 +151,12 @@ export function foldPivotAggregates<T extends object>(
             (!matched && config.aggregationScope === 'filtered')
         )
             continue;
-        const data = input.runCallback(() => input.rowModel.getSourceRow(sourceIndex))!;
+        const data = input.rowModel.getSourceRow(sourceIndex)!;
         const destinations: Group[] = [];
         let parent = root;
-        for (const column of groupColumns) {
-            keyReads++;
-            const segment = readPivotSegment(input, column, data, sourceIndex, 'rowGroup');
+        keyReads += groupColumns.length;
+        const segments = readPivotSegments(input, groupColumns, data, sourceIndex, 'rowGroup');
+        for (const segment of segments) {
             let group = parent.children.get(segment);
             if (!group) {
                 group = {
@@ -189,15 +189,16 @@ export function foldPivotAggregates<T extends object>(
             offset = tupleOffsets.get(JSON.stringify(path))!;
             offsetsByPath.set(path, offset);
         }
-        const data = input.runCallback(() => input.rowModel.getSourceRow(sourceIndex))!;
+        const data = input.rowModel.getSourceRow(sourceIndex)!;
         const values = new Map<string, unknown>();
-        for (const [id, { column, custom }] of sourceColumns) {
-            valueReads++;
-            const value = input.runCallback(() =>
-                input.valueService.getValue(column, data, sourceIndex),
-            );
-            values.set(id, custom ? input.runCallback(() => copyCallbackValue(value)) : value);
-        }
+        valueReads += sourceColumns.size;
+        // One guarded frame per row covers every value getter and custom-value copy.
+        input.runCallback(() => {
+            for (const [id, { column, custom }] of sourceColumns) {
+                const value = input.valueService.getValue(column, data, sourceIndex);
+                values.set(id, custom ? copyCallbackValue(value) : value);
+            }
+        });
         for (const destination of destinations) {
             measures.forEach(({ measure, initial }, index) => {
                 const value = values.get(measure.colId);
