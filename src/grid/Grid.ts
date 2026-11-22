@@ -2736,7 +2736,8 @@ export class Grid<T extends object> implements GridApi<T> {
             spanRowReserve:
                 candidate.spanRowReserve ??
                 this.commandPipeline.getSpanProjection().retainedRowCapacity,
-            headerRowCount: groups ? groups.getDepth() + 1 : this.headerRowCount,
+            // Without a schema change the probe must keep the live header's theme styles.
+            headerRowCount: groups ? groups.getDepth() + 1 : undefined,
         };
         if (!candidate.pinnedRows && this.commandPipeline.getPinnedRowsSnapshot()) {
             const view = candidate.heightHierarchy ?? this.commandPipeline.getHierarchyView();
@@ -2944,22 +2945,36 @@ export class Grid<T extends object> implements GridApi<T> {
     ): void {
         const rowModel = this.commandPipeline.getRowModel();
         const counts = this.commandPipeline.getHierarchyCounts();
+        const pivotView = this.commandPipeline.getPivotView();
+        const pivotCounts = pivotView?.getCounts();
         this.footerRenderer.render(
             state.pagination,
-            counts?.visibleNodes ?? rowModel.getTotalRowCount(),
+            pivotCounts?.bodyRows ?? counts?.visibleNodes ?? rowModel.getTotalRowCount(),
             this.columnModel.getLayoutSnapshot().pinBudgetExceeded,
             this.hasEstimatedCount(),
             this.committedMetrics?.pinnedRows?.recoveryVisible ?? false,
         );
         this.overlayRenderer.render(
             resolveOverlayState({
-                sourceRowCount: counts ? counts.sourceRows : rowModel.getSourceRowCount(),
-                totalRowCount: counts ? counts.eligibleRows : rowModel.getTotalRowCount(),
-                rowCount: counts
-                    ? counts.eligibleRows === null
+                sourceRowCount: pivotCounts
+                    ? pivotCounts.sourceRows
+                    : counts
+                      ? counts.sourceRows
+                      : rowModel.getSourceRowCount(),
+                totalRowCount: pivotView
+                    ? pivotView.getEligibleRowCountForOverlay()
+                    : counts
+                      ? counts.eligibleRows
+                      : rowModel.getTotalRowCount(),
+                rowCount: pivotCounts
+                    ? pivotCounts.matchingRows === null
                         ? null
-                        : Math.min(counts.eligibleRows, this.displayedRowCount)
-                    : rowModel.getDisplayedRowCount(),
+                        : Math.min(pivotCounts.matchingRows, pivotCounts.pageRows)
+                    : counts
+                      ? counts.eligibleRows === null
+                          ? null
+                          : Math.min(counts.eligibleRows, this.displayedRowCount)
+                      : rowModel.getDisplayedRowCount(),
                 ...this.getRemoteOverlayFlags(state),
             }),
         );

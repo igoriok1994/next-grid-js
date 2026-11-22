@@ -1,4 +1,5 @@
 import { assertAdvancedPoolLimits, assertSafeCapacity } from './LayoutCapacity.ts';
+import { writeCellText } from './CellText.ts';
 import type { ProjectedSpan } from '../model/SpanIndex';
 
 export type RowSurface = 'start' | 'center' | 'end';
@@ -64,6 +65,7 @@ export interface RowSlot {
     freeCells: CellSlot[];
     fragments: RowFragmentContainers | null;
     ariaOwns: string | null;
+    ariaCellCount: number;
     ariaDisplayIndex: number;
     selection: RowSelectionSlot | null;
     hierarchy: { readonly toggle: HTMLButtonElement; readonly label: HTMLSpanElement } | null;
@@ -82,6 +84,8 @@ export interface RowContentSlot {
     contentInner?: HTMLElement;
 }
 
+type DetailPoolMode = false | 'active' | 'suspended';
+
 export class RowPool {
     private slots: RowSlot[] = [];
     private freeRows: RowSlot[] = [];
@@ -89,6 +93,7 @@ export class RowPool {
     private hierarchyEnabled = false;
     private contentEnabled = false;
     private detailEnabled = false;
+    private detailControlsEnabled = false;
     private readonly rowSelectionEnabled: boolean;
     private readonly showCheckbox: boolean;
     private readonly rendererContent: boolean;
@@ -128,8 +133,10 @@ export class RowPool {
         fragments?: RowFragmentContainers,
         hierarchy = false,
         contentContainer?: HTMLElement,
-        detail = false,
+        detailMode: DetailPoolMode = false,
     ): void {
+        const detail = detailMode !== false;
+        const detailControls = detailMode === 'active' && contentContainer !== undefined;
         this.assertCanEnsureCapacity(
             requiredRows,
             requiredCellsPerRow,
@@ -138,10 +145,7 @@ export class RowPool {
         );
         this.contentEnabled ||= contentContainer !== undefined;
         this.detailEnabled ||= detail;
-        if (hierarchy && !this.hierarchyEnabled) {
-            this.hierarchyEnabled = true;
-            for (const slot of this.slots) this.ensureHierarchy(slot);
-        }
+        this.reconcileControls(hierarchy, detailControls);
         if (fragments) {
             for (const slot of this.slots) this.ensureFragments(slot, fragments);
         }
@@ -162,6 +166,7 @@ export class RowPool {
             const slot = this.createRowSlot(container.ownerDocument);
             if (fragments) this.ensureFragments(slot, fragments);
             if (contentContainer) this.ensureContent(slot, contentContainer, detail);
+            if (detailControls) this.createDetailToggle(slot);
             this.slots.push(slot);
             this.freeRows.push(slot);
             fragment.appendChild(slot.element);
@@ -192,6 +197,7 @@ export class RowPool {
         slot.top = -1;
         slot.height = -1;
         slot.ariaOwns = null;
+        slot.ariaCellCount = 0;
         slot.ariaDisplayIndex = -1;
         if (slot.spanAnchor) {
             for (const element of [slot.element, slot.fragments?.start, slot.fragments?.end])
@@ -315,6 +321,7 @@ export class RowPool {
         this.hierarchyEnabled = false;
         this.contentEnabled = false;
         this.detailEnabled = false;
+        this.detailControlsEnabled = false;
     }
 
     private createRowSlot(doc: Document): RowSlot {
@@ -341,6 +348,7 @@ export class RowPool {
             freeCells: [],
             fragments: null,
             ariaOwns: null,
+            ariaCellCount: 0,
             ariaDisplayIndex: -1,
             selection: this.rowSelectionEnabled
                 ? {
@@ -365,13 +373,39 @@ export class RowPool {
         if (detail && !slot.detailContent) {
             slot.detailContent = { element: slot.element, displayIndex: -1 };
             this.createContentHost(slot.detailContent, container);
-            const toggle = container.ownerDocument.createElement('button');
-            toggle.type = 'button';
-            toggle.className = 'grid-detail-toggle';
-            toggle.tabIndex = -1;
-            toggle.hidden = true;
-            slot.detailToggle = toggle;
         }
+    }
+
+    private reconcileControls(hierarchy: boolean, detail: boolean): void {
+        if (hierarchy === this.hierarchyEnabled && detail === this.detailControlsEnabled) return;
+        // Retire inactive controls before admitting the next mode; shells remain pooled.
+        if (this.hierarchyEnabled && !hierarchy) {
+            for (const slot of this.slots) {
+                this.resetHierarchy(slot);
+                slot.hierarchy = null;
+            }
+        }
+        if (this.detailControlsEnabled && !detail) {
+            for (const slot of this.slots) {
+                slot.detailToggle?.remove();
+                slot.detailToggle = undefined;
+            }
+        }
+        if (hierarchy && !this.hierarchyEnabled)
+            for (const slot of this.slots) this.ensureHierarchy(slot);
+        if (detail && !this.detailControlsEnabled)
+            for (const slot of this.slots) this.createDetailToggle(slot);
+        this.hierarchyEnabled = hierarchy;
+        this.detailControlsEnabled = detail;
+    }
+
+    private createDetailToggle(slot: RowSlot): void {
+        const toggle = slot.element.ownerDocument.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'grid-detail-toggle';
+        toggle.tabIndex = -1;
+        toggle.hidden = true;
+        slot.detailToggle = toggle;
     }
 
     private createContentHost(slot: RowContentSlot, container: HTMLElement): void {
@@ -436,10 +470,10 @@ export class RowPool {
     }
 
     private resetCell(cell: CellSlot): void {
-        cell.rangeTop = undefined;
-        cell.rangeBottom = undefined;
-        cell.rangeStart = undefined;
-        cell.rangeEnd = undefined;
+        if (cell.rangeTop !== undefined) cell.rangeTop = undefined;
+        if (cell.rangeBottom !== undefined) cell.rangeBottom = undefined;
+        if (cell.rangeStart !== undefined) cell.rangeStart = undefined;
+        if (cell.rangeEnd !== undefined) cell.rangeEnd = undefined;
         if (cell.span) {
             cell.element.removeAttribute('aria-colspan');
             cell.element.removeAttribute('aria-rowspan');
@@ -452,8 +486,14 @@ export class RowPool {
         cell.mappingVersion = -1;
         cell.valueVersion = -1;
         cell.hasData = false;
-        if (cell.asyncStatus !== undefined) cell.asyncStatus = undefined;
-        cell.errorIdentity = null;
+        if (cell.asyncStatus !== undefined) {
+            cell.element.removeAttribute('aria-busy');
+            cell.asyncStatus = undefined;
+        }
+        if (cell.errorIdentity !== null) {
+            cell.element.removeAttribute('aria-invalid');
+            cell.errorIdentity = null;
+        }
         cell.colId = null;
         cell.layoutVersion = -1;
         cell.left = -1;
@@ -471,9 +511,7 @@ export class RowPool {
         cell.focusActive = false;
         // Keep the physical parent marker: reset identity, not the reusable fragment structure.
         cell.element.className = 'grid-cell';
-        (cell.content ?? cell.element).textContent = '';
-        cell.element.removeAttribute('aria-invalid');
-        cell.element.removeAttribute('aria-busy');
+        writeCellText(cell.content ?? cell.element, '');
         cell.element.removeAttribute('style');
         cell.element.style.display = 'none';
         cell.element.removeAttribute('data-column-index');

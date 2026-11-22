@@ -1,6 +1,301 @@
 import { Grid } from '../../src';
 import type { FullWidthParams, MountedRowContent, DataRowHeightParams } from '../../src';
 
+export async function verifyPresentationStyleReadOrder(): Promise<{
+    readsWithProbe: number;
+    probes: number;
+    pageEnabled: boolean;
+}> {
+    const host = document.createElement('div');
+    host.style.cssText = 'width: 640px; height: 360px';
+    document.body.append(host);
+    const instance = new Grid({
+        container: host,
+        columnDefs: [{ key: 'id' }],
+        rowData: Array.from({ length: 30 }, (_, id) => ({ id })),
+    });
+    const observer = new MutationObserver(() => {});
+    const original = window.getComputedStyle;
+    try {
+        await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+        observer.observe(host, { childList: true });
+        const viewport = host.querySelector('.grid-body-viewport');
+        let readsWithProbe = 0;
+        window.getComputedStyle = (element, pseudo): CSSStyleDeclaration => {
+            if (element === viewport && host.querySelector('[data-grid-presentation-probe]'))
+                readsWithProbe++;
+            return original.call(window, element, pseudo);
+        };
+        instance.setPaginationState({ enabled: true, page: 0, pageSize: 10 });
+        const probes = observer
+            .takeRecords()
+            .flatMap(({ addedNodes }) => Array.from(addedNodes))
+            .filter(
+                (node) =>
+                    node instanceof HTMLElement && node.dataset.gridPresentationProbe === 'root',
+            ).length;
+        return { readsWithProbe, probes, pageEnabled: instance.getPaginationState().enabled };
+    } finally {
+        window.getComputedStyle = original;
+        observer.disconnect();
+        instance.destroy();
+        host.remove();
+    }
+}
+
+export async function verifyThemedHeaderReuse(): Promise<{ headerHeight: number; probes: number }> {
+    const host = document.createElement('div');
+    host.className = 'grid-themed-header-fixture';
+    host.style.cssText = 'width: 640px; height: 360px';
+    const style = document.createElement('style');
+    style.textContent =
+        '.grid-themed-header-fixture .grid-container { --next-grid-header-height: 42px; }';
+    document.head.append(style);
+    document.body.append(host);
+    const instance = new Grid({
+        container: host,
+        columnDefs: [{ key: 'id' }],
+        rowData: [{ id: 1 }],
+    });
+    const settle = (): Promise<void> =>
+        new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+    const observer = new MutationObserver(() => {});
+    try {
+        await settle();
+        const headerHeight = host.querySelector<HTMLElement>('.grid-header')!.offsetHeight;
+        observer.observe(host, { childList: true });
+        instance.refreshRows();
+        const probes = observer
+            .takeRecords()
+            .flatMap(({ addedNodes }) => Array.from(addedNodes))
+            .filter(
+                (node) =>
+                    node instanceof HTMLElement && node.dataset.gridPresentationProbe === 'root',
+            ).length;
+        return { headerHeight, probes };
+    } finally {
+        observer.disconnect();
+        instance.destroy();
+        host.remove();
+        style.remove();
+    }
+}
+
+export async function verifyDirectRowBinding(): Promise<{
+    countReads: number;
+    rowReads: number[];
+    text: string[];
+}> {
+    const { RowPool } = await import('../../src/rendering/RowPool');
+    const { RowRenderer } = await import('../../src/rendering/RowRenderer');
+    const { ColumnModel } = await import('../../src/model/ColumnModel');
+    const { DirectRowModel } = await import('../../src/model/RowModel');
+    const { ValueService } = await import('../../src/model/ValueService');
+    const host = document.createElement('div');
+    const pool = new RowPool();
+    pool.ensureCapacity(host, 3, 1);
+    const columns = new ColumnModel<{ id: string }>([{ key: 'id' }]);
+    const renderer = new RowRenderer(pool, columns, new ValueService(), host, 26);
+    let countReads = 0;
+    const rowReads: number[] = [];
+    const model = new DirectRowModel({
+        getRowCount: (): number => {
+            countReads++;
+            return 2;
+        },
+        getRow: (index): { id: string } | undefined => {
+            rowReads.push(index);
+            return index === 0 ? { id: 'first' } : undefined;
+        },
+    });
+    countReads = 0;
+    try {
+        renderer.render(
+            model,
+            { first: 0, last: 2 },
+            { first: 0, last: 0 },
+            { logicalScrollTop: 0, physicalScrollTop: 0 },
+        );
+        return {
+            countReads,
+            rowReads,
+            text: [0, 1, 2].map(
+                (index) => host.querySelector(`[data-row-index="${index}"]`)?.textContent ?? '',
+            ),
+        };
+    } finally {
+        renderer.destroy();
+    }
+}
+
+export async function verifyMappedRowBinding(): Promise<{
+    lookups: number[];
+    bound: (string | undefined)[][];
+}> {
+    const { RowPool } = await import('../../src/rendering/RowPool');
+    const { RowRenderer } = await import('../../src/rendering/RowRenderer');
+    const { ColumnModel } = await import('../../src/model/ColumnModel');
+    const { ClientSideRowModel } = await import('../../src/model/RowModel');
+    const { ValueService } = await import('../../src/model/ValueService');
+    const host = document.createElement('div');
+    const pool = new RowPool();
+    pool.ensureCapacity(host, 2, 1);
+    const columns = new ColumnModel<{ id: string }>([{ key: 'id' }]);
+    const renderer = new RowRenderer(pool, columns, new ValueService(), host, 26);
+    const model = new ClientSideRowModel([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+    model.commitDisplayView(
+        { mapping: Uint32Array.of(2, 0, 1), totalRowCount: 3, windowStart: 1, windowLength: 2 },
+        1,
+    );
+    const lookups: number[] = [];
+    const resolveIndex = model.getSourceIndex.bind(model);
+    model.getSourceIndex = (rank): number | undefined => {
+        lookups.push(rank);
+        return resolveIndex(rank);
+    };
+    try {
+        renderer.render(
+            model,
+            { first: 0, last: 1 },
+            { first: 0, last: 0 },
+            { logicalScrollTop: 0, physicalScrollTop: 0 },
+        );
+        return {
+            lookups,
+            bound: [0, 1].map((rank) => {
+                const row = host.querySelector<HTMLElement>(`[data-row-index="${rank}"]`);
+                return [row?.dataset.sourceIndex, row?.textContent ?? undefined];
+            }),
+        };
+    } finally {
+        renderer.destroy();
+    }
+}
+
+export async function verifyRowOwnershipReuse(): Promise<{
+    joins: number;
+    reordered: boolean;
+    clipped: boolean;
+}> {
+    const { RowPool } = await import('../../src/rendering/RowPool');
+    const { RowRenderer } = await import('../../src/rendering/RowRenderer');
+    const { ColumnModel } = await import('../../src/model/ColumnModel');
+    const { ClientSideRowModel } = await import('../../src/model/RowModel');
+    const { ValueService } = await import('../../src/model/ValueService');
+    const host = document.createElement('div');
+    const pool = new RowPool();
+    const columns = new ColumnModel<{ id: number; label: string }>([
+        { key: 'id' },
+        { key: 'label' },
+    ]);
+    const model = new ClientSideRowModel([{ id: 1, label: 'One' }]);
+    pool.ensureCapacity(host, 1, 2);
+    const renderer = new RowRenderer(pool, columns, new ValueService(), host, 26);
+    const frame = (last: number): void => {
+        renderer.render(
+            model,
+            { first: 0, last: 0 },
+            { first: 0, last },
+            { logicalScrollTop: 0, physicalScrollTop: 0 },
+            { centerCanvasWidth: 300 },
+        );
+    };
+    let joins = 0;
+    const join = Array.prototype.join;
+    try {
+        frame(1);
+        const row = host.querySelector('[role="row"]')!;
+        const id = host.querySelector('[data-column-id="id"]')!.id;
+        const label = host.querySelector('[data-column-id="label"]')!.id;
+        try {
+            Array.prototype.join = function (this: unknown[], separator?: string): string {
+                const first = this[0];
+                if (
+                    separator === ' ' &&
+                    typeof first === 'string' &&
+                    first.startsWith('next-grid-rows-') &&
+                    first.includes('-cell-')
+                )
+                    joins++;
+                return join.call(this, separator);
+            };
+            model.invalidate();
+            frame(1);
+        } finally {
+            Array.prototype.join = join;
+        }
+        columns.commitPrepared(
+            columns.prepareColumnState({
+                version: 1,
+                columns: [{ colId: 'label' }, { colId: 'id' }],
+                applyOrder: true,
+            })!,
+        );
+        frame(1);
+        const reordered = row.getAttribute('aria-owns') === `${label} ${id}`;
+        frame(0);
+        const clipped = row.getAttribute('aria-owns') === label;
+        return { joins, reordered, clipped };
+    } finally {
+        renderer.destroy();
+    }
+}
+
+export async function verifyPlainTextReuse(): Promise<{
+    refreshed: boolean;
+    replaced: boolean;
+    formatted: string[];
+    hiddenText: string;
+    recycled: boolean;
+}> {
+    const { RowPool } = await import('../../src/rendering/RowPool');
+    const { RowRenderer } = await import('../../src/rendering/RowRenderer');
+    const { ColumnModel } = await import('../../src/model/ColumnModel');
+    const { ClientSideRowModel } = await import('../../src/model/RowModel');
+    const { ValueService } = await import('../../src/model/ValueService');
+    const host = document.createElement('div');
+    const pool = new RowPool();
+    const model = new ClientSideRowModel([{ id: 1 }]);
+    const formatted: string[] = [];
+    pool.ensureCapacity(host, 1, 1);
+    const columns = new ColumnModel<{ id: number }>([
+        {
+            key: 'id',
+            formatter: ({ value }): string => {
+                const text = String(value);
+                formatted.push(text);
+                return text;
+            },
+        },
+    ]);
+    const renderer = new RowRenderer(pool, columns, new ValueService(), host, 26);
+    const scroll = { logicalScrollTop: 0, physicalScrollTop: 0 };
+    const frame = (rows: typeof model, last: number): void => {
+        renderer.render(rows, { first: 0, last }, { first: 0, last: 0 }, scroll);
+    };
+    try {
+        frame(model, 0);
+        const cell = host.querySelector('.grid-cell')!;
+        const text = cell.firstChild;
+        model.invalidate();
+        frame(model, 0);
+        const refreshed = cell.firstChild === text && cell.textContent === '1';
+        const replacement = new ClientSideRowModel([{ id: 2 }]);
+        frame(replacement, 0);
+        const replaced = cell.firstChild === text && cell.textContent === '2';
+        frame(replacement, -1);
+        const hiddenText = cell.textContent ?? '';
+        const recycled = cell.firstChild === text;
+        return { refreshed, replaced, formatted, hiddenText, recycled };
+    } finally {
+        renderer.destroy();
+    }
+}
+
 export async function verifyFractionalHeightReset(): Promise<{
     placements: number[][][];
     invalidRejected: number;
@@ -184,6 +479,8 @@ export async function verifyRowLayoutWrites(): Promise<{
 
 export async function verifySharedUniformBinding(): Promise<{
     calls: number;
+    layoutReads: number;
+    columnReads: number;
     shared: boolean;
     placements: number[][];
     fallback: number[];
@@ -197,13 +494,20 @@ export async function verifySharedUniformBinding(): Promise<{
     const host = document.createElement('div');
     const pool = new RowPool();
     pool.ensureCapacity(host, 3, 1);
-    const renderer = new RowRenderer(
-        pool,
-        new ColumnModel<{ id: number }>([{ key: 'id' }]),
-        new ValueService(),
-        host,
-        26,
-    );
+    const columns = new ColumnModel<{ id: number }>([{ key: 'id' }]);
+    let layoutReads = 0;
+    let columnReads = 0;
+    const readLayout = columns.getLayoutSnapshot.bind(columns);
+    const readColumn = columns.getRenderColumn.bind(columns);
+    columns.getLayoutSnapshot = (): ReturnType<typeof readLayout> => {
+        layoutReads++;
+        return readLayout();
+    };
+    columns.getRenderColumn = (index): ReturnType<typeof readColumn> => {
+        columnReads++;
+        return readColumn(index);
+    };
+    const renderer = new RowRenderer(pool, columns, new ValueService(), host, 26);
     const model = new ClientSideRowModel([{ id: 0 }, { id: 1 }, { id: 2 }]);
     let calls = 0;
     const geometry = new Proxy(new UniformRowGeometry(3, 13.5), {
@@ -242,7 +546,7 @@ export async function verifySharedUniformBinding(): Promise<{
             },
         );
         const fallback = [...renderer.getActiveRows().values()].map((row) => row.height);
-        return { calls, shared, placements, fallback };
+        return { calls, layoutReads, columnReads, shared, placements, fallback };
     } finally {
         renderer.destroy();
     }

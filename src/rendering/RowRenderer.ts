@@ -1,7 +1,8 @@
 import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
-import type { ColumnModel } from '../model/ColumnModel';
+import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
+import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { CellSlot, RowPool, RowSlot } from './RowPool';
-import type { ClientSideRowModel, RenderableRowModel } from '../model/RowModel';
+import { ClientSideRowModel, DirectRowModel, type RenderableRowModel } from '../model/RowModel';
 import { GridValueError, type ValueService } from '../model/ValueService';
 import type { RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyView';
@@ -27,6 +28,7 @@ import type { PivotResultView } from '../data/pivot/PivotResultView';
 import type { SelectionModel } from '../model/SelectionModel';
 import type { SpanProjection } from '../model/SpanIndex';
 import { SpanCellBinding, type RowBinding } from './SpanCellBinding';
+import { writeCellText } from './CellText';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -378,9 +380,9 @@ export class RowRenderer<T extends object> {
             this.rowModelVersion++;
         }
         const spans = surfaces?.spans;
+        const layout = this.columnModel.getLayoutSnapshot();
         const retained = spans ? new Set<number>() : undefined;
         if (spans && rowRange.last >= rowRange.first) {
-            const layout = this.columnModel.getLayoutSnapshot();
             for (const partition of ['start', 'center', 'end'] as const) {
                 const columns =
                     partition === 'center' ? columnRange : layout[partition].renderRange;
@@ -402,11 +404,12 @@ export class RowRenderer<T extends object> {
 
         const dataVersion = rowModel.getDataVersion();
         const mappingVersion = rowModel.getMappingVersion();
-        const bindings = this.prepareBindings(columnRange, surfaces);
+        const bindings = this.prepareBindings(columnRange, layout, surfaces);
         const desired = new Set(bindings.map((binding) => binding.columnIndex));
-        const spanLayout = spans ? this.columnModel.getLayoutSnapshot() : undefined;
         const renderOffset = this.getRowRenderOffset(verticalScroll);
         const contentEnabled = this.rowContent !== undefined || this.detailContent !== undefined;
+        const clientRows = rowModel instanceof ClientSideRowModel ? rowModel : null;
+        const directRows = !contentEnabled && rowModel instanceof DirectRowModel ? rowModel : null;
         const ranks = retained
             ? [...retained].filter((rank) => rank < rowRange.first || rank > rowRange.last)
             : undefined;
@@ -423,12 +426,13 @@ export class RowRenderer<T extends object> {
             }
 
             const hierarchyRow = hierarchy?.getDisplayRow(displayIndex);
-            const sourceIndex =
+            const mappedSourceIndex =
                 pivot || this.pinnedRows
                     ? -1
                     : hierarchy
                       ? (hierarchy.getSourceIndex(displayIndex) ?? -1)
-                      : (rowModel.getSourceIndex(displayIndex) ?? displayIndex);
+                      : rowModel.getSourceIndex(displayIndex);
+            const sourceIndex = mappedSourceIndex ?? displayIndex;
             if (this.bindRow(slot, displayIndex, sourceIndex, renderOffset)) {
                 this.stats.rowLayoutWrites += slot.fragments ? 3 : 1;
             }
@@ -495,7 +499,6 @@ export class RowRenderer<T extends object> {
                         host.setAttribute('role', 'gridcell');
                         host.setAttribute('aria-colindex', '1');
                     }
-                    const layout = this.columnModel.getLayoutSnapshot();
                     const colspan = String(
                         layout.start.columns.length +
                             layout.center.columns.length +
@@ -513,6 +516,7 @@ export class RowRenderer<T extends object> {
                         slot.element.setAttribute('aria-owns', id);
                         slot.ariaDisplayIndex = displayIndex;
                         slot.ariaOwns = id;
+                        slot.ariaCellCount = 0;
                         slot.fragments?.start.setAttribute('role', 'presentation');
                         slot.fragments?.end.setAttribute('role', 'presentation');
                     }
@@ -551,16 +555,19 @@ export class RowRenderer<T extends object> {
                         slot.contentHost.removeAttribute(attribute);
                 }
             }
-            const data =
-                bindings.length && !pivot
-                    ? hierarchy
-                        ? sourceIndex >= 0
-                            ? hierarchy.getSourceRow(sourceIndex)
-                            : undefined
-                        : rowModel.getRow(displayIndex)
-                    : undefined;
+            let data: T | undefined;
+            if (bindings.length && !pivot) {
+                if (hierarchy) {
+                    if (sourceIndex >= 0) data = hierarchy.getSourceRow(sourceIndex);
+                } else if (clientRows || directRows) {
+                    if (mappedSourceIndex !== undefined)
+                        data = clientRows
+                            ? clientRows.getSourceRow(mappedSourceIndex)
+                            : directRows!.readResolvedRow(mappedSourceIndex);
+                } else data = rowModel.getRow(displayIndex);
+            }
             const spanBinding =
-                spans && spanLayout && data !== undefined
+                spans && data !== undefined
                     ? (this.spanBinding ??= new SpanCellBinding(this.columnModel))
                     : undefined;
             if (spanBinding)
@@ -568,7 +575,7 @@ export class RowRenderer<T extends object> {
                     spans!,
                     displayIndex,
                     bindings,
-                    spanLayout!,
+                    layout,
                     surfaces!.centerCanvasWidth,
                     displayIndex < rowRange.first || displayIndex > rowRange.last,
                 );
@@ -587,6 +594,7 @@ export class RowRenderer<T extends object> {
                 sourceIndex,
                 data,
                 rowBindings,
+                layout.layoutVersion,
                 dataVersion,
                 mappingVersion,
                 errors,
@@ -850,6 +858,7 @@ export class RowRenderer<T extends object> {
         sourceIndex: number,
         rowData: T | undefined,
         bindings: readonly RowBinding<T>[],
+        layoutVersion: number,
         dataVersion: number,
         mappingVersion: number,
         errors: (GridValueError | RowIdentityError)[],
@@ -876,11 +885,13 @@ export class RowRenderer<T extends object> {
                 cell = this.pool.acquireCell(slot, columnIndex);
             }
             const moved = this.pool.placeCell(slot, cell, binding.surface);
-            if (this.bindCellLayout(cell, binding) || moved) this.stats.cellLayoutWrites++;
+            if (this.bindCellLayout(cell, binding, layoutVersion) || moved)
+                this.stats.cellLayoutWrites++;
             try {
                 if (
                     this.bindCellContent(
                         cell,
+                        binding.column,
                         displayIndex,
                         sourceIndex,
                         rowData,
@@ -917,14 +928,13 @@ export class RowRenderer<T extends object> {
         }
     }
 
-    private bindCellLayout(cell: CellSlot, binding: RowBinding<T>): boolean {
-        const layout = this.columnModel.getLayoutSnapshot();
+    private bindCellLayout(cell: CellSlot, binding: RowBinding<T>, layoutVersion: number): boolean {
         const column = binding.column;
         const offset = binding.left;
         const span = binding.span;
         const width = span ? span.logicalEnd - span.logicalStart : column.width;
         if (
-            cell.layoutVersion === layout.layoutVersion &&
+            cell.layoutVersion === layoutVersion &&
             cell.left === offset &&
             cell.width === width &&
             cell.colId === column.colId &&
@@ -952,15 +962,15 @@ export class RowRenderer<T extends object> {
         }
         cell.width = width;
         cell.left = offset;
-        cell.layoutVersion = layout.layoutVersion;
+        cell.layoutVersion = layoutVersion;
         return changed;
     }
 
     private prepareBindings(
         range: IndexRange,
+        layout: Readonly<ColumnLayoutSnapshot<T>>,
         surfaces?: Readonly<RowSurfaceContext>,
     ): readonly RowBinding<T>[] {
-        const layout = this.columnModel.getLayoutSnapshot();
         const bindings: RowBinding<T>[] = [];
         const partitions = surfaces
             ? [
@@ -1024,6 +1034,7 @@ export class RowRenderer<T extends object> {
                     slot.element.removeAttribute(attribute);
                 slot.ariaDisplayIndex = -1;
                 slot.ariaOwns = null;
+                slot.ariaCellCount = 0;
             }
             return;
         }
@@ -1037,7 +1048,8 @@ export class RowRenderer<T extends object> {
             for (const cell of slot.activeCells.values()) cell.ariaDisplayIndex = -1;
         }
         const rowKey = pinned ? slot.pinnedKey! : slot.displayIndex;
-        if (slot.ariaDisplayIndex !== slot.displayIndex) {
+        const rowChanged = slot.ariaDisplayIndex !== slot.displayIndex;
+        if (rowChanged) {
             this.ownershipRange = null;
             slot.element.id = `${this.idPrefix}-row-${rowKey}`;
             slot.element.setAttribute('role', 'row');
@@ -1049,21 +1061,35 @@ export class RowRenderer<T extends object> {
             slot.fragments?.end.setAttribute('role', 'presentation');
             slot.ariaDisplayIndex = slot.displayIndex;
         }
-        const ids: string[] = [];
-        for (const binding of bindings) {
+        let ids: string[] | undefined =
+            rowChanged || slot.ariaCellCount !== bindings.length || slot.ariaOwns === null
+                ? []
+                : undefined;
+        for (let index = 0; index < bindings.length; index++) {
+            const binding = bindings[index];
             const cell = slot.activeCells.get(binding.columnIndex)!;
-            if (cell.ariaDisplayIndex !== slot.displayIndex) {
+            const idChanged = cell.ariaDisplayIndex !== slot.displayIndex;
+            const orderChanged = cell.ariaColumnIndex !== binding.logicalIndex;
+            if (idChanged) {
                 cell.ariaId = `${this.idPrefix}-cell-${rowKey}-${binding.columnIndex}`;
                 cell.element.id = cell.ariaId;
                 cell.element.setAttribute('role', 'gridcell');
                 cell.ariaDisplayIndex = slot.displayIndex;
             }
-            if (cell.ariaColumnIndex !== binding.logicalIndex) {
+            if (orderChanged) {
                 cell.element.setAttribute('aria-colindex', String(binding.logicalIndex));
                 cell.ariaColumnIndex = binding.logicalIndex;
             }
-            ids.push(cell.ariaId!);
+            if (!ids && (idChanged || orderChanged)) {
+                // Prefix cells already matched the published order.
+                ids = [];
+                for (let previous = 0; previous < index; previous++)
+                    ids.push(slot.activeCells.get(bindings[previous].columnIndex)!.ariaId!);
+            }
+            ids?.push(cell.ariaId!);
         }
+        if (!ids) return;
+        slot.ariaCellCount = bindings.length;
         const owns = ids.join(' ');
         if (slot.ariaOwns !== owns) {
             slot.element.setAttribute('aria-owns', owns);
@@ -1073,6 +1099,7 @@ export class RowRenderer<T extends object> {
 
     private bindCellContent(
         cell: CellSlot,
+        column: Readonly<NormalizedColumn<T>>,
         displayIndex: number,
         sourceIndex: number,
         rowData: T | undefined,
@@ -1085,7 +1112,6 @@ export class RowRenderer<T extends object> {
         hierarchyRow?: Readonly<HierarchyRow<T>>,
     ): boolean {
         const hasData = rowData !== undefined;
-        const column = this.columnModel.getRenderColumn(cell.columnIndex)!;
         if (
             cell.displayIndex === displayIndex &&
             cell.rowModelVersion === this.rowModelVersion &&
@@ -1214,7 +1240,7 @@ export class RowRenderer<T extends object> {
                             : 'Loading...'
                         : ''
                     : this.valueService.formatValue(column, rowData, sourceIndex);
-            (cell.content ?? cell.element).textContent = content;
+            writeCellText(cell.content ?? cell.element, content);
         }
         this.clearCellError(cell);
         if (this.hasAsyncStatus) {

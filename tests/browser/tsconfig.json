@@ -11,6 +11,7 @@
         "../../playwright.remote.config.ts",
         "../../playwright.hierarchy.config.ts",
         "../../playwright.hierarchy-benchmark.config.ts",
+        "../../playwright.phase8-benchmark.config.ts",
         "../fixtures",
         "."
     ],

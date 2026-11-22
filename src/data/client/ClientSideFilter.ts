@@ -69,9 +69,12 @@ export function createClientFilterMapping<T extends object>(
         const compiledFilters = Object.entries(filters).map(([colId, model]) =>
             compileColumnFilter(requireColumn(columnModel, colId), model, valueService),
         );
-        const quickColumns = columnModel.getColumns().filter((column) => column.isFilterable);
+        const quickColumns = tokens.length
+            ? columnModel.getColumns().filter((column) => column.isFilterable)
+            : [];
+        const singleToken = tokens.length === 1 ? tokens[0] : undefined;
         const quickFilterScratch: QuickFilterScratch | null =
-            tokens.length === 0
+            tokens.length < 2
                 ? null
                 : {
                       textByColumn: new Array<string | undefined>(quickColumns.length),
@@ -93,7 +96,20 @@ export function createClientFilterMapping<T extends object>(
             ) {
                 continue;
             }
-            if (
+            if (singleToken !== undefined) {
+                if (
+                    !matchesSingleQuickFilter(
+                        singleToken,
+                        quickColumns,
+                        data,
+                        sourceIndex,
+                        valueService,
+                        runCallback,
+                    )
+                )
+                    continue;
+            } else if (
+                quickFilterScratch &&
                 !matchesQuickFilter(
                     tokens,
                     quickColumns,
@@ -103,9 +119,8 @@ export function createClientFilterMapping<T extends object>(
                     quickFilterScratch,
                     runCallback,
                 )
-            ) {
+            )
                 continue;
-            }
             matches[matchCount++] = sourceIndex;
         }
         return matches.slice(0, matchCount);
@@ -281,18 +296,34 @@ function matchesSimpleFilter<T extends object>(
     }
 }
 
+function matchesSingleQuickFilter<T extends object>(
+    token: string,
+    columns: readonly Readonly<NormalizedColumn<T>>[],
+    data: T,
+    sourceIndex: number,
+    valueService: ValueService<T>,
+    runCallback?: FilterGuard,
+): boolean {
+    for (let index = 0; index < columns.length; index++)
+        if (
+            valueService
+                .getQuickFilterText(columns[index], data, sourceIndex, runCallback)
+                .toLowerCase()
+                .includes(token)
+        )
+            return true;
+    return false;
+}
+
 function matchesQuickFilter<T extends object>(
     tokens: readonly string[],
     columns: readonly Readonly<NormalizedColumn<T>>[],
     data: T,
     sourceIndex: number,
     valueService: ValueService<T>,
-    scratch: QuickFilterScratch | null,
+    scratch: QuickFilterScratch,
     runCallback?: FilterGuard,
 ): boolean {
-    if (tokens.length === 0) return true;
-    if (scratch === null) return false;
-
     const rowGeneration = sourceIndex + 1;
     for (const token of tokens) {
         let tokenMatched = false;

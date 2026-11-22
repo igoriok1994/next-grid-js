@@ -1,5 +1,81 @@
 import { expect, test } from '@playwright/test';
 
+test('future presentation reads live scrollbar style before attaching its probe', async ({
+    page,
+}) => {
+    await page.goto('/advanced-layout.html');
+    const result = await page.evaluate(async () => {
+        const { verifyPresentationStyleReadOrder } = await import('./advanced-layout.ts');
+        return verifyPresentationStyleReadOrder();
+    });
+    expect(result).toEqual({ readsWithProbe: 0, probes: 1, pageEnabled: true });
+});
+
+test('themed flat header keeps prepared geometry reusable across refresh', async ({ page }) => {
+    await page.goto('/advanced-layout.html');
+    const result = await page.evaluate(async () => {
+        const { verifyThemedHeaderReuse } = await import('./advanced-layout.ts');
+        return verifyThemedHeaderReuse();
+    });
+    expect(result).toEqual({ headerHeight: 42, probes: 0 });
+});
+
+test('direct binding validates each rank once and never reads an out-of-range row', async ({
+    page,
+}) => {
+    await page.goto('/advanced-layout.html');
+    const result = await page.evaluate(async () => {
+        const { verifyDirectRowBinding } = await import('./advanced-layout.ts');
+        return verifyDirectRowBinding();
+    });
+    expect(result).toEqual({ countReads: 3, rowReads: [0, 1], text: ['first', '', ''] });
+});
+
+test('sorted and paginated client rows resolve their source rank once when binding', async ({
+    page,
+}) => {
+    await page.goto('/advanced-layout.html');
+    const result = await page.evaluate(async () => {
+        const { verifyMappedRowBinding } = await import('./advanced-layout.ts');
+        return verifyMappedRowBinding();
+    });
+    expect(result).toEqual({
+        lookups: [0, 1],
+        bound: [
+            ['0', 'a'],
+            ['1', 'b'],
+        ],
+    });
+});
+
+test('unchanged row ownership avoids rebuilding ids but still follows reorder and clipping', async ({
+    page,
+}) => {
+    await page.goto('/advanced-layout.html');
+    const result = await page.evaluate(async () => {
+        const { verifyRowOwnershipReuse } = await import('./advanced-layout.ts');
+        return verifyRowOwnershipReuse();
+    });
+    expect(result).toEqual({ joins: 0, reordered: true, clipped: true });
+});
+
+test('plain text cells reuse text nodes across refresh, replacement and row recycling', async ({
+    page,
+}) => {
+    await page.goto('/advanced-layout.html');
+    const result = await page.evaluate(async () => {
+        const { verifyPlainTextReuse } = await import('./advanced-layout.ts');
+        return verifyPlainTextReuse();
+    });
+    expect(result).toEqual({
+        refreshed: true,
+        replaced: true,
+        formatted: ['1', '1', '2'],
+        hiddenText: '',
+        recycled: true,
+    });
+});
+
 test('shared uniform geometry controls binding without per-row geometry calls', async ({
     page,
 }) => {
@@ -10,6 +86,8 @@ test('shared uniform geometry controls binding without per-row geometry calls', 
     });
     expect(result).toEqual({
         calls: 0,
+        layoutReads: 2,
+        columnReads: 0,
         shared: true,
         placements: [
             [0, 13.5],

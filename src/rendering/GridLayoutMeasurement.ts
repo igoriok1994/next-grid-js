@@ -37,6 +37,7 @@ export function measureGridPresentation(
     calibration: Readonly<ConstructionViewportMetrics>,
     input: Readonly<GridPresentationInput>,
     styleSource?: HTMLElement,
+    scrollbarWidth?: CSSStyleDeclaration['scrollbarWidth'],
 ): Readonly<GridPresentationMetrics> {
     for (const value of [input.canvasWidth, input.canvasHeight])
         if (!Number.isFinite(value) || value < 0)
@@ -45,6 +46,14 @@ export function measureGridPresentation(
         throw new Error('Grid presentation row count must be a nonnegative safe integer');
     if (!calibration.isMeasurable) return unmeasurablePresentation(input);
 
+    // Capture live styles before the temporary shell can affect selectors or style calculation.
+    const liveScrollbarWidth =
+        scrollbarWidth ??
+        (styleSource
+            ? container.ownerDocument.defaultView!.getComputedStyle(
+                  styleSource.querySelector<HTMLElement>('.grid-body-viewport')!,
+              ).scrollbarWidth
+            : '');
     const dom = DomBuilder.build(container);
     let footer: FooterRenderer | null = null;
     try {
@@ -65,7 +74,6 @@ export function measureGridPresentation(
             );
         }
         root.classList.remove('grid-layout-limited');
-        root.classList.remove('grid-layout-limited');
         root.dataset.gridPresentationProbe = 'root';
         root.setAttribute('aria-hidden', 'true');
         Object.assign(root.style, {
@@ -82,11 +90,7 @@ export function measureGridPresentation(
         if (input.pinnedRows && root.getClientRects().length === 0)
             return unmeasurablePresentation(input);
         dom.bodyViewport.style.direction = 'ltr';
-        dom.bodyViewport.style.scrollbarWidth = styleSource
-            ? container.ownerDocument.defaultView!.getComputedStyle(
-                  styleSource.querySelector<HTMLElement>('.grid-body-viewport')!,
-              ).scrollbarWidth
-            : '';
+        dom.bodyViewport.style.scrollbarWidth = liveScrollbarWidth;
         dom.bodyContent.style.width = `${input.canvasWidth}px`;
         dom.bodyContent.style.height = `${input.canvasHeight}px`;
         footer = new FooterRenderer(dom.footerWrapper, dom.footer);

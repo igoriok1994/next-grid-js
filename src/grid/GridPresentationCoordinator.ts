@@ -163,6 +163,10 @@ export class GridPresentationCoordinator<T extends object> {
             endClipWidth: candidate.layout.end.clipWidth,
             centerContentWidth: candidate.layout.center.totalWidth,
         });
+        const scrollbarWidth = getComputedStyle(services.dom.bodyViewport).scrollbarWidth;
+        const overlayGuard = getComputedStyle(services.dom.gridContainer).getPropertyValue(
+            '--next-grid-overlay-scrollbar-guard',
+        );
         const metrics = measureGridPresentation(
             services.container,
             this.calibration,
@@ -189,12 +193,9 @@ export class GridPresentationCoordinator<T extends object> {
                     : {}),
             },
             services.dom.gridContainer,
+            scrollbarWidth,
         );
         services.validatePoolCapacity?.(candidate, metrics, rowGeometry);
-        const scrollbarWidth = getComputedStyle(services.dom.bodyViewport).scrollbarWidth;
-        const overlayGuard = getComputedStyle(services.dom.gridContainer).getPropertyValue(
-            '--next-grid-overlay-scrollbar-guard',
-        );
         const estimated = services.isEstimated();
         preparedHeights?.assertCanCommit?.();
         candidate.heightInvalidation?.assertCanCommit();

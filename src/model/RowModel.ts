@@ -353,8 +353,13 @@ export class DirectRowModel<T extends object> implements SourceRowModel<T> {
     }
 
     getRow(displayIndex: number): T | undefined {
-        if (this.getSourceIndex(displayIndex) === undefined) return undefined;
-        return this.source.getRow(displayIndex);
+        const sourceIndex = this.getSourceIndex(displayIndex);
+        return sourceIndex === undefined ? undefined : this.readResolvedRow(sourceIndex);
+    }
+
+    /** Uses an index already validated by getSourceIndex in the same synchronous bind. */
+    readResolvedRow(sourceIndex: number): T | undefined {
+        return this.source.getRow(sourceIndex);
     }
 
     getSourceRow(sourceIndex: number): T | undefined {

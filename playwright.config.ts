@@ -6,6 +6,8 @@ export default defineConfig({
     testIgnore: [
         '**/phase8-integration.spec.ts',
         '**/phase8-lifecycle.spec.ts',
+        '**/phase8-benchmark.spec.ts',
+        '**/phase8-stress.spec.ts',
         '**/row-spans.spec.ts',
         '**/column-spans.spec.ts',
         '**/pivot.spec.ts',

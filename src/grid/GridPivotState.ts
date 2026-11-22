@@ -31,6 +31,12 @@ export interface PivotRuntime<T extends object> {
     readonly pivotGroupColumn: Readonly<PivotGroupColumnOptions>;
 }
 
+const DEFAULT_PIVOT_RUNTIME: Readonly<PivotRuntime<object>> = Object.freeze({
+    pivotColumnLimit: getPivotColumnLimit(undefined),
+    pivotAggregateFunctions: snapshotAggregateRegistry(undefined),
+    pivotGroupColumn: Object.freeze({}),
+});
+
 export function snapshotPivotOptions(input: unknown): false | Readonly<PivotOptions> {
     if (input === undefined || input === false) return false;
     const options = record(input, [
@@ -78,6 +84,14 @@ export function snapshotPivotOptions(input: unknown): false | Readonly<PivotOpti
 export function normalizePivotRuntime<T extends object>(
     input: Readonly<Record<string, unknown>>,
 ): Readonly<PivotRuntime<T>> {
+    if (
+        input.pivotColumnLimit === undefined &&
+        input.pivotAggregateFunctions === undefined &&
+        input.pivotKeyGetter === undefined &&
+        input.pivotValueFormatter === undefined &&
+        input.pivotGroupColumn === undefined
+    )
+        return DEFAULT_PIVOT_RUNTIME;
     const limit = getPivotColumnLimit(input.pivotColumnLimit as number | undefined);
     for (const key of ['pivotKeyGetter', 'pivotValueFormatter'])
         if (input[key] !== undefined && typeof input[key] !== 'function')

@@ -71,6 +71,18 @@ test('malformed span options reject during normalization', () => {
         assert.throws(() => normalizeGridOptions(options(extra)), /Cell span record/);
 });
 
+test('default pivot runtime is immutable and reused without sharing custom configuration', () => {
+    const first = normalizeGridOptions(options()).pivotRuntime;
+    assert.equal(normalizeGridOptions(options()).pivotRuntime, first);
+    assert.ok(Object.isFrozen(first));
+    assert.ok(Object.isFrozen(first.pivotAggregateFunctions));
+    assert.ok(Object.isFrozen(first.pivotGroupColumn));
+    const custom = normalizeGridOptions(options({ pivotColumnLimit: 17 })).pivotRuntime;
+    assert.equal(custom.pivotColumnLimit, 17);
+    assert.equal(first.pivotColumnLimit, 256);
+    assert.throws(() => normalizeGridOptions(options({ pivotKeyGetter: null })), /callback/);
+});
+
 test('pivot admits client and serverSide with no source reads during option normalization', () => {
     const callback = (): never => {
         throw new Error('must not run');
@@ -384,6 +396,28 @@ function poolHost(): { host: HTMLElement; allocations: () => number } {
     };
 }
 
+test('pooled cells clean only error and busy attributes they may have bound', () => {
+    const pool = new RowPool();
+    const { host } = poolHost();
+    pool.ensureCapacity(host, 1, 1);
+    const row = pool.acquireRow();
+    const cell = pool.acquireCell(row, 0);
+    const removed: string[] = [];
+    cell.element.removeAttribute = (name): void => {
+        removed.push(name);
+    };
+    pool.releaseCell(row, 0);
+    assert.ok(!removed.includes('aria-invalid') && !removed.includes('aria-busy'));
+    assert.ok(!Object.prototype.hasOwnProperty.call(cell, 'rangeTop'));
+    const reused = pool.acquireCell(row, 0);
+    reused.asyncStatus = 'loading';
+    reused.errorIdentity = 'formatter failed';
+    reused.rangeTop = 'some gradient';
+    pool.releaseCell(row, 0);
+    assert.ok(removed.includes('aria-invalid') && removed.includes('aria-busy'));
+    assert.equal(reused.rangeTop, undefined);
+});
+
 test('advanced pool ceilings reject before any DOM resource or pool metadata changes', () => {
     for (const [rows, cells, content, detail] of [
         [4097, 0, false, false],
@@ -402,7 +436,7 @@ test('advanced pool ceilings reject before any DOM resource or pool metadata cha
                     undefined,
                     true,
                     content ? host : undefined,
-                    detail,
+                    detail ? 'active' : false,
                 ),
             /layout.*limit/i,
         );

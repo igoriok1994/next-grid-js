@@ -169,7 +169,7 @@ export class GridRenderPipeline<T extends object> {
                 : undefined,
             services.commands.getHierarchyView() !== null || pivot !== null,
             services.dom.bodyRowContent,
-            services.detailEnabled,
+            services.detailEnabled ? (pivot ? 'suspended' : 'active') : false,
         );
         services.headers.ensureCapacity(cellCapacity);
         services.groups?.ensureCapacity(cellCapacity * (services.headerRowCount - 1));

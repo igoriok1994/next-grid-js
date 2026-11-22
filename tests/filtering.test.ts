@@ -460,6 +460,29 @@ describe('Custom filter predicates', () => {
 });
 
 describe('Client-side quick filter', () => {
+    test('does not allocate a token reuse buffer for a single quick-filter token', () => {
+        const rows = new ClientSideRowModel([{ value: 'Alpha' }, { value: 'Beta' }]);
+        const columns = new ColumnModel([{ key: 'value', isFilterable: true }]);
+        const values = new ValueService<{ value: string }>();
+        const TypedArray = Uint32Array;
+        const size: number[] = [];
+        globalThis.Uint32Array = new Proxy(TypedArray, {
+            construct(target, args): Uint32Array {
+                size.push(Number(args[0]));
+                return Reflect.construct(target, args) as Uint32Array;
+            },
+        });
+        try {
+            assert.deepEqual(
+                Array.from(createClientFilterMapping(rows, columns, values, {}, 'ALPHA')!),
+                [0],
+            );
+        } finally {
+            globalThis.Uint32Array = TypedArray;
+        }
+        assert.deepEqual(size, [2]); // Source mapping, not per-column token scratch.
+    });
+
     test('does not invoke an empty column-filter predicate for every source row', () => {
         const rows = new ClientSideRowModel([{ value: 'Alpha' }, { value: 'Beta' }]);
         const columns = new ColumnModel([{ key: 'value', isFilterable: true }]);
