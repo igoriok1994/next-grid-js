@@ -7,6 +7,12 @@
     "include": [
         "../../src",
         "../../playwright.config.ts",
+        "../../playwright.layout.config.ts",
+        "../../playwright.columns.config.ts",
+        "../../playwright.pinning.config.ts",
+        "../../playwright.processing.config.ts",
+        "../../playwright.stories.config.ts",
+        "../../playwright.surfaces.config.ts",
         "../../playwright.interaction.config.ts",
         "../../playwright.remote.config.ts",
         "../../playwright.hierarchy.config.ts",

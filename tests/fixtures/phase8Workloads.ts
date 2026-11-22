@@ -36,7 +36,8 @@ export const cpuCases = variants.flatMap((variant) => [
 
 export function commandBudget(id: string): number | null {
     const [family, operation] = id.split('/');
-    if (operation === 'scroll' || operation.startsWith('reject')) return null;
+    // Rejection cases are bounded like their family's other commands.
+    if (operation === 'scroll') return null;
     if (family === 'V') return operation === 'reset64' ? 16 : 50;
     if (family === 'S') return 50;
     if (family === 'F' || family === 'D' || family === 'P') return 16;

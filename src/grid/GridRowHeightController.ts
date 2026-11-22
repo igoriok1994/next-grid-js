@@ -584,6 +584,7 @@ export class GridRowHeightController<T extends object> {
             this.source?.destroy();
             this.source = null;
             this.accepted = null;
+            this.debt = null;
             if (this.fullWidthRows.size) this.fullWidthRows = new Set();
             this.fullWidthRead = null;
         };
@@ -616,8 +617,7 @@ export class GridRowHeightController<T extends object> {
             services.bounds.minHeight,
             services.bounds.maxHeight,
         );
-        const keys: unknown[] = [];
-        const indices = new Map<unknown, number | null>();
+        let keys: readonly unknown[] = [];
         const previous = this.accepted;
         const precomputed = heightValues !== undefined && previous?.base.slotCount === count;
         const reserves = measuredReserves
@@ -646,38 +646,53 @@ export class GridRowHeightController<T extends object> {
             heightIndices && previous?.base.slotCount === count && !services.getFullWidth;
         if (pointReset || precomputed) geometry = previous!.base;
         let geometryChanged = !previous || previous.base.slotCount !== count;
-        for (let index = 0; index < count; index++) {
-            if (precomputed) {
-                const key = previous!.keys[index];
-                const fullWidth = fullWidthValues?.get(index) ?? this.fullWidthRows.has(index);
-                if (fullWidthValues) {
+        // Complete rebuilds collect heights and build the tree bottom-up once.
+        const batch = !precomputed && !pointReset ? new Array<number>(count) : null;
+        let order: number[] | null = null;
+        if (precomputed) {
+            // Order and identity are unchanged: only reset rows can differ.
+            keys = previous!.keys;
+            if (fullWidthValues)
+                for (const [index, fullWidth] of fullWidthValues) {
+                    if (index < 0 || index >= count) continue;
                     const reserve = resetReserves?.get(index);
-                    if (reserve && fullWidthValues.has(index)) reserves?.delete(reserve);
+                    if (reserve) reserves?.delete(reserve);
                     if (fullWidth) fullWidthRows.add(index);
                     else fullWidthRows.delete(index);
                 }
-                if (fullWidth && typeof key === 'string') {
-                    if (fullWidthKeys!.has(key)) throw new Error('Duplicate full-width identity');
-                    fullWidthKeys!.add(key);
+            if (fullWidthKeys)
+                for (const index of fullWidthValues ? fullWidthRows : this.fullWidthRows) {
+                    const key = previous!.keys[index];
+                    if (typeof key !== 'string') continue;
+                    if (fullWidthKeys.has(key)) throw new Error('Duplicate full-width identity');
+                    fullWidthKeys.add(key);
                 }
-                keys.push(key);
-                indices.set(key, indices.has(key) ? null : index);
-                const height = heightValues.get(index);
-                if (height !== undefined && height !== previous!.base.heightOf(index)) {
-                    geometryChanged = true;
-                    geometry = geometry.withHeight(index, height);
-                }
-                continue;
+            const updates = new Map<number, number>();
+            for (const [index, height] of heightValues!) {
+                if (index < 0 || index >= count) continue;
+                updates.set(index, height);
             }
-            if (pointReset && !heightIndices.has(index)) {
-                const key = previous!.keys[index];
-                keys.push(key);
-                indices.set(key, indices.has(key) ? null : index);
-                continue;
+            const next = geometry.withHeights(updates);
+            if (next !== geometry) {
+                geometryChanged = true;
+                geometry = next;
             }
+        } else if (pointReset) {
+            const retained = previous!.keys.slice();
+            keys = retained;
+            order = [...heightIndices!].filter((index) => index >= 0 && index < count);
+            order.sort((a, b) => a - b);
+        }
+        let reservesCleared = false;
+        const total = precomputed ? 0 : order ? order.length : count;
+        for (let step = 0; step < total; step++) {
+            const index = order ? order[step] : step;
             const params = read(index);
             sourceVersion ??= params.dataVersion;
-            if (previous?.sourceVersion !== params.dataVersion) reserves?.clear();
+            if (!reservesCleared && previous?.sourceVersion !== params.dataVersion) {
+                reserves?.clear();
+                reservesCleared = true;
+            }
             const key = services.getKey ? services.getKey(params) : params.data;
             const reserveKey = reserves
                 ? JSON.stringify(
@@ -725,10 +740,31 @@ export class GridRowHeightController<T extends object> {
             const height = value === undefined ? services.rowHeight : value;
             if (!geometryChanged && previous!.base.heightOf(index) !== height)
                 geometryChanged = true;
-            geometry = geometry.withHeight(index, height);
-            keys.push(key);
-            indices.set(key, indices.has(key) ? null : index);
+            if (batch) batch[index] = height;
+            else geometry = geometry.withHeight(index, height);
+            if (order) (keys as unknown[])[index] = key;
+            else (keys as unknown[]).push(key);
         }
+        if (batch) {
+            geometry = RowHeightIndex.fromHeights(
+                batch,
+                services.rowHeight,
+                services.bounds.minHeight,
+                services.bounds.maxHeight,
+            );
+        }
+        // Reverse key lookup is only needed to resolve a scroll anchor.
+        let indexByKey: Map<unknown, number | null> | undefined;
+        const indices = {
+            get(key: unknown): number | null | undefined {
+                if (!indexByKey) {
+                    indexByKey = new Map();
+                    for (let index = 0; index < keys.length; index++)
+                        indexByKey.set(keys[index], indexByKey.has(keys[index]) ? null : index);
+                }
+                return indexByKey.get(key);
+            },
+        };
         const base = geometryChanged ? geometry : previous!.base;
         const revision = (previous?.geometry.revision ?? 0) + 1;
         const projection: RowGeometry = geometryChanged

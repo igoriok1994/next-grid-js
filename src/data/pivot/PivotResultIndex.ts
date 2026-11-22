@@ -8,7 +8,7 @@ import type {
     AggregateValue,
 } from '../../types';
 import { HierarchyIndex, type HierarchyIndexEntry } from '../hierarchy/HierarchyIndex.ts';
-import { getPivotNodeId, comparePivotSegments } from './PivotKey.ts';
+import { getPivotNodeId, getPivotNodeLevel, comparePivotSegments } from './PivotKey.ts';
 import type {
     PivotBaseToken,
     PivotResultIndex,
@@ -99,10 +99,7 @@ export function buildPivotResultIndex(
     for (const { node } of entries) {
         const address = addresses.get(node.handle)!;
         const parent = node.parentHandle === null ? null : addresses.get(node.parentHandle)!;
-        const level =
-            address.key.totalKind === 'groupTotal'
-                ? address.key.groupPath.length
-                : Math.max(0, address.key.groupPath.length - 1);
+        const level = getPivotNodeLevel(address.key);
         records.set(
             node.handle,
             Object.freeze({

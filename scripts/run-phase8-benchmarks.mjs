@@ -200,6 +200,17 @@ if (!settings) {
     };
     const save = () => write(join(output, 'summary.json'), record);
     save();
+    // spawnSync children die with the terminal; record the interruption instead of leaving "running".
+    for (const signal of ['SIGINT', 'SIGTERM'])
+        process.once(signal, () => {
+            record.status = 'interrupted';
+            record.error = `Interrupted by ${signal}`;
+            try {
+                save();
+            } finally {
+                process.exit(130);
+            }
+        });
     console.log(`Evidence: ${output}`);
     const playwright = (...args) =>
         run(
@@ -281,7 +292,14 @@ if (!settings) {
         record.error = String(error.stack ?? error);
         process.exitCode = 1;
     } finally {
-        record.final = snapshot();
+        // Persist the outcome first so a failing git snapshot cannot leave status "running".
+        save();
+        try {
+            record.final = snapshot();
+        } catch (error) {
+            record.finalError = String(error.stack ?? error);
+            process.exitCode = 1;
+        }
         save();
         console.log(`Result: ${record.status}\nSummary: ${join(output, 'summary.json')}`);
         if (record.error) console.error(record.error);

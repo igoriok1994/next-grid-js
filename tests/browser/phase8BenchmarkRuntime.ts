@@ -137,6 +137,8 @@ export function installPhase8Runtime(now: () => number = () => performance.now()
         });
     }
     wrap(Grid.prototype, 'onScroll', 'continuation');
+    // Frame work outside the pipeline (viewport capture, selection advance) is still render time.
+    wrap(Grid.prototype, 'renderFrame', 'render');
     wrap(GridRenderPipeline.prototype, 'render', 'render');
     for (const name of ['createRowSlot', 'addCellSlots', 'createContentHost']) {
         const method: unknown = Reflect.get(RowPool.prototype, name);
@@ -163,6 +165,12 @@ export function installPhase8Runtime(now: () => number = () => performance.now()
         run,
         allocationCalls: (pool) => allocationCalls.get(pool) ?? 0,
         frame: () => new Promise((resolve) => nativeRaf(resolve)),
+        // A promise left unsettled by a previous case must not block later settle() calls.
+        reset: (): void => {
+            pending.clear();
+            rafTickets.clear();
+            timers.clear();
+        },
         settle: async (ready): Promise<void> => {
             const expires = performance.now() + 5000;
             let previous = generation;
@@ -194,6 +202,7 @@ interface Phase8Runtime {
     readonly timing: TimingLedger;
     run<T>(phase: Phase, work: () => T): T;
     frame(): Promise<number>;
+    reset(): void;
     allocationCalls(pool: object): number;
     settle(ready: () => boolean): Promise<void>;
 }

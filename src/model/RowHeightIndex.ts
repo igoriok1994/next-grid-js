@@ -161,6 +161,33 @@ function retainPrefix(root: HeightNode | null, count: number, estimate: number):
     return right === root.right ? root : join(root.slot, root.value, estimate, root.left, right);
 }
 
+/** Builds a height-balanced tree from slot-sorted overrides in O(n), without path copying. */
+function build(
+    slots: readonly number[],
+    values: readonly number[],
+    first: number,
+    end: number,
+    estimate: number,
+): HeightNode | null {
+    if (first >= end) return null;
+    const middle = (first + end) >> 1;
+    return node(
+        slots[middle],
+        values[middle],
+        estimate,
+        build(slots, values, first, middle, estimate),
+        build(slots, values, middle + 1, end, estimate),
+    );
+}
+
+function flatten(root: HeightNode | null, slots: number[], values: number[]): void {
+    if (!root) return;
+    flatten(root.left, slots, values);
+    slots.push(root.slot);
+    values.push(root.value);
+    flatten(root.right, slots, values);
+}
+
 /** Persistent sparse AVL: default/unloaded rows allocate no per-row records. */
 export class RowHeightIndex implements RowGeometry {
     readonly dataCount: number;
@@ -204,6 +231,85 @@ export class RowHeightIndex implements RowGeometry {
         this.revision = revision;
         this.overrideCount = root?.count ?? 0;
         Object.freeze(this);
+    }
+
+    /** Bottom-up O(n) construction for a complete height vector; one allocation per override. */
+    static fromHeights(
+        heights: ArrayLike<number>,
+        estimate: number,
+        minHeight = 8,
+        maxHeight = 100_000,
+        revision = 0,
+    ): RowHeightIndex {
+        const slots: number[] = [];
+        const values: number[] = [];
+        for (let slot = 0; slot < heights.length; slot++) {
+            const height = heights[slot];
+            if (!Number.isFinite(height) || height < minHeight || height > maxHeight)
+                throw new Error('Row height is outside configured bounds');
+            if (height !== estimate) {
+                slots.push(slot);
+                values.push(height);
+            }
+        }
+        return new RowHeightIndex(
+            heights.length,
+            estimate,
+            minHeight,
+            maxHeight,
+            build(slots, values, 0, slots.length, estimate),
+            revision,
+        );
+    }
+
+    /** Applies many overrides with one rebuild; returns this when nothing changes. */
+    withHeights(updates: ReadonlyMap<number, number>): RowHeightIndex {
+        if (updates.size <= 16) {
+            return [...updates].reduce<RowHeightIndex>(
+                (next, [slot, height]) => next.withHeight(slot, height),
+                this,
+            );
+        }
+        for (const [slot, height] of updates) {
+            this.uniform.dataRankOf(slot);
+            if (!Number.isFinite(height) || height < this.minHeight || height > this.maxHeight)
+                throw new Error('Row height is outside configured bounds');
+        }
+        const ordered = [...updates].sort((a, b) => a[0] - b[0]);
+        const oldSlots: number[] = [];
+        const oldValues: number[] = [];
+        flatten(this.root, oldSlots, oldValues);
+        const slots: number[] = [];
+        const values: number[] = [];
+        let changed = false;
+        let cursor = 0;
+        const keep = (slot: number, value: number): void => {
+            if (value === this.estimate) return;
+            slots.push(slot);
+            values.push(value);
+        };
+        for (const [slot, height] of ordered) {
+            while (cursor < oldSlots.length && oldSlots[cursor] < slot) {
+                keep(oldSlots[cursor], oldValues[cursor]);
+                cursor++;
+            }
+            const previous =
+                cursor < oldSlots.length && oldSlots[cursor] === slot
+                    ? oldValues[cursor++]
+                    : this.estimate;
+            if (previous !== height) changed = true;
+            keep(slot, height);
+        }
+        if (!changed) return this;
+        for (; cursor < oldSlots.length; cursor++) keep(oldSlots[cursor], oldValues[cursor]);
+        return new RowHeightIndex(
+            this.slotCount,
+            this.estimate,
+            this.minHeight,
+            this.maxHeight,
+            build(slots, values, 0, slots.length, this.estimate),
+            this.revision + 1,
+        );
     }
 
     withHeight(slot: number, height: number): RowHeightIndex {

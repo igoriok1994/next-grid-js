@@ -12,7 +12,7 @@ import {
     type HierarchyProjection,
     type InternalNode,
 } from '../hierarchy/HierarchyIndex.ts';
-import { getPivotNodeId, getPivotSchemaKey } from '../pivot/PivotKey.ts';
+import { getPivotNodeId, getPivotNodeLevel, getPivotSchemaKey } from '../pivot/PivotKey.ts';
 import { RemoteBlockStore } from './RemoteBlockStore.ts';
 import type { RemoteCacheBudget, RemoteMetadataReservation } from './RemoteCacheBudget';
 import type { RemoteRequestBudget } from './RemoteRequestBudget';
@@ -618,11 +618,7 @@ export class RemotePivotStore {
             kind: 'pivotResult',
             ...identity,
             displayIndex: rank,
-            level: Math.max(
-                1,
-                identity.address.key.groupPath.length +
-                    (aggregate && entry.totalKind === 'groupTotal' ? 1 : 0),
-            ),
+            level: getPivotNodeLevel(identity.address.key),
             parent:
                 entry.parentHandle === null ? null : this.rowIds.get(entry.parentHandle)!.address,
             availability: 'loaded',

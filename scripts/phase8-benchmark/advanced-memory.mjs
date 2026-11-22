@@ -37,7 +37,9 @@ async function connect(folder, exited) {
             if (Number.isInteger(port) && port > 0 && port < 65536)
                 return await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 7500 });
         } catch (error) {
-            if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
+            // Chromium may publish the port file just before it accepts CDP connections.
+            if (!['ENOENT', 'EBUSY'].includes(error.code) && !/ECONNREFUSED/.test(String(error)))
+                throw error;
         }
         await delay(100);
     }
@@ -104,8 +106,7 @@ async function capture(root, profile, id, repeat) {
         result.environment = environment;
         await page.evaluate((key) => window.phase8Benchmark.loadMemory(key), id);
         await idle(page);
-        result.preHeap = await captureHeaps(browser);
-        await idle(page);
+        result.preHeap = await captureHeaps(browser, true, () => idle(page));
         result.baseline = await windowSample();
         await page.evaluate(() => window.phase8Benchmark.prepareMemory());
         const start = stamp();
@@ -114,12 +115,10 @@ async function capture(root, profile, id, repeat) {
         await delay(1000);
         result.transient = [start, stamp()];
         result.dom = await page.evaluate(() => window.phase8Benchmark.verifyMemory());
-        result.retainedHeap = await captureHeaps(browser);
-        await idle(page);
+        result.retainedHeap = await captureHeaps(browser, true, () => idle(page));
         result.retained = await windowSample();
         await page.evaluate(() => window.phase8Benchmark.destroyMemory());
-        result.destroyedHeap = await captureHeaps(browser);
-        await idle(page);
+        result.destroyedHeap = await captureHeaps(browser, true, () => idle(page));
         result.destroyed = await windowSample();
         const session = await browser.newBrowserCDPSession();
         try {

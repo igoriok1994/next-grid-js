@@ -160,7 +160,7 @@ try:
     close(pi.thread); pi.thread=None
     emit('launch',pid=pi.pid,args=args,controllerPid=os.getpid(),jobFlags=limits.basic.flags)
     (folder/'ready.json').write_text(json.dumps({'pid':pi.pid,'controllerPid':os.getpid()}))
-    deadline=time.perf_counter()+120
+    deadline=time.perf_counter()+float(config.get('deadlineSeconds',120))
     nextTick=time.perf_counter()
     emit('sampler',requestedMs=10,wait='high-resolution waitable timer',priority='above-normal')
     while not (folder/'stop').exists() and time.perf_counter()<deadline:

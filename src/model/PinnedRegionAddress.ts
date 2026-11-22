@@ -14,8 +14,9 @@ export function snapshotPinnedRegionAddress(value: unknown): PinnedRegionAddress
     )
         throw new Error('Invalid pinned total address');
     const owner = record(fields.owner);
+    if (owner.kind === 'pivotResult') return snapshotPivotTotalAddress(fields.region, owner);
     if (owner.kind !== 'node' || Object.keys(owner).some((key) => key !== 'kind' && key !== 'key'))
-        throw new Error('Pinned pivot totals require the WP7/WP8 runtime');
+        throw new Error('Invalid pinned total owner');
     const key = snapshotHierarchyNodeKey(owner.key);
     if (key.kind !== 'groupTotal' && key.kind !== 'grandTotal')
         throw new Error('Pinned total requires an aggregate owner');
@@ -23,6 +24,41 @@ export function snapshotPinnedRegionAddress(value: unknown): PinnedRegionAddress
         kind: 'pinnedTotal',
         region: fields.region,
         owner: Object.freeze({ kind: 'node', key: Object.freeze({ ...key, kind: key.kind }) }),
+    });
+}
+
+function snapshotPivotTotalAddress(
+    region: 'top' | 'bottom',
+    owner: Record<string, unknown>,
+): PinnedRegionAddress {
+    if (Object.keys(owner).some((key) => key !== 'kind' && key !== 'key'))
+        throw new Error('Invalid pinned pivot total owner');
+    const key = record(owner.key);
+    const { dataEpoch, schemaKey, groupPath, totalKind } = key;
+    if (
+        Object.keys(key).some(
+            (field) => !['dataEpoch', 'schemaKey', 'groupPath', 'totalKind'].includes(field),
+        ) ||
+        typeof dataEpoch !== 'string' ||
+        typeof schemaKey !== 'string' ||
+        !Array.isArray(groupPath) ||
+        groupPath.some((segment) => typeof segment !== 'string') ||
+        (totalKind !== 'groupTotal' && totalKind !== 'grandTotal') ||
+        (totalKind === 'grandTotal') !== (groupPath.length === 0)
+    )
+        throw new Error('Pinned pivot total requires an aggregate owner');
+    return Object.freeze({
+        kind: 'pinnedTotal',
+        region,
+        owner: Object.freeze({
+            kind: 'pivotResult',
+            key: Object.freeze({
+                dataEpoch,
+                schemaKey,
+                groupPath: Object.freeze([...(groupPath as string[])]),
+                totalKind,
+            }),
+        }),
     });
 }
 

@@ -1,5 +1,6 @@
 // Attach to every script-bearing target, deduplicating shared isolates.
-export async function captureHeaps(browser, gc = true) {
+// `settle` runs between collection and measurement (two idle frames in the Memory B protocol).
+export async function captureHeaps(browser, gc = true, settle = async () => {}) {
     const session = await browser.newBrowserCDPSession();
     const pending = new Map();
     let sequence = 0;
@@ -39,10 +40,11 @@ export async function captureHeaps(browser, gc = true) {
         const { targetInfos } = await session.send('Target.getTargets');
         const isolates = new Map();
         const targets = [];
+        const live = [];
         for (const target of targetInfos) {
-            // The browser target owns no page JS isolate; its private memory is in the job.
-            if (target.type === 'browser') {
-                targets.push({ ...target, classification: 'browser-process' });
+            // Browser and tab targets own no page JS isolate; private memory is in the job.
+            if (target.type === 'browser' || target.type === 'tab') {
+                targets.push({ ...target, classification: `${target.type}-target` });
                 continue;
             }
             const { sessionId } = await session.send('Target.attachToTarget', {
@@ -53,11 +55,15 @@ export async function captureHeaps(browser, gc = true) {
             const { id } = await call(sessionId, 'Runtime.getIsolateId');
             targets.push({ ...target, isolateId: id });
             if (!isolates.has(id)) {
-                if (gc) await call(sessionId, 'HeapProfiler.collectGarbage');
-                const heap = await call(sessionId, 'Runtime.getHeapUsage');
-                isolates.set(id, heap);
+                isolates.set(id, null);
+                live.push({ sessionId, id });
             }
         }
+        if (gc)
+            for (const { sessionId } of live) await call(sessionId, 'HeapProfiler.collectGarbage');
+        await settle();
+        for (const { sessionId, id } of live)
+            isolates.set(id, await call(sessionId, 'Runtime.getHeapUsage'));
         const after = await session.send('Target.getTargets');
         const known = new Set(targetInfos.map((t) => t.targetId));
         if (after.targetInfos.some((t) => !known.has(t.targetId)))

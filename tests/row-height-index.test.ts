@@ -154,3 +154,46 @@ describe('RowHeightIndex', () => {
         assert.equal(original.heightOf(9), 30);
     });
 });
+
+describe('batch construction', () => {
+    const heights = (count: number): number[] =>
+        Array.from({ length: count }, (_, i) => (i % 5 === 0 ? 26 : 8 + 8 * (i % 4)));
+
+    test('fromHeights matches one-by-one insertion and stays balanced', () => {
+        const values = heights(1000);
+        let expected = new RowHeightIndex(values.length, 26);
+        values.forEach((height, slot) => (expected = expected.withHeight(slot, height)));
+        const built = RowHeightIndex.fromHeights(values, 26);
+        checkTree(treeOf(built));
+        assert.equal(built.totalHeight, expected.totalHeight);
+        assert.equal(built.overrideCount, expected.overrideCount);
+        for (let slot = 0; slot < values.length; slot += 7) {
+            assert.equal(built.heightOf(slot), expected.heightOf(slot));
+            assert.equal(built.offsetOf(slot), expected.offsetOf(slot));
+        }
+        assert.equal(
+            built.slotAt(built.offsetOf(499) + 1),
+            expected.slotAt(expected.offsetOf(499) + 1),
+        );
+        assert.throws(() => RowHeightIndex.fromHeights([26, 4], 26), /outside configured bounds/);
+    });
+
+    test('withHeights applies many updates once and returns this when unchanged', () => {
+        const base = RowHeightIndex.fromHeights(heights(500), 26);
+        assert.equal(
+            base.withHeights(new Map(Array.from({ length: 40 }, (_, i) => [i, base.heightOf(i)]))),
+            base,
+        );
+        const updates = new Map(Array.from({ length: 60 }, (_, i) => [i * 8, i % 2 ? 26 : 40]));
+        let expected = base;
+        for (const [slot, height] of updates) expected = expected.withHeight(slot, height);
+        const next = base.withHeights(updates);
+        checkTree(treeOf(next));
+        assert.equal(next.totalHeight, expected.totalHeight);
+        assert.equal(next.overrideCount, expected.overrideCount);
+        for (let slot = 0; slot < 500; slot++)
+            assert.equal(next.heightOf(slot), expected.heightOf(slot));
+        assert.equal(next.revision, base.revision + 1);
+        assert.throws(() => base.withHeights(new Map([[500, 30], ...updates])), /./);
+    });
+});

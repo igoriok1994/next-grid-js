@@ -87,3 +87,10 @@ export function getPivotNodeId(key: Readonly<PivotResultRowKey>): string {
         key.totalKind,
     ]);
 }
+
+/** Zero-based display depth shared by client and server pivots (root group and grand total are 0). */
+export function getPivotNodeLevel(key: Readonly<PivotResultRowKey>): number {
+    return key.totalKind === 'groupTotal'
+        ? key.groupPath.length
+        : Math.max(0, key.groupPath.length - 1);
+}

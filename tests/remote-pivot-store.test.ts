@@ -101,6 +101,7 @@ test('sparse pivot uses parent-local demand, retained identity and one request b
     const root = store.projection.getAt(0)!;
     assert.equal(root.address.key.dataEpoch, 'local:8');
     assert.equal(root.expanded, false);
+    assert.equal(root.level, 0, 'root groups use the zero-based client pivot level');
     assert.ok(Object.isFrozen(root.childCount), 'published child extent must be immutable');
     const expand = store.prepareExpansion({ defaultExpandedDepth: 1, overrides: [] });
     assert.equal(expand.projection.getVisibleCount(), 1_000_002);
@@ -125,6 +126,7 @@ test('sparse pivot uses parent-local demand, retained identity and one request b
     });
     await flushed();
     assert.deepEqual(store.projection.getAt(1)?.address.key.groupPath, [west, inland]);
+    assert.equal(store.projection.getAt(1)?.level, 1);
     assert.equal(cache.getSnapshot().blocks, 2);
     store.setRange(2, 2);
     assert.equal(wire.calls[2].request.startRow, 1);

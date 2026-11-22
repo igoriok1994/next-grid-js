@@ -30,7 +30,23 @@ const pivot: PivotConfig = {
     columnTotals: false,
 };
 
+// CPU pages build the same immutable dataset for every sample; Memory B must not retain it.
+const rowCache = new Map<string, readonly Row[]>();
+let cacheRows = false;
+export function enableRowCache(): void {
+    cacheRows = true;
+}
+
 function makeRows(count: number, keys: number, seed = 8, width = 104): Row[] {
+    const key = `${count}|${keys}|${seed}|${width}`;
+    const cached = cacheRows ? rowCache.get(key) : undefined;
+    if (cached) return cached.slice();
+    const rows = buildRows(count, keys, seed, width);
+    if (cacheRows) rowCache.set(key, rows);
+    return rows.slice();
+}
+
+function buildRows(count: number, keys: number, seed: number, width: number): Row[] {
     return Array.from({ length: count }, (_, i) => {
         const value = (37 * i + seed) % 100003;
         const row: Row = {
@@ -374,6 +390,7 @@ export function createFixture(
     const present = (kind: 'full' | 'detail'): boolean =>
         Boolean(host.querySelector(`[data-phase8-app="${kind}"]`));
     let saved: ReturnType<Grid<Row>['getState']>;
+    let savedColumns = '';
     const checkPivot = (): boolean =>
         g().getPivotRequestState().status === 'idle' &&
         (isServer ? g().getServerPivotCounts() : g().getPivotCounts())?.resultColumns === keys &&
@@ -422,8 +439,13 @@ export function createFixture(
         scope(() => {
             if (isCombined && operation === 'restore') {
                 saved = g().getState();
+                savedColumns = JSON.stringify(g().getColumnState());
+                // Mutate every restored owner: details, column width/order/pin and span declarations.
                 detail(false);
                 g().setColumnWidth('c3', 120);
+                g().moveColumn('c5', 8);
+                g().setCellSpans([]);
+                g().setColumnPinned('c6', 'start');
             }
             if (fixture === 'XQ' && operation === 'exit') g().setPivot(pivot);
         });
@@ -542,6 +564,8 @@ export function createFixture(
         }
         if (fixture === 'X') {
             target.applyState(saved);
+            // Spans belong to their runtime declaration owner, not to saved grid state.
+            target.setCellSpans(spans);
             expectReady = (): boolean => present('detail');
             return;
         }
@@ -597,6 +621,14 @@ export function createFixture(
         }
         if (fixture === 'V' && operation === 'reset64')
             invariant(heightAdds.size === 64, '64 height invalidations');
+        if (fixture === 'X') {
+            invariant(
+                JSON.stringify(target.getColumnState()) === savedColumns,
+                'restored column width, order and pinning',
+            );
+            invariant(target.getCellSpanState().active.length === 10, 'rebuilt span declarations');
+            invariant(present('detail'), 'restored detail expansion');
+        }
         if (fixture === 'XQ') {
             invariant(
                 target.getPivotState().enabled === (operation === 'enter'),

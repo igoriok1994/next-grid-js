@@ -282,7 +282,10 @@ export class RowRenderer<T extends object> {
                 ? pinnedRegionAddressKey(position.row)
                 : undefined;
         const hasBodyFocus =
-            position?.kind === 'cell' || position?.kind === 'fullWidth' || regionKey !== undefined;
+            position?.kind === 'cell' ||
+            position?.kind === 'fullWidth' ||
+            position?.kind === 'pivotResult' ||
+            regionKey !== undefined;
         // Released cells reset focus paint; an empty target only needs to clear prior paint once.
         if (!hasBodyFocus && !this.hasBodyFocus) return 0;
         let writes = 0;

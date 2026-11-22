@@ -14,6 +14,7 @@ for (const id of ['S/scroll', 'N/remount']) {
             contentType: 'application/json',
         });
         expect(evidence.dom.fails).toEqual([]);
+        expect(evidence.dom.configurationIssues).toEqual([]);
         if (id === 'N/remount') expect(evidence.dom.child).not.toBeNull();
         await expect(page.locator('#grid > .grid-container')).toHaveCount(0);
     });

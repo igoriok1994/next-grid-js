@@ -104,7 +104,10 @@ export class GridRemoteHierarchyHeightController<T extends object> {
                     throw new Error('Stale hierarchy height preparation');
                 patch = view.prepareHeightPatch(updates);
             } catch (cause) {
-                const error = new RowHeightPreparationError(cause);
+                const error =
+                    cause instanceof RowHeightPreparationError
+                        ? cause
+                        : new RowHeightPreparationError(cause);
                 this.failure = { demand, error };
                 throw error;
             }

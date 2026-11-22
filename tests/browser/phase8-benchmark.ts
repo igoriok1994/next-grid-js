@@ -2,7 +2,7 @@ import '../../src/styles/grid.scss';
 import { cpuCases, memoryCases } from '../fixtures/phase8Workloads';
 import type { TimingTotals } from '../fixtures/phase8Timing';
 import { invariant, nextTask, percentile } from './benchmarkMeasurements';
-import { createFixture } from './phase8BenchmarkFixture';
+import { createFixture, enableRowCache } from './phase8BenchmarkFixture';
 import { installPhase8PivotWidths, referencePivotWidth } from './phase8BenchmarkPivotWidths';
 import { installPhase8Runtime } from './phase8BenchmarkRuntime';
 
@@ -13,6 +13,7 @@ const args = new URLSearchParams(location.search);
 const memory = args.has('memory');
 const memorySmoke = memory && args.has('smoke');
 const runtime = memory ? null : installPhase8Runtime();
+if (!memory) enableRowCache();
 const errors: string[] = [];
 
 const categories = {
@@ -133,8 +134,7 @@ function audit(
     for (const element of elements) {
         const reserve = belongs.get(element);
         if (reserve) counts[reserve]++;
-        else if (element.closest('[data-phase8-app]')?.closest('.grid-container') === root)
-            counts.renderers++;
+        else if (element.closest('[data-phase8-app]')) counts.renderers++;
         else if (
             element.closest(
                 '.grid-header-cell,.grid-header-group-cell,.grid-header-row,.grid-header-group-row',
@@ -175,6 +175,15 @@ function inventory(fixture: ReturnType<typeof createFixture>, id: string): Inven
     const fails = Object.entries(categories)
         .filter(([group, maximum]) => parent.counts[group as keyof typeof categories] > maximum)
         .map(([group]) => group);
+    // Fixtures that do not enable a capability reserve nothing for it, whatever the shared ceiling.
+    const allowed = {
+        renderers: ['F', 'D', 'X', 'XQ', 'N'],
+        pins: ['P', 'X', 'XQ', 'N'],
+        anchors: ['S', 'X', 'XQ', 'N'],
+    };
+    for (const [group, variants] of Object.entries(allowed))
+        if (!variants.includes(variant) && parent.counts[group as keyof typeof categories] > 0)
+            fails.push(`${group} (not enabled for ${variant})`);
     const configurationIssues: string[] = [];
     if (fixture.grid().getPivotState().enabled) {
         const widths = [
@@ -195,6 +204,18 @@ function inventory(fixture: ReturnType<typeof createFixture>, id: string): Inven
         fails.push('parent text/comments');
     if (childAudit) {
         if (childAudit.elements.size > 782) fails.push('child elements');
+        const childLimits = {
+            structural: 294,
+            cells: 252,
+            controls: 84,
+            headers: 24,
+            auxiliary: 128,
+        };
+        for (const [group, maximum] of Object.entries(childLimits))
+            if (childAudit.counts[group as keyof typeof childLimits] > maximum)
+                fails.push(`child ${group}`);
+        if (childAudit.counts.renderers || childAudit.counts.pins || childAudit.counts.anchors)
+            fails.push('child renderers/pins/anchors');
         if (childAudit.text + childAudit.comments > childAudit.elements.size || childAudit.comments)
             fails.push('child text/comments');
         if (parent.elements.size + childAudit.elements.size > 4291) fails.push('combined elements');
@@ -225,6 +246,7 @@ async function measureCase(id: string, smoke: boolean): Promise<Sample> {
     invariant(cpuCases.includes(id), `unknown CPU case ${id}`);
     invariant(runtime, 'CPU mode');
     errors.length = 0;
+    runtime.reset();
     const fixture = createFixture(host, id, smoke, (message) => errors.push(message));
     const scope = (work: () => void): void => runtime.run('command', work);
     const observed: PerformanceEntry[] = [];
@@ -272,6 +294,12 @@ async function measureCase(id: string, smoke: boolean): Promise<Sample> {
             const horizontalStep = centerWidth / 2;
             let horizontal = 1;
             for (const axis of ['down', 'up', 'across'] as const) {
+                // Span rows start at r:1000; put the horizontal leg where spans exist.
+                if (axis === 'across' && ['S', 'X'].includes(id.split('/')[0]))
+                    viewport.scrollTop = Math.min(
+                        viewport.scrollHeight - viewport.clientHeight,
+                        30_000,
+                    );
                 const initial = await runtime.frame();
                 let time = initial;
                 const durations: number[] = [];
@@ -286,6 +314,8 @@ async function measureCase(id: string, smoke: boolean): Promise<Sample> {
                         else if (viewport.scrollLeft === 0) horizontal = 1;
                     } else viewport.scrollTop += axis === 'down' ? verticalStep : -verticalStep;
                     const tick = await runtime.frame();
+                    // The Grid frame queued by the scroll event runs after this callback.
+                    await nextTask();
                     if (tick - time > 25) droppedIntervals++;
                     time = tick;
                     const next = runtime.timing.snapshot();
@@ -399,11 +429,14 @@ const api = {
         return inventory(memoryFixture, memoryId);
     },
     destroyMemory: async (): Promise<void> => {
+        const fixture = memoryFixture;
         memoryFixture?.destroy();
         await settleMemory(() => host.childElementCount === 0);
-        if (memoryFixture) {
+        // Drop the fixture closure (saved state, datasource, height sets) before heap capture.
+        memoryFixture = null;
+        if (fixture) {
             const { fullMount, fullDispose, detailMount, detailDispose, childMount, childDispose } =
-                memoryFixture.stats;
+                fixture.stats;
             invariant(
                 fullMount === fullDispose &&
                     detailMount === detailDispose &&
