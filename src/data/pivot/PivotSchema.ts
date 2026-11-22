@@ -125,21 +125,20 @@ export function readPivotSegment<T extends object>(
     axis: PivotKeyParams<T>['axis'],
 ): string {
     const { colId } = column;
-    const value = input.runCallback(() => input.valueService.getValue(column, data, sourceIndex));
     const getter = input.pivotKeyGetter;
-    const key = getter
-        ? input.runCallback(() => getter(Object.freeze({ data, colId, sourceIndex, value, axis })))
-        : value;
-    return input.runCallback(() => {
-        try {
-            return encodeHierarchyKey(key);
-        } catch (cause) {
-            throw Object.assign(
-                new TypeError(`Invalid pivot key for "${colId}" at source row ${sourceIndex}`),
-                { cause },
-            );
-        }
+    // Application callbacks share one guarded call; encoding is internal and needs no guard.
+    const key = input.runCallback(() => {
+        const value = input.valueService.getValue(column, data, sourceIndex);
+        return getter ? getter(Object.freeze({ data, colId, sourceIndex, value, axis })) : value;
     });
+    try {
+        return encodeHierarchyKey(key);
+    } catch (cause) {
+        throw Object.assign(
+            new TypeError(`Invalid pivot key for "${colId}" at source row ${sourceIndex}`),
+            { cause },
+        );
+    }
 }
 
 export function comparePivotPaths(a: readonly string[], b: readonly string[]): number {
