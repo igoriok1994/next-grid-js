@@ -26,6 +26,7 @@ function harness(
     required = true,
     input = rows,
     ensureVisible?: (request: Readonly<VisibilityRequest>) => boolean,
+    eager = false,
 ): { pipeline: GridCommandPipeline<Row>; events: string[] } {
     const columns = new ColumnModel<Row>([{ key: 'id', isSortable: true }, { key: 'name' }]);
     const events: string[] = [];
@@ -36,6 +37,7 @@ function harness(
         rowModel: new ClientSideRowModel(input),
         rowIdentity: identity,
         identityRequired: required,
+        identityEager: eager,
         stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
         columnModel: columns,
         valueService: new ValueService<Row>(),
@@ -50,6 +52,39 @@ function harness(
     const pipeline = new GridCommandPipeline(options);
     return { pipeline, events };
 }
+
+describe('Eager client identity index', () => {
+    const countedGetter = (calls: { count: number }): Readonly<NormalizedRowIdentity<Row>> => ({
+        kind: 'getter',
+        sourceProvided: false,
+        getRowId: (row): string => {
+            calls.count++;
+            return `row:${row.id}`;
+        },
+    });
+
+    test('is prepared with each accepted source instead of on the first ID lookup', () => {
+        const calls = { count: 0 };
+        const { pipeline } = harness(countedGetter(calls), false, rows, undefined, true);
+        pipeline.initialize();
+        pipeline.setRowData([...rows, { id: 4, name: 'four' }]);
+        const prepared = calls.count;
+        assert.ok(prepared >= 4, 'every replacement row ID was computed during acceptance');
+        const identity = pipeline.getIdentityModel();
+        assert.equal(identity.getSourceIndexById('row:4'), 3);
+        assert.equal(calls.count, prepared, 'lookup reuses the prepared reverse index');
+    });
+
+    test('stays lazy when the capability is not enabled', () => {
+        const calls = { count: 0 };
+        const { pipeline } = harness(countedGetter(calls), false);
+        pipeline.initialize();
+        pipeline.setRowData([...rows]);
+        const before = calls.count;
+        pipeline.getIdentityModel().getSourceIndexById('row:2');
+        assert.ok(calls.count > before, 'the reverse index is built by the first lookup');
+    });
+});
 
 describe('Row identity transaction integration', () => {
     test('prepares typed composite keys before publication and preserves them across sort/page', () => {

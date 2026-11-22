@@ -275,7 +275,10 @@ export class RowHeightIndex implements RowGeometry {
             if (!Number.isFinite(height) || height < this.minHeight || height > this.maxHeight)
                 throw new Error('Row height is outside configured bounds');
         }
-        const ordered = [...updates].sort((a, b) => a[0] - b[0]);
+        const ordered = [...updates];
+        // Whole-grid resets arrive in rank order; skip the O(n log n) sort when they already are.
+        if (ordered.some((entry, i) => i > 0 && ordered[i - 1][0] > entry[0]))
+            ordered.sort((a, b) => a[0] - b[0]);
         const oldSlots: number[] = [];
         const oldValues: number[] = [];
         flatten(this.root, oldSlots, oldValues);

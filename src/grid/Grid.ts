@@ -461,7 +461,15 @@ export class Grid<T extends object> implements GridApi<T> {
                 ).join('');
             },
         });
-        if (identityRequired) identityModel.prepareClient();
+        // Row-ID lookups (detail, height resets, full-width) would otherwise build the reverse index
+        // inside the first user command; pay for it once at construction instead.
+        const identityEager =
+            identityRequired ||
+            (normalized.rowIdentity !== null &&
+                (normalized.variableRowHeights !== undefined ||
+                    normalized.getFullWidth !== undefined ||
+                    normalized.detail !== undefined));
+        if (identityEager) identityModel.prepareClient();
         this.registerOptionListeners(options);
 
         this.dom = DomBuilder.build(
@@ -607,6 +615,7 @@ export class Grid<T extends object> implements GridApi<T> {
             rowIdGetter: normalized.getRowId,
             rowIdentity: normalized.rowIdentity,
             identityRequired,
+            identityEager,
             identityModel,
             rowSelection: normalized.rowSelection,
             cellSelection: normalized.cellSelection,
@@ -3412,8 +3421,11 @@ export class Grid<T extends object> implements GridApi<T> {
                 ? undefined
                 : this.prepareFlatHeightReset(rows, addresses);
             const heightValues = heightReset?.heights;
+            // A full reset replaces every height positionally; only partial resets need the key set.
             const heightIndices =
-                heightValues === undefined ? undefined : new Set(heightValues.keys());
+                heightValues === undefined || addresses === undefined
+                    ? undefined
+                    : new Set(heightValues.keys());
             const counts = hierarchy?.view.getCounts() ?? this.commandPipeline.getHierarchyCounts();
             const content = this.rowContentController;
             const measurements = content?.getMeasurements();
@@ -3589,14 +3601,15 @@ export class Grid<T extends object> implements GridApi<T> {
                 indices,
                 (sourceIndex) => {
                     const data = rows.getSourceRow(sourceIndex);
+                    // Internal only: callbacks receive the frozen copy built with their address.
                     return data === undefined
                         ? undefined
-                        : Object.freeze({
+                        : {
                               kind: 'data' as const,
                               data,
                               sourceIndex,
                               dataVersion: snapshot.version,
-                          });
+                          };
                 },
                 (sourceIndex) => rows.getDisplayIndex(sourceIndex),
                 (sourceIndex, rank, data) => {

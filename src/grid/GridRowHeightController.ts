@@ -667,12 +667,8 @@ export class GridRowHeightController<T extends object> {
                     if (fullWidthKeys.has(key)) throw new Error('Duplicate full-width identity');
                     fullWidthKeys.add(key);
                 }
-            const updates = new Map<number, number>();
-            for (const [index, height] of heightValues!) {
-                if (index < 0 || index >= count) continue;
-                updates.set(index, height);
-            }
-            const next = geometry.withHeights(updates);
+            // Reset ranks come from the accepted display mapping, so they are within this count.
+            const next = geometry.withHeights(heightValues!);
             if (next !== geometry) {
                 geometryChanged = true;
                 geometry = next;

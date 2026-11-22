@@ -354,6 +354,8 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly rowIdGetter?: (row: T, sourceIndex: number) => string;
     readonly rowIdentity?: Readonly<NormalizedRowIdentity<T>> | null;
     readonly identityRequired?: boolean;
+    /** Prepare the client reverse ID index with each accepted source, without requiring selection identity. */
+    readonly identityEager?: boolean;
     readonly rowSelection?: false | Readonly<RowSelectionOptions>;
     readonly cellSelection?: false | Readonly<CellSelectionOptions>;
     readonly identityModel?: RowIdentityModel<T>;
@@ -495,6 +497,7 @@ export class GridCommandPipeline<T extends object> {
     private rowIdGetter?: (row: T, sourceIndex: number) => string;
     private identityConfig: Readonly<NormalizedRowIdentity<T>> | null;
     private readonly identityRequired: boolean;
+    private readonly identityEager: boolean;
     private createUUID?: () => string;
     private identityModel: RowIdentityModel<T> | null;
     private readonly stateModel: GridStateModel;
@@ -548,6 +551,7 @@ export class GridCommandPipeline<T extends object> {
             options.identityRequired === true ||
             this.rowSelection !== false ||
             this.cellSelection !== false;
+        this.identityEager = options.identityEager === true;
         this.createUUID = options.createUUID;
         this.identityModel = options.identityModel ?? null;
         this.stateModel = options.stateModel;
@@ -9758,7 +9762,7 @@ export class GridCommandPipeline<T extends object> {
                             : 'Full-width source rows require stable identity',
                         [],
                     );
-                if (this.identityRequired) identity.prepareClient();
+                if (this.identityRequired || this.identityEager) identity.prepareClient();
                 return identity;
             });
         } catch (error) {
