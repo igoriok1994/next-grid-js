@@ -14,11 +14,12 @@ import {
     snapshotAccumulator,
 } from '../hierarchy/AggregateCallback.ts';
 import {
-    addBuiltInAggregate,
+    addBuiltInAggregateInPlace,
     createBuiltInAggregate,
     getBuiltInAggregateValue,
     isBuiltInAggregate,
     type BuiltInAggregateState,
+    type MutableBuiltInAggregateState,
 } from '../hierarchy/AggregateBuiltIns.ts';
 import { snapshotAggregateRegistry } from '../hierarchy/HierarchyNormalization.ts';
 import { requirePivotSourceColumn } from './PivotNormalization.ts';
@@ -32,7 +33,7 @@ import type {
 
 type RowKind = PivotResultRowKey['totalKind'];
 type Values = Readonly<Record<string, AggregateValue>>;
-type Bucket = { state: Readonly<BuiltInAggregateState> } | { values: unknown[] };
+type Bucket = { state: MutableBuiltInAggregateState } | { values: unknown[] };
 
 interface Group {
     readonly path: readonly string[];
@@ -176,11 +177,20 @@ export function foldPivotAggregates<T extends object>(
     }
 
     const includeRoot = groupColumns.length === 0 || config.columnTotals;
+    // Row-scoped scratch is reused: no Map, filter result or closure per source row.
+    const sourceList = [...sourceColumns.values()];
+    const sourceSlot = new Map<string, number>(
+        [...sourceColumns.keys()].map((id, slot) => [id, slot]),
+    );
+    const measureSlots = measures.map(({ measure }) => sourceSlot.get(measure.colId)!);
+    const rowValues = new Array<unknown>(sourceList.length);
+    const destinations: Group[] = [];
     for (let sourceIndex = 0; sourceIndex < scratch.pathsByRow.length; sourceIndex++) {
         const path = scratch.pathsByRow[sourceIndex];
         const rowGroups = groupByRow[sourceIndex];
         if (!path || !rowGroups) continue;
-        const destinations = rowGroups.filter((group) => group.matchedDescendants > 0);
+        destinations.length = 0;
+        for (const group of rowGroups) if (group.matchedDescendants > 0) destinations.push(group);
         if (includeRoot) destinations.push(root);
         if (!destinations.length) continue;
 
@@ -190,21 +200,23 @@ export function foldPivotAggregates<T extends object>(
             offsetsByPath.set(path, offset);
         }
         const data = input.rowModel.getSourceRow(sourceIndex)!;
-        const values = new Map<string, unknown>();
-        valueReads += sourceColumns.size;
+        valueReads += sourceList.length;
         // One guarded frame per row covers every value getter and custom-value copy.
         input.runCallback(() => {
-            for (const [id, { column, custom }] of sourceColumns) {
+            for (let slot = 0; slot < sourceList.length; slot++) {
+                const { column, custom } = sourceList[slot];
                 const value = input.valueService.getValue(column, data, sourceIndex);
-                values.set(id, custom ? copyCallbackValue(value) : value);
+                rowValues[slot] = custom ? copyCallbackValue(value) : value;
             }
         });
-        for (const destination of destinations) {
-            measures.forEach(({ measure, initial }, index) => {
-                const value = values.get(measure.colId);
+        for (let target = 0; target < destinations.length; target++) {
+            const destination = destinations[target];
+            for (let index = 0; index < measures.length; index++) {
+                const { initial } = measures[index];
+                const value = rowValues[measureSlots[index]];
                 add(destination, offset + index, initial, value);
                 if (config.rowTotals) add(destination, totalOffset + index, initial, value);
-            });
+            }
         }
     }
 
@@ -217,7 +229,7 @@ export function foldPivotAggregates<T extends object>(
         bucketContributions++;
         let bucket = group.buckets.get(columnIndex);
         if (!bucket) {
-            bucket = initial ? { state: initial } : { values: [] };
+            bucket = initial ? { state: { ...initial } } : { values: [] };
             group.buckets.set(columnIndex, bucket);
         }
         if ('values' in bucket) {
@@ -225,7 +237,7 @@ export function foldPivotAggregates<T extends object>(
             return;
         }
         try {
-            bucket.state = addBuiltInAggregate(bucket.state, value);
+            addBuiltInAggregateInPlace(bucket.state, value);
         } catch (cause) {
             const { measureId, colId, aggFunc } = measures[columnIndex % measures.length].measure;
             throw Object.assign(

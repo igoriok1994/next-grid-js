@@ -10,6 +10,16 @@ export interface BuiltInAggregateState {
     readonly maximum: number | null;
 }
 
+/** Private accumulator for single-owner scans; publish values through getBuiltInAggregateValue. */
+export interface MutableBuiltInAggregateState {
+    kind: BuiltInAggregate;
+    rows: number;
+    numericCount: number;
+    sum: number;
+    minimum: number | null;
+    maximum: number | null;
+}
+
 export function isBuiltInAggregate(name: string): name is BuiltInAggregate {
     return name === 'sum' || name === 'count' || name === 'min' || name === 'max' || name === 'avg';
 }
@@ -34,6 +44,25 @@ export function addBuiltInAggregate(
         minimum: state.minimum === null ? value : Math.min(state.minimum, value),
         maximum: state.maximum === null ? value : Math.max(state.maximum, value),
     });
+}
+
+/** Same arithmetic and failures as addBuiltInAggregate, without a frozen copy per row. */
+export function addBuiltInAggregateInPlace(
+    state: MutableBuiltInAggregateState,
+    value: unknown,
+): void {
+    const rows = checkedCount(state.rows + 1);
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        state.rows = rows;
+        return;
+    }
+    const numericCount = checkedCount(state.numericCount + 1);
+    const sum = needsSum(state.kind) ? checkedSum(state.sum + value) : 0;
+    state.rows = rows;
+    state.numericCount = numericCount;
+    state.sum = sum;
+    state.minimum = state.minimum === null ? value : Math.min(state.minimum, value);
+    state.maximum = state.maximum === null ? value : Math.max(state.maximum, value);
 }
 
 export function mergeBuiltInAggregates(
