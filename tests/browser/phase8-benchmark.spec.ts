@@ -1,6 +1,6 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { commandBudget, cpuCases, memoryCases } from '../fixtures/phase8Workloads';
+import { commandBudget, cpuCases, memoryCases, renderBudget } from '../fixtures/phase8Workloads';
 import { percentile } from './benchmarkMeasurements';
 
 const mode = process.env.PHASE8_BENCH_MODE;
@@ -114,7 +114,7 @@ for (const id of cpuCases) {
             if (p95.scroll) for (const leg of p95.scroll) expect(leg).toBeLessThanOrEqual(8);
             else if (limit !== null) {
                 expect(p95.ca, `C+A for ${id}`).toBeLessThanOrEqual(limit);
-                expect(p95.render, `R for ${id}`).toBeLessThanOrEqual(8);
+                expect(p95.render, `R for ${id}`).toBeLessThanOrEqual(renderBudget(id));
             }
         } else {
             expect(configurationIssues, `Reference configuration for ${id}`).toEqual([]);
