@@ -165,11 +165,15 @@ function ownResultIndex(
                 );
                 const policy = next.prepareExpansionPolicy((node) => {
                     const record = records.get(node.handle)!;
+                    if (record.childCount.count <= 0) return false;
+                    // Most queries carry no overrides; skip the per-record path encoding then.
+                    const override = overrides.size
+                        ? overrides.get(JSON.stringify(record.address.key.groupPath))
+                        : undefined;
                     return (
-                        record.childCount.count > 0 &&
-                        (overrides.get(JSON.stringify(record.address.key.groupPath)) ??
-                            (expansion.defaultExpandedDepth === 'all' ||
-                                record.level < expansion.defaultExpandedDepth))
+                        override ??
+                        (expansion.defaultExpandedDepth === 'all' ||
+                            record.level < expansion.defaultExpandedDepth)
                     );
                 });
                 if (policy) next.commitPrepared(policy);

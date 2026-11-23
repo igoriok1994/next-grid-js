@@ -483,6 +483,36 @@ describe('Client-side quick filter', () => {
         assert.deepEqual(size, [2]); // Source mapping, not per-column token scratch.
     });
 
+    test('allocates no per-column scratch for a single token across several filterable columns', () => {
+        const rows = new ClientSideRowModel([
+            { value: 'Alpha', other: 'x' },
+            { value: 'Beta', other: 'alpha-two' },
+            { value: 'Gamma', other: 'y' },
+        ]);
+        const columns = new ColumnModel([
+            { key: 'value', isFilterable: true },
+            { key: 'other', isFilterable: true },
+        ]);
+        const values = new ValueService<{ value: string; other: string }>();
+        const TypedArray = Uint32Array;
+        const size: number[] = [];
+        globalThis.Uint32Array = new Proxy(TypedArray, {
+            construct(target, args): Uint32Array {
+                size.push(Number(args[0]));
+                return Reflect.construct(target, args) as Uint32Array;
+            },
+        });
+        try {
+            assert.deepEqual(
+                Array.from(createClientFilterMapping(rows, columns, values, {}, 'ALPHA')!),
+                [0, 1],
+            );
+        } finally {
+            globalThis.Uint32Array = TypedArray;
+        }
+        assert.deepEqual(size, [3]);
+    });
+
     test('does not invoke an empty column-filter predicate for every source row', () => {
         const rows = new ClientSideRowModel([{ value: 'Alpha' }, { value: 'Beta' }]);
         const columns = new ColumnModel([{ key: 'value', isFilterable: true }]);

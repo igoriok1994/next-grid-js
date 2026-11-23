@@ -2,6 +2,7 @@ import type {
     PaginationState,
     PivotCounts,
     PivotExpansionState,
+    PivotResultColumn,
     PivotResultNode,
     PivotResultRowAddress,
     SortModel,
@@ -51,6 +52,8 @@ export class PivotResultView {
     private geometry: RowGeometry;
     private disposed = false;
     private formatter: ((params: Readonly<PivotValueFormatterParams>) => string) | undefined;
+    private columnById: ReadonlyMap<string, Readonly<PivotResultColumn>> | null = null;
+    private groupColId: string | null = null;
 
     constructor(
         kernel: Readonly<PreparedPivotView | PreparedRemotePivotView>,
@@ -179,11 +182,19 @@ export class PivotResultView {
     ): void {
         this.formatter = formatter;
     }
+    private getColumnById(): ReadonlyMap<string, Readonly<PivotResultColumn>> {
+        // The schema is fixed for the lifetime of a view; cells read it once per bound cell.
+        return (this.columnById ??= new Map(
+            this.kernel.schema.columns.map((column) => [column.colId, column]),
+        ));
+    }
+    private getGroupColId(): string {
+        return (this.groupColId ??= JSON.stringify(['pivotGroup', this.kernel.schema.schemaKey]));
+    }
     getNodeCellValue(node: Readonly<PivotResultNode>, colId: string, raw: boolean): unknown {
-        const column = this.kernel.schema.columns.find((item) => item.colId === colId);
+        const column = this.getColumnById().get(colId);
         if (!column) {
-            if (colId !== JSON.stringify(['pivotGroup', this.kernel.schema.schemaKey]))
-                return undefined;
+            if (colId !== this.getGroupColId()) return undefined;
             if (node.address.key.totalKind === 'grandTotal') return 'Grand total';
             const key = node.address.key.groupPath.at(-1);
             const value = key === undefined ? null : decodeHierarchyKey(key);

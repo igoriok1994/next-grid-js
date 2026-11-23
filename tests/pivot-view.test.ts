@@ -234,3 +234,34 @@ test('typed canonical siblings, stable ties and scalar sorts keep null last in e
     desc.dispose();
     view.dispose();
 });
+
+test('cell value reads resolve columns without scanning the schema and keep group labels', () => {
+    const f = fixture();
+    let scans = 0;
+    const columns = new Proxy([...f.kernel.schema.columns], {
+        get(target, key, receiver): unknown {
+            if (['find', 'some', 'findIndex', 'filter', 'indexOf'].includes(String(key))) scans++;
+            return Reflect.get(target, key, receiver);
+        },
+    });
+    const kernel = {
+        ...f.kernel,
+        schema: { ...f.kernel.schema, columns },
+    } as typeof f.kernel;
+    const view = new PivotResultView(kernel, { enabled: false, page: 0, pageSize: 2 });
+    const node = view.getDisplayedRowNode(0)!;
+    const groupColId = JSON.stringify(['pivotGroup', kernel.schema.schemaKey]);
+    const before = scans;
+    for (let i = 0; i < 50; i++) {
+        for (const column of f.kernel.schema.columns)
+            view.getNodeCellValue(node, column.colId, false);
+        assert.equal(view.getNodeCellValue(node, groupColId, false), 'A');
+        assert.equal(view.getNodeCellValue(node, 'unknown', false), undefined);
+    }
+    assert.equal(scans, before, 'cell reads must not scan schema.columns');
+    const first = f.kernel.schema.columns[0].colId;
+    assert.equal(view.getNodeCellValue(node, first, true), node.values[first]);
+    view.dispose();
+    f.view.dispose();
+    f.kernel.dispose();
+});

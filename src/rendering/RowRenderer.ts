@@ -1171,7 +1171,7 @@ export class RowRenderer<T extends object> {
                 cell.element.classList.add('grid-hierarchy-cell');
                 cell.element.style.setProperty('--next-grid-hierarchy-level', String(node.level));
             } else {
-                target.textContent = text;
+                writeCellText(target, text);
                 cell.element.classList.remove('grid-hierarchy-cell');
                 cell.element.style.removeProperty('--next-grid-hierarchy-level');
             }
@@ -1193,12 +1193,11 @@ export class RowRenderer<T extends object> {
                     );
                 } else {
                     this.rendererLifecycle?.dispose(cell, errors);
-                    (cell.content ?? cell.element).textContent =
-                        this.valueService.resolvePinnedCell(
-                            column,
-                            pinned.data,
-                            pinned.address,
-                        ).formattedValue;
+                    writeCellText(
+                        cell.content ?? cell.element,
+                        this.valueService.resolvePinnedCell(column, pinned.data, pinned.address)
+                            .formattedValue,
+                    );
                 }
             } else {
                 this.rendererLifecycle?.dispose(cell, errors);
@@ -1207,7 +1206,7 @@ export class RowRenderer<T extends object> {
                         pinned.kind === 'total' || pinned.kind === 'pivotTotal'
                             ? this.pinnedRows!.totalValue(pinned, column.colId, false)
                             : '';
-                    (cell.content ?? cell.element).textContent = value == null ? '' : String(value);
+                    writeCellText(cell.content ?? cell.element, value == null ? '' : String(value));
                 } catch (error) {
                     throw new GridValueError(
                         'aggregateFormatter',
