@@ -1,4 +1,5 @@
 import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel.ts';
+import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
 import type { RowIdentityModel } from '../model/RowIdentityModel';
 import type { RealRowAddress, RealRowParams, DataRowHeightParams } from '../types/layout';
 import type { GridPresentationCandidate } from './GridCommandContext';
@@ -18,12 +19,19 @@ interface Input<T extends object> {
     readonly fingerprint: () => string;
 }
 
+/** Rows kept ready on each side of the viewport, so ordinary scrolling does not demand a new detail pass per frame. */
+const DETAIL_DEMAND_MARGIN = 512;
+/** Must match the capacity check in GridDetailRowsController. */
+const DETAIL_DEMAND_CAPACITY = 4096;
+
 /** A command-local view only; no caller may retain it after detail publication. */
 export function createDetailProjection<T extends object>(
     input: Readonly<Input<T>>,
 ): DetailProjection<T> {
     const { candidate, rows } = input;
     const hierarchy = candidate.heightHierarchy;
+    const inMemory =
+        rows instanceof ClientSideRowModel && (!hierarchy || hierarchy instanceof ClientHierarchy);
     const identity = (): RowIdentityModel<T> =>
         hierarchy?.getIdentity() ?? candidate.heightIdentity ?? input.identity();
     const ids = new Map<number, string | undefined>();
@@ -217,7 +225,20 @@ export function createDetailProjection<T extends object>(
             if (target.kind === undefined && id(params) !== target.rowId) return undefined;
             return { sourceIndex, rank, params };
         },
-        range: (geometry) => input.viewport.getRowRange(candidate.rowCount, geometry),
+        range: (geometry): { first: number; last: number } => {
+            const visible = input.viewport.getRowRange(candidate.rowCount, geometry);
+            // Reads of in-memory rows have no side effects. Source-backed and remote rows keep
+            // the exact range, because reading beyond the viewport could request data.
+            if (!inMemory || visible.last < visible.first) return visible;
+            const room = Math.floor(
+                (DETAIL_DEMAND_CAPACITY - (visible.last - visible.first + 1)) / 2,
+            );
+            const margin = Math.max(0, Math.min(DETAIL_DEMAND_MARGIN, room));
+            return {
+                first: Math.max(0, visible.first - margin),
+                last: Math.min(candidate.rowCount - 1, visible.last + margin),
+            };
+        },
         context: input.context,
         fingerprint: input.fingerprint,
         dataVersion: (): number => rows.getDataVersion(),

@@ -530,3 +530,67 @@ test('WP4 steady detail demand classifies only the new bounded range', () => {
     owner.destroy();
     state.destroy();
 });
+
+function demandProjection(
+    rows: ClientSideRowModel<Row> | DirectRowModel<Row>,
+    count: number,
+): {
+    projection: ReturnType<typeof createDetailProjection<Row>>;
+    viewport: ViewportModel;
+    geometry: UniformRowGeometry;
+} {
+    const identity = new RowIdentityModel(rows, null);
+    const viewport = new ViewportModel(26, 0);
+    viewport.update({ width: 400, height: 52, scrollTop: 0, scrollLeft: 0 });
+    const projection = createDetailProjection({
+        candidate: {
+            state: processing,
+            layout: columns.getLayoutSnapshot(),
+            rowCount: count,
+            totalRowCount: count,
+            sourceRowCount: count,
+        },
+        rows,
+        acceptedRows: rows,
+        owner: 'one',
+        viewport,
+        identity: () => identity,
+        key: (params) => params.data.id,
+        context: () => 'one',
+        fingerprint: () => 'one',
+    });
+    return { projection, viewport, geometry: new UniformRowGeometry(count, 26) };
+}
+
+test('detail demand range leaves a margin for in-memory rows so steady scrolling is not a demand per step', () => {
+    const count = 5000;
+    const rows = new ClientSideRowModel<Row>(
+        Array.from({ length: count }, (_, i) => ({ id: `r${i}` })),
+    );
+    const { projection, viewport, geometry } = demandProjection(rows, count);
+    const top = projection.range(geometry);
+    assert.equal(top.first, 0);
+    assert.ok(top.last >= 256, `margin below the viewport, got ${top.last}`);
+    assert.ok(top.last - top.first + 1 <= 4096);
+    // Half a viewport of scrolling, in either direction, stays inside the accepted range.
+    viewport.update({ width: 400, height: 52, scrollTop: 26 * 2000, scrollLeft: 0 });
+    const middle = projection.range(geometry);
+    assert.ok(middle.first <= 2000 - 256 && middle.last >= 2000 + 256);
+    viewport.update({ width: 400, height: 52, scrollTop: 26 * 2015, scrollLeft: 0 });
+    const exact = viewport.getRowRange(count, geometry);
+    assert.ok(exact.first >= middle.first && exact.last <= middle.last);
+    // The clamp never leaves the row space.
+    viewport.update({ width: 400, height: 52, scrollTop: 26 * (count - 2), scrollLeft: 0 });
+    const bottom = projection.range(geometry);
+    assert.equal(bottom.last, count - 1);
+});
+
+test('detail demand range stays exact for rows that may load from a source', () => {
+    const count = 5000;
+    const rows = new DirectRowModel<Row>({
+        getRowCount: (): number => count,
+        getRow: (index): Row => ({ id: String(index) }),
+    });
+    const { projection, viewport, geometry } = demandProjection(rows, count);
+    assert.deepEqual(projection.range(geometry), viewport.getRowRange(count, geometry));
+});
