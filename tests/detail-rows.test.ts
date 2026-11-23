@@ -594,3 +594,92 @@ test('detail demand range stays exact for rows that may load from a source', () 
     const { projection, viewport, geometry } = demandProjection(rows, count);
     assert.deepEqual(projection.range(geometry), viewport.getRowRange(count, geometry));
 });
+
+test('detail demand stays accepted across ordinary scrolling and is bounded when it runs', () => {
+    const count = 5000;
+    const rows = new ClientSideRowModel<Row>(
+        Array.from({ length: count }, (_, i) => ({ id: `r${i}` })),
+    );
+    const identity = new RowIdentityModel(rows, null);
+    const viewport = new ViewportModel(26, 8);
+    viewport.update({ width: 400, height: 780, scrollTop: 0, scrollLeft: 0 });
+    let callbacks = 0;
+    const state = new GridDetailController<Row>(() => {
+        callbacks++;
+        return false;
+    });
+    const owner = new GridDetailRowsController(
+        state,
+        new GridDetailGeometryController({
+            viewport,
+            estimate: 200,
+            min: 8,
+            max: 1000,
+            getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                scrollTop: 0,
+                scrollLeft: 0,
+            }),
+            writeOffsets: (): void => {},
+        }),
+    );
+    const geometry = new UniformRowGeometry(count, 26);
+    const make = (): ReturnType<typeof createDetailProjection<Row>> =>
+        createDetailProjection({
+            candidate: {
+                state: processing,
+                layout: columns.getLayoutSnapshot(),
+                rowCount: count,
+                totalRowCount: count,
+                sourceRowCount: count,
+            },
+            rows,
+            acceptedRows: rows,
+            owner: 'one',
+            viewport,
+            identity: () => identity,
+            key: (params) => params.data.id,
+            context: () => 'one',
+            fingerprint: () => 'one',
+        });
+    owner.prepare({ geometry, commit: (): void => {} }, make()).accept!();
+    const scrollTo = (row: number): void =>
+        viewport.update({ width: 400, height: 780, scrollTop: row * 26, scrollLeft: 0 });
+    // Half-viewport steps (about 15 rows) for 20 frames never demand another detail pass.
+    for (let step = 1; step <= 20; step++) {
+        scrollTo(step * 15);
+        assert.equal(
+            owner.needsDemand('one', viewport.getRowRange(count, geometry)),
+            false,
+            `step ${step}`,
+        );
+    }
+    // A jump beyond the margin demands one pass, and that pass reads a bounded number of rows.
+    scrollTo(3000);
+    assert.equal(owner.needsDemand('one', viewport.getRowRange(count, geometry)), true);
+    callbacks = 0;
+    owner.prepare({ geometry, commit: (): void => {} }, make()).accept!();
+    assert.ok(callbacks > 0 && callbacks <= 1100, `master callbacks ${callbacks}`);
+    assert.equal(owner.needsDemand('one', viewport.getRowRange(count, geometry)), false);
+    // A changed fingerprint always demands, whatever the range.
+    assert.equal(owner.needsDemand('two', viewport.getRowRange(count, geometry)), true);
+    owner.destroy();
+    state.destroy();
+    identity.destroy();
+});
+
+test('detail demand range clamps for tiny and empty row sets', () => {
+    for (const count of [0, 1, 3]) {
+        const rows = new ClientSideRowModel<Row>(
+            Array.from({ length: count }, (_, i) => ({ id: `r${i}` })),
+        );
+        const { projection, viewport, geometry } = demandProjection(rows, count);
+        const range = projection.range(geometry);
+        const visible = viewport.getRowRange(count, geometry);
+        if (count === 0) assert.deepEqual(range, visible);
+        else {
+            assert.ok(range.first <= visible.first && range.last >= visible.last, `count ${count}`);
+            assert.deepEqual(range, { first: 0, last: count - 1 });
+        }
+        assert.ok(range.last <= count - 1 && range.first >= 0);
+    }
+});
