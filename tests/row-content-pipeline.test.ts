@@ -693,3 +693,30 @@ test('source eviction bounds scalar flags and replacement retires its reader and
         controller.destroy();
     }
 });
+
+test('detail descriptors may exceed the pool capacity up to an explicit limit', () => {
+    const controller = new GridRowContentController<{ id: string }>(() => 8);
+    const rows = (count: number): FullWidthRowDescriptor<{ id: string }>[] =>
+        Array.from({ length: count }, (_, i) => ({
+            key: `k${i}`,
+            address: { rowId: `r${i}` },
+            displayIndex: i,
+            params: {
+                kind: 'data' as const,
+                address: { rowId: `r${i}` },
+                data: { id: `r${i}` },
+                sourceIndex: i,
+                dataVersion: 0,
+            },
+            contentRevision: '0',
+            bindingContext: 'ctx',
+        }));
+    // Full-width rows stay bounded by the pool.
+    assert.throws(() => controller.prepareRows(rows(100), 'ctx'), /capacity exceeded/);
+    // Detail rows are bounded by the demand capacity, not by the pool: only visible ones mount.
+    const prepared = controller.prepareRows(rows(100), 'ctx', 4096);
+    prepared.accept();
+    assert.equal(controller.getRows().size, 100);
+    assert.throws(() => controller.prepareRows(rows(4097), 'ctx', 4096), /capacity exceeded/);
+    controller.destroy();
+});

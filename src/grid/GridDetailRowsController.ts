@@ -19,6 +19,9 @@ export interface DetailWitness {
     readonly rank?: number;
 }
 
+/** Most rows one detail demand pass may cover; also bounds the detail descriptors it publishes. */
+export const DETAIL_DEMAND_CAPACITY = 4096;
+
 export interface DetailProjection<T extends object> {
     readonly owner: string;
     readonly count: number;
@@ -174,7 +177,8 @@ export class GridDetailRowsController<T extends object> {
             range.last < range.first - 1
         )
             throw new Error('Invalid detail demand range');
-        if (range.last - range.first + 1 > 4096) throw new Error('Detail demand capacity exceeded');
+        if (range.last - range.first + 1 > DETAIL_DEMAND_CAPACITY)
+            throw new Error('Detail demand capacity exceeded');
         const masters = new Map<number, Readonly<RealRowParams<T>>>();
         const addresses = new Map<number, Readonly<RealRowAddress>>();
         const details = new Map<number, Readonly<RealRowParams<T>>>();

@@ -147,7 +147,11 @@ import { pinnedRowsWindow } from '../rendering/PinnedRowsWindow';
 import { RowHeightPreparationError } from './GridSourceHeightController.ts';
 import { RowContentLifecycle } from '../rendering/RowContentLifecycle';
 import { GridDetailController } from './GridDetailController';
-import { GridDetailRowsController, type DetailProjection } from './GridDetailRowsController';
+import {
+    DETAIL_DEMAND_CAPACITY,
+    GridDetailRowsController,
+    type DetailProjection,
+} from './GridDetailRowsController';
 import { GridDetailGeometryController } from './GridDetailGeometryController';
 import { createDetailProjection } from './GridDetailProjection';
 import type { DataRowHeightParams } from '../types/layout';
@@ -2628,7 +2632,11 @@ export class Grid<T extends object> implements GridApi<T> {
         if (!rows || !controller) return undefined;
         if (this.detailContentProjection !== rows) {
             controller
-                .prepareRows([...rows.values()], this.commandPipeline.getRowProjectionStamp())
+                .prepareRows(
+                    [...rows.values()],
+                    this.commandPipeline.getRowProjectionStamp(),
+                    DETAIL_DEMAND_CAPACITY,
+                )
                 .accept();
             this.detailContentProjection = rows;
         }

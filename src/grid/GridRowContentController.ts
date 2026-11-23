@@ -461,11 +461,16 @@ export class GridRowContentController<T extends object> {
         };
     }
 
+    /**
+     * `limit` raises the descriptor bound above the pool capacity for owners that keep descriptors
+     * for rows beyond the viewport (details); only rendered rows ever mount a binding.
+     */
     prepareRows(
         rows: readonly FullWidthRowDescriptor<T>[],
         context: string,
+        limit = 0,
     ): PreparedFullWidthRows<T> {
-        const capacity = this.getCapacity();
+        const capacity = Math.max(this.getCapacity(), limit);
         if (rows.length > capacity) throw new Error('Full-width descriptor capacity exceeded');
         if (typeof context !== 'string' || context.length === 0)
             throw new Error('Full-width bindings require an owner context');
@@ -507,7 +512,7 @@ export class GridRowContentController<T extends object> {
         let accepted = false;
         const assertCanCommit = (): void => {
             if (this.version !== version) throw new Error('Stale full-width bindings');
-            if (next.size > this.getCapacity())
+            if (next.size > Math.max(this.getCapacity(), limit))
                 throw new Error('Full-width descriptor capacity changed');
         };
         return Object.freeze({

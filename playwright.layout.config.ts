@@ -12,6 +12,7 @@ export default defineConfig({
         'pivot-remote.spec.ts',
         'advanced-layout.spec.ts',
         'detail-layout.spec.ts',
+        'detail-demand.spec.ts',
         'pinned-row-renderer.spec.ts',
         'pinned-row-layout.spec.ts',
         'full-width.spec.ts',

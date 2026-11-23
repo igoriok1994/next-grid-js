@@ -3,7 +3,7 @@ import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
 import type { RowIdentityModel } from '../model/RowIdentityModel';
 import type { RealRowAddress, RealRowParams, DataRowHeightParams } from '../types/layout';
 import type { GridPresentationCandidate } from './GridCommandContext';
-import type { DetailProjection } from './GridDetailRowsController';
+import { DETAIL_DEMAND_CAPACITY, type DetailProjection } from './GridDetailRowsController.ts';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import { snapshotRealRowAddress } from '../model/RealRowAddress.ts';
 
@@ -21,8 +21,6 @@ interface Input<T extends object> {
 
 /** Rows kept ready on each side of the viewport, so ordinary scrolling does not demand a new detail pass per frame. */
 const DETAIL_DEMAND_MARGIN = 512;
-/** Must match the capacity check in GridDetailRowsController. */
-const DETAIL_DEMAND_CAPACITY = 4096;
 
 /** A command-local view only; no caller may retain it after detail publication. */
 export function createDetailProjection<T extends object>(

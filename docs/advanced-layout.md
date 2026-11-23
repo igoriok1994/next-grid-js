@@ -12,7 +12,7 @@ For both full-width and detail content, measurement uses separate extents with a
 
 ## Master/detail and child ownership
 
-Supply `detail: { isMaster, renderer }` and call `setDetailExpanded(row, true)` to expand a loaded real master. The address can be a row ID, display index or eligible hierarchy node. `getDetailState()` reports the normalized expanded addresses. `estimatedHeight` defaults to 200 px and `measureHeight` defaults to `true`. The renderer receives the actual row and address, the parent API, an `AbortSignal` and `registerChild`. It may return a promise.
+Supply `detail: { isMaster, renderer }` and call `setDetailExpanded(row, true)` to expand a loaded real master. The address can be a row ID, display index or eligible hierarchy node. `getDetailState()` reports the normalized expanded addresses. `estimatedHeight` defaults to 200 px and `measureHeight` defaults to `true`. `isMaster` must be cheap and free of side effects: for rows held in memory it may be called for rows a few hundred positions beyond the viewport, not only for visible ones. The renderer receives the actual row and address, the parent API, an `AbortSignal` and `registerChild`. It may return a promise.
 
 ```ts
 import { Grid } from 'next-grid-js';

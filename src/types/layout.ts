@@ -168,6 +168,10 @@ export interface DetailRendererParams<T extends object> extends RowContentParams
 }
 
 export interface DetailOptions<T extends object> {
+    /**
+     * Must be cheap and side-effect free. For rows held in memory it may run for rows a few hundred
+     * positions beyond the viewport, so that ordinary scrolling does not re-evaluate it every frame.
+     */
     readonly isMaster: (params: Readonly<RealRowParams<T>>) => boolean;
     readonly renderer: DetailRenderer<T>;
     readonly estimatedHeight?: number;
