@@ -180,6 +180,15 @@ function build(
     );
 }
 
+function matchesVector(root: HeightNode | null, vector: readonly number[]): boolean {
+    return (
+        !root ||
+        (vector[root.slot] === root.value &&
+            matchesVector(root.left, vector) &&
+            matchesVector(root.right, vector))
+    );
+}
+
 function flatten(root: HeightNode | null, slots: number[], values: number[]): void {
     if (!root) return;
     flatten(root.left, slots, values);
@@ -262,7 +271,7 @@ export class RowHeightIndex implements RowGeometry {
         );
     }
 
-    /** Shares untouched branches for sparse batches and rebuilds dense batches. */
+    /** Rebuilds complete vectors in one pass, shares branches for sparse batches and merges the rest. */
     withHeights(updates: ReadonlyMap<number, number>): RowHeightIndex {
         if (updates.size <= 16) {
             return [...updates].reduce<RowHeightIndex>(
@@ -270,10 +279,28 @@ export class RowHeightIndex implements RowGeometry {
                 this,
             );
         }
+        // Unique valid ranks covering every slot form a complete vector, collected in the same pass.
+        const vector = updates.size === this.slotCount ? new Array<number>(this.slotCount) : null;
+        let overrides = 0;
         for (const [slot, height] of updates) {
             this.uniform.dataRankOf(slot);
             if (!Number.isFinite(height) || height < this.minHeight || height > this.maxHeight)
                 throw new Error('Row height is outside configured bounds');
+            if (vector) {
+                vector[slot] = height;
+                if (height !== this.estimate) overrides++;
+            }
+        }
+        if (vector) {
+            // Equal override counts plus every old override matching its rank means identical sets.
+            if (overrides === this.overrideCount && matchesVector(this.root, vector)) return this;
+            return RowHeightIndex.fromHeights(
+                vector,
+                this.estimate,
+                this.minHeight,
+                this.maxHeight,
+                this.revision + 1,
+            );
         }
         // Compare two tree walks per rank with a full scan of the existing overrides.
         const pointVisits = 2 * updates.size * (depth(this.root) + 1);

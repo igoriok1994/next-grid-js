@@ -228,4 +228,115 @@ describe('batch construction', () => {
         }
         assert.equal(candidate.totalHeight, offset);
     });
+
+    describe('complete height vectors', () => {
+        const estimate = 26;
+        const count = 40;
+        const initial = Array.from({ length: count }, (_, index) =>
+            index % 3 === 0 ? estimate : 8 + (index % 4) * 8,
+        );
+        const base = RowHeightIndex.fromHeights(initial, estimate);
+        const complete = (vector: readonly number[], reverse = false): Map<number, number> => {
+            const entries = vector.map((height, rank): [number, number] => [rank, height]);
+            return new Map(reverse ? entries.reverse() : entries);
+        };
+        const verify = (candidate: RowHeightIndex, expected: readonly number[]): void => {
+            checkTree(treeOf(candidate));
+            let offset = 0;
+            for (const [slot, height] of expected.entries()) {
+                assert.equal(candidate.heightOf(slot), height);
+                assert.equal(candidate.offsetOf(slot), offset);
+                assert.equal(candidate.slotAt(offset), slot);
+                offset += height;
+            }
+            assert.equal(candidate.totalHeight, offset);
+            assert.equal(
+                candidate.overrideCount,
+                expected.filter((height) => height !== estimate).length,
+            );
+        };
+
+        test('unsorted full batches publish once and keep the retained snapshot', () => {
+            const expected = [...initial];
+            expected[5] = 64;
+            expected[count - 1] = 8;
+            const candidate = base.withHeights(complete(expected, true));
+            assert.notEqual(candidate, base);
+            assert.equal(candidate.revision, base.revision + 1);
+            verify(candidate, expected);
+            verify(base, initial);
+        });
+
+        test('an unchanged full batch returns the same instance in any order', () => {
+            assert.equal(base.withHeights(complete(initial)), base);
+            assert.equal(base.withHeights(complete(initial, true)), base);
+        });
+
+        test('a change on the last rank is detected', () => {
+            const expected = [...initial];
+            expected[count - 1] = expected[count - 1] === 40 ? 48 : 40;
+            const candidate = base.withHeights(complete(expected));
+            assert.notEqual(candidate, base);
+            assert.equal(candidate.revision, base.revision + 1);
+            verify(candidate, expected);
+        });
+
+        test('moving an override keeps the same total height but is still a change', () => {
+            const from = initial.findIndex((height) => height !== estimate);
+            const to = initial.findIndex((height, rank) => rank > from && height === estimate);
+            const expected = [...initial];
+            expected[to] = initial[from];
+            expected[from] = estimate;
+            const candidate = base.withHeights(complete(expected));
+            assert.equal(candidate.totalHeight, base.totalHeight);
+            assert.equal(candidate.overrideCount, base.overrideCount);
+            assert.notEqual(candidate, base);
+            assert.equal(candidate.revision, base.revision + 1);
+            verify(candidate, expected);
+            verify(base, initial);
+        });
+
+        test('overrides that become the estimate are removed', () => {
+            const expected = initial.map(() => estimate);
+            const candidate = base.withHeights(complete(expected));
+            assert.equal(candidate.overrideCount, 0);
+            verify(candidate, expected);
+        });
+
+        test('invalid ranks and heights are rejected without touching the snapshot', () => {
+            const shifted = complete(initial);
+            shifted.delete(0);
+            shifted.set(count, 20);
+            assert.throws(() => base.withHeights(shifted), /./);
+            const negative = complete(initial);
+            negative.delete(0);
+            negative.set(-1, 20);
+            assert.throws(() => base.withHeights(negative), /./);
+            const fractional = complete(initial);
+            fractional.delete(0);
+            fractional.set(0.5, 20);
+            assert.throws(() => base.withHeights(fractional), /./);
+            for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 7, 100_001]) {
+                const updates = complete(initial);
+                updates.set(count - 1, bad);
+                assert.throws(() => base.withHeights(updates), /outside configured bounds/);
+            }
+            verify(base, initial);
+        });
+
+        test('a full batch is read in one pass over the updates', () => {
+            let iterations = 0;
+            class CountingMap extends Map<number, number> {
+                override [Symbol.iterator](): MapIterator<[number, number]> {
+                    iterations++;
+                    return super[Symbol.iterator]();
+                }
+            }
+            const expected = [...initial];
+            expected[1] = 80;
+            const updates = new CountingMap(complete(expected, true));
+            verify(base.withHeights(updates), expected);
+            assert.equal(iterations, 1);
+        });
+    });
 });
