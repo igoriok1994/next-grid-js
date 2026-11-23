@@ -741,7 +741,7 @@ export class GridRowHeightController<T extends object> {
             if (order) (keys as unknown[])[index] = key;
             else (keys as unknown[]).push(key);
         }
-        if (batch) {
+        if (batch && geometryChanged) {
             geometry = RowHeightIndex.fromHeights(
                 batch,
                 services.rowHeight,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { GridRowHeightController } from '../src/grid/GridRowHeightController.ts';
+import { RowHeightIndex } from '../src/model/RowHeightIndex.ts';
 import { ViewportModel } from '../src/rendering/ViewportModel.ts';
 import { RowHeightMeasurements } from '../src/rendering/RowHeightMeasurements.ts';
 
@@ -199,6 +200,35 @@ describe('Prepared row-height geometry', () => {
             assert.equal(h.controller.prepareRepair(4), null);
             h.controller.destroy();
         });
+    test('unchanged heights reuse the tree and still update source identities', (t) => {
+        const h = harness();
+        h.scroll(25);
+        const previous = h.viewport.getRowGeometry(4);
+        const build = t.mock.method(RowHeightIndex, 'fromHeights');
+        const heightReads: number[] = [];
+        const candidate = h.prepare(
+            [2, 1, 3, 4].map((id) => ({
+                id,
+                get height(): number {
+                    heightReads.push(id);
+                    return 20;
+                },
+            })),
+        );
+
+        assert.deepEqual(heightReads, [2, 1, 3, 4]);
+        assert.equal(build.mock.callCount(), 0);
+        assert.equal(candidate.geometry, previous);
+        candidate.commit(20);
+        assert.equal(h.top(), 5);
+
+        const changed = h.prepare([2, 1, 3, 4].map((id) => ({ id, height: id === 2 ? 30 : 20 })));
+        assert.equal(build.mock.callCount(), 1);
+        assert.notEqual(changed.geometry, previous);
+        assert.equal(changed.geometry.heightOf(0), 30);
+        h.controller.destroy();
+    });
+
     test('known-source reset validates off-page rows but patches only the current view', () => {
         const h = harness();
         const rows = [

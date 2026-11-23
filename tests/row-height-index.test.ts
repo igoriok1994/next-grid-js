@@ -196,4 +196,36 @@ describe('batch construction', () => {
         assert.equal(next.revision, base.revision + 1);
         assert.throws(() => base.withHeights(new Map([[500, 30], ...updates])), /./);
     });
+
+    test('withHeights shares untouched branches for sparse batches above 16 ranks', () => {
+        const estimate = 26;
+        const originalHeights = heights(10_000);
+        const base = RowHeightIndex.fromHeights(originalHeights, estimate);
+        const expected = [...originalHeights];
+        const updates = new Map<number, number>();
+        for (let index = 63; index >= 0; index--) {
+            const slot = 101 * index;
+            const height = index % 2 ? estimate : 40;
+            updates.set(slot, height);
+            expected[slot] = height;
+        }
+
+        const candidate = base.withHeights(updates);
+        const baseNodes = checkTree(treeOf(base));
+        const candidateNodes = checkTree(treeOf(candidate));
+        const copied = [...candidateNodes].filter((entry) => !baseNodes.has(entry)).length;
+        assert.ok(copied <= updates.size * treeOf(base)!.depth, `copied=${copied}`);
+        assert.equal(candidate.revision, base.revision + 1);
+        assert.equal(candidate.withHeights(updates), candidate);
+
+        let offset = 0;
+        for (const [slot, height] of expected.entries()) {
+            assert.equal(base.heightOf(slot), originalHeights[slot]);
+            assert.equal(candidate.heightOf(slot), height);
+            assert.equal(candidate.offsetOf(slot), offset);
+            assert.equal(candidate.slotAt(offset), slot);
+            offset += height;
+        }
+        assert.equal(candidate.totalHeight, offset);
+    });
 });

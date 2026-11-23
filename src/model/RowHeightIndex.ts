@@ -262,7 +262,7 @@ export class RowHeightIndex implements RowGeometry {
         );
     }
 
-    /** Applies many overrides with one rebuild; returns this when nothing changes. */
+    /** Shares untouched branches for sparse batches and rebuilds dense batches. */
     withHeights(updates: ReadonlyMap<number, number>): RowHeightIndex {
         if (updates.size <= 16) {
             return [...updates].reduce<RowHeightIndex>(
@@ -274,6 +274,17 @@ export class RowHeightIndex implements RowGeometry {
             this.uniform.dataRankOf(slot);
             if (!Number.isFinite(height) || height < this.minHeight || height > this.maxHeight)
                 throw new Error('Row height is outside configured bounds');
+        }
+        // Compare two tree walks per rank with a full scan of the existing overrides.
+        const pointVisits = 2 * updates.size * (depth(this.root) + 1);
+        if (pointVisits < this.overrideCount) {
+            let root = this.root;
+            for (const [slot, height] of updates) {
+                if (height !== this.heightOf(slot))
+                    root = update(root, slot, height, this.estimate);
+            }
+            // Publish only the final height so a mixed batch can decrease and increase heights atomically.
+            return root === this.root ? this : this.withRoot(root);
         }
         const ordered = [...updates];
         // Whole-grid resets arrive in rank order; skip the O(n log n) sort when they already are.
@@ -305,14 +316,7 @@ export class RowHeightIndex implements RowGeometry {
         }
         if (!changed) return this;
         for (; cursor < oldSlots.length; cursor++) keep(oldSlots[cursor], oldValues[cursor]);
-        return new RowHeightIndex(
-            this.slotCount,
-            this.estimate,
-            this.minHeight,
-            this.maxHeight,
-            build(slots, values, 0, slots.length, this.estimate),
-            this.revision + 1,
-        );
+        return this.withRoot(build(slots, values, 0, slots.length, this.estimate));
     }
 
     withHeight(slot: number, height: number): RowHeightIndex {
@@ -320,12 +324,16 @@ export class RowHeightIndex implements RowGeometry {
         if (!Number.isFinite(height) || height < this.minHeight || height > this.maxHeight)
             throw new Error('Row height is outside configured bounds');
         if (height === previous) return this;
+        return this.withRoot(update(this.root, slot, height, this.estimate));
+    }
+
+    private withRoot(root: HeightNode | null): RowHeightIndex {
         return new RowHeightIndex(
             this.slotCount,
             this.estimate,
             this.minHeight,
             this.maxHeight,
-            update(this.root, slot, height, this.estimate),
+            root,
             this.revision + 1,
         );
     }
