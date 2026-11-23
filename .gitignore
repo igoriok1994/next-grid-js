@@ -6,3 +6,4 @@ playwright-report/
 test-results/
 /agent_sandbox/
 agent_sandbox/*
+.claude/settings.local.json
