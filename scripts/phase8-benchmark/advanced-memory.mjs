@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { captureHeaps } from './cdp-heaps.mjs';
-import { memoryCases } from '../../tests/fixtures/phase8Workloads.ts';
+import { memoryBudgetMiB, memoryCases } from '../../tests/fixtures/phase8Workloads.ts';
 
 const owner = fileURLToPath(new URL('./memory-owner.py', import.meta.url));
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -53,7 +53,8 @@ async function capture(root, profile, fixtureUrl, id, repeat) {
         arg.startsWith('--user-data-dir=') ? `--user-data-dir=${join(folder, 'profile')}` : arg,
     );
     write(join(folder, 'launch.json'), { executable: profile.executable, args, foreground: true });
-    const result = { id, repeat, warmup: repeat === 0, failures: [] };
+    const budgetMiB = memoryBudgetMiB(id);
+    const result = { id, repeat, warmup: repeat === 0, budgetMiB, failures: [] };
     const log = openSync(join(folder, 'owner.log'), 'wx');
     const child = spawn('python', [owner, folder], {
         cwd: folder,
@@ -176,9 +177,8 @@ async function capture(root, profile, fixtureUrl, id, repeat) {
                 destroyedJS: result.destroyedHeap.usedSize - result.preHeap.usedSize,
                 destroyedPrivate: median(select(result.destroyed)) - base,
             };
-            result.failedBudgets = ['retainedJS', 'settledPrivate', 'observedTransient'].filter(
-                (key, i) =>
-                    result.bytes[key] > [16, 32, 64][i] * (id.startsWith('N/') ? 2 : 1) * 1048576,
+            result.failedBudgets = Object.keys(budgetMiB).filter(
+                (key) => result.bytes[key] > budgetMiB[key] * 1048576,
             );
             if (result.dom.fails.length)
                 result.failures.push(...result.dom.fails.map((item) => `DOM: ${item}`));
@@ -214,6 +214,7 @@ export async function runAdvancedMemory(repo, root, profile, verify, fixturePort
                     valid: result.valid,
                     passed: result.passed,
                     bytes: result.bytes,
+                    budgetMiB: result.budgetMiB,
                     failures: result.failures,
                     failedBudgets: result.failedBudgets,
                 });

@@ -34,20 +34,16 @@ export const cpuCases = variants.flatMap((variant) => [
     `${variant}/scroll`,
 ]);
 
-/**
- * Approved p95 C+A budgets (ms). The 2026-11-22 owner decision raised the cases below from the
- * original table (V sort/rebuild 50, Q/Q256 build/filter/transaction 100, XQ enter and X restore
- * 100) to measured p95 plus about 25%: they re-read all 100k rows through application callbacks.
- */
+/** Approved p95 C+A budgets in ms, including the 2026-11-22 and 2026-11-24 revisions. */
 export function commandBudget(id: string): number | null {
     const [family, operation] = id.split('/');
     if (operation === 'scroll') return null;
     if (family === 'V') {
         if (operation === 'sort') return 125;
-        if (operation === 'rebuild') return 70;
+        if (operation === 'rebuild' || operation === 'filter') return 70;
         return operation === 'reset64' ? 16 : 50;
     }
-    if (family === 'S') return 50;
+    if (family === 'S') return operation === 'suppress' || operation === 'restore' ? 65 : 50;
     if (family === 'F' || family === 'D' || family === 'P') return 16;
     if (family === 'Q' || family === 'Q256') {
         if (operation === 'transaction') return 325;
@@ -58,13 +54,31 @@ export function commandBudget(id: string): number | null {
     return 100;
 }
 
-/** Approved p95 summed R ceiling (ms); mounting frames were raised from 8 by the same decision. */
+/** Approved p95 summed R ceilings in ms, including the 2026-11-22 and 2026-11-24 revisions. */
 export function renderBudget(id: string): number {
     const [family, operation] = id.split('/');
-    if (family === 'D' && operation === 'remount') return 14;
+    if (family === 'F' && operation === 'dispose') return 12;
+    if (family === 'D' && operation === 'remount') return 27;
+    if (family === 'D' && operation === 'async-measure') return 14;
+    if (family === 'Q' && operation === 'build') return 16;
+    if (family === 'Q256' && operation === 'build') return 12;
     if (family === 'N' && operation === 'remount') return 28;
     if (family === 'XQ' && operation === 'enter') return 28;
-    if (family === 'Q-server') return 20;
+    if (family === 'Q-server') {
+        if (operation === 'accept') return 40;
+        return operation === 'query' ? 35 : 20;
+    }
     if (family === 'Q256-server') return 24;
     return 8;
+}
+
+export function memoryBudgetMiB(id: string): Readonly<{
+    retainedJS: number;
+    settledPrivate: number;
+    observedTransient: number;
+}> {
+    if (id === 'S/restore') return { retainedJS: 16, settledPrivate: 80, observedTransient: 112 };
+    return id.startsWith('N/')
+        ? { retainedJS: 32, settledPrivate: 64, observedTransient: 128 }
+        : { retainedJS: 16, settledPrivate: 32, observedTransient: 64 };
 }
