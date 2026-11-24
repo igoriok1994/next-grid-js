@@ -611,6 +611,10 @@
     box-sizing: border-box;
 }
 
+.grid-body-center-content.grid-server-side > .grid-row {
+    will-change: auto;
+}
+
 .grid-row-content-layer {
     position: absolute;
     left: 0;

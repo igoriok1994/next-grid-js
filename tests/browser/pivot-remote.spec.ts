@@ -5,6 +5,55 @@ async function open(page: Page, parameters = ''): Promise<void> {
     await expect(page.locator('#status')).toHaveText('ready');
 }
 
+test('server center rows stay in 2D across pivot entry and exit', async ({ page }) => {
+    await open(page);
+    const center = page.locator('.grid-body-center-content > .grid-row[role="row"]').first();
+    const verifyRows = async (): Promise<void> => {
+        await expect(center).toHaveCSS('will-change', 'auto');
+        await expect
+            .poll(() =>
+                center.evaluate((row) => {
+                    const pinned = row
+                        .closest('.grid-interaction-root')
+                        ?.querySelector<HTMLElement>(
+                            `.grid-body-pinned-content > .grid-row[data-row-index="${row.dataset.rowIndex}"]`,
+                        );
+                    return {
+                        center2D:
+                            row.style.transform.startsWith('translateY(') &&
+                            !row.style.transform.includes('translateZ('),
+                        pinned3D: pinned?.style.transform.includes('translateZ('),
+                        pinnedPromotion: pinned && getComputedStyle(pinned).willChange,
+                        aligned:
+                            pinned &&
+                            Math.abs(
+                                pinned.getBoundingClientRect().top -
+                                    row.getBoundingClientRect().top,
+                            ) <= 0.5,
+                    };
+                }),
+            )
+            .toEqual({
+                center2D: true,
+                pinned3D: true,
+                pinnedPromotion: 'transform',
+                aligned: true,
+            });
+    };
+    await expect(page.getByText('Region 01', { exact: true }).first()).toBeVisible();
+    await verifyRows();
+    await page.evaluate(async () => {
+        const { grid, config } = await import('./pivot-remote.ts');
+        grid.setPivot(config);
+    });
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    await verifyRows();
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).grid.setPivot(false));
+    await expect(page.getByRole('grid')).toHaveCount(1);
+    await expect(page.getByText('Region 01', { exact: true }).first()).toBeVisible();
+    await verifyRows();
+});
+
 test('WP8 review: explicit null focus wins on exit while omitted focus restores the source', async ({
     page,
 }) => {

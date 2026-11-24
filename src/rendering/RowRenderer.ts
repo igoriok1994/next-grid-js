@@ -90,6 +90,7 @@ export class RowRenderer<T extends object> {
         rendererContext?: CellRendererContext<T>,
         private readonly rowContent?: RowContentLifecycle<T>,
         private readonly detailContent?: DetailContentLifecycle<T>,
+        private readonly promoteCenterRows = true,
     ) {
         this.uniformHeight = rowHeight;
         this.ariaRowOffset = headerRowCount;
@@ -827,14 +828,18 @@ export class RowRenderer<T extends object> {
         slot.sourceIndex = sourceIndex;
         slot.top = top;
         slot.height = height;
-        const bind = (element: HTMLElement): void => {
+        const bind = (element: HTMLElement, promote = true): void => {
             if (entering) element.style.display = 'block';
             if (heightChanged) element.style.height = `${height}px`;
-            if (topChanged) element.style.transform = `translateY(${top}px) translateZ(0)`;
+            if (topChanged) {
+                element.style.transform = promote
+                    ? `translateY(${top}px) translateZ(0)`
+                    : `translateY(${top}px)`;
+            }
             if (displayChanged) element.dataset.rowIndex = String(displayIndex);
             if (sourceChanged) element.dataset.sourceIndex = String(sourceIndex);
         };
-        bind(slot.element);
+        bind(slot.element, this.promoteCenterRows);
         if (slot.fragments) {
             bind(slot.fragments.start);
             bind(slot.fragments.end);

@@ -476,12 +476,14 @@ export class Grid<T extends object> implements GridApi<T> {
         if (identityEager) identityModel.prepareClient();
         this.registerOptionListeners(options);
 
+        const promoteCenterRows = normalized.rowMode !== 'serverSide';
         this.dom = DomBuilder.build(
             this.container,
             normalized.getFullWidth !== undefined || normalized.detail !== undefined,
         );
         this.dom.gridContainer.dir = this.direction;
         this.dom.gridContainer.classList.add('grid-separated-surfaces');
+        if (!promoteCenterRows) this.dom.bodyCenterContent.classList.add('grid-server-side');
         if (selectionColumn)
             this.dom.gridContainer.style.setProperty(
                 '--next-grid-selection-column-width',
@@ -577,6 +579,7 @@ export class Grid<T extends object> implements GridApi<T> {
                       },
                   )
                 : undefined,
+            promoteCenterRows,
         );
         this.rowHover = new RowHoverController(this.dom.gridRoot, this.rowRenderer.getActiveRows());
         this.footerRenderer = new FooterRenderer(this.dom.footerWrapper, this.dom.footer);
