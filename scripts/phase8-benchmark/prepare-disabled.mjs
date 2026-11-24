@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { phase8BenchmarkPort } from '../../tests/fixtures/phase8BenchmarkPort.ts';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const fixturePort = phase8BenchmarkPort(process.env.PHASE8_BENCH_PORT);
 const work = join(repo, 'agent_sandbox', 'wp12', 'stage-2');
 const archive = join(repo, 'agent_sandbox', 'wp0');
 assert.equal(
@@ -147,6 +149,8 @@ for (const [stage, names] of Object.entries(archivedTools)) {
         }
         assert.equal(fileHash(source), expected);
         let code = readFileSync(source, 'utf8');
+        code = replaceOnce(code, 'port: 6014', `port: ${fixturePort}`);
+        code = replaceOnce(code, 'http://127.0.0.1:6014/', `http://127.0.0.1:${fixturePort}/`);
         code = replaceOnce(
             code,
             "const repo = path.resolve('../../..');",
@@ -157,6 +161,12 @@ if (process.argv.length !== 3 || process.argv[2] !== '--approved-capture')
     throw new Error('Explicit owner approval and --approved-capture are required');`,
         );
         if (stage === 'memory') {
+            // Chromium writes locked profile files beneath the results directory in the Vite root.
+            code = replaceOnce(
+                code,
+                'strictPort: true, fs:',
+                "strictPort: true, watch: { ignored: '**/results/**' }, fs:",
+            );
             code = replaceOnce(
                 code,
                 "path.resolve(process.argv[2] ?? 'memory')",
@@ -213,6 +223,7 @@ put(join(root, 'preparation.json'), {
     executableInputs: freeze.maintained.length,
     preflight: relative(work, preflightPath),
     preflightSha256: fileHash(preflightPath),
+    fixturePort,
     captured: false,
     runners: [
         { stage: 'cpu-disabled', directory: 'cpu', command: 'node run.mjs --approved-capture' },

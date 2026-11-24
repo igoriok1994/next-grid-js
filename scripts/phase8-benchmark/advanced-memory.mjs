@@ -46,7 +46,7 @@ async function connect(folder, exited) {
     throw new Error('Chromium CDP startup timed out');
 }
 
-async function capture(root, profile, id, repeat) {
+async function capture(root, profile, fixtureUrl, id, repeat) {
     const folder = join(root, `${id.replace('/', '-')}-${repeat ? `sample-${repeat}` : 'warmup'}`);
     mkdirSync(folder);
     const args = profile.args.map((arg) =>
@@ -92,7 +92,7 @@ async function capture(root, profile, id, repeat) {
         assert.equal(browser.version(), profile.browser);
         const page = browser.contexts()[0].pages()[0];
         await page.setViewportSize({ width: 1280, height: 800 });
-        await page.goto('http://127.0.0.1:6014/phase8-benchmark.html?memory');
+        await page.goto(`${fixtureUrl}/phase8-benchmark.html?memory`);
         await page.waitForFunction(() => Boolean(window.phase8Benchmark));
         const errors = [];
         page.on('pageerror', (error) => errors.push(error.message));
@@ -193,12 +193,13 @@ async function capture(root, profile, id, repeat) {
     return result;
 }
 
-export async function runAdvancedMemory(repo, root, profile, verify) {
+export async function runAdvancedMemory(repo, root, profile, verify, fixturePort) {
+    const fixtureUrl = `http://127.0.0.1:${fixturePort}`;
     const server = await createServer({
         configFile: false,
         root: join(repo, 'tests/browser'),
         logLevel: 'warn',
-        server: { host: '127.0.0.1', port: 6014, strictPort: true, fs: { allow: [repo] } },
+        server: { host: '127.0.0.1', port: fixturePort, strictPort: true, fs: { allow: [repo] } },
     });
     const attempts = [];
     try {
@@ -206,7 +207,7 @@ export async function runAdvancedMemory(repo, root, profile, verify) {
         for (const id of memoryCases) {
             for (let repeat = 0; repeat <= 3; repeat++) {
                 verify();
-                const result = await capture(root, profile, id, repeat);
+                const result = await capture(root, profile, fixtureUrl, id, repeat);
                 attempts.push({
                     id,
                     repeat,

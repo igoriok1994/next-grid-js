@@ -1,4 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
+import { phase8BenchmarkPort } from './tests/fixtures/phase8BenchmarkPort';
+
+const fixturePort = phase8BenchmarkPort(process.env.PHASE8_BENCH_PORT);
+const fixtureUrl = `http://127.0.0.1:${fixturePort}`;
 
 export default defineConfig({
     testDir: './tests/browser',
@@ -9,11 +13,10 @@ export default defineConfig({
     timeout: 900_000,
     outputDir: 'agent_sandbox/wp12/stage-2/playwright-default',
     reporter: 'line',
-    use: { baseURL: 'http://127.0.0.1:6014', trace: 'off', screenshot: 'only-on-failure' },
+    use: { baseURL: fixtureUrl, trace: 'off', screenshot: 'only-on-failure' },
     webServer: {
-        command:
-            'node node_modules/vite/bin/vite.js tests/browser --host 127.0.0.1 --port 6014 --strictPort',
-        url: 'http://127.0.0.1:6014',
+        command: `node node_modules/vite/bin/vite.js tests/browser --host 127.0.0.1 --port ${fixturePort} --strictPort`,
+        url: fixtureUrl,
         reuseExistingServer: false,
         timeout: 60_000,
     },

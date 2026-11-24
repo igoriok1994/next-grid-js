@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { cpus, release, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { phase8BenchmarkPort } from '../tests/fixtures/phase8BenchmarkPort.ts';
 import { cpuCases, memoryCases } from '../tests/fixtures/phase8Workloads.ts';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -165,6 +166,8 @@ if (!settings) {
     console.log(`\nCPU cases (${cpuCases.length}):\n${cpuCases.join('\n')}`);
     console.log(`\nAdvanced memory cases (${memoryCases.length}):\n${memoryCases.join('\n')}`);
 } else {
+    const requestedPort = process.env.PHASE8_BENCH_PORT;
+    const fixturePort = phase8BenchmarkPort(requestedPort);
     assert.equal(new Set(cpuCases).size, cpuCases.length);
     assert.equal(memoryCases.length, 11);
     assert.equal(new Set(memoryCases).size, memoryCases.length);
@@ -189,6 +192,8 @@ if (!settings) {
         status: 'running',
         profile,
         prepared,
+        fixturePort:
+            settings.stage === 'stress' && requestedPort === undefined ? undefined : fixturePort,
         node: process.version,
         platform: {
             platform: process.platform,
@@ -264,11 +269,16 @@ if (!settings) {
         } else if (settings.stage === 'memory-advanced') {
             await (
                 await import('./phase8-benchmark/advanced-memory.mjs')
-            ).runAdvancedMemory(repo, output, profile, verify);
+            ).runAdvancedMemory(repo, output, profile, verify, fixturePort);
         } else {
             const manifest = read(join(prepared, 'preparation.json'));
             assert.equal(manifest.captured, false);
             assert.equal(manifest.candidate, initial.head, 'Re-prepare the disabled candidate');
+            assert.equal(
+                manifest.fixturePort ?? phase8BenchmarkPort(undefined),
+                fixturePort,
+                'Re-prepare the disabled workloads with the same PHASE8_BENCH_PORT',
+            );
             for (const tool of manifest.tools)
                 assert.equal(sha(join(prepared, tool.path)), tool.sha256);
             const target = join(prepared, settings.stage === 'cpu-disabled' ? cpuCopy : memoryCopy);

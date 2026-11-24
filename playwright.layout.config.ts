@@ -1,4 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
+import { phase8BenchmarkPort } from './tests/fixtures/phase8BenchmarkPort';
+
+const fixturePort = phase8BenchmarkPort(process.env.PHASE8_BENCH_PORT, 6013);
+const fixtureUrl = `http://127.0.0.1:${fixturePort}`;
 
 export default defineConfig({
     testDir: './tests/browser',
@@ -26,13 +30,16 @@ export default defineConfig({
     reporter: 'line',
     outputDir: 'test-results/layout',
     use: {
-        baseURL: 'http://127.0.0.1:6013',
+        baseURL: fixtureUrl,
         screenshot: 'only-on-failure',
         trace: 'retain-on-failure',
     },
     webServer: {
-        command: 'npm run verify:layout',
-        url: 'http://127.0.0.1:6013',
+        command:
+            fixturePort === 6013
+                ? 'npm run verify:layout'
+                : `node node_modules/vite/bin/vite.js tests/browser --host 127.0.0.1 --port ${fixturePort} --strictPort`,
+        url: fixtureUrl,
         reuseExistingServer: !process.env.CI,
     },
     projects: [

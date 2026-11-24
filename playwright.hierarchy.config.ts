@@ -1,5 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 import baseConfig from './playwright.config.ts';
+import { phase8BenchmarkPort } from './tests/fixtures/phase8BenchmarkPort';
+
+const fixturePort = phase8BenchmarkPort(process.env.PHASE8_BENCH_PORT, 6011);
+const fixtureUrl = `http://127.0.0.1:${fixturePort}`;
 
 export default defineConfig({
     ...baseConfig,
@@ -11,11 +15,10 @@ export default defineConfig({
     testIgnore: [],
     reporter: [['line'], ['json', { outputFile: 'test-results/hierarchy-report.json' }]],
     outputDir: './test-results/hierarchy',
-    use: { ...baseConfig.use, baseURL: 'http://127.0.0.1:6011' },
+    use: { ...baseConfig.use, baseURL: fixtureUrl },
     webServer: {
-        command:
-            'node node_modules/vite/bin/vite.js tests/browser --host 127.0.0.1 --port 6011 --strictPort',
-        url: 'http://127.0.0.1:6011',
+        command: `node node_modules/vite/bin/vite.js tests/browser --host 127.0.0.1 --port ${fixturePort} --strictPort`,
+        url: fixtureUrl,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
     },
