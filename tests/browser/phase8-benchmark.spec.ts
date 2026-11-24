@@ -1,7 +1,7 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { commandBudget, cpuCases, memoryCases, renderBudget } from '../fixtures/phase8Workloads';
-import { percentile } from './benchmarkMeasurements';
+import { summarizePhase8Cpu } from '../fixtures/phase8CpuVerdict';
+import { cpuCases, memoryCases } from '../fixtures/phase8Workloads';
 
 const mode = process.env.PHASE8_BENCH_MODE;
 const chosen = process.env.PHASE8_BENCH_CASE;
@@ -25,7 +25,9 @@ for (const id of cpuCases) {
         }));
         expect(environment).toEqual({ viewport: [1280, 800], dpr: 1, visibility: 'visible' });
         const evidencePath = info.outputPath('samples.jsonl');
-        type Sample = Awaited<ReturnType<Window['phase8Benchmark']['measureCase']>>;
+        type Sample = Awaited<ReturnType<Window['phase8Benchmark']['measureCase']>> & {
+            warmup: boolean;
+        };
         const sessions: Sample[][] = [];
         for (let session = 1; session <= (smoke ? 1 : 3); session++) {
             const observations: Sample[] = [];
@@ -34,61 +36,29 @@ for (const id of cpuCases) {
                     ({ id, smoke }) => window.phase8Benchmark.measureCase(id, smoke),
                     { id, smoke },
                 );
-                appendFileSync(
-                    evidencePath,
-                    JSON.stringify({ session, sample, warmup: !sample, ...result }) + '\n',
-                );
+                const observation = { session, sample, warmup: !sample, ...result };
+                appendFileSync(evidencePath, JSON.stringify(observation) + '\n');
                 expect(errors).toEqual([]);
-                if (sample) observations.push(result);
+                observations.push(observation);
             }
             sessions.push(observations);
         }
-        const results = sessions.map((observations) => {
-            const ca = observations.map(({ timing }) => timing.command + timing.continuation);
-            const render = observations.map(({ timing }) => timing.render);
-            return {
-                ca: { p50: percentile(ca, 0.5), p95: percentile(ca, 0.95) },
-                render: { p50: percentile(render, 0.5), p95: percentile(render, 0.95) },
-                scrollP95: observations[0].scroll?.map((_leg, index) =>
-                    percentile(
-                        observations.map((item) => item.scroll![index].p95),
-                        0.95,
-                    ),
-                ),
-            };
-        });
-        const limit = commandBudget(id);
-        const p95 = {
-            ca: percentile(
-                results.map(({ ca }) => ca.p95),
-                0.5,
-            ),
-            render: percentile(
-                results.map(({ render }) => render.p95),
-                0.5,
-            ),
-            scroll: results[0].scrollP95?.map((_leg, index) =>
-                percentile(
-                    results.map((item) => item.scrollP95![index]),
-                    0.5,
-                ),
-            ),
-        };
+        const { results, p95, limit, budgetFailures } = summarizePhase8Cpu(id, sessions);
+        const measured = sessions.flat().filter(({ warmup }) => !warmup);
         const domFailures = [
             ...new Set(
-                sessions
-                    .flat()
-                    .flatMap(({ dom, initialDom }) => [...dom.fails, ...(initialDom?.fails ?? [])]),
+                measured.flatMap(({ dom, initialDom }) => [
+                    ...dom.fails,
+                    ...(initialDom?.fails ?? []),
+                ]),
             ),
         ];
         const configurationIssues = [
             ...new Set(
-                sessions
-                    .flat()
-                    .flatMap(({ dom, initialDom }) => [
-                        ...dom.configurationIssues,
-                        ...(initialDom?.configurationIssues ?? []),
-                    ]),
+                measured.flatMap(({ dom, initialDom }) => [
+                    ...dom.configurationIssues,
+                    ...(initialDom?.configurationIssues ?? []),
+                ]),
             ),
         ];
         writeFileSync(
@@ -111,16 +81,12 @@ for (const id of cpuCases) {
         if (!smoke) {
             expect(configurationIssues, `Reference configuration for ${id}`).toEqual([]);
             expect(domFailures, `DOM ceilings for ${id}`).toEqual([]);
-            if (p95.scroll) for (const leg of p95.scroll) expect(leg).toBeLessThanOrEqual(8);
-            else if (limit !== null) {
-                expect(p95.ca, `C+A for ${id}`).toBeLessThanOrEqual(limit);
-                expect(p95.render, `R for ${id}`).toBeLessThanOrEqual(renderBudget(id));
-            }
+            expect(budgetFailures, `CPU budgets for ${id}`).toEqual([]);
         } else {
             expect(configurationIssues, `Reference configuration for ${id}`).toEqual([]);
             if (id === 'XQ/enter' || id === 'XQ/exit') {
                 expect(domFailures, 'retained pivot/source DOM').toEqual([]);
-                const { initialDom, dom } = sessions[0][0];
+                const { initialDom, dom } = measured[0];
                 const [source, pivot] = id === 'XQ/enter' ? [initialDom!, dom] : [dom, initialDom!];
                 expect(source.parent.bodyControls).toMatchObject({ groupToggle: 0, groupLabel: 0 });
                 expect(source.parent.bodyControls.detailToggle).toBeGreaterThan(0);
@@ -131,9 +97,7 @@ for (const id of cpuCases) {
                 );
             }
             if (id.endsWith('/scroll')) {
-                expect(sessions[0][0].parentScrollAllocationCalls, 'new parent pool shells').toBe(
-                    0,
-                );
+                expect(measured[0].parentScrollAllocationCalls, 'new parent pool shells').toBe(0);
             }
         }
     });

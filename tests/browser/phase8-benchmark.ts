@@ -1,4 +1,5 @@
 import '../../src/styles/grid.scss';
+import { scrollAxes, type ScrollAxis } from '../fixtures/phase8CpuVerdict';
 import { cpuCases, memoryCases } from '../fixtures/phase8Workloads';
 import type { TimingTotals } from '../fixtures/phase8Timing';
 import { invariant, nextTask, percentile } from './benchmarkMeasurements';
@@ -42,6 +43,7 @@ interface Inventory {
     configurationIssues: string[];
 }
 interface ScrollLeg {
+    axis: ScrollAxis;
     count: number;
     intervalMs: number;
     p50: number;
@@ -299,7 +301,7 @@ async function measureCase(id: string, smoke: boolean): Promise<Sample> {
             scroll = [];
             const horizontalStep = centerWidth / 2;
             let horizontal = 1;
-            for (const axis of ['down', 'up', 'across'] as const) {
+            for (const axis of scrollAxes) {
                 // Span rows start at r:1000; put the horizontal leg where spans exist.
                 if (axis === 'across' && ['S', 'X'].includes(id.split('/')[0]))
                     viewport.scrollTop = Math.min(
@@ -333,6 +335,7 @@ async function measureCase(id: string, smoke: boolean): Promise<Sample> {
                     );
                 }
                 scroll.push({
+                    axis,
                     count: durations.length,
                     intervalMs: time - initial,
                     p50: percentile(durations, 0.5),
