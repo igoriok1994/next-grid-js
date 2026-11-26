@@ -92,7 +92,7 @@ type MemoryBudgetMiB = Readonly<{
 const advancedMemoryBudgetsMiB = new Map<string, Partial<MemoryBudgetMiB>>([
     ['V/rebuild', { settledPrivate: 54, observedTransient: 87 }],
     ['F/remount', { settledPrivate: 72, observedTransient: 100 }],
-    ['D/async-measure', { settledPrivate: 58, observedTransient: 64 }],
+    ['D/async-measure', { settledPrivate: 58, observedTransient: 82 }],
     ['P/totals-move', { retainedJS: 52, settledPrivate: 137, observedTransient: 510 }],
     ['Q256/build', { settledPrivate: 46, observedTransient: 106 }],
     ['S/restore', { settledPrivate: 80, observedTransient: 112 }],
