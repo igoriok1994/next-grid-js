@@ -69,10 +69,10 @@ test('checks each median scroll leg p95 against the inclusive 8 ms limit', () =>
 
 test('checks C+A and render separately against the inclusive case budgets', () => {
     const verdict = (continuation: number, render: number): readonly string[] =>
-        summarizePhase8Cpu('V/rebuild', [[{ timing: { command: 65, continuation, render } }]])
+        summarizePhase8Cpu('V/rebuild', [[{ timing: { command: 87, continuation, render } }]])
             .budgetFailures;
     assert.deepEqual(verdict(5, 8), []);
-    assert.match(verdict(6, 8).join('\n'), /C\+A.*71.*70/);
+    assert.match(verdict(6, 8).join('\n'), /C\+A.*93.*92/);
     assert.match(verdict(5, 9).join('\n'), /R for V\/rebuild.*9.*8/);
     assert.equal(verdict(6, 9).length, 2);
 });

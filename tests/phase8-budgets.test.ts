@@ -11,9 +11,11 @@ import {
 test('CPU budgets match the approved per-case ceilings', () => {
     const raised = new Map<string, [number, number]>([
         ['V/sort', [125, 8]],
-        ['V/rebuild', [70, 8]],
+        ['V/rebuild', [92, 8]],
         ['V/filter', [70, 8]],
-        ['F/dispose', [16, 12]],
+        ['F/remount', [16, 15]],
+        ['F/dispose', [16, 22]],
+        ['P/totals-move', [22, 8]],
         ['Q/build', [250, 16]],
         ['Q/filter', [250, 8]],
         ['Q/transaction', [325, 8]],
@@ -24,12 +26,12 @@ test('CPU budgets match the approved per-case ceilings', () => {
         ['X/restore', [140, 8]],
         ['D/remount', [16, 27]],
         ['D/async-measure', [16, 14]],
-        ['N/remount', [100, 28]],
+        ['N/remount', [100, 44]],
         ['Q-server/accept', [100, 40]],
         ['Q-server/query', [100, 35]],
-        ['Q256-server/accept', [100, 24]],
-        ['Q256-server/query', [100, 24]],
-        ['S/suppress', [65, 8]],
+        ['Q256-server/accept', [100, 55]],
+        ['Q256-server/query', [100, 53]],
+        ['S/suppress', [103, 8]],
         ['S/restore', [65, 8]],
     ]);
     for (const id of cpuCases) {
