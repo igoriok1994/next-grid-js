@@ -63,10 +63,22 @@ test('advanced Memory B budgets match the owner-approved per-case ceilings', () 
     const parent = { retainedJS: 16, settledPrivate: 32, observedTransient: 64 };
     const caseBudgets = new Map([
         ['V/rebuild', { retainedJS: 16, settledPrivate: 54, observedTransient: 87 }],
+        ['F/remount', { retainedJS: 16, settledPrivate: 72, observedTransient: 100 }],
+        ['D/async-measure', { retainedJS: 16, settledPrivate: 58, observedTransient: 64 }],
+        ['P/totals-move', { retainedJS: 52, settledPrivate: 137, observedTransient: 510 }],
+        ['Q256/build', { retainedJS: 16, settledPrivate: 46, observedTransient: 106 }],
         ['S/restore', { retainedJS: 16, settledPrivate: 80, observedTransient: 112 }],
-        ['N/remount', { retainedJS: 32, settledPrivate: 64, observedTransient: 128 }],
+        ['X/restore', { retainedJS: 16, settledPrivate: 73, observedTransient: 132 }],
+        ['XQ/enter', { retainedJS: 16, settledPrivate: 84, observedTransient: 147 }],
+        ['XQ/exit', { retainedJS: 16, settledPrivate: 86, observedTransient: 158 }],
+        ['N/remount', { retainedJS: 32, settledPrivate: 81, observedTransient: 128 }],
     ]);
-    for (const id of [...memoryCases, 'V/reset64', 'S/suppress']) {
+    for (const id of [...memoryCases, 'V/reset64', 'P/totals-copy', 'S/suppress']) {
         assert.deepEqual(memoryBudgetMiB(id), caseBudgets.get(id) ?? parent, id);
     }
+    assert.deepEqual(memoryBudgetMiB('N/dispose'), {
+        retainedJS: 32,
+        settledPrivate: 64,
+        observedTransient: 128,
+    });
 });

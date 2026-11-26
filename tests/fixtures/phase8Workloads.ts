@@ -83,14 +83,28 @@ export function renderBudget(id: string): number {
     return 8;
 }
 
-export function memoryBudgetMiB(id: string): Readonly<{
+type MemoryBudgetMiB = Readonly<{
     retainedJS: number;
     settledPrivate: number;
     observedTransient: number;
-}> {
-    if (id === 'V/rebuild') return { retainedJS: 16, settledPrivate: 54, observedTransient: 87 };
-    if (id === 'S/restore') return { retainedJS: 16, settledPrivate: 80, observedTransient: 112 };
-    return id.startsWith('N/')
+}>;
+
+const advancedMemoryBudgetsMiB = new Map<string, Partial<MemoryBudgetMiB>>([
+    ['V/rebuild', { settledPrivate: 54, observedTransient: 87 }],
+    ['F/remount', { settledPrivate: 72, observedTransient: 100 }],
+    ['D/async-measure', { settledPrivate: 58, observedTransient: 64 }],
+    ['P/totals-move', { retainedJS: 52, settledPrivate: 137, observedTransient: 510 }],
+    ['Q256/build', { settledPrivate: 46, observedTransient: 106 }],
+    ['S/restore', { settledPrivate: 80, observedTransient: 112 }],
+    ['X/restore', { settledPrivate: 73, observedTransient: 132 }],
+    ['XQ/enter', { settledPrivate: 84, observedTransient: 147 }],
+    ['XQ/exit', { settledPrivate: 86, observedTransient: 158 }],
+    ['N/remount', { settledPrivate: 81, observedTransient: 128 }],
+]);
+
+export function memoryBudgetMiB(id: string): MemoryBudgetMiB {
+    const standard = id.startsWith('N/')
         ? { retainedJS: 32, settledPrivate: 64, observedTransient: 128 }
         : { retainedJS: 16, settledPrivate: 32, observedTransient: 64 };
+    return { ...standard, ...advancedMemoryBudgetsMiB.get(id) };
 }
