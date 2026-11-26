@@ -237,6 +237,29 @@ export class AggregationService<T extends object> {
         };
         let contributions = incremental && !remapped ? old.contributions : null;
         let groups = incremental ? old.groups : null;
+        let emptyFilteredLeaf: Readonly<NodeAggregates> | undefined;
+        let emptyContributionValues: readonly undefined[] | undefined;
+        if (
+            !incremental &&
+            input.scope === 'filtered' &&
+            input.eligibleSourceIndices !== null &&
+            columns.length > 0 &&
+            columns.every(({ builtin }) => builtin !== null)
+        ) {
+            // Filtered leaves have the same neutral result while source identity stays per row.
+            const values = Object.create(null) as Record<string, AggregateValue>;
+            const states = columns.map(({ column, builtin }) => {
+                const state = createBuiltInAggregate(builtin!);
+                values[column.colId] = getBuiltInAggregateValue(state);
+                return state;
+            });
+            emptyFilteredLeaf = Object.freeze({
+                values: Object.freeze(values),
+                states: Object.freeze(states),
+                accumulators: Object.freeze(columns.map(() => null)),
+            });
+            emptyContributionValues = Object.freeze(columns.map(() => undefined));
+        }
         for (const handle of removedHandles) groups = deleteHierarchyStore(groups, handle);
         const requestedPaths = new Set(affectedPaths);
         if (
@@ -340,23 +363,26 @@ export class AggregationService<T extends object> {
                               input.valueService.getValue(column, data, sourceIndex),
                           );
                       })
-                    : columns.map(() => undefined);
+                    : (emptyContributionValues ?? columns.map(() => undefined));
                 contribution = Object.freeze({
                     data,
                     eligible,
                     values: Object.freeze(values),
-                    states: Object.freeze(
-                        columns.map(({ builtin }, index) =>
-                            builtin
-                                ? eligible
-                                    ? addBuiltInAggregate(
-                                          createBuiltInAggregate(builtin),
-                                          values[index],
-                                      )
-                                    : createBuiltInAggregate(builtin)
-                                : null,
-                        ),
-                    ),
+                    states:
+                        !eligible && emptyFilteredLeaf
+                            ? emptyFilteredLeaf.states
+                            : Object.freeze(
+                                  columns.map(({ builtin }, index) =>
+                                      builtin
+                                          ? eligible
+                                              ? addBuiltInAggregate(
+                                                    createBuiltInAggregate(builtin),
+                                                    values[index],
+                                                )
+                                              : createBuiltInAggregate(builtin)
+                                          : null,
+                                  ),
+                              ),
                 });
                 work.contributionsUpdated++;
             }
@@ -408,6 +434,16 @@ export class AggregationService<T extends object> {
                 node.sourceIndex === undefined
                     ? undefined
                     : getHierarchyStore(contributions, node.sourceIndex);
+            if (
+                emptyFilteredLeaf &&
+                own?.eligible === false &&
+                node.aggregate === false &&
+                node.children.length === 0
+            ) {
+                groups = setHierarchyStore(groups, handle, emptyFilteredLeaf);
+                work.groupsComputed++;
+                continue;
+            }
             const values: Record<string, AggregateValue> = Object.create(null) as Record<
                 string,
                 AggregateValue

@@ -365,6 +365,42 @@ describe('Prepared hierarchy aggregate owner', () => {
         all.commit();
     });
 
+    test('full filtered built-in preparation shares empty source leaves and restores their values', () => {
+        for (const [aggregate, emptyValue] of [
+            ['sum', 0],
+            ['count', 0],
+            ['avg', null],
+            ['min', null],
+            ['max', null],
+        ] as const) {
+            const service = new aggregateModule.AggregationService<Row>();
+            const base = input(rows, aggregate);
+            const topology = new Map(base.topology);
+            for (const handle of [3, 4, 5, 6]) {
+                topology.set(handle, { ...topology.get(handle)!, aggregate: false });
+            }
+            const filtered = service.prepare({
+                ...base,
+                topology,
+                eligibleSourceIndices: new Set([0, 3]),
+            });
+            const empty = filtered.getValues(4);
+            assert.equal(empty?.amount, emptyValue, aggregate);
+            assert.equal(filtered.getValues(5), empty, aggregate);
+            assert.ok(Object.isFrozen(empty), aggregate);
+            filtered.commit();
+
+            const includeOne = { ...base, topology, eligibleSourceIndices: new Set([0, 1, 3]) };
+            const next = service.prepare(includeOne, filtered, new Set([4]));
+            const rebuilt = new aggregateModule.AggregationService<Row>().prepare(includeOne);
+            for (const handle of topology.keys()) {
+                assert.deepEqual(next.getValues(handle), rebuilt.getValues(handle), aggregate);
+            }
+            assert.equal(filtered.getValues(4), empty, aggregate);
+            assert.equal(filtered.getValues(4)?.amount, emptyValue, aggregate);
+        }
+    });
+
     test('a single source update resolves only that contribution and leaves unrelated group references intact', () => {
         let reads = 0;
         const service = new aggregateModule.AggregationService<Row>();
