@@ -59,16 +59,14 @@ test('CPU budgets match the approved per-case ceilings', () => {
     }
 });
 
-test('advanced Memory B budgets apply the S/restore revision to that case only', () => {
+test('advanced Memory B budgets match the owner-approved per-case ceilings', () => {
     const parent = { retainedJS: 16, settledPrivate: 32, observedTransient: 64 };
-    for (const id of memoryCases) {
-        const expected =
-            id === 'S/restore'
-                ? { retainedJS: 16, settledPrivate: 80, observedTransient: 112 }
-                : id === 'N/remount'
-                  ? { retainedJS: 32, settledPrivate: 64, observedTransient: 128 }
-                  : parent;
-        assert.deepEqual(memoryBudgetMiB(id), expected, id);
+    const caseBudgets = new Map([
+        ['V/rebuild', { retainedJS: 16, settledPrivate: 54, observedTransient: 87 }],
+        ['S/restore', { retainedJS: 16, settledPrivate: 80, observedTransient: 112 }],
+        ['N/remount', { retainedJS: 32, settledPrivate: 64, observedTransient: 128 }],
+    ]);
+    for (const id of [...memoryCases, 'V/reset64', 'S/suppress']) {
+        assert.deepEqual(memoryBudgetMiB(id), caseBudgets.get(id) ?? parent, id);
     }
-    assert.deepEqual(memoryBudgetMiB('S/suppress'), parent);
 });

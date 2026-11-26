@@ -88,6 +88,7 @@ export function memoryBudgetMiB(id: string): Readonly<{
     settledPrivate: number;
     observedTransient: number;
 }> {
+    if (id === 'V/rebuild') return { retainedJS: 16, settledPrivate: 54, observedTransient: 87 };
     if (id === 'S/restore') return { retainedJS: 16, settledPrivate: 80, observedTransient: 112 };
     return id.startsWith('N/')
         ? { retainedJS: 32, settledPrivate: 64, observedTransient: 128 }
