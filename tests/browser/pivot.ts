@@ -34,12 +34,14 @@ export let grid: Grid<Row>;
 const options = (): GridOptions<Row> & {
     rowData: readonly Row[];
     rowMode?: 'client';
-    getRowId: (row: Row) => string;
+    getRowId?: (row: Row) => string;
 } => ({
     container: document.querySelector<HTMLElement>('#grid')!,
     direction: query.get('direction') === 'rtl' ? 'rtl' : 'ltr',
     rowData: data,
-    getRowId: (row) => row.id,
+    ...(query.has('noId')
+        ? { generateRowId: 'index' as const }
+        : { getRowId: (row: Row): string => row.id }),
     rowSelection: { mode: 'multiple', showCheckbox: true, checkboxPlacement: 'selectionColumn' },
     cellSelection: { mode: 'range' },
     clipboard: {},
@@ -137,7 +139,9 @@ export function snapshot(): Readonly<GridState> {
 export function recreate(
     initialState?: Readonly<GridState>,
     overrides: Readonly<
-        Pick<GridOptions<Row>, 'pivot' | 'variableRowHeights'> & { rowData?: readonly Row[] }
+        Pick<GridOptions<Row>, 'pivot' | 'variableRowHeights' | 'detail'> & {
+            rowData?: readonly Row[];
+        }
     > = {},
 ): void {
     grid?.destroy();

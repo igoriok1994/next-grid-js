@@ -390,6 +390,14 @@ export class GridRowHeightController<T extends object> {
         return { heights: values, fullWidth: fullWidthValues, reserveKeys };
     }
 
+    invalidateFullWidthReserves(keys: ReadonlySet<string> | undefined): void {
+        const accepted = this.accepted;
+        if (!accepted?.reserves || !keys?.size) return;
+        const reserves = new Map(accepted.reserves);
+        for (const key of keys) reserves.delete(key);
+        this.accepted = { ...accepted, reserves: reserves.size ? reserves : undefined };
+    }
+
     prepareRepair(count: number): PreparedRowHeights | null {
         const services = this.services;
         const accepted = this.accepted;

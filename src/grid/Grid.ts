@@ -2219,8 +2219,13 @@ export class Grid<T extends object> implements GridApi<T> {
                     this.captureColumnContext(hostSize);
                     reflow = this.columnModel.prepareReflow(this.calibration);
                     candidate.layout = reflow?.layout ?? candidate.layout;
+                    // A layout-only pivot frame has no new source detail state to validate.
+                    const heights =
+                        pivotView && !datasourceFrame
+                            ? { geometry: pivotView.getRowGeometry(), commit: (): void => {} }
+                            : contentChange?.heights;
                     commit = this.commandPipeline.runValueProcessing(() =>
-                        this.preparePresentation(candidate, contentChange?.heights),
+                        this.preparePresentation(candidate, heights),
                     );
                 }
                 const dataCommit = datasourceFrame?.prepare(
@@ -3433,13 +3438,22 @@ export class Grid<T extends object> implements GridApi<T> {
             throw new Error('Height reset addresses must be an array');
         if (!this.rowHeightController || addresses?.length === 0) return;
         const pivot = this.commandPipeline.getPivotView();
-        if (pivot) {
-            if (addresses !== undefined)
-                throw new Error('Addressed height resets require the source view');
+        if (pivot && addresses === undefined) {
             this.resetPivotRowHeights(pivot);
             return;
         }
         const rows = this.commandPipeline.getRowModel();
+        if (pivot) {
+            if (!(rows instanceof ClientSideRowModel))
+                throw new Error('Addressed height resets require an active client source');
+            if (
+                addresses?.some(
+                    (address) =>
+                        address && typeof address === 'object' && 'displayIndex' in address,
+                )
+            )
+                throw new Error('A display index is ambiguous while pivot is active');
+        }
         const hierarchy = this.commandPipeline.prepareHierarchyHeightReset(addresses);
         let accepted = false;
         try {
@@ -3482,6 +3496,34 @@ export class Grid<T extends object> implements GridApi<T> {
                     ? detailContent.prepareMeasurementInvalidation(detailMeasurements, detailKeys)
                     : undefined;
             const oldDetailRevision = this.detailRows?.getGeometry()?.revision;
+            const detailHeightReset =
+                addresses === undefined
+                    ? true
+                    : this.detailRows?.keysForSources(resetSources, detailKeys);
+            if (pivot) {
+                // Grouped heights belong to the retained hierarchy. Flat geometry is rebuilt
+                // on source restoration, so only its measured reserves need invalidation here.
+                const detail =
+                    detailHeightReset !== true && detailHeightReset?.size
+                        ? this.commandPipeline.runValueProcessing(() =>
+                              this.detailRows?.prepareMeasurementReset(detailHeightReset),
+                          )
+                        : undefined;
+                this.commandPipeline.runDatasourceCallback(() => {
+                    detail?.assertCanCommit?.();
+                    invalidation?.assertCanCommit();
+                    detailInvalidation?.assertCanCommit();
+                    hierarchy?.commit();
+                    this.rowHeightController?.invalidateFullWidthReserves(heightReset?.reserveKeys);
+                    detail?.accept?.();
+                    invalidation?.accept();
+                    detailInvalidation?.accept();
+                });
+                accepted = true;
+                this.rowHeightResetVersion++;
+                this.measurementFailureKey = null;
+                return;
+            }
             let contentChange: ReturnType<GridCommandPipeline<T>['prepareFullWidthHeightReset']>;
             const commit = this.commandPipeline.runValueProcessing(() =>
                 this.preparePresentation({
@@ -3498,10 +3540,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     heightValues,
                     fullWidthValues: heightReset?.fullWidth,
                     heightReserveKeys: heightReset?.reserveKeys,
-                    detailHeightReset:
-                        addresses === undefined
-                            ? true
-                            : this.detailRows?.keysForSources(resetSources),
+                    detailHeightReset,
                     heightInvalidation:
                         content || detailContent
                             ? {
@@ -3585,12 +3624,12 @@ export class Grid<T extends object> implements GridApi<T> {
                 }));
             else commit();
         } catch (error) {
-            if (accepted) this.handlePresentationFailure(error, 'api');
+            if (accepted && !pivot) this.handlePresentationFailure(error, 'api');
             throw error;
         } finally {
             if (!accepted) hierarchy?.dispose();
             // Presentation recovery uses the existing frame/debt path; no data events or ack.
-            if (accepted) this.scheduleRender();
+            if (accepted && !pivot) this.scheduleRender();
         }
     }
 
@@ -3622,6 +3661,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.rowHeightResetVersion++;
         try {
             commit();
+            this.commandPipeline.reconcilePinnedRegionFocus();
         } catch (error) {
             this.handlePresentationFailure(error, 'api');
             throw error;
@@ -3634,6 +3674,7 @@ export class Grid<T extends object> implements GridApi<T> {
         rows: OwnedRowModel<T>,
         addresses?: readonly import('../types/layout').RowHeightAddress[],
     ): import('./GridRowHeightController').PreparedHeightReset {
+        const sourceSuspended = this.commandPipeline.getPivotView() !== null;
         const snapshot = this.commandPipeline.runValueProcessing(() => ({
             count: rows.getSourceRowCount(),
             version: rows.getDataVersion(),
@@ -3680,7 +3721,7 @@ export class Grid<T extends object> implements GridApi<T> {
                         if (rowId === undefined) throw new Error('Missing height reset identity');
                         return Object.freeze({ rowId });
                     }
-                    return rank === undefined
+                    return sourceSuspended || rank === undefined
                         ? Object.freeze({
                               kind: 'source' as const,
                               sourceIndex,

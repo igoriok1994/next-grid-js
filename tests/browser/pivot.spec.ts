@@ -269,6 +269,199 @@ test('client pivot height reset updates the result geometry without publishing s
     expect(errors).toEqual([]);
 });
 
+for (const kind of ['rowId', 'source', 'node'] as const) {
+    test(`client pivot accepts an addressed source height reset (${kind})`, async ({ page }) => {
+        await page.goto(kind === 'source' ? '/pivot.html?noId' : '/pivot.html');
+        const result = await page.evaluate(async (kind) => {
+            const f = await import('./pivot.ts');
+            let height = 55;
+            let measuredAddress: import('../../src').RowHeightAddress | undefined;
+            const measured: string[] = [];
+            f.recreate(undefined, {
+                rowData: f.data.slice(0, 2),
+                variableRowHeights: {
+                    getHeight: (params) => {
+                        if (params.kind !== 'data') return 39;
+                        measured.push(params.data.id);
+                        measuredAddress = params.address;
+                        return params.data.id === 'r0' ? height : 55;
+                    },
+                },
+            });
+            let address: import('../../src').RowHeightAddress = { rowId: 'r0' };
+            if (kind === 'node') {
+                f.grid.setRowGrouping({ columns: ['group'] });
+                f.grid.expandAllGroups();
+                address = { kind: 'node', key: f.grid.getDisplayedRowNode(1)!.key };
+            } else if (kind === 'source') {
+                const selection = f.grid.getSelectionState();
+                if (selection.version === 3 || selection.rowIdentity.kind !== 'generated')
+                    throw new Error('Missing source epoch');
+                address = {
+                    kind: 'source',
+                    sourceIndex: 0,
+                    dataEpoch: selection.rowIdentity.dataEpoch,
+                };
+            }
+            f.grid.setPivot({ ...f.config, rowGroupColumns: [], rowTotals: false });
+            const canvas = document.querySelector<HTMLElement>('.grid-body-content')!;
+            const before = canvas.style.height;
+            const state = f.snapshot();
+            const reset = (addresses: readonly import('../../src').RowHeightAddress[]): string => {
+                try {
+                    f.grid.resetRowHeights(addresses);
+                    return '';
+                } catch (error) {
+                    return String(error);
+                }
+            };
+            height = 3;
+            const rejected = reset([address]);
+            height = 71;
+            measured.length = 0;
+            f.stats.events.length = 0;
+            const error = reset([address]);
+            const after = {
+                error,
+                height: canvas.style.height,
+                measured: measured.slice(),
+                address: measuredAddress,
+                events: f.stats.events.slice(),
+                state: f.snapshot(),
+            };
+            const ambiguous = reset([{ displayIndex: 0 }]);
+            const stale =
+                'kind' in address && address.kind === 'source'
+                    ? reset([{ ...address, dataEpoch: 'stale' }])
+                    : undefined;
+            f.grid.setPivot(false);
+            return { before, state, rejected, ambiguous, stale, address, after };
+        }, kind);
+        expect(result.rejected).toMatch(/height.*bounds/i);
+        expect(result.ambiguous).toMatch(/display index/i);
+        if (kind === 'source') expect(result.stale).toMatch(/stale.*epoch/i);
+        expect(result.after).toEqual({
+            error: '',
+            height: result.before,
+            measured: ['r0'],
+            address: result.address,
+            events: [],
+            state: result.state,
+        });
+        const cell = page.getByRole('gridcell', { name: 'r0', exact: true }).first();
+        await expect(cell.locator('..')).toHaveCSS('height', '71px');
+    });
+}
+
+test('client pivot preserves expanded grouped detail through resize', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto('/pivot.html');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.recreate(undefined, {
+            rowData: f.data.slice(0, 2),
+            detail: {
+                isMaster: () => true,
+                measureHeight: false,
+                renderer: ({ data }) => {
+                    const element = document.createElement('div');
+                    element.textContent = `Detail ${data.id}`;
+                    return { element, destroy(): void {} };
+                },
+            },
+        });
+        f.grid.setRowGrouping({ columns: ['group'] });
+        f.grid.expandAllGroups();
+        f.grid.setDetailExpanded({ rowId: 'r0' }, true);
+        const frame = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        await frame();
+        const before = f.grid.getDetailState();
+        f.enter();
+        await frame();
+        const suspended = f.grid.getDetailState();
+        const host = document.querySelector<HTMLElement>('#grid')!;
+        host.style.width = '650px';
+        await frame();
+        const resized = f.grid.getDetailState();
+        const detailWhilePivoted = host.textContent?.includes('Detail r0');
+        f.grid.setPivot(false);
+        return {
+            before,
+            suspended,
+            resized,
+            detailWhilePivoted,
+            restored: f.grid.getDetailState(),
+        };
+    });
+    expect(result.before.expanded).toMatchObject([{ kind: 'node', key: { kind: 'data' } }]);
+    expect(result.suspended).toEqual(result.before);
+    expect(result.resized).toEqual(result.before);
+    expect(result.restored).toEqual(result.before);
+    expect(result.detailWhilePivoted).toBe(false);
+    await expect(page.getByText('Detail r0', { exact: true })).toBeVisible();
+    expect(errors).toEqual([]);
+});
+
+test('client pivot addressed height reset clears the measured height of a collapsed detail', async ({
+    page,
+}) => {
+    await page.goto('/pivot.html');
+    const bodyHeight = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.recreate(undefined, {
+            rowData: f.data.slice(0, 2),
+            detail: {
+                isMaster: () => true,
+                estimatedHeight: 200,
+                renderer: () => {
+                    const element = document.createElement('div');
+                    element.style.height = '72px';
+                    element.textContent = 'Measured detail';
+                    return { element, destroy(): void {} };
+                },
+            },
+        });
+        const height = parseFloat(
+            document.querySelector<HTMLElement>('.grid-body-content')!.style.height,
+        );
+        f.grid.setDetailExpanded({ rowId: 'r0' }, true);
+        return height;
+    });
+    await expect(page.getByText('Measured detail')).toBeVisible();
+    const canvas = page.locator('.grid-body-content');
+    await expect
+        .poll(async () => {
+            const current = await canvas.evaluate((element) => parseFloat(element.style.height));
+            return current > bodyHeight && current < bodyHeight + 150;
+        })
+        .toBe(true);
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const canvas = document.querySelector<HTMLElement>('.grid-body-content')!;
+        const height = (): number => parseFloat(canvas.style.height);
+        const measured = height();
+        f.grid.setDetailExpanded({ rowId: 'r0' }, false);
+        const collapsed = height();
+        f.grid.setDetailExpanded({ rowId: 'r0' }, true);
+        const reopened = height();
+        f.grid.setDetailExpanded({ rowId: 'r0' }, false);
+        f.enter();
+        const pivotHeight = height();
+        f.grid.resetRowHeights([{ rowId: 'r0' }]);
+        const afterReset = height();
+        f.grid.setPivot(false);
+        f.grid.setDetailExpanded({ rowId: 'r0' }, true);
+        return { measured, reopened, pivotHeight, afterReset, added: height() - collapsed };
+    });
+    expect(result.reopened).toBe(result.measured);
+    expect(result.afterReset).toBe(result.pivotHeight);
+    expect(result.added).toBe(200);
+});
+
 test('client pivot height reset retains the result scroll anchor after a rejected height', async ({
     page,
 }) => {
@@ -877,4 +1070,48 @@ test('client pivot copies a focused pinned total with or without a body range', 
         pinnedWithRange: '1770',
         keptRange: true,
     });
+});
+
+test('client pivot height reset moves focus off a clipped pinned total', async ({ page }) => {
+    await page.goto('/pivot.html?pins');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        let pinnedHeight = 40;
+        f.recreate(undefined, {
+            variableRowHeights: {
+                getHeight: (params) =>
+                    params.kind === 'synthetic' && params.region ? pinnedHeight : 39,
+            },
+        });
+        let total: import('../../src').RegionTotalAddress | undefined;
+        f.grid.addEventListener('pinnedRowsChanged', (event) => {
+            total = event.pinnedRows.bottom.find((row) => row.kind === 'pinnedTotal');
+        });
+        f.enter();
+        if (!total) throw new Error('Missing projected grand total');
+        const colId = f
+            .snapshot()
+            .columns.columns.find((column) => column.colId.startsWith('["pivotColumn"'))!.colId;
+        document.querySelector<HTMLElement>('.grid-interaction-root')!.focus();
+        const focused = f.grid.setFocusedRegionCell(total, colId);
+        const before = f.grid.getClipboardText({ raw: true });
+        pinnedHeight = 10_000;
+        f.grid.resetRowHeights();
+        const after = f.grid.getFocusPosition();
+        let copied: string | null;
+        try {
+            copied = f.grid.getClipboardText({ raw: true });
+        } catch (error) {
+            copied = String(error);
+        }
+        return { before, focused, after, copied, colId };
+    });
+    expect(result.focused).toBe(true);
+    expect(result.before).toBe('1770');
+    expect(result.after).toMatchObject({
+        kind: 'pivotResult',
+        cell: { column: { colId: result.colId } },
+    });
+    expect(result.copied).toBe('550');
+    await expect(page.locator('.grid-body-viewport .grid-focus-active')).toHaveCount(1);
 });

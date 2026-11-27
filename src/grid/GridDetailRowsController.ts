@@ -76,12 +76,23 @@ export class GridDetailRowsController<T extends object> {
         return this.pixels?.getGeometry() ?? null;
     }
 
-    keysForSources(indices: ReadonlySet<number>): ReadonlySet<string> {
-        return new Set(
+    keysForSources(
+        indices: ReadonlySet<number>,
+        measuredKeys?: ReadonlySet<string>,
+    ): ReadonlySet<string> {
+        const keys = new Set(
             [...this.witnesses]
                 .filter(([, value]) => indices.has(value.sourceIndex))
                 .map(([key]) => key),
         );
+        if (this.owner && measuredKeys?.size) {
+            // The measurement roster retains keys after collapse. The numeric cache
+            // uses the same addresses without the prefix for its current owner.
+            const prefix = `${this.owner}:`;
+            for (const key of measuredKeys)
+                if (key.startsWith(prefix)) keys.add(key.slice(prefix.length));
+        }
+        return keys;
     }
 
     needsDemand(fingerprint: string, range: Readonly<IndexRange>): boolean {

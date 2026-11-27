@@ -3063,6 +3063,7 @@ export class GridCommandPipeline<T extends object> {
         presentation?: Readonly<PreparedPresentation<T>>,
         rows = this.rowModel,
         hierarchy?: HierarchyAddressView<T>,
+        pivot?: PivotResultView,
     ): Readonly<FocusChange> | null {
         const focus = this.getFocusPosition();
         if (focus?.kind !== 'region') return null;
@@ -3074,6 +3075,11 @@ export class GridCommandPipeline<T extends object> {
             rank !== undefined && columns.includes(focus.colId)
                 ? snapshot![focus.row.region].rows[rank].address
                 : null;
+        if (pivot && !retained) {
+            const colId = resolveNearestLeaf(focus.colId, columns);
+            const cell = colId === undefined ? undefined : this.pivotCellAt(0, colId);
+            return this.focusModel.prepareFocus(cell ? { kind: 'pivotResult', cell } : null);
+        }
         const fallback: Readonly<FocusRowProjection> | null =
             retained || count === 0
                 ? null
@@ -3638,6 +3644,7 @@ export class GridCommandPipeline<T extends object> {
                 undefined,
                 this.rowModel,
                 view,
+                this.getPivotView() ?? undefined,
             ),
         );
         if (!change) return;
@@ -5760,7 +5767,8 @@ export class GridCommandPipeline<T extends object> {
         commit: () => void;
         dispose: () => void;
     } | null {
-        const current = this.getHierarchyView();
+        const current =
+            this.hierarchy instanceof ClientHierarchy ? this.hierarchy : this.getHierarchyView();
         if (!(current instanceof ClientHierarchy) && !(current instanceof RemoteHierarchyView))
             return null;
         const handles =
