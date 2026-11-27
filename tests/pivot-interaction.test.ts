@@ -15,7 +15,12 @@ interface Row {
     group: string;
     amount: number;
 }
-function harness(): {
+function harness(
+    rowData: readonly Row[] = [
+        { id: 'a', key: 'x', group: 'A', amount: 2 },
+        { id: 'b', key: 'y', group: 'B', amount: 4 },
+    ],
+): {
     pipeline: GridCommandPipeline<Row>;
     columns: ColumnModel<Row>;
     formats: () => number;
@@ -34,10 +39,7 @@ function harness(): {
         },
     ]);
     const pipeline = new GridCommandPipeline<Row>({
-        rowModel: new ClientSideRowModel([
-            { id: 'a', key: 'x', group: 'A', amount: 2 },
-            { id: 'b', key: 'y', group: 'B', amount: 4 },
-        ]),
+        rowModel: new ClientSideRowModel(rowData),
         rowIdGetter: (row): string => row.id,
         columnModel: columns,
         stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
@@ -138,4 +140,59 @@ test('result selection enforces range bounds and prunes removed columns or off-p
     );
     assert.equal(h.pipeline.getActiveSelectionState().ranges.length, 0);
     h.pipeline.destroy();
+});
+
+test('pivot copy places overlapping selections in display order and leaves unselected cells blank', (t) => {
+    const { pipeline } = harness();
+    t.after(() => pipeline.destroy());
+    const view = pipeline.getPivotView()!;
+    const cell = (rank: number, colId: string): PivotResultCellAddress => ({
+        row: view.getRowAddress(rank)!,
+        column: { kind: 'pivotColumn', schemaKey: view.kernel.schema.schemaKey, colId },
+    });
+    const group = JSON.stringify(['pivotGroup', view.kernel.schema.schemaKey]);
+    const [firstValue, secondValue] = view.kernel.schema.columns;
+
+    assert.ok(pipeline.setPivotCellRange(cell(2, secondValue.colId), cell(1, firstValue.colId)));
+    assert.ok(pipeline.setPivotCellRange(cell(1, firstValue.colId), cell(0, group), true));
+    assert.equal(pipeline.getPivotClipboardText(true, 9, 1000), 'A\t2\t\r\nB\t0\t4\r\n\t2\t4');
+    assert.throws(() => pipeline.getPivotClipboardText(true, 8, 1000), /clipboard cell limit/i);
+    assert.throws(() => pipeline.getPivotClipboardText(true, 9, 4), /TSV text limit/i);
+});
+
+test('pivot copy resolves selected rows once for a 256-row, ten-column range', (t) => {
+    const rowCount = 256;
+    const columnCount = 10;
+    const { pipeline } = harness(
+        Array.from({ length: rowCount }, (_, index) => ({
+            id: String(index),
+            group: String(index).padStart(3, '0'),
+            key: String(index % columnCount),
+            amount: 1,
+        })),
+    );
+    t.after(() => pipeline.destroy());
+    const view = pipeline.getPivotView()!;
+    const cell = (rank: number, column: number): PivotResultCellAddress => ({
+        row: view.getRowAddress(rank)!,
+        column: {
+            kind: 'pivotColumn',
+            schemaKey: view.kernel.schema.schemaKey,
+            colId: view.kernel.schema.columns[column].colId,
+        },
+    });
+    assert.ok(pipeline.setPivotCellRange(cell(0, 0), cell(rowCount - 1, columnCount - 1)));
+    const readAddress = t.mock.method(view, 'getRowAddress');
+    const resolveRank = t.mock.method(view, 'getDisplayIndex');
+
+    const copiedRows = pipeline
+        .getPivotClipboardText(true, rowCount * columnCount, 10_000)!
+        .split('\r\n');
+    assert.equal(copiedRows.length, rowCount);
+    assert.ok(copiedRows.every((row) => row.split('\t').length === columnCount));
+    assert.equal(resolveRank.mock.callCount(), rowCount);
+    assert.ok(
+        readAddress.mock.callCount() <= rowCount,
+        'Each output row needs at most one address read',
+    );
 });

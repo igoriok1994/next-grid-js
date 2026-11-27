@@ -4403,33 +4403,37 @@ export class GridCommandPipeline<T extends object> {
                 ? null
                 : encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
         }
-        const ranks = new Set<number>(),
+        const rangesByRank = new Map<number, ReadonlySet<string>[]>(),
             colIds = new Set<string>();
         for (const range of ranges) {
+            const rangeColumns = new Set<string>();
+            for (const column of range.columns) {
+                rangeColumns.add(column.colId);
+                colIds.add(column.colId);
+            }
             for (const row of range.rows) {
                 const rank = view.getDisplayIndex(row);
-                if (rank !== undefined) ranks.add(rank);
-                else if (view.isRemote()) throw new Error('Cannot copy unloaded server pivot rows');
+                if (rank === undefined) {
+                    if (view.isRemote()) throw new Error('Cannot copy unloaded server pivot rows');
+                    continue;
+                }
+                const rowRanges = rangesByRank.get(rank);
+                if (rowRanges) rowRanges.push(rangeColumns);
+                else rangesByRank.set(rank, [rangeColumns]);
             }
-            for (const column of range.columns) colIds.add(column.colId);
         }
         const columns = getReachableLeafIds(this.columnModel.getLayoutSnapshot()).filter((id) =>
             colIds.has(id),
         );
-        const rows = [...ranks].sort((a, b) => a - b);
-        if (rows.length * columns.length > maxCells)
+        if (rangesByRank.size * columns.length > maxCells)
             throw new RangeError('Clipboard cell limit exceeded');
+        const rows = [...rangesByRank].sort(([a], [b]) => a - b);
         return encodeTsv(
-            rows.map((rank) =>
+            rows.map(([rank, rowRanges]) =>
                 columns.map((colId) => {
-                    const address = view.getRowAddress(rank)!;
-                    const selected = ranges.some(
-                        (range) =>
-                            range.rows.some(
-                                (row) => JSON.stringify(row) === JSON.stringify(address),
-                            ) && range.columns.some((column) => column.colId === colId),
-                    );
-                    const value = selected ? read(rank, colId) : '';
+                    const value = rowRanges.some((rangeColumns) => rangeColumns.has(colId))
+                        ? read(rank, colId)
+                        : '';
                     return value == null ? '' : String(value);
                 }),
             ),

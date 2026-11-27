@@ -266,21 +266,30 @@ test('unavailable copy preserves the clipboard payload and never requests data',
         const cell = f.selectionCell(0)!;
         f.grid.setFocusedPivotCell(cell);
         const calls = f.server.calls.length;
-        const clipboard = new DataTransfer();
-        clipboard.setData('text/plain', 'existing');
-        const event = new ClipboardEvent('copy', {
-            clipboardData: clipboard,
-            bubbles: true,
-            cancelable: true,
-        });
-        document.querySelector('.grid-interaction-root')!.dispatchEvent(event);
+        const copyText = (): string => {
+            const clipboard = new DataTransfer();
+            clipboard.setData('text/plain', 'existing');
+            const event = new ClipboardEvent('copy', {
+                clipboardData: clipboard,
+                bubbles: true,
+                cancelable: true,
+            });
+            document.querySelector('.grid-interaction-root')!.dispatchEvent(event);
+            return clipboard.getData('text/plain');
+        };
+        const focusedContent = copyText();
+        const selected = f.grid.setPivotCellRange(cell, cell);
         return {
-            content: clipboard.getData('text/plain'),
+            focusedContent,
+            selected,
+            selectedContent: copyText(),
             sent: f.server.calls.length - calls,
             counts: f.grid.getServerPivotCounts(),
         };
     });
-    expect(copy.content).toBe('existing');
+    expect(copy.focusedContent).toBe('existing');
+    expect(copy.selected).toBe(true);
+    expect(copy.selectedContent).toBe('existing');
     expect(copy.sent).toBe(0);
     expect(copy.counts?.sourceRows).toBeNull();
     await page.evaluate(async () =>
