@@ -64,7 +64,8 @@ See the [Pivot guide](./docs/pivot.md) for configuration, state restore and the 
 Client pivot computes synthetic read-only result rows from the complete owned
 source. Source filters determine result membership; aggregates use the default
 `filtered` scope or explicit `all`. Its package gate is recorded in
-the [WP7 plan](./planning/phase-8-wp7-implementation.md); Phase 8 is not complete.
+the [WP7 plan](./planning/phase-8-wp7-implementation.md). Phase 8 is complete
+in the [verified desktop scope](./planning/phase-8-implementation.md#wp12-closure-audit-2026-11-27).
 
 ```ts
 grid.setPivot({
@@ -180,7 +181,7 @@ and the current page. These extents can include unresolved rows. This repository
 includes mock server examples in `Grid / Pivot / Server Pivot` and
 `Grid / Pivot / Server Pivot Recovery`.
 
-## Full-Width Rows (Phase 8 In Progress)
+## Full-Width Rows (Phase 8 WP3)
 
 See the [Advanced layout guide](./docs/advanced-layout.md) for heights, full-width rows, detail ownership, pinned rows and spans.
 

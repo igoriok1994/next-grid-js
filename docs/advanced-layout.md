@@ -42,7 +42,7 @@ const detail: GridOptions<Shipment>['detail'] = {
 };
 ```
 
-Pass `detail` to the parent with `getRowId: (row) => row.id` and expand with `grid.setDetailExpanded({ rowId: 'shipment-1' }, true)`. Register each child with its mount. The parent's teardown destroys registered children before disposing the content. If the application takes back ownership, call the unregister function before destroying the child yourself. Honor the signal in async work. Collapse, recycling, source/query retirement and grid destruction abort the mount and dispose late results. Native controls and child grids handle their own input. An unconsumed Escape can return to the master toggle or surviving parent root.
+Pass `detail` to the parent with `getRowId: (row) => row.id` and expand with `grid.setDetailExpanded({ rowId: 'shipment-1' }, true)`. Register each child with its mount. The parent owns content disposal and the destruction of registered children when a mount retires. If the application takes back ownership, call the unregister function before destroying the child yourself. Honor the signal in async work. Collapse, recycling, source/query retirement and grid destruction abort the mount and dispose late results. Native controls and child grids handle their own input. An unconsumed Escape can return to the master toggle or surviving parent root.
 
 ## Pinned rows and totals
 
