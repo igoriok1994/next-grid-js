@@ -470,7 +470,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const identityEager =
             identityRequired ||
             (normalized.rowIdentity !== null &&
-                (normalized.variableRowHeights !== undefined ||
+                (normalized.variableRowHeights !== false ||
                     normalized.getFullWidth !== undefined ||
                     normalized.detail !== undefined));
         if (identityEager) identityModel.prepareClient();
