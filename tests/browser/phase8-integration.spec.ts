@@ -247,6 +247,74 @@ test('WP11 removing a master while its child editor owns focus disposes the chil
     ).toBe(1);
 });
 
+test('client pivot suspends source detail and full-width measurements through resize', async ({
+    page,
+}) => {
+    const uncaught: string[] = [];
+    page.on('pageerror', (error) => uncaught.push(error.message));
+    await page.goto('/phase8-integration.html');
+    await expect(page.getByText('Content r8', { exact: true })).toBeVisible();
+    const result = await page.evaluate(async () => {
+        const { grid, host, stats } = await import('./phase8-integration.ts');
+        const frame = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        grid.setPivot({
+            pivotColumns: ['status'],
+            rowGroupColumns: [],
+            measures: [{ measureId: 'sum', colId: 'value', aggFunc: 'sum' }],
+        });
+        await frame();
+        host.style.width = '760px';
+        await frame();
+        return {
+            rows: grid.getPivotCounts()?.pageRows,
+            paintedRows: host.querySelectorAll('.grid-body-center-content .grid-row[role=row]')
+                .length,
+            errors: stats.errors,
+        };
+    });
+    expect(result).toEqual({ rows: 1, paintedRows: 1, errors: [] });
+    expect(uncaught).toEqual([]);
+    await page.evaluate(async () => (await import('./phase8-integration.ts')).grid.setPivot(false));
+    await expect(page.getByText('Content r8', { exact: true })).toBeVisible();
+});
+
+test('client pivot returns DOM focus to the parent before retiring a focused detail child', async ({
+    page,
+}) => {
+    await page.goto('/phase8-integration.html');
+    await page.evaluate(async () =>
+        (await import('./phase8-integration.ts')).grid.setDetailExpanded({ rowId: 'r6' }, true),
+    );
+    const child = page.getByRole('grid', { name: 'WP11 child' });
+    await expect(child.getByRole('gridcell', { name: 'Edit child' })).toBeVisible();
+    const started = await page.evaluate(async () =>
+        (await import('./phase8-integration.ts')).child!.startEditing({
+            row: { rowId: 'child' },
+            colId: 'value',
+        }),
+    );
+    expect(started).toBe(true);
+    await expect(child.locator('.grid-editor input')).toBeFocused();
+    await page.evaluate(async () => {
+        const { grid } = await import('./phase8-integration.ts');
+        grid.setPivot({
+            pivotColumns: ['status'],
+            rowGroupColumns: [],
+            measures: [{ measureId: 'sum', colId: 'value', aggFunc: 'sum' }],
+        });
+    });
+    await expect(child).toHaveCount(0);
+    await expect(page.locator('#grid > .grid-container > .grid-interaction-root')).toBeFocused();
+    expect(
+        await page.evaluate(
+            async () => (await import('./phase8-integration.ts')).stats.childDisposals,
+        ),
+    ).toBe(1);
+});
+
 test('WP11 ordinary and full-width reuse keeps one content owner', async ({ page }) => {
     await page.goto('/phase8-integration.html');
     await expect(

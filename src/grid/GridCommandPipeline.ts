@@ -119,6 +119,10 @@ import { normalizeServerPivot } from '../data/pivot/PivotNormalization.ts';
 import { assertPivotMeasureColumnId, getPivotSchemaKey } from '../data/pivot/PivotKey.ts';
 import type { PreparedRemotePivotView } from '../data/pivot/PivotTypes';
 import type { RemotePivotStore } from '../data/remote/RemotePivotStore';
+import {
+    assertRemotePivotColumnLimit,
+    RemotePivotValidationError,
+} from '../data/remote/RemotePivotValidation.ts';
 import type {
     PivotOptions,
     PivotState,
@@ -4136,6 +4140,28 @@ export class GridCommandPipeline<T extends object> {
     getPivotCounts(): Readonly<PivotCounts> | null {
         return this.getPivotView()?.getClientCounts() ?? null;
     }
+
+    preparePivotRowGeometry(view: PivotResultView, revision = 0): RowHeightIndex | null {
+        const heights = this.rowHeights;
+        if (!heights?.getHeight || view.isRemote()) return null;
+        let geometry = new RowHeightIndex(
+            view.getCounts().pageRows,
+            this.pinRowHeight,
+            heights.minHeight,
+            heights.maxHeight,
+            null,
+            revision,
+        );
+        for (let index = 0; index < geometry.dataCount; index++) {
+            const node = view.getDisplayedRowNode(index)!;
+            const height = this.runValueProcessing(() =>
+                heights.getHeight!({ kind: 'synthetic', address: node.address, node }),
+            );
+            if (height !== undefined) geometry = geometry.withHeight(index, height);
+        }
+        return geometry;
+    }
+
     getServerPivotCounts(): Readonly<ServerPivotCounts> | null {
         return this.getPivotView()?.getServerCounts() ?? null;
     }
@@ -4349,21 +4375,20 @@ export class GridCommandPipeline<T extends object> {
     getPivotClipboardText(raw: boolean, maxCells: number, maxTextLength: number): string | null {
         const view = this.getPivotView();
         if (!view) return null;
+        const focus = this.getFocusPosition();
+        if (focus?.kind === 'region') {
+            const value = this.getPinnedCellValue(focus.row, focus.colId, raw);
+            if (value === undefined) throw new Error('Cannot copy unavailable pivot total cells');
+            return encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
+        }
         const state = this.getActiveSelectionState();
         const ranges = state.version === 3 ? state.ranges : [];
-        const focus = this.getFocusPosition();
         const read = (rank: number, colId: string): unknown => {
             if (view.isRemote() && view.getCellValue(rank, colId, true) === undefined)
                 throw new Error('Cannot copy unavailable server pivot cells');
             return view.getCellValue(rank, colId, raw);
         };
         if (!ranges.length) {
-            if (focus?.kind === 'region' && view.isRemote()) {
-                const value = this.getPinnedCellValue(focus.row, focus.colId, raw);
-                if (value === undefined)
-                    throw new Error('Cannot copy unavailable server pivot cells');
-                return encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
-            }
             if (focus?.kind !== 'pivotResult') return null;
             const rank = view.getDisplayIndex(focus.cell.row);
             const value = rank === undefined ? undefined : read(rank, focus.cell.column.colId);
@@ -4573,6 +4598,10 @@ export class GridCommandPipeline<T extends object> {
         projection = store.projection,
     ): Readonly<PreparedRemotePivotView> {
         const schema = store.getSchema()!;
+        assertRemotePivotColumnLimit(
+            schema.schema.length,
+            this.pivotCommands.getRuntime().pivotColumnLimit,
+        );
         const revision = store.getRevision();
         const paths = new Map<string, readonly string[]>();
         for (const { key } of schema.schema)
@@ -5172,26 +5201,8 @@ export class GridCommandPipeline<T extends object> {
                 JSON.stringify(previousState.pivot) === JSON.stringify(transition.nextState)
             )
                 return false;
-            if (view && this.rowHeights?.getHeight) {
-                let geometry = new RowHeightIndex(
-                    view.getCounts().pageRows,
-                    this.pinRowHeight,
-                    this.rowHeights.minHeight,
-                    this.rowHeights.maxHeight,
-                );
-                for (let index = 0; index < geometry.dataCount; index++) {
-                    const node = view.getDisplayedRowNode(index)!;
-                    const height = this.runValueProcessing(() =>
-                        this.rowHeights!.getHeight!({
-                            kind: 'synthetic',
-                            address: node.address,
-                            node,
-                        }),
-                    );
-                    if (height !== undefined) geometry = geometry.withHeight(index, height);
-                }
-                view.setPreparedGeometry(geometry);
-            }
+            const geometry = view && this.preparePivotRowGeometry(view);
+            if (geometry) view.setPreparedGeometry(geometry);
             const presentation = view
                 ? this.preparePivotPresentation(view, state, columns, {
                       rows,
@@ -5370,13 +5381,11 @@ export class GridCommandPipeline<T extends object> {
                     null,
                 );
             }
-            const activeResult =
-                restore?.selection?.version === 3
-                    ? restore.selection
-                    : this.selectionModel?.getResultSnapshot();
+            const restoredResult =
+                restore?.selection?.version === 3 ? restore.selection : undefined;
             if (
                 view &&
-                activeResult?.ranges.some(
+                restoredResult?.ranges.some(
                     (range) =>
                         range.rows.some(
                             (row) => row.key.schemaKey !== view.kernel.schema.schemaKey,
@@ -5387,6 +5396,7 @@ export class GridCommandPipeline<T extends object> {
                 )
             )
                 throw new Error('Result selection belongs to a foreign schema');
+            const activeResult = restoredResult ?? this.selectionModel?.getResultSnapshot();
             const resultSelection = this.selectionModel?.prepareResultSelection(
                 view
                     ? {
@@ -6844,7 +6854,10 @@ export class GridCommandPipeline<T extends object> {
             } catch (cause) {
                 if (this.getPivotRequestState().status === 'idle') throw cause;
                 this.remotePivot.reject({
-                    code: 'preparationFailed',
+                    code:
+                        cause instanceof RemotePivotValidationError
+                            ? cause.code
+                            : 'preparationFailed',
                     message: cause instanceof Error ? cause.message : String(cause),
                 });
             }

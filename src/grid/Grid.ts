@@ -129,6 +129,7 @@ import { RowIdentityModel, getRowKeyId } from '../model/RowIdentityModel';
 import { RowPool } from '../rendering/RowPool';
 import { RowRenderer, type RowRenderResult } from '../rendering/RowRenderer';
 import { ViewportModel } from '../rendering/ViewportModel';
+import type { PivotResultView } from '../data/pivot/PivotResultView';
 import { RowHeightMeasurements } from '../rendering/RowHeightMeasurements';
 import { GridRowHeightController, type PreparedRowHeights } from './GridRowHeightController';
 import {
@@ -2071,8 +2072,13 @@ export class Grid<T extends object> implements GridApi<T> {
         const width = viewport.clientWidth;
         const height = viewport.clientHeight;
         const gutter = Math.max(0, viewport.offsetWidth - width);
-        const contentMetrics = this.rowContentController?.readMetrics(rawHostSize, width);
-        const detailMetrics = this.detailContentController?.readMetrics(rawHostSize, width);
+        const pivotView = this.commandPipeline.getPivotView();
+        const contentMetrics = pivotView
+            ? undefined
+            : this.rowContentController?.readMetrics(rawHostSize, width);
+        const detailMetrics = pivotView
+            ? undefined
+            : this.detailContentController?.readMetrics(rawHostSize, width);
         const selectionRect = this.selectionController?.isActive()
             ? viewport.getBoundingClientRect()
             : null;
@@ -2093,18 +2099,20 @@ export class Grid<T extends object> implements GridApi<T> {
         )
             this.viewportModel.update({ ...this.captureViewport(), height });
         const detailDemand =
-            this.detailRows && !datasourceFrame
+            !pivotView && this.detailRows && !datasourceFrame
                 ? this.detailRows.needsDemand(
                       this.getDetailFingerprint(),
                       this.viewportModel.getRowRange(rowCount),
                   )
                 : false;
-        const hierarchyView = this.rowHeightController
-            ? this.commandPipeline.getHierarchyView()
-            : undefined;
+        const hierarchyView =
+            !pivotView && this.rowHeightController
+                ? this.commandPipeline.getHierarchyView()
+                : undefined;
         const remoteHeightView =
             hierarchyView instanceof RemoteHierarchyView ? hierarchyView : undefined;
         const heightSource =
+            !pivotView &&
             this.rowHeightController &&
             !remoteHeightView &&
             !(rowModel instanceof ClientSideRowModel)
@@ -2160,7 +2168,6 @@ export class Grid<T extends object> implements GridApi<T> {
                 const hierarchyCounts =
                     datasourceFrame?.hierarchy?.getCounts() ??
                     this.commandPipeline.getHierarchyCounts();
-                const pivotView = this.commandPipeline.getPivotView();
                 const pivotCounts = pivotView?.getCounts();
                 const candidate = {
                     pivotView,
@@ -2784,7 +2791,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.presentation.canReuse(candidate)
         )
             return (): void => this.presentation.commitDataOnly(candidate);
-        if (heights && this.detailRows && !heights.detailOverlay) {
+        if (heights && !pivot && this.detailRows && !heights.detailOverlay) {
             const rows =
                 candidate.heightHierarchy?.getSourceModel() ??
                 candidate.heightRows ??
@@ -3425,6 +3432,13 @@ export class Grid<T extends object> implements GridApi<T> {
         if (addresses !== undefined && !Array.isArray(addresses))
             throw new Error('Height reset addresses must be an array');
         if (!this.rowHeightController || addresses?.length === 0) return;
+        const pivot = this.commandPipeline.getPivotView();
+        if (pivot) {
+            if (addresses !== undefined)
+                throw new Error('Addressed height resets require the source view');
+            this.resetPivotRowHeights(pivot);
+            return;
+        }
         const rows = this.commandPipeline.getRowModel();
         const hierarchy = this.commandPipeline.prepareHierarchyHeightReset(addresses);
         let accepted = false;
@@ -3577,6 +3591,42 @@ export class Grid<T extends object> implements GridApi<T> {
             if (!accepted) hierarchy?.dispose();
             // Presentation recovery uses the existing frame/debt path; no data events or ack.
             if (accepted) this.scheduleRender();
+        }
+    }
+
+    private resetPivotRowHeights(view: PivotResultView): void {
+        const geometry = this.commandPipeline.preparePivotRowGeometry(
+            view,
+            view.getRowGeometry().revision + 1,
+        );
+        if (!geometry) return;
+        const counts = view.getCounts();
+        const commit = this.commandPipeline.runValueProcessing(() =>
+            this.preparePresentation(
+                {
+                    state: this.stateModel.getCommittedState(),
+                    layout: this.columnModel.getLayoutSnapshot(),
+                    rowCount: counts.pageRows,
+                    totalRowCount: counts.bodyRows,
+                    sourceRowCount: counts.sourceRows,
+                    eligibleRowCount: view.getEligibleRowCountForOverlay(),
+                    pivotView: view,
+                },
+                {
+                    geometry,
+                    accept: (): void => view.setPreparedGeometry(geometry),
+                    commit: (): void => {},
+                },
+            ),
+        );
+        this.rowHeightResetVersion++;
+        try {
+            commit();
+        } catch (error) {
+            this.handlePresentationFailure(error, 'api');
+            throw error;
+        } finally {
+            this.scheduleRender();
         }
     }
 

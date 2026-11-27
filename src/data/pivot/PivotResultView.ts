@@ -328,7 +328,10 @@ export class PivotResultView {
               })
             : undefined;
     }
-    resolveScrollAnchor(anchor: Readonly<PivotScrollAnchor>): number | undefined {
+    resolveScrollAnchor(
+        anchor: Readonly<PivotScrollAnchor>,
+        geometry = this.getRowGeometry(),
+    ): number | undefined {
         this.assertActive();
         if (
             anchor.row.key.dataEpoch !== this.kernel.base.dataEpoch ||
@@ -343,7 +346,6 @@ export class PivotResultView {
         for (;;) {
             const rank = this.getDisplayIndex(row);
             if (rank !== undefined) {
-                const geometry = this.getRowGeometry();
                 const slot = geometry.slotOfDataRank(rank)!;
                 const start = geometry.offsetOf(slot);
                 const end = start + geometry.heightOf(slot);

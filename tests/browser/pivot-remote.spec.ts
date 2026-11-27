@@ -330,6 +330,43 @@ test('failed staging preserves the view, retries a raised limit and keeps one so
     expect(destroys).toEqual([0, 1]);
 });
 
+test('server pivot rejects a pending schema above a newly lowered column limit', async ({
+    page,
+}) => {
+    await open(page);
+    await expect(page.getByText('Region 01', { exact: true }).first()).toBeVisible();
+    const lowered = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.server.hold();
+        f.grid.setPivot(f.config);
+        return {
+            pending: f.grid.getPivotRequestState().status,
+            changed: f.grid.setPivotColumnLimit(1),
+        };
+    });
+    expect(lowered).toEqual({ pending: 'pending', changed: true });
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).server.release());
+    await expect
+        .poll(() =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                const request = f.grid.getPivotRequestState();
+                return [
+                    request.status === 'error' ? request.code : request.status,
+                    f.grid.getPivotState().enabled,
+                ];
+            }),
+        )
+        .toEqual(['columnLimit', false]);
+    await expect(page.getByRole('grid')).toHaveCount(1);
+    await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        f.grid.setPivotColumnLimit(8);
+        f.grid.retryFailedRows();
+    });
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+});
+
 test('staging cannot evict a required accepted block to make room for itself', async ({ page }) => {
     await open(page);
     await page.evaluate(async () => {

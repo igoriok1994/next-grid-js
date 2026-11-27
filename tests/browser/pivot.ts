@@ -136,7 +136,9 @@ export function snapshot(): Readonly<GridState> {
 }
 export function recreate(
     initialState?: Readonly<GridState>,
-    overrides: Readonly<{ rowData?: readonly Row[]; pivot?: false | Readonly<PivotOptions> }> = {},
+    overrides: Readonly<
+        Pick<GridOptions<Row>, 'pivot' | 'variableRowHeights'> & { rowData?: readonly Row[] }
+    > = {},
 ): void {
     grid?.destroy();
     grid = new Grid({ ...options(), ...overrides, ...(initialState ? { initialState } : {}) });

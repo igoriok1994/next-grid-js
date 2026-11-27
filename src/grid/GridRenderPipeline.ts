@@ -63,10 +63,12 @@ interface RenderServices<T extends object> {
     readonly getBoundFocusTarget: (position: NonNullable<FocusPosition>) => HTMLElement | null;
 }
 
+const EMPTY_RANGE: Readonly<IndexRange> = { first: 0, last: -1 };
+
 /** Shared range/pool/bind using captured viewport metrics; owns no scheduler. */
 export class GridRenderPipeline<T extends object> {
-    private rowRange: Readonly<IndexRange> = { first: 0, last: -1 };
-    private columnRange: Readonly<IndexRange> = { first: 0, last: -1 };
+    private rowRange: Readonly<IndexRange> = EMPTY_RANGE;
+    private columnRange: Readonly<IndexRange> = EMPTY_RANGE;
     private verticalScroll: Readonly<VerticalScrollState> | null = null;
     private reportedHeaderOffsetWrites = 0;
     private readonly writes = { canvasHeight: 0, headerOffset: 0, headerBindings: 0 };
@@ -139,14 +141,18 @@ export class GridRenderPipeline<T extends object> {
             return index >= columnRange.first && index <= columnRange.last;
         });
         const versions = services.commands.getVersions();
-        if (services.detailEnabled && !pivot) {
+        if (services.detailEnabled) {
             const retiring = services.rows.getRetiringDetailFocus(
                 rowModel,
-                rowRange,
-                services.getDetailRows?.(),
-                services.getMasterRows?.(),
+                pivot ? EMPTY_RANGE : rowRange,
+                pivot ? undefined : services.getDetailRows?.(),
+                pivot ? undefined : services.getMasterRows?.(),
             );
-            if (retiring !== undefined) services.onDetailFocusRetiring?.(retiring);
+            if (retiring !== undefined) {
+                // Entering pivot retires the master toggle along with its detail content.
+                if (pivot) services.focus.requestDomFocus();
+                else services.onDetailFocusRetiring?.(retiring);
+            }
         }
         services.focus.beforeBind(
             `${versions.modelVersion}:${rowModel.getDataVersion()}:${rowModel.getMappingVersion()}:${layout.layoutVersion}:${spans.revision}`,

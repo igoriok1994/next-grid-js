@@ -156,7 +156,9 @@ export class GridPresentationCoordinator<T extends object> {
                 pivotAnchor = previousPivot.captureScrollAnchor(logical);
             }
         }
-        const pivotTarget = pivotAnchor ? pivot?.resolveScrollAnchor(pivotAnchor) : undefined;
+        const pivotTarget = pivotAnchor
+            ? pivot?.resolveScrollAnchor(pivotAnchor, rowGeometry ?? undefined)
+            : undefined;
         const geometry = resolvePinnedSurfaceGeometry({
             ...this.calibration,
             startClipWidth: candidate.layout.start.clipWidth,

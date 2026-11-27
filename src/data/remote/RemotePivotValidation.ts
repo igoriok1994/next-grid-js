@@ -47,6 +47,14 @@ export class RemotePivotValidationError extends Error {
     }
 }
 
+export function assertRemotePivotColumnLimit(columnCount: number, limit: number): void {
+    if (columnCount > limit)
+        throw new RemotePivotValidationError(
+            'columnLimit',
+            `Pivot generated column limit ${limit} exceeded`,
+        );
+}
+
 const emptyValues: Readonly<Record<string, AggregateValue>> = Object.freeze(Object.create(null));
 
 export function snapshotRemotePivotResult(
@@ -190,11 +198,7 @@ function snapshotSchema(
     limit: number,
 ): readonly Readonly<PivotResultColumn>[] {
     if (!Array.isArray(value)) throw new TypeError('Invalid remote pivot schema');
-    if (value.length > limit)
-        throw new RemotePivotValidationError(
-            'columnLimit',
-            `Pivot generated column limit ${limit} exceeded`,
-        );
+    assertRemotePivotColumnLimit(value.length, limit);
     const ids = new Set<string>();
     const measuresPerPath = new Map<string, number>();
     const descriptors = Array.from(value, (item: unknown): Readonly<PivotResultColumn> => {
