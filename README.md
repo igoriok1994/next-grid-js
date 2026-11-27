@@ -18,7 +18,7 @@ limitations remain explicitly unverified in [Deferred Work](./planning/deferred-
 Phase 7 completed its admitted desktop-first gate on2026-10-25: indexed client
 grouping, aggregates/totals, path/nested trees and bounded server-side hierarchy.
 The [Phase 7 record](./planning/phase-7-implementation.md) retains its evidence.
-[Pre-Phase-8 stabilization](./planning/pre-phase-8-stabilization-implementation.md)
+[Pre-Phase-8 stabilization](./planning/archive/pre-phase-8/pre-phase-8-stabilization-implementation.md)
 completed its admitted scope on2026-10-30. Its pre-review whole-project gate
 passed936 unit tests and1670 browser scenarios, with two expected non-Chromium
 clipboard-permission skips. One independent review found a scroll-reset recovery
@@ -64,7 +64,7 @@ See the [Pivot guide](./docs/pivot.md) for configuration, state restore and the 
 Client pivot computes synthetic read-only result rows from the complete owned
 source. Source filters determine result membership; aggregates use the default
 `filtered` scope or explicit `all`. Its package gate is recorded in
-the [WP7 plan](./planning/phase-8-wp7-implementation.md). Phase 8 is complete
+the [WP7 plan](./planning/archive/phase-8/phase-8-wp7-implementation.md). Phase 8 is complete
 in the [verified desktop scope](./planning/phase-8-implementation.md#wp12-closure-audit-2026-11-27).
 
 ```ts
@@ -202,7 +202,7 @@ addressable grid cells: intersecting cell ranges/edit/clipboard/fill commands re
 Source-row data mutations remain separate. Full-width content is not a pinned-row
 or span operand; client pivot suspends source content until exit. WP3 passed its
 desktop-first functional gate on2026-11-06; exact verification and limitations are
-in the [execution record](./planning/phase-8-progress.md#wp3-final-closure-2026-11-06).
+in the [execution record](./planning/archive/phase-8/phase-8-progress.md#wp3-final-closure-2026-11-06).
 This does not declare Phase8 complete or actual touch/screen-reader support.
 
 ## Master/Detail
@@ -365,7 +365,7 @@ Storybook includes **Column Spans**, **Column Span Interactions**,
 ### Pinned Rows And Totals (WP5)
 
 WP5 passed its admitted desktop gate on2026-11-13; exact results, interrupted
-attempts and reuse boundaries are in the [closure record](./planning/phase-8-progress.md#wp5-final-closure-2026-11-13).
+attempts and reuse boundaries are in the [closure record](./planning/archive/phase-8/phase-8-progress.md#wp5-final-closure-2026-11-13).
 `pinnedRows: { top, bottom }` takes explicit `{ id, data }` records. IDs must be
 unique within each region; the same ID in the body or the other region is distinct.
 The grid snapshots/freezes record wrappers, not application data. Update supplied
