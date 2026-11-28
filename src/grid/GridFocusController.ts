@@ -37,7 +37,8 @@ export interface GridFocusControllerOptions {
     readonly openMenu: (colId: string) => boolean;
     readonly onHeaderReturn: (colId: string, previousColIds: readonly string[]) => string | null;
     readonly cancelHeaderGestures: () => void;
-    readonly onEntry: () => void;
+    /** `pointer` is true when a mouse, pen or touch press caused the implicit root focus. */
+    readonly onEntry: (pointer: boolean) => void;
     readonly onBodyCellClick?: (displayIndex: number, colId: string) => boolean;
     readonly requestFrame: () => void;
     readonly focusElement?: (element: HTMLElement) => void;
@@ -47,6 +48,8 @@ export interface GridFocusControllerOptions {
 export class GridFocusController {
     private options: GridFocusControllerOptions | null;
     private explicitFocus = false;
+    // Set by a press inside the root until the focus it causes, a release, or a blur.
+    private pointerEntry = false;
     private revision = '';
     private control: { colId: string; key: string; previousColIds: readonly string[] } | null =
         null;
@@ -67,6 +70,8 @@ export class GridFocusController {
         if (options.ariaLabelledBy)
             options.root.setAttribute('aria-labelledby', options.ariaLabelledBy);
         else options.root.setAttribute('aria-label', options.ariaLabel ?? 'Data grid');
+        options.root.addEventListener('mousedown', this.onPointerPress, true);
+        options.root.addEventListener('mouseup', this.onPointerRelease, true);
         options.root.addEventListener('focus', this.onFocus);
         options.root.addEventListener('blur', this.onBlur);
         options.root.addEventListener('keydown', this.onContentKey);
@@ -363,6 +368,8 @@ export class GridFocusController {
         const options = this.options;
         if (!options) return;
         this.clearDescendant();
+        options.root.removeEventListener('mousedown', this.onPointerPress, true);
+        options.root.removeEventListener('mouseup', this.onPointerRelease, true);
         options.root.removeEventListener('focus', this.onFocus);
         options.root.removeEventListener('blur', this.onBlur);
         options.root.removeEventListener('keydown', this.onContentKey);
@@ -373,6 +380,7 @@ export class GridFocusController {
         options.root.removeAttribute('aria-label');
         options.root.removeAttribute('aria-labelledby');
         this.options = null;
+        this.pointerEntry = false;
         this.regionControl = undefined;
         this.pendingRegionControl = false;
         this.revision = '';
@@ -493,9 +501,20 @@ export class GridFocusController {
             root.removeAttribute('aria-activedescendant');
     }
 
+    // Compatibility mouse events also precede the focus caused by a touch or pen tap.
+    private readonly onPointerPress = (): void => {
+        this.pointerEntry = true;
+    };
+
+    private readonly onPointerRelease = (): void => {
+        this.pointerEntry = false;
+    };
+
     private readonly onFocus = (): void => {
         const options = this.options;
         if (!options) return;
+        const pointer = this.pointerEntry;
+        this.pointerEntry = false;
         if (!this.explicitFocus) {
             this.regionControl = undefined;
             this.pendingRegionControl = false;
@@ -505,12 +524,13 @@ export class GridFocusController {
             this.pendingControl = false;
             this.pendingHeader = null;
             this.headerAnchor = null;
-            options.onEntry();
+            options.onEntry(pointer);
         }
         options.requestFrame();
     };
 
     private readonly onBlur = (): void => {
+        this.pointerEntry = false;
         this.clearDescendant();
         this.options?.requestFrame();
     };

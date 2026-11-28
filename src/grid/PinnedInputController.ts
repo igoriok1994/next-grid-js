@@ -6,14 +6,9 @@ export interface PinnedInputControllerOptions {
     readonly interactionRoot?: HTMLElement;
     readonly rowHeight: number;
     readonly getPosition: () => KineticPosition;
-    readonly moveNative: (dx: number, dy: number) => boolean;
-    readonly getBounds: () => Readonly<{
-        maxX: number;
-        maxY: number;
-        width: number;
-        height: number;
-    }>;
-    readonly writePosition: (x: number, y: number) => void;
+    /** Moves the sole native owner from its live offsets and returns the applied delta. */
+    readonly moveNative: (dx: number, dy: number) => KineticPosition;
+    readonly getBounds: () => Readonly<{ width: number; height: number }>;
     readonly requestFrame: () => void;
 }
 
@@ -81,12 +76,7 @@ export class PinnedInputController {
         return this.kinetic.isActive();
     }
     advance(time: number): void {
-        this.kinetic.advance(time, (x, y) => {
-            const before = this.options.getPosition();
-            this.move(x, y);
-            const after = this.options.getPosition();
-            return { x: after.x - before.x, y: after.y - before.y };
-        });
+        this.kinetic.advance(time, (x, y) => this.move(x, y));
     }
     destroy(): void {
         if (this.destroyed) return;
@@ -95,16 +85,9 @@ export class PinnedInputController {
         this.cancel();
         this.surfaces = [];
     }
-    private move(dx: number, dy: number): boolean {
-        if (this.destroyed || !Number.isFinite(dx) || !Number.isFinite(dy)) return false;
-        const before = this.options.getPosition();
-        const bounds = this.options.getBounds();
-        const x = Math.max(0, Math.min(bounds.maxX, before.x + dx));
-        const y = Math.max(0, Math.min(bounds.maxY, before.y + dy));
-        if (before.x === x && before.y === y) return false;
-        this.options.writePosition(x, y);
-        const after = this.options.getPosition();
-        return before.x !== after.x || before.y !== after.y;
+    private move(dx: number, dy: number): KineticPosition {
+        if (this.destroyed || !Number.isFinite(dx) || !Number.isFinite(dy)) return { x: 0, y: 0 };
+        return this.options.moveNative(dx, dy);
     }
     private ownsEvent(event: Event): boolean {
         const root = this.options.interactionRoot;
@@ -128,7 +111,8 @@ export class PinnedInputController {
                   ? bounds.height
                   : 1;
         const xFactor = event.deltaMode === 2 ? bounds.width : factor;
-        if (this.options.moveNative(event.deltaX * xFactor, event.deltaY * factor)) {
+        const moved = this.move(event.deltaX * xFactor, event.deltaY * factor);
+        if (moved.x !== 0 || moved.y !== 0) {
             event.preventDefault();
             this.options.requestFrame();
         }
@@ -153,7 +137,8 @@ export class PinnedInputController {
             this.cancel();
             return;
         }
-        const consumed = this.move(this.touch.x - point.clientX, this.touch.y - point.clientY);
+        const moved = this.move(this.touch.x - point.clientX, this.touch.y - point.clientY);
+        const consumed = moved.x !== 0 || moved.y !== 0;
         this.touch = { id: point.identifier, x: point.clientX, y: point.clientY };
         this.kinetic.sample(performance.now(), this.options.getPosition());
         if (consumed) {

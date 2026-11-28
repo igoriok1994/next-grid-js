@@ -105,7 +105,6 @@ import type {
 } from '../types/layout';
 import type { RegionFocusPosition } from '../types/layout';
 import type { PinnedRegionAddress } from '../model/PinnedRegionAddress';
-import { toLogicalCenterOffset } from '../model/PinnedSurfaceGeometry';
 import { PinnedInputController } from './PinnedInputController';
 import type { ColumnLayoutContext, ColumnPartition } from '../model/ColumnLayout';
 import { normalizeGridOptions } from './GridOptionsModel';
@@ -880,32 +879,12 @@ export class Grid<T extends object> implements GridApi<T> {
                 const offsets = this.surfaceCoordinator.getNativeOffsets();
                 return { x: offsets.scrollLeft, y: offsets.scrollTop };
             },
-            moveNative: (dx, dy): boolean =>
+            moveNative: (dx, dy): Readonly<{ x: number; y: number }> =>
                 this.surfaceCoordinator.moveNativeOffsets(dx, dy, this.onExternalScroll),
-            getBounds: (): Readonly<{
-                maxX: number;
-                maxY: number;
-                width: number;
-                height: number;
-            }> => ({
-                maxX: this.surfaceCoordinator.getGeometry().maxScrollX,
-                maxY: Math.max(
-                    0,
-                    (this.committedMetrics?.canvasHeight ?? 0) -
-                        (this.committedMetrics?.nativeHeight ?? 0),
-                ),
+            getBounds: (): Readonly<{ width: number; height: number }> => ({
                 width: this.surfaceCoordinator.getGeometry().centerWidth,
                 height: this.committedMetrics?.nativeHeight ?? 0,
             }),
-            writePosition: (x, y): void =>
-                this.surfaceCoordinator.writeOffsets(
-                    toLogicalCenterOffset(
-                        x,
-                        this.surfaceCoordinator.getGeometry().maxScrollX,
-                        this.direction,
-                    ),
-                    y,
-                ),
             requestFrame: (): void => this.scheduleRender(),
         });
 
@@ -1264,7 +1243,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 this.columnResizeController.cancel();
                 this.columnReorderController.cancel();
             },
-            onEntry: (): void => this.enterNavigationFocus(),
+            onEntry: (pointer): void => this.enterNavigationFocus(!pointer),
             onBodyCellClick:
                 cellSelection === false &&
                 (rowSelection === false || !rowSelection.selectOnRowClick)
@@ -4132,14 +4111,20 @@ export class Grid<T extends object> implements GridApi<T> {
         );
     }
 
-    private enterNavigationFocus(): void {
+    /**
+     * Restores logical navigation focus when the root gains implicit DOM focus. Keyboard entry
+     * reveals the restored target; pointer entry keeps the viewport, because the pointer target
+     * (or a scrollbar interaction before it) defines what the user is looking at.
+     */
+    private enterNavigationFocus(reveal: boolean): void {
+        const options = { focusDom: false, ensureVisible: reveal };
         const existing = this.commandPipeline.getFocusPosition();
         if (existing && this.canFocus(existing)) {
             if (existing.kind === 'region') {
                 this.commandPipeline.setFocusedRegionCell(
                     existing.row,
                     existing.colId,
-                    { focusDom: false },
+                    options,
                     'ui',
                 );
                 return;
@@ -4149,19 +4134,15 @@ export class Grid<T extends object> implements GridApi<T> {
                 return;
             }
             if (existing.kind === 'pivotResult') {
-                this.commandPipeline.setFocusedPivotCell(existing.cell, { focusDom: false }, 'ui');
+                this.commandPipeline.setFocusedPivotCell(existing.cell, options, 'ui');
                 return;
             }
             const accepted =
                 existing.kind === 'header'
-                    ? this.commandPipeline.setFocusedHeader(
-                          existing.colId,
-                          { focusDom: false },
-                          'ui',
-                      )
+                    ? this.commandPipeline.setFocusedHeader(existing.colId, options, 'ui')
                     : this.commandPipeline.setFocusedCell(
                           { row: { displayIndex: existing.displayIndex }, colId: existing.colId },
-                          { focusDom: false },
+                          options,
                           'ui',
                       );
             if (accepted) return;
@@ -4171,28 +4152,22 @@ export class Grid<T extends object> implements GridApi<T> {
         const count = this.commandPipeline.getDisplayedRowCount();
         const pivot = this.commandPipeline.getPivotView();
         if (pivot && count > 0) {
-            this.commandPipeline.navigatePivot({ kind: 'cell', displayIndex: 0, colId }, false);
+            this.commandPipeline.navigatePivot(
+                { kind: 'cell', displayIndex: 0, colId },
+                false,
+                reveal,
+            );
             return;
         }
         if (count === 0 || this.dom.bodyViewport.clientHeight === 0) {
             const regions = this.commandPipeline.getPinnedNavigationRegions();
             const row = regions?.top[0] ?? regions?.bottom[0];
-            if (row)
-                this.commandPipeline.setFocusedRegionCell(row, colId, { focusDom: false }, 'ui');
-            else this.commandPipeline.setFocusedHeader(colId, { focusDom: false }, 'ui');
+            if (row) this.commandPipeline.setFocusedRegionCell(row, colId, options, 'ui');
+            else this.commandPipeline.setFocusedHeader(colId, options, 'ui');
         } else if (this.getFullWidthFocusAddress(0))
-            this.commandPipeline.setFocusedFullWidthRow(
-                { displayIndex: 0 },
-                { focusDom: false },
-                'ui',
-                colId,
-            );
+            this.commandPipeline.setFocusedFullWidthRow({ displayIndex: 0 }, options, 'ui', colId);
         else
-            this.commandPipeline.setFocusedCell(
-                { row: { displayIndex: 0 }, colId },
-                { focusDom: false },
-                'ui',
-            );
+            this.commandPipeline.setFocusedCell({ row: { displayIndex: 0 }, colId }, options, 'ui');
     }
 
     private getBoundFocusTarget(position: NonNullable<FocusPosition>): HTMLElement | null {

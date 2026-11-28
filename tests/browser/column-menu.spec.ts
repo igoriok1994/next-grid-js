@@ -421,7 +421,7 @@ test('right-clicking a header after scrolling preserves the viewport and logical
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     );
     expect(await offsets()).toEqual(before);
-    await expect(viewport).toBeFocused();
+    await expect(root).toBeFocused();
     expect(await logicalFocus()).toEqual(focus);
 
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -429,6 +429,89 @@ test('right-clicking a header after scrolling preserves the viewport and logical
     expect(await offsets()).toEqual(before);
     await page.keyboard.press('Control+Home');
     await expect.poll(async () => (await offsets()).top).toBe(0);
+});
+
+const headerPointerInputs: readonly {
+    readonly name: string;
+    readonly button: 'left' | 'middle';
+    readonly surface: 'pinned' | 'center';
+    readonly modifiers?: readonly 'Control'[];
+}[] = [
+    { name: 'left', button: 'left', surface: 'pinned' },
+    { name: 'left', button: 'left', surface: 'center' },
+    { name: 'middle', button: 'middle', surface: 'center' },
+    // macOS reports Control+click as a primary-button press before its contextmenu event.
+    { name: 'Control+left', button: 'left', surface: 'pinned', modifiers: ['Control'] },
+];
+for (const input of headerPointerInputs) {
+    test(`${input.name}-clicking a ${input.surface} header after scrolling does not reveal the stale cell`, async ({
+        page,
+    }) => {
+        await page.evaluate(() =>
+            window.nextGridPinnedFixture.create({ pinned: true, locked: true }),
+        );
+        const root = page.getByRole('grid');
+        const cell = root.locator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="c1"]');
+        await cell.click();
+        await expect(root).toHaveAttribute('aria-activedescendant', /cell-0-/);
+        const viewport = root.locator('.grid-body-viewport');
+        await viewport.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+        const box = (await viewport.boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const offsets = (): Promise<{ left: number; top: number }> =>
+            viewport.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }));
+        await page.mouse.wheel(500, 0);
+        await expect.poll(async () => (await offsets()).left).toBeGreaterThan(300);
+        await page.mouse.wheel(0, 700);
+        await expect.poll(async () => (await offsets()).top).toBeGreaterThan(300);
+        const before = await offsets();
+
+        const header =
+            input.surface === 'pinned'
+                ? root.locator(
+                      '.grid-header-pinned-left .grid-header-cell[data-column-id="c0"] .grid-header-label',
+                  )
+                : root.locator(
+                      '.grid-header-viewport .grid-header-cell[data-column-id="c8"] .grid-header-label',
+                  );
+        await header.click({
+            button: input.button,
+            modifiers: [...(input.modifiers ?? [])],
+        });
+        await viewport.evaluate(
+            () =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                ),
+        );
+        expect(await offsets()).toEqual(before);
+    });
+}
+
+test('non-pointer root entry still reveals the logical cell after pointer entry kept the viewport', async ({
+    page,
+}) => {
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true, locked: true }));
+    const root = page.getByRole('grid');
+    const cell = root.locator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="c1"]');
+    await cell.click();
+    const viewport = root.locator('.grid-body-viewport');
+    await viewport.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+    const box = (await viewport.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 700);
+    await expect.poll(() => viewport.evaluate((node) => node.scrollTop)).toBeGreaterThan(300);
+    await root
+        .locator('.grid-header-viewport .grid-header-cell[data-column-id="c3"] .grid-header-label')
+        .click();
+    await expect(root).toBeFocused();
+    expect(await viewport.evaluate((node) => node.scrollTop)).toBeGreaterThan(300);
+
+    await root.evaluate((node: HTMLElement) => node.blur());
+    await root.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+    await expect(root).toBeFocused();
+    await expect.poll(() => viewport.evaluate((node) => node.scrollTop)).toBe(0);
+    await expect(cell).toBeVisible();
 });
 
 test('a forwarded wheel still closes an open pinned menu when native scroll is pending', async ({

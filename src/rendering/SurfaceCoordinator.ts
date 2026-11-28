@@ -38,6 +38,8 @@ export type SurfaceCoordinatorDom = Pick<
 >;
 
 /** Owns physical offsets and surface transforms, never binding or a frame scheduler. */
+const NO_MOVE: Readonly<{ x: number; y: number }> = Object.freeze({ x: 0, y: 0 });
+
 export class SurfaceCoordinator {
     private offsets: Readonly<{ scrollLeft: number; scrollTop: number }> = Object.freeze({
         scrollLeft: 0,
@@ -142,22 +144,29 @@ export class SurfaceCoordinator {
         this.updateOffsets(viewport.scrollLeft, viewport.scrollTop, force);
     }
 
-    moveNativeOffsets(dx: number, dy: number, onPendingScroll: () => void): boolean {
-        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+    /**
+     * Moves the native viewport by a forwarded input delta and returns the applied delta.
+     * Pinned wheel, touch and kinetic input start from the live native offsets because the
+     * viewport's own `scroll` event may still be pending; the browser clamps each axis.
+     */
+    moveNativeOffsets(
+        dx: number,
+        dy: number,
+        onPendingScroll: () => void,
+    ): Readonly<{ x: number; y: number }> {
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return NO_MOVE;
         const viewport = this.assertActive().bodyViewport;
         const left = viewport.scrollLeft;
         const top = viewport.scrollTop;
         const pendingScroll = left !== this.offsets.scrollLeft || top !== this.offsets.scrollTop;
-        // Forward wheel input from the actual viewport. Its scroll event may still be pending,
-        // and the browser owns the scroll limits for each axis.
         if (dx !== 0) viewport.scrollLeft = left + dx;
         if (dy !== 0) viewport.scrollTop = top + dy;
         const nextLeft = viewport.scrollLeft;
         const nextTop = viewport.scrollTop;
-        if (nextLeft === left && nextTop === top) return false;
+        if (nextLeft === left && nextTop === top) return NO_MOVE;
         this.updateOffsets(nextLeft, nextTop);
         if (pendingScroll) onPendingScroll();
-        return true;
+        return Object.freeze({ x: nextLeft - left, y: nextTop - top });
     }
 
     private updateOffsets(scrollLeft: number, scrollTop: number, force = false): void {

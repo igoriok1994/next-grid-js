@@ -4330,20 +4330,21 @@ export class GridCommandPipeline<T extends object> {
                 throw new Error('Result selection contains an unavailable row or column');
         this.commitPivotInteraction(normalized, undefined, 'api');
     }
-    navigatePivot(target: Readonly<NavigationTarget>, extend: boolean): boolean {
-        if (target?.kind === 'header')
-            return this.setFocusedHeader(target.colId, { focusDom: false }, 'ui');
+    navigatePivot(
+        target: Readonly<NavigationTarget>,
+        extend: boolean,
+        ensureVisible = true,
+    ): boolean {
+        const options = { focusDom: false, ensureVisible };
+        if (target?.kind === 'header') return this.setFocusedHeader(target.colId, options, 'ui');
         if (target?.kind === 'region')
-            return (
-                !extend &&
-                this.setFocusedRegionCell(target.row, target.colId, { focusDom: false }, 'ui')
-            );
-        if (!target) return this.setFocusedPivotCell(null, { focusDom: false }, 'ui');
+            return !extend && this.setFocusedRegionCell(target.row, target.colId, options, 'ui');
+        if (!target) return this.setFocusedPivotCell(null, options, 'ui');
         const cell = this.pivotCellAt(target.displayIndex, target.colId);
         return cell
             ? extend
                 ? this.selectCellFromUi(target.displayIndex, target.colId, 'extend')
-                : this.setFocusedPivotCell(cell, { focusDom: false }, 'ui')
+                : this.setFocusedPivotCell(cell, options, 'ui')
             : false;
     }
     setPivotGroupExpanded(

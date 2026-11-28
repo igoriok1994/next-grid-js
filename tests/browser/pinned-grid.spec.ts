@@ -972,6 +972,38 @@ test('controlled production continuation uses the grid frame, cancels and releas
     await expect(page.locator('#grid *')).toHaveCount(0);
 });
 
+test('forwarded pinned touch starts from live native offsets while a scroll event is pending', async ({
+    page,
+}) => {
+    expect(
+        await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true })),
+    ).toBeNull();
+    const viewport = page.locator('.grid-body-viewport');
+    const result = await viewport.evaluate((node) => {
+        const target = node.parentElement!.querySelector<HTMLElement>('.grid-body-pinned-left')!;
+        const fire = (type: string, y?: number): void => {
+            const point = { identifier: 7, clientX: 50, clientY: y ?? 200 };
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'touches', { value: y === undefined ? [] : [point] });
+            Object.defineProperty(event, 'changedTouches', { value: [point] });
+            target.dispatchEvent(event);
+        };
+        // The horizontal write's scroll event has not been delivered when the touch moves.
+        node.scrollLeft = node.scrollWidth;
+        const nativeLeft = node.scrollLeft;
+        fire('touchstart', 300);
+        fire('touchmove', 240);
+        fire('touchend');
+        return { nativeLeft, left: node.scrollLeft, top: node.scrollTop };
+    });
+    expect(result.nativeLeft).toBeGreaterThan(0);
+    expect(result).toEqual({ nativeLeft: result.nativeLeft, left: result.nativeLeft, top: 60 });
+    await viewport.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    expect(await viewport.evaluate((node) => node.scrollLeft)).toBe(result.nativeLeft);
+});
+
 test('pin-disabled grids own no document input hooks; pin transitions and destroy release them', async ({
     page,
 }) => {
