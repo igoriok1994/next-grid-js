@@ -5,6 +5,13 @@ const preview: Preview = {
     ...basePreview,
     parameters: {
         ...basePreview.parameters,
+        options: {
+            // Storybook reads this value directly when building the story index.
+            storySort: {
+                includeNames: true,
+                order: ['Grid', ['Showcase']],
+            },
+        },
         docs: {
             ...basePreview.parameters?.docs,
             disable: true,
