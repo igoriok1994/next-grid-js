@@ -788,6 +788,56 @@ for (const theme of ['light', 'dark']) {
         expect(errors).toEqual([]);
     });
 
+    test(`hierarchical project portfolio retains the native right edge during a forwarded wheel (${theme})`, async ({
+        page,
+    }) => {
+        await page.setViewportSize({ width: 800, height: 680 });
+        await page.goto(
+            `/iframe.html?id=grid-showcase--hierarchical-project-portfolio&viewMode=story&globals=theme:${theme}`,
+        );
+        const grid = page.getByRole('treegrid', { name: 'Project portfolio' });
+        await expect(grid.locator('.next-grid-showcase-badge').first()).toBeVisible();
+        const viewport = grid.locator('.grid-body-viewport');
+        await viewport.evaluate(
+            (node) =>
+                new Promise<void>((resolve) => {
+                    node.addEventListener('scroll', () => resolve(), { once: true });
+                    node.scrollLeft = node.scrollWidth - node.clientWidth - 80;
+                }),
+        );
+
+        const forwarded = await viewport.evaluate((node) => {
+            const pinned = node.parentElement!.querySelector('.grid-body-pinned-left')!;
+            const start = node.scrollLeft;
+            // The browser can reach the right edge before the pending native scroll event runs.
+            // Set past the edge and let the browser clamp it, including with hidden scrollbars.
+            node.scrollLeft = node.scrollWidth;
+            const nativeLeft = node.scrollLeft;
+            pinned.dispatchEvent(
+                new WheelEvent('wheel', { deltaY: 70, bubbles: true, cancelable: true }),
+            );
+            return { start, nativeLeft, left: node.scrollLeft, top: node.scrollTop };
+        });
+        expect(forwarded.nativeLeft).toBeGreaterThan(forwarded.start);
+        expect(forwarded).toMatchObject({ left: forwarded.nativeLeft, top: 70 });
+        const settled = await viewport.evaluate(
+            (node) =>
+                new Promise<number>((resolve) => {
+                    requestAnimationFrame(() =>
+                        requestAnimationFrame(() => resolve(node.scrollLeft)),
+                    );
+                }),
+        );
+        expect(settled).toBe(forwarded.nativeLeft);
+
+        const box = (await viewport.boundingBox())!;
+        await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2);
+        await page.mouse.wheel(-120, 0);
+        await expect
+            .poll(() => viewport.evaluate((node) => node.scrollLeft))
+            .toBeLessThan(forwarded.nativeLeft);
+    });
+
     test(`server hierarchy story retries root and child failures with authoritative totals (${theme})`, async ({
         page,
     }) => {

@@ -6,6 +6,7 @@ export interface PinnedInputControllerOptions {
     readonly interactionRoot?: HTMLElement;
     readonly rowHeight: number;
     readonly getPosition: () => KineticPosition;
+    readonly moveNative: (dx: number, dy: number) => boolean;
     readonly getBounds: () => Readonly<{
         maxX: number;
         maxY: number;
@@ -127,7 +128,7 @@ export class PinnedInputController {
                   ? bounds.height
                   : 1;
         const xFactor = event.deltaMode === 2 ? bounds.width : factor;
-        if (this.move(event.deltaX * xFactor, event.deltaY * factor)) {
+        if (this.options.moveNative(event.deltaX * xFactor, event.deltaY * factor)) {
             event.preventDefault();
             this.options.requestFrame();
         }

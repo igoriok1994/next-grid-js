@@ -880,6 +880,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 const offsets = this.surfaceCoordinator.getNativeOffsets();
                 return { x: offsets.scrollLeft, y: offsets.scrollTop };
             },
+            moveNative: (dx, dy): boolean =>
+                this.surfaceCoordinator.moveNativeOffsets(dx, dy, this.onExternalScroll),
             getBounds: (): Readonly<{
                 maxX: number;
                 maxY: number;
@@ -1759,15 +1761,18 @@ export class Grid<T extends object> implements GridApi<T> {
         const previous = this.surfaceCoordinator.getNativeOffsets();
         this.surfaceCoordinator.captureOffsets();
         const current = this.surfaceCoordinator.getNativeOffsets();
-        if (current.scrollLeft === previous.scrollLeft && current.scrollTop === previous.scrollTop)
-            return;
+        if (current.scrollLeft !== previous.scrollLeft || current.scrollTop !== previous.scrollTop)
+            this.onExternalScroll();
+    }
+
+    private readonly onExternalScroll = (): void => {
         this.rowHeightController?.cancelAnchor();
         this.pendingHeightVisibility = null;
         this.pinnedInput.cancel();
         this.columnResizeController.cancel();
         this.columnMenuController?.cancel();
         this.scheduleRender();
-    }
+    };
 
     private returnDetailFocus(index: number | null): void {
         if (this.destroyed) return;

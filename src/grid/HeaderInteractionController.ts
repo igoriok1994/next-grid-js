@@ -27,12 +27,14 @@ export class HeaderInteractionController {
     constructor(options: HeaderInteractionControllerOptions) {
         this.root = options.root;
         this.options = options;
+        this.root.addEventListener('mousedown', this.onMouseDown);
         this.root.addEventListener('click', this.onClick);
     }
 
     destroy(): void {
         if (this.destroyed) return;
         this.destroyed = true;
+        this.root.removeEventListener('mousedown', this.onMouseDown);
         this.root.removeEventListener('click', this.onClick);
     }
 
@@ -46,6 +48,14 @@ export class HeaderInteractionController {
         });
         return true;
     }
+
+    private readonly onMouseDown = (event: MouseEvent): void => {
+        if (event.button !== 2) return;
+        const cell = closestTarget(event.target, '.grid-header-cell, .grid-header-group-cell');
+        // Native secondary-button focus can re-enter navigation and reveal an offscreen cell.
+        // Cancel the focus default on mousedown and leave the contextmenu event available.
+        if (cell && this.root.contains(cell as Node)) event.preventDefault();
+    };
 
     private readonly onClick = (event: MouseEvent): void => {
         if (event.defaultPrevented || closestTarget(event.target, '[data-header-control]')) return;

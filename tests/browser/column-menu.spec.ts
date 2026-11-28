@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { FocusPosition } from '../../src/types';
 
 test.beforeEach(async ({ page }) => {
     await page.goto('/pinned-grid.html');
@@ -370,6 +371,91 @@ test('scroll, resize, transactions, outside pointer and Tab close with valid foc
     await open(page, 1);
     await page.mouse.click(1050, 10);
     await expect(page.locator('.grid-column-menu')).toBeHidden();
+});
+
+test('right-clicking a header after scrolling preserves the viewport and logical cell focus', async ({
+    page,
+}) => {
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true }));
+    const root = page.getByRole('grid');
+    const cell = root.locator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="c1"]');
+    await cell.click();
+    await expect(root).toHaveAttribute('aria-activedescendant', /cell-0-/);
+    const logicalFocus = (): Promise<Readonly<FocusPosition>> =>
+        page.evaluate(() => window.nextGridPinnedFixture.grid.getFocusPosition());
+    const focus = await logicalFocus();
+    expect(focus).toMatchObject({ kind: 'cell', colId: 'c1', displayIndex: 0 });
+
+    const viewport = root.locator('.grid-body-viewport');
+    // A native scrollbar interaction can give the viewport DOM focus without changing the cell
+    // address. Reproduce that focus state even when a headless browser hides its scrollbars.
+    await viewport.evaluate((node: HTMLElement) => {
+        node.focus({ preventScroll: true });
+    });
+    await expect(viewport).toBeFocused();
+    const box = (await viewport.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const offsets = (): Promise<{ left: number; top: number }> =>
+        viewport.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }));
+    await page.mouse.wheel(500, 0);
+    await expect.poll(async () => (await offsets()).left).toBeGreaterThan(300);
+    await page.mouse.wheel(0, 700);
+    await expect.poll(async () => (await offsets()).top).toBeGreaterThan(300);
+    await expect(cell).toHaveCount(0);
+    const before = await offsets();
+    expect(await logicalFocus()).toEqual(focus);
+
+    const header = root.locator(
+        '.grid-header-pinned-left .grid-header-cell[data-column-id="c0"] .grid-header-label',
+    );
+    await header.evaluate((element) => {
+        element.addEventListener(
+            'contextmenu',
+            () => element.setAttribute('data-contextmenu-received', 'true'),
+            { once: true },
+        );
+    });
+    await header.click({ button: 'right' });
+    await expect(header).toHaveAttribute('data-contextmenu-received', 'true');
+    await viewport.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    expect(await offsets()).toEqual(before);
+    await expect(viewport).toBeFocused();
+    expect(await logicalFocus()).toEqual(focus);
+
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(root).toBeFocused();
+    expect(await offsets()).toEqual(before);
+    await page.keyboard.press('Control+Home');
+    await expect.poll(async () => (await offsets()).top).toBe(0);
+});
+
+test('a forwarded wheel still closes an open pinned menu when native scroll is pending', async ({
+    page,
+}) => {
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true }));
+    const viewport = page.locator('.grid-body-viewport');
+    const edge = await viewport.evaluate(
+        (node) =>
+            new Promise<number>((resolve) => {
+                const right = node.scrollWidth - node.clientWidth;
+                node.addEventListener('scroll', () => resolve(right), { once: true });
+                node.scrollLeft = right;
+            }),
+    );
+    await open(page);
+
+    const left = await viewport.evaluate((node, right) => {
+        node.scrollLeft = right - 80;
+        const pinned = node.parentElement!.querySelector('.grid-body-pinned-left')!;
+        pinned.dispatchEvent(
+            new WheelEvent('wheel', { deltaX: 30, bubbles: true, cancelable: true }),
+        );
+        return node.scrollLeft;
+    }, edge);
+    expect(left).toBe(edge - 50);
+    await expect(page.getByRole('menu')).toBeHidden({ timeout: 3000 });
 });
 
 test('destroy inside a custom action releases retained popup controls and recreates a single instance', async ({

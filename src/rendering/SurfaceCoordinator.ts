@@ -138,9 +138,29 @@ export class SurfaceCoordinator {
     }
 
     captureOffsets(force = false): void {
-        const dom = this.assertActive();
-        const scrollLeft = dom.bodyViewport.scrollLeft;
-        const scrollTop = dom.bodyViewport.scrollTop;
+        const viewport = this.assertActive().bodyViewport;
+        this.updateOffsets(viewport.scrollLeft, viewport.scrollTop, force);
+    }
+
+    moveNativeOffsets(dx: number, dy: number, onPendingScroll: () => void): boolean {
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+        const viewport = this.assertActive().bodyViewport;
+        const left = viewport.scrollLeft;
+        const top = viewport.scrollTop;
+        const pendingScroll = left !== this.offsets.scrollLeft || top !== this.offsets.scrollTop;
+        // Forward wheel input from the actual viewport. Its scroll event may still be pending,
+        // and the browser owns the scroll limits for each axis.
+        if (dx !== 0) viewport.scrollLeft = left + dx;
+        if (dy !== 0) viewport.scrollTop = top + dy;
+        const nextLeft = viewport.scrollLeft;
+        const nextTop = viewport.scrollTop;
+        if (nextLeft === left && nextTop === top) return false;
+        this.updateOffsets(nextLeft, nextTop);
+        if (pendingScroll) onPendingScroll();
+        return true;
+    }
+
+    private updateOffsets(scrollLeft: number, scrollTop: number, force = false): void {
         if (
             !force &&
             scrollLeft === this.offsets.scrollLeft &&
