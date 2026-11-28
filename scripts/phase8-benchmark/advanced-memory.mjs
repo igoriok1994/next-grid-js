@@ -197,7 +197,7 @@ export async function runAdvancedMemory(repo, root, profile, verify, fixturePort
     const fixtureUrl = `http://127.0.0.1:${fixturePort}`;
     const server = await createServer({
         configFile: false,
-        root: join(repo, 'tests/browser'),
+        root: join(repo, 'tests/browser/harness'),
         logLevel: 'warn',
         server: { host: '127.0.0.1', port: fixturePort, strictPort: true, fs: { allow: [repo] } },
     });

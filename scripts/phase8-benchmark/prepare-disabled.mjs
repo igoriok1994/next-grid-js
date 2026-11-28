@@ -83,7 +83,7 @@ const inputs = [
             'scripts',
             'package.json',
             'package-lock.json',
-            'playwright*.ts',
+            'playwright',
             'tsconfig*.json',
         )
             .split('\0')

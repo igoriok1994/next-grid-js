@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
+import type { SourceFixtureGrid as Grid } from './harness/SourceFixtureGrid';
 import type { RowTransactionResult } from '../../src/types.ts';
 
 interface RetentionProbe {

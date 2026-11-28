@@ -10,7 +10,10 @@ test('Phase 8 type contracts preserve source/result separation and legacy generi
     const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, `${root}/tests`);
     assert.deepEqual(parsed.errors, []);
     const program = ts.createProgram(
-        [`${root}/tests/fixtures/phase8-type-contracts.ts`, `${root}/tests/type-contracts.test.ts`],
+        [
+            `${root}/tests/fixtures/phase8-type-contracts.ts`,
+            `${root}/tests/fixtures/type-contracts.ts`,
+        ],
         parsed.options,
     );
     const diagnostics = ts.getPreEmitDiagnostics(program);

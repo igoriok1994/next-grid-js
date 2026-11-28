@@ -1,4 +1,4 @@
-import { percentile } from '../browser/benchmarkMeasurements.ts';
+import { percentile } from '../browser/harness/benchmarkMeasurements.ts';
 import { commandBudget, renderBudget } from './phase8Workloads.ts';
 
 export const scrollAxes = ['down', 'up', 'across'] as const;

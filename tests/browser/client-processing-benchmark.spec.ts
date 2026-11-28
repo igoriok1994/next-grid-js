@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { ClientProcessingBenchmarkReport } from './client-processing-benchmark.ts';
+import type { ClientProcessingBenchmarkReport } from './harness/client-processing-benchmark.ts';
 
 const WORKLOADS = [
     'identity',

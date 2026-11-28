@@ -2,24 +2,13 @@
     "extends": "../../tsconfig.json",
     "compilerOptions": {
         "noEmit": true,
-        "rootDir": "../.."
+        "declaration": false,
+        "declarationDir": null,
+        "rootDir": "../..",
+        // Specs import fixture modules inside page.evaluate() relative to the fixture page,
+        // which the fixture server serves from harness/. rootDirs resolves those imports.
+        "rootDirs": [".", "./harness"]
     },
-    "include": [
-        "../../src",
-        "../../playwright.config.ts",
-        "../../playwright.layout.config.ts",
-        "../../playwright.columns.config.ts",
-        "../../playwright.pinning.config.ts",
-        "../../playwright.processing.config.ts",
-        "../../playwright.stories.config.ts",
-        "../../playwright.surfaces.config.ts",
-        "../../playwright.interaction.config.ts",
-        "../../playwright.remote.config.ts",
-        "../../playwright.hierarchy.config.ts",
-        "../../playwright.hierarchy-benchmark.config.ts",
-        "../../playwright.phase8-benchmark.config.ts",
-        "../fixtures",
-        "."
-    ],
+    "include": ["../../src", "../../playwright", "../fixtures", "."],
     "exclude": ["../../node_modules", "../../dist"]
 }

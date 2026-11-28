@@ -250,7 +250,7 @@ an off-page anchor to another page.
 An ordinary toggle avoids full flatten/getter/aggregate passes, but a full command
 can still pay for selection reconciliation. Explicit expand-all, serialization,
 initial build, filters and touched-group mutations also have nonconstant cost.
-`npm run test:hierarchy-benchmark` measures complete commands separately from
+`npm run bench:hierarchy` measures complete commands separately from
 settled/render windows and actual long tasks on fixed10k/100k, deep10k and sparse1m
 inputs. Disabled-flat comparison uses the identical helper on archived Phase 6.
 Five samples give empirical p95 (the maximum), not a statistical-tail/FPS promise,

@@ -603,7 +603,7 @@ Availability rules are deliberately local to the loaded cache:
   synthetic remote tests do not establish those environments.
 
 `Grid/Remote` includes Infinite, Estimated, ServerSide, Failures, LiveViewport,
-Wide, RtlServerSide and RowSelection. Run `npm run test:remote` for the focused
+Wide, RtlServerSide and RowSelection. Run `npm run test:browser:remote -- --engines=all` for the focused
 three-engine gate.
 
 `Grid<T>` implements `GridApi<T>` for object rows. Public commands and frozen, detached snapshots do not expose model or DOM ownership. The [exported types](./src/types.ts) define the complete API.
@@ -1104,10 +1104,9 @@ npm run dev
 npm run typecheck
 npm run lint
 npm test
-npm run test:stories
 ```
 
-Install Chromium once with `npm run test:browser:install`. `npm run test:browser` reruns the inherited virtualization/lifecycle gates and combined 100k-row / 1,000-column processing stress case. `npm run test:stories` starts live Storybook on port 6008 and verifies sorting, filtering, state restore, footer controls, overlays, errors, and light/dark themes. `npm run test:processing-benchmark` records 10k/100k synchronous processing distributions; timing values are diagnostic, not portable CI thresholds. Raw browser gate data is attached to the Playwright report.
+Install Chromium once with `npm run test:browser:install`. `npm test` runs the unit tests and every functional browser suite in Chromium, a few spec files at a time; `npm run test:cross-engine` adds Firefox and WebKit (install them with `npm run test:browser:install:all`). `npm run test:browser:regression` reruns the inherited virtualization/lifecycle gates and combined 100k-row / 1,000-column processing stress case. `npm run test:browser:stories` starts live Storybook on port 6008 and verifies sorting, filtering, state restore, footer controls, overlays, errors, and light/dark themes. `npm run bench:processing` records 10k/100k synchronous processing distributions; timing values are diagnostic, not portable CI thresholds. Raw browser gate data is attached to the Playwright report.
 
 The Storybook test server uses `agent_sandbox/storybook-tests-cache/` through its `CACHE_DIR` environment, keeping its generated modules and dependency cache separate from a running developer Storybook instance.
 
@@ -1122,9 +1121,11 @@ use the shared theme/lifecycle and the same source-hidden deployment configurati
 
 `Grid/Interaction` contains keyboard, row/range selection, checkbox, identity,
 state restore, error/recovery, pinned/grouped RTL and client/direct stress stories.
-Its controls call the public Grid API. `npm run test:interaction` runs the
-three-engine interaction and 100k-client / million-direct x1000-column stress
-matrix; scanner and DOM results do not establish actual screen-reader support.
+Its controls call the public Grid API. `npm run test:browser:interaction` runs the
+interaction suite in Chromium; add `-- --engines=all` for Firefox and WebKit.
+The 100k-client / million-direct x1000-column stress matrix is in
+`npm run test:browser:stress`. Scanner and DOM results do not establish actual
+screen-reader support.
 
 `Grid/Editing` demonstrates Phase 5 through the public API:
 
@@ -1176,19 +1177,19 @@ renderer/editor lifecycle contracts, not backend-connected management tools.
 
 See [the roadmap](./planning/roadmap.md) for completed work, active work packages, and planned capabilities.
 
-`npm run test:columns` runs the production center/pinned/group/menu suites and
-mixed-layout stress in Chromium/Firefox/WebKit; install all engines using
-`npm run test:surfaces:install`. `npm run test:surfaces` is the isolated
+`npm run test:browser:columns` runs the production center/pinned/group/menu suites;
+`npm run test:browser:stress` runs the mixed-layout stress. Add `-- --engines=all` for
+Chromium/Firefox/WebKit after `npm run test:browser:install:all`. `npm run test:browser:surfaces` is the isolated
 selected-surface prototype, not a substitute for production or real-device
 verification. `Grid/Columns/Interactive` covers resize/reorder/visibility,
 fit/autosize, flex and full restore; `StateTransactions` adds legacy constructor
 and partial/legacy/full restoration with computed columns and shared defaults.
 
 The maintained scroll profile is reproducible with
-`npm run test:columns -- --grep "stabilization scroll profile"`: 100k rows x
+`npm run test:browser:columns -- --engines=all --grep "stabilization scroll profile"`: 100k rows x
 1000 columns, both axes/directions, pinned surfaces, three engines, and bounded
 inclusive JS-stage instrumentation. It is not an FPS or compositor-drift test.
-`npm run test:hierarchy-benchmark` uses 25 measured samples and one warm-up for
+`npm run bench:hierarchy` uses 25 measured samples and one warm-up for
 all 30 workloads. See the stabilization plan for paired baseline provenance,
 raw-result limitations and the explicitly admitted budget exception.
 

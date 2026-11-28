@@ -2,6 +2,22 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
+    {
+        // Generated output, local evidence and tool state; everything else in the repository is linted.
+        ignores: [
+            'dist/',
+            'storybook-static/',
+            'agent_sandbox/',
+            'test-results/',
+            'playwright-report/',
+            '.agents/',
+            '.claude/',
+            '.idea/',
+            '.playwright/',
+            '.superpowers/',
+            '.wrangler/',
+        ],
+    },
     js.configs.recommended,
     ...tseslint.configs.recommended,
     {

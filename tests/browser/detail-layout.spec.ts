@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { DetailMode } from './detail-layout';
+import type { DetailMode } from './harness/detail-layout';
 
 for (const mode of [
     'flat',

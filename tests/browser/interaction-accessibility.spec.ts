@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import { auditGridAccessibility } from './accessibility-audit';
+import { auditGridAccessibility } from './harness/accessibility-audit';
 
 async function scan(page: Page, info: TestInfo): Promise<void> {
     const audit = await auditGridAccessibility(page);

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { FullWidthMode } from './full-width-matrix';
+import type { FullWidthMode } from './harness/full-width-matrix';
 
 test('WP3 replacement retires equal-height source owners and measures the new content', async ({
     page,

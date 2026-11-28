@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { decodeTsv } from '../../src/data/clipboard/TsvCodec.ts';
-import type { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
+import type { SourceFixtureGrid as Grid } from './harness/SourceFixtureGrid';
 import type { ClientHierarchy } from '../../src/data/hierarchy/ClientHierarchy';
 
 test.beforeEach(async ({ page }) => {

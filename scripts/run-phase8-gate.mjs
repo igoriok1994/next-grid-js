@@ -25,10 +25,10 @@ const stages = [
         commands: [
             [
                 'run',
-                'test:layout',
+                'test:browser:layout',
                 '--',
-                'phase8-integration.spec.ts',
-                'phase8-lifecycle.spec.ts',
+                'layout-integration.spec.ts',
+                'layout-lifecycle.spec.ts',
                 'pivot-remote.spec.ts',
                 '--project',
                 engine,
@@ -39,16 +39,17 @@ const stages = [
                 '--reporter=line,json',
                 '--grep',
                 'WP11',
+                '--batch=0',
             ],
         ],
     })),
-    ...['layout', 'columns', 'interaction', 'hierarchy', 'remote'].flatMap((suite) =>
+    ...['layout', 'columns', 'interaction', 'hierarchy', 'remote', 'stress'].flatMap((suite) =>
         engines.map((engine) => ({
             name: `${suite}-${engine}`,
             commands: [
                 [
                     'run',
-                    `test:${suite}`,
+                    `test:browser:${suite}`,
                     '--',
                     '--project',
                     engine,
@@ -57,6 +58,7 @@ const stages = [
                     '--retries',
                     '0',
                     '--reporter=line,json',
+                    '--batch=0',
                 ],
             ],
         })),
@@ -66,13 +68,14 @@ const stages = [
         commands: [
             [
                 'run',
-                'test:browser',
+                'test:browser:regression',
                 '--',
                 '--workers',
                 '1',
                 '--retries',
                 '0',
                 '--reporter=line,json',
+                '--batch=0',
             ],
         ],
     },
@@ -106,7 +109,7 @@ function snapshot() {
                 'scripts',
                 'package.json',
                 'package-lock.json',
-                'playwright*.ts',
+                'playwright',
                 'tsconfig*.json',
             )
                 .split('\0')

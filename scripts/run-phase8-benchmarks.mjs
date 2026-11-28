@@ -58,7 +58,7 @@ function snapshot() {
                 'scripts',
                 'package.json',
                 'package-lock.json',
-                'playwright*.ts',
+                'playwright',
                 'tsconfig*.json',
             )
                 .split('\0')
@@ -233,17 +233,19 @@ if (!settings) {
                 PHASE8_BENCH_CASE: settings.id ?? '',
                 PHASE8_BENCH_EXE: profile?.executable ?? '',
                 PHASE8_BENCH_VERSION: profile?.browser ?? '',
+                // The stress stage covers every engine, as the former suite configs did.
+                NEXTGRID_ENGINES: 'all',
             },
         );
     try {
         if (settings.stage === 'offline') {
             run(process.execPath, ['--test', 'tests/phase8-benchmark-timing.test.ts'], repo);
-            playwright('test', '--config', 'playwright.phase8-benchmark.config.ts', '--list');
+            playwright('test', '--config', 'playwright/phase8-benchmark.config.ts', '--list');
         } else if (settings.stage === 'smoke' || settings.stage === 'cpu-advanced') {
             playwright(
                 'test',
                 '--config',
-                'playwright.phase8-benchmark.config.ts',
+                'playwright/phase8-benchmark.config.ts',
                 '--output',
                 join(output, 'results'),
             );
@@ -251,15 +253,15 @@ if (!settings) {
             playwright(
                 'test',
                 '--config',
-                'playwright.layout.config.ts',
-                'phase8-stress.spec.ts',
+                'playwright/stress.config.ts',
+                'layout-stress.spec.ts',
                 '--output',
                 join(output, 'layout'),
             );
             playwright(
                 'test',
                 '--config',
-                'playwright.hierarchy.config.ts',
+                'playwright/stress.config.ts',
                 'hierarchy-stress.spec.ts',
                 '--output',
                 join(output, 'hierarchy'),
