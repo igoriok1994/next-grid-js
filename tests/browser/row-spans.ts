@@ -3,7 +3,7 @@ import {
     GridSpanCommands,
     type ResolvedSpanRow,
     type ResolvedSpanColumn,
-} from '../../src/grid/GridSpanCommands';
+} from '../../src/grid/commands/GridSpanCommands';
 import type {
     CellSpan,
     ColumnDef,

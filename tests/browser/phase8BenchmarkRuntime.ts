@@ -1,5 +1,6 @@
 import { Grid } from '../../src/grid/Grid';
 import { GridRenderPipeline } from '../../src/grid/GridRenderPipeline';
+import { GridFrameCoordinator } from '../../src/grid/GridFrameCoordinator';
 import { RowPool } from '../../src/rendering/RowPool';
 import { TimingLedger } from '../fixtures/phase8Timing';
 
@@ -138,7 +139,7 @@ export function installPhase8Runtime(now: () => number = () => performance.now()
     }
     wrap(Grid.prototype, 'onScroll', 'continuation');
     // Frame work outside the pipeline (viewport capture, selection advance) is still render time.
-    wrap(Grid.prototype, 'renderFrame', 'render');
+    wrap(GridFrameCoordinator.prototype, 'renderFrame', 'render');
     wrap(GridRenderPipeline.prototype, 'render', 'render');
     for (const name of ['createRowSlot', 'addCellSlots', 'createContentHost']) {
         const method: unknown = Reflect.get(RowPool.prototype, name);

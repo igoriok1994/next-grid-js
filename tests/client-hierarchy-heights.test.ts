@@ -14,7 +14,7 @@ import { RowIdentityModel } from '../src/model/RowIdentityModel.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
-import { prepareGridHierarchy } from '../src/grid/GridHierarchyCommands.ts';
+import { prepareGridHierarchy } from '../src/grid/commands/GridHierarchyCommands.ts';
 import { GridRowHeightController } from '../src/grid/GridRowHeightController.ts';
 import { ViewportModel } from '../src/rendering/ViewportModel.ts';
 import { WindowedRowGeometry } from '../src/rendering/WindowedRowGeometry.ts';

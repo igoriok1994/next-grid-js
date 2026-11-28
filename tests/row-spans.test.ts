@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GridSpanCommands, type SpanPreparationContext } from '../src/grid/GridSpanCommands.ts';
+import { GridSpanCommands, type SpanPreparationContext } from '../src/grid/commands/GridSpanCommands.ts';
 import { snapshotCellSpans } from '../src/model/SpanIndex.ts';
 import type { CellSpan } from '../src/types/layout.ts';
 import { RowHeightIndex } from '../src/model/RowHeightIndex.ts';

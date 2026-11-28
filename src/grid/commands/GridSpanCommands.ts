@@ -3,14 +3,14 @@ import type {
     CellSpanState,
     CellSpanSuppressionReason,
     RealRowAddress,
-} from '../types/layout';
-import { realRowAddressKey, snapshotRealRowAddress } from '../model/RealRowAddress.ts';
-import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel.ts';
-import type { RowIdentityModel } from '../model/RowIdentityModel';
-import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
-import type { RealRowParams } from '../types/layout';
-import type { RowGeometry } from '../rendering/RowGeometry';
-import type { FocusRowProjection } from '../model/FocusModel';
+} from '../../types/layout';
+import { realRowAddressKey, snapshotRealRowAddress } from '../../model/RealRowAddress.ts';
+import { ClientSideRowModel, type OwnedRowModel } from '../../model/RowModel.ts';
+import type { RowIdentityModel } from '../../model/RowIdentityModel';
+import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
+import type { RealRowParams } from '../../types/layout';
+import type { RowGeometry } from '../../rendering/RowGeometry';
+import type { FocusRowProjection } from '../../model/FocusModel';
 import {
     createSpanProjection,
     EMPTY_CELL_SPAN_STATE,
@@ -20,7 +20,7 @@ import {
     type ProjectedSpan,
     type SpanPartition,
     type SpanProjection,
-} from '../model/SpanIndex.ts';
+} from '../../model/SpanIndex.ts';
 
 type RowSuppression = Extract<
     CellSpanSuppressionReason,

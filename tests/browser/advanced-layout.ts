@@ -399,23 +399,29 @@ export async function verifyHierarchyAnchorGeometry(): Promise<{
         },
         captureViewport: (): typeof snapshot => snapshot,
     };
-    const capture = Reflect.get(Grid.prototype, 'captureHierarchyScrollAnchor') as (
+    // The anchor service now lives on the frame coordinator; it reads grid state through its host.
+    const { GridFrameCoordinator } = await import('../../src/grid/GridFrameCoordinator');
+    const coordinator = Object.assign(Object.create(GridFrameCoordinator.prototype) as object, {
+        host: owner,
+        captureViewport: owner.captureViewport,
+    });
+    const capture = Reflect.get(GridFrameCoordinator.prototype, 'captureHierarchyScrollAnchor') as (
         model: object,
         count: number,
         scroll: import('../../src').VerticalScrollState,
     ) => void;
-    const restore = Reflect.get(Grid.prototype, 'restoreHierarchyScrollAnchor') as (
+    const restore = Reflect.get(GridFrameCoordinator.prototype, 'restoreHierarchyScrollAnchor') as (
         model: object,
         count: number,
         snapshot: import('../../src').ViewportSnapshot,
         top: number,
     ) => import('../../src').ViewportSnapshot;
-    capture.call(owner, model, 3, viewport.getVerticalScrollState(3));
+    capture.call(coordinator, model, 3, viewport.getVerticalScrollState(3));
     const capturedIndex = owner.hierarchyScrollAnchor?.displayIndex;
     const intraRow = owner.hierarchyScrollAnchor?.intraRow;
     viewport.setRowGeometry(new RowHeightIndex(3, 20).withHeight(0, 40));
     version++;
-    const restored = restore.call(owner, model, 3, snapshot, 25);
+    const restored = restore.call(coordinator, model, 3, snapshot, 25);
     return { capturedIndex, intraRow, restoredTop: restored.scrollTop };
 }
 

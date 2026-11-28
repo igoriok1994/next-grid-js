@@ -456,8 +456,9 @@ test('group binding reads no DOM geometry and an unchanged frame performs no gro
             }
         };
         try {
-            const frame = Reflect.get(f.grid, 'renderFrame') as () => void;
-            frame.call(f.grid);
+            const frameCoordinator = Reflect.get(f.grid, 'frameCoordinator') as object;
+            const frame = Reflect.get(frameCoordinator, 'renderFrame') as () => void;
+            frame.call(frameCoordinator);
             await Promise.resolve();
             writes += observer.takeRecords().length;
             return { reads, writes };

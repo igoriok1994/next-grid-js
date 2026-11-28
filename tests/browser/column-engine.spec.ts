@@ -159,16 +159,13 @@ for (const recovery of ['columns', 'destroy'] as const) {
             const before = pipeline.getVersions();
             fixture.clear();
             const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
-            const reset = Reflect.get(grid, 'resetCommandScrollTop') as () => void;
+            const frameCoordinator = Reflect.get(grid, 'frameCoordinator') as object;
+            const reset = Reflect.get(frameCoordinator, 'resetCommandScrollTop') as () => void;
             let resetCalls = 0;
-            Reflect.set(
-                grid,
-                'resetCommandScrollTop',
-                function (this: Grid<{ id: number; value: number }>): void {
-                    resetCalls++;
-                    reset.call(this);
-                },
-            );
+            Reflect.set(frameCoordinator, 'resetCommandScrollTop', function (this: object): void {
+                resetCalls++;
+                reset.call(this);
+            });
             let attempts = 0;
             Object.defineProperty(viewport, 'scrollTop', {
                 configurable: true,
@@ -213,7 +210,7 @@ for (const recovery of ['columns', 'destroy'] as const) {
                 };
             } finally {
                 Reflect.deleteProperty(viewport, 'scrollTop');
-                Reflect.set(grid, 'resetCommandScrollTop', reset);
+                Reflect.deleteProperty(frameCoordinator, 'resetCommandScrollTop');
             }
         }, recovery);
         expect(result.held.attempts).toBe(2);

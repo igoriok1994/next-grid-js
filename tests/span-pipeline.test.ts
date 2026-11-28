@@ -5,7 +5,7 @@ import {
     readSpanRowAddress,
     resolveSpanRow,
     type SpanPreparationContext,
-} from '../src/grid/GridSpanCommands.ts';
+} from '../src/grid/commands/GridSpanCommands.ts';
 import { ClientSideRowModel, DirectRowModel } from '../src/model/RowModel.ts';
 import { InfiniteRowModel, ServerSideRowModel } from '../src/model/RemoteRowModel.ts';
 import { ViewportRowModel } from '../src/model/ViewportRowModel.ts';

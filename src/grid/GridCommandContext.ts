@@ -15,7 +15,7 @@ import type { DetailState } from '../types/layout';
 import type { PreparedPinnedRowsCommit } from './GridPinnedRowsController';
 import type { PinnedRowBudget } from '../model/PinnedRowModel';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
-import type { PreparedSpanChange } from './GridSpanCommands';
+import type { PreparedSpanChange } from './commands/GridSpanCommands';
 import type {
     CellValueChangeRecord,
     GridEventSource,

@@ -130,7 +130,8 @@ test.beforeEach(async ({ page, selectionEnabled }) => {
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
             ),
         );
-        const originalPrepare = Reflect.get(grid, 'preparePresentation') as (
+        const frameCoordinator = Reflect.get(grid, 'frameCoordinator') as object;
+        const originalPrepare = Reflect.get(frameCoordinator, 'preparePresentation') as (
             candidate: unknown,
         ) => () => void;
         const bodyContent = host.querySelector<HTMLElement>('.grid-body-content')!;
@@ -159,15 +160,15 @@ test.beforeEach(async ({ page, selectionEnabled }) => {
             destroy(): void {
                 Object.defineProperty(HTMLElement.prototype, 'offsetHeight', descriptor);
                 Reflect.deleteProperty(bodyContent, 'style');
-                Reflect.set(grid, 'preparePresentation', originalPrepare);
+                Reflect.deleteProperty(frameCoordinator, 'preparePresentation');
                 rows.getAcceptedRowId = acceptedId;
                 grid.destroy();
                 Reflect.deleteProperty(window, 'datasourceRecovery');
             },
         };
-        Reflect.set(grid, 'preparePresentation', (candidate: unknown): (() => void) => {
+        Reflect.set(frameCoordinator, 'preparePresentation', (candidate: unknown): (() => void) => {
             metrics.prepareCalls++;
-            return Reflect.apply(originalPrepare, grid, [candidate]) as () => void;
+            return Reflect.apply(originalPrepare, frameCoordinator, [candidate]) as () => void;
         });
         Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
             ...descriptor,
@@ -589,10 +590,13 @@ test.describe('released selection with a simultaneous stream update', () => {
         await page.evaluate(() => {
             const r = Reflect.get(window, 'datasourceRecovery') as Runtime;
             const frames = { calls: 0 };
-            const render = Reflect.get(r.grid, 'renderFrame') as (...args: unknown[]) => void;
-            Reflect.set(r.grid, 'renderFrame', (...args: unknown[]) => {
+            const frameCoordinator = Reflect.get(r.grid, 'frameCoordinator') as object;
+            const render = Reflect.get(frameCoordinator, 'renderFrame') as (
+                ...args: unknown[]
+            ) => void;
+            Reflect.set(frameCoordinator, 'renderFrame', (...args: unknown[]) => {
                 frames.calls++;
-                Reflect.apply(render, r.grid, args);
+                Reflect.apply(render, frameCoordinator, args);
             });
             Reflect.set(window, 'blockedFrameCalls', frames);
             r.failPreparation = true;

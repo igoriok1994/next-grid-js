@@ -1083,7 +1083,10 @@ describe('Hierarchy participants in the existing command pipeline', () => {
         );
         source.getSourceRow = read;
         h.pipeline.destroy();
-        assert.equal(Reflect.get(h.pipeline, 'focusHierarchy'), null);
+        assert.equal(
+            Reflect.get(Reflect.get(h.pipeline, 'navigationCommands'), 'focusHierarchy'),
+            null,
+        );
 
         const groups = harness();
         groups.pipeline.initialize();

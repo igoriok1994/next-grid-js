@@ -1,8 +1,4 @@
-import type {
-    GridEventListener,
-    GridEventMap,
-    GridEventType,
-} from '../types';
+import type { GridEventListener, GridEventMap, GridEventType } from '../types';
 
 type GridEvent = GridEventMap[GridEventType];
 type UntypedGridEventListener = (event: GridEvent) => void;
@@ -11,10 +7,7 @@ export class GridEventService {
     private readonly listeners = new Map<GridEventType, Set<UntypedGridEventListener>>();
     private destroyed = false;
 
-    addEventListener<K extends GridEventType>(
-        type: K,
-        listener: GridEventListener<K>,
-    ): void {
+    addEventListener<K extends GridEventType>(type: K, listener: GridEventListener<K>): void {
         let listeners = this.listeners.get(type);
         if (!listeners) {
             listeners = new Set();
@@ -23,10 +16,7 @@ export class GridEventService {
         listeners.add(listener as unknown as UntypedGridEventListener);
     }
 
-    removeEventListener<K extends GridEventType>(
-        type: K,
-        listener: GridEventListener<K>,
-    ): void {
+    removeEventListener<K extends GridEventType>(type: K, listener: GridEventListener<K>): void {
         const listeners = this.listeners.get(type);
         if (!listeners) return;
         listeners.delete(listener as unknown as UntypedGridEventListener);

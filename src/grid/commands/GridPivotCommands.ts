@@ -6,27 +6,27 @@ import type {
     PivotOptions,
     PivotState,
     SuspendedGridViewState,
-} from '../types';
+} from '../../types';
 import type {
     ColumnModel,
     PivotColumnDefinition,
     PreparedColumnTransaction,
-} from '../model/ColumnModel';
-import type { ColumnLayoutContext } from '../model/ColumnLayout';
-import { ClientSideRowModel } from '../model/RowModel.ts';
-import type { RemoteRowModel } from '../model/RemoteRowModel';
-import type { ValueService } from '../model/ValueService';
-import { prepareClientPivot } from '../data/pivot/ClientPivot.ts';
-import type { PreparedPivotView, PreparedRemotePivotView } from '../data/pivot/PivotTypes';
-import { PivotResultView } from '../data/pivot/PivotResultView.ts';
-import { normalizeClientPivot, getPivotColumnLimit } from '../data/pivot/PivotNormalization.ts';
+} from '../../model/ColumnModel';
+import type { ColumnLayoutContext } from '../../model/ColumnLayout';
+import { ClientSideRowModel } from '../../model/RowModel.ts';
+import type { RemoteRowModel } from '../../model/RemoteRowModel';
+import type { ValueService } from '../../model/ValueService';
+import { prepareClientPivot } from '../../data/pivot/ClientPivot.ts';
+import type { PreparedPivotView, PreparedRemotePivotView } from '../../data/pivot/PivotTypes';
+import { PivotResultView } from '../../data/pivot/PivotResultView.ts';
+import { normalizeClientPivot, getPivotColumnLimit } from '../../data/pivot/PivotNormalization.ts';
 import {
     normalizePivotRuntime,
     assertPivotLayoutNamespace,
     type PivotRuntime,
-} from './GridPivotState.ts';
-import { reconcilePivotColumns } from '../model/PivotColumnState.ts';
-import type { PinnedTotalsOptions } from '../types/layout';
+} from '../GridPivotState.ts';
+import { reconcilePivotColumns } from '../../model/PivotColumnState.ts';
+import type { PinnedTotalsOptions } from '../../types/layout';
 
 export interface PreparedPivotTransition<T extends object> {
     readonly nextView: PivotResultView | null;

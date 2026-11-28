@@ -1528,15 +1528,16 @@ function verifyRenderErrorListenerIsolation(): void {
     });
     fail = true;
     grid.refreshRows();
-    const render = Reflect.get(grid, 'renderFrame') as () => void;
+    const frameCoordinator = Reflect.get(grid, 'frameCoordinator') as object;
+    const render = Reflect.get(frameCoordinator, 'renderFrame') as () => void;
     let aggregated = false;
     try {
-        render.call(grid);
+        render.call(frameCoordinator);
     } catch (error) {
         aggregated = error instanceof AggregateError;
     }
     const afterFirstFrame = delivered.length;
-    render.call(grid);
+    render.call(frameCoordinator);
     check(
         'Render error listener failures do not discard other cell errors',
         aggregated &&
