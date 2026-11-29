@@ -744,7 +744,7 @@ grid.deleteSelectedCells();
 
 Targets are current cell ranges, otherwise the focused data cell, not row-selection membership. Only visible data leaves and current displayed-page rows participate; utility columns never do. Overlaps are deduplicated. Multiple ranges use selected-row/column union axes with empty fields for unselected intersections. The entire matrix, including holes, counts toward the limit. Hidden-only or absent targets return null without IO. A single-cell paste expands down/right within current-page bounds; a larger selection accepts a scalar broadcast or an exactly matching union matrix, never truncation or implicit new rows.
 
-Native copy/cut/paste uses `text/plain`; Delete/Backspace uses the existing keyboard arbiter. Inputs/editors, IME, native text selection and already-handled events keep their behavior. TSV quotes tabs/newlines/quotes, accepts CR/LF/CRLF separators and emits CRLF. Invalid quoting, ragged input, shape mismatch and exceeded limits throw before mutation. HTML/formula-looking text remains literal; there is no HTML import or formula evaluation. The bounded codec adapts [d3-dsv 3.0.1](https://github.com/d3/d3-dsv/blob/344677983ac44e7bbf0e2527ad7f0223d66a2f38/src/dsv.js); its ISC notice and adaptation details are retained in `src/data/clipboard/TsvCodec.ts`. No runtime dependency is added.
+Native copy/cut/paste uses `text/plain`; Delete/Backspace uses the existing keyboard arbiter. Inputs/editors, IME, native text selection and already-handled events keep their behavior. TSV quotes tabs/newlines/quotes, accepts CR/LF/CRLF separators and emits CRLF. Invalid quoting, ragged input, shape mismatch and exceeded limits throw before mutation. HTML/formula-looking text remains literal; there is no HTML import or formula evaluation. The bounded codec and its rules are in `src/data/clipboard/TsvCodec.ts`. No runtime dependency is added.
 
 Paste, cut and delete use one atomic cell command with normal parsers, validators and immutable setters. Read-only/computed/unavailable/invalid members reject the whole change. Clear supplies null; a validator can refuse it. Direct sources emit requests, never owned writes; an unavailable row cannot be copied as a fabricated blank. Results reuse `CellMutationResult`; copy returns text, or null without a target. Raw copy uses ISO for Date and String for other nonblank values, not typed object serialization.
 
@@ -1192,24 +1192,3 @@ inclusive JS-stage instrumentation. It is not an FPS or compositor-drift test.
 `npm run bench:hierarchy` uses 25 measured samples and one warm-up for
 all 30 workloads. See the stabilization plan for paired baseline provenance,
 raw-result limitations and the explicitly admitted budget exception.
-
-## Third-Party Notices
-
-The TSV codec adapts text-row parsing/quoting from d3-dsv 3.0.1, commit
-344677983ac44e7bbf0e2527ad7f0223d66a2f38, under the ISC license:
-
-```text
-Copyright 2013-2021 Mike Bostock
-
-Permission to use, copy, modify, and/or distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright notice
-and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
-OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
-```

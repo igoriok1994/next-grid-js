@@ -257,8 +257,8 @@ describe('Bounded logical clipboard targets', () => {
     });
 });
 
-describe('Bounded TSV codec (d3-dsv-derived)', () => {
-    test('round trips bounded combinations of the upstream text-row quoting cases', () => {
+describe('Bounded TSV codec', () => {
+    test('round trips bounded combinations of quoting cases', () => {
         const fields = ['', 'plain', 'a\tb', 'a"b', '"', '\n', '\r', '\r\n', '\u03a9'];
         for (const first of fields)
             for (const second of fields) {
@@ -312,5 +312,35 @@ describe('Bounded TSV codec (d3-dsv-derived)', () => {
         assert.throws(() => encodeTsv([['a\tb']], 2, 4), /limit/);
         assert.deepEqual(decodeTsv('"a\tb"', 1, 6), [['a\tb']]);
         assert.throws(() => decodeTsv('x', 0), /limit/);
+    });
+
+    test('pins record separators, literal quotes and the stripped terminal separator', () => {
+        assert.deepEqual(decodeTsv('a\nb\rc\r\nd'), [['a'], ['b'], ['c'], ['d']]);
+        assert.deepEqual(decodeTsv('a\n\n'), [['a'], ['']]);
+        assert.deepEqual(decodeTsv('a\r\n\r\n'), [['a'], ['']]);
+        assert.deepEqual(decodeTsv('\n'), [['']]);
+        assert.deepEqual(decodeTsv('a"b\t"c""d"\r\n"e\tf"\tg'), [
+            ['a"b', 'c"d'],
+            ['e\tf', 'g'],
+        ]);
+        assert.deepEqual(decodeTsv('""""\t"\r\n"'), [['"', '\r\n']]);
+        assert.deepEqual(decodeTsv('"a"\n'), [['a']]);
+        assert.throws(() => decodeTsv('"a\n'), /Unterminated TSV quote/);
+        assert.throws(() => decodeTsv('"a"b'), /Invalid text after TSV quote/);
+    });
+
+    test('counts every field against the cell limit before reading it', () => {
+        assert.deepEqual(decodeTsv('\t\n\t', 4), [
+            ['', ''],
+            ['', ''],
+        ]);
+        assert.throws(() => decodeTsv('\t\n\t', 3), /TSV cell limit exceeded/);
+        assert.throws(() => decodeTsv('a\t"open', 1), /TSV cell limit exceeded/);
+        assert.throws(() => decodeTsv('a\tb\nc\td\te', 10), /rectangular/);
+        assert.throws(() => decodeTsv(1 as unknown as string), /TSV input must be text/);
+        assert.throws(() => encodeTsv([[1 as unknown as string]]), /TSV fields must be strings/);
+        assert.equal(encodeTsv([]), '');
+        assert.equal(encodeTsv([['a'], ['']]), 'a\r\n""');
+        assert.equal(encodeTsv([['', 'x']]), '\tx');
     });
 });
