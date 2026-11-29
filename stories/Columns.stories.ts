@@ -1,5 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import type { ColumnDef, ColumnPin, ColumnMenuItem, GridState } from '../src/types';
+import type {
+    BodyMenuItemDef,
+    ColumnDef,
+    ColumnPin,
+    ColumnMenuItem,
+    ColumnMenuItemDef,
+    GridState,
+} from '../src/types';
 import { createStoryGrid } from './lifecycle';
 
 interface Product {
@@ -40,6 +47,7 @@ function renderColumns(
         groups?: boolean;
         direction?: 'ltr' | 'rtl';
         customMenu?: boolean;
+        completeMenu?: boolean;
         disableMenu?: boolean;
         stateControls?: boolean;
     } = {},
@@ -64,29 +72,83 @@ function renderColumns(
               }))
             : definitions,
         direction: options.direction,
+        bodyMenu: options.completeMenu
+            ? {
+                  // Right-click a cell: the items act on that cell, and focus does not move.
+                  getMenuItems: ({ params }): readonly BodyMenuItemDef<Product>[] => {
+                      const target = params.target;
+                      const colId =
+                          target.kind === 'cell' || target.kind === 'region' ? target.colId : null;
+                      return [
+                          {
+                              kind: 'custom',
+                              name: 'Show target',
+                              action: (): void => {
+                                  status.textContent =
+                                      target.kind === 'cell'
+                                          ? `Row ${target.rowId ?? target.displayIndex}, column ${target.colId}`
+                                          : `Target: ${target.kind}`;
+                              },
+                          },
+                          { kind: 'separator' },
+                          {
+                              kind: 'custom',
+                              name: 'Hide this column',
+                              isDisabled: colId === null,
+                              action: ({ api }): void => {
+                                  if (colId) api.setColumnVisibility(colId, false);
+                              },
+                          },
+                      ];
+                  },
+              }
+            : undefined,
         columnMenu: options.disableMenu
             ? false
-            : options.customMenu
+            : options.completeMenu
               ? {
-                    getItems: ({ colId }): readonly ColumnMenuItem<Product>[] => [
+                    // The complete list: a custom item first, renamed built-ins, and no
+                    // sizing or reset items.
+                    getMenuItems: ({
+                        params,
+                        defaultItems,
+                    }): readonly ColumnMenuItemDef<Product>[] => [
                         {
-                            name: 'Hide with custom action',
-                            action: ({ api }): void => api.setColumnVisibility(colId, false),
+                            kind: 'custom',
+                            name: `Hide "${params.name}" (custom)`,
+                            action: ({ api, colId }): void => api.setColumnVisibility(colId, false),
                         },
-                        {
-                            name: 'Unavailable action',
-                            isDisabled: true,
-                            action: (): void => undefined,
-                        },
-                        {
-                            name: 'Fail custom action',
-                            action: (): void => {
-                                throw new Error('Custom action failed');
-                            },
-                        },
+                        { kind: 'separator' },
+                        { kind: 'builtin', id: 'sort-asc', name: 'Sort A to Z' },
+                        { kind: 'builtin', id: 'sort-desc', name: 'Sort Z to A' },
+                        { kind: 'builtin', id: 'clear-sort', name: 'Remove sort' },
+                        { kind: 'separator' },
+                        ...defaultItems.filter((item) =>
+                            ['pin-start', 'pin-end', 'unpin'].includes(item.id),
+                        ),
                     ],
                 }
-              : undefined,
+              : options.customMenu
+                ? {
+                      getItems: ({ colId }): readonly ColumnMenuItem<Product>[] => [
+                          {
+                              name: 'Hide with custom action',
+                              action: ({ api }): void => api.setColumnVisibility(colId, false),
+                          },
+                          {
+                              name: 'Unavailable action',
+                              isDisabled: true,
+                              action: (): void => undefined,
+                          },
+                          {
+                              name: 'Fail custom action',
+                              action: (): void => {
+                                  throw new Error('Custom action failed');
+                              },
+                          },
+                      ],
+                  }
+                : undefined,
         columnGroups: options.groups
             ? [
                   { groupId: 'product', name: 'Product', children: ['id', 'name'] },
@@ -264,6 +326,10 @@ export const RtlGrouped: Story = {
 };
 export const HeaderMenus: Story = {
     render: () => renderColumns({ groups: true, pinned: true, customMenu: true }),
+};
+/** Right-click a header, or use its menu button, to open a `getMenuItems` list. */
+export const CustomMenuItems: Story = {
+    render: () => renderColumns({ pinned: true, completeMenu: true }),
 };
 export const WithoutMenus: Story = { render: () => renderColumns({ disableMenu: true }) };
 export const StateTransactions: Story = {

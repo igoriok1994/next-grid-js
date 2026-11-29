@@ -1,13 +1,9 @@
-import { assertSynchronousMenuResult, getNextEnabledMenuIndex } from './ColumnMenuItems';
+import { assertSynchronousMenuResult } from './ColumnMenuItems';
 import { shouldIgnoreGridKey } from './GridKeyboardController.ts';
+import { MAX_MENU_ITEMS, type MenuEntry } from './MenuItems.ts';
+import { MenuPopup } from './MenuPopup.ts';
 
-export interface ColumnMenuEntry {
-    readonly key: string;
-    readonly name: string;
-    readonly isDisabled: boolean;
-    readonly operation: 'columnMenuCommand' | 'columnMenuAction';
-    readonly run: () => unknown;
-}
+export type ColumnMenuEntry = MenuEntry<'columnMenuCommand' | 'columnMenuAction'>;
 
 interface MenuOptions {
     readonly root: HTMLElement;
@@ -18,6 +14,8 @@ interface MenuOptions {
     readonly getDirection: () => 'ltr' | 'rtl';
     readonly requestFrame: () => void;
     readonly onReturnFocus?: (id: string) => void;
+    /** Returns focus to the element that had it before a pointer-opened menu. */
+    readonly onReturnFocusTo?: (element: HTMLElement) => void;
     readonly onOpen?: (id: string) => void;
     readonly onError: (
         operation: 'columnMenuProvider' | 'columnMenuCommand' | 'columnMenuAction',
@@ -25,71 +23,66 @@ interface MenuOptions {
         cause: unknown,
     ) => void;
 }
-let menuSequence = 0;
 
 /** One popup, stable logical anchor, and no independent frame/scroll owner. */
 export class ColumnMenuController {
     private options: MenuOptions | null;
-    private menu: HTMLElement | null;
-    private readonly buttons: HTMLButtonElement[] = [];
-    private entries: readonly ColumnMenuEntry[] = [];
+    private popup: MenuPopup<'columnMenuCommand' | 'columnMenuAction'> | null;
     private anchorId: string | null = null;
     private pendingFocus: string | null = null;
+    /**
+     * The element that had DOM focus before a right-click opened the menu. Closing that menu
+     * returns focus there instead of moving the logical focus to the header.
+     */
+    private returnElement: HTMLElement | null = null;
     private version = -1;
     private busy = false;
 
     constructor(options: MenuOptions) {
         this.options = options;
-        const menu = options.root.ownerDocument.createElement('div');
-        menu.className = 'grid-column-menu';
-        menu.id = `next-grid-menu-${++menuSequence}`;
-        menu.setAttribute('role', 'menu');
-        menu.hidden = true;
-        this.menu = menu;
+        this.popup = new MenuPopup(options.root.ownerDocument, {
+            menu: 'grid-column-menu',
+            item: 'grid-column-menu-item',
+            separator: 'grid-column-menu-separator',
+        });
+        const menu = this.popup.element;
         options.root.appendChild(menu);
         options.header.addEventListener('click', this.onHeaderClick);
         options.header.addEventListener('keydown', this.onHeaderKey);
+        options.header.addEventListener('mousedown', this.onHeaderMouseDown);
+        options.header.addEventListener('contextmenu', this.onHeaderContextMenu);
         menu.addEventListener('keydown', this.onMenuKey);
+        menu.addEventListener('contextmenu', this.onMenuContextMenu);
         menu.addEventListener('click', this.onMenuClick);
     }
 
     getId(): string {
-        return this.menu?.id ?? '';
+        return this.popup?.element.id ?? '';
     }
 
     close(returnFocus = false): void {
         const id = this.anchorId;
         const options = this.options;
-        if (!options || !this.menu) return;
+        if (!options || !this.popup) return;
         this.anchorId = null;
         this.pendingFocus = null;
-        this.entries = [];
-        this.menu.hidden = true;
-        this.menu.removeAttribute('aria-label');
-        this.menu.removeAttribute('data-column-id');
+        this.popup.hide();
+        this.popup.element.removeAttribute('data-column-id');
         options.root.ownerDocument.removeEventListener('pointerdown', this.onOutsidePointer, true);
         const trigger = id ? this.findTrigger(id) : null;
         trigger?.setAttribute('aria-expanded', 'false');
-        for (const button of this.buttons) {
-            button.hidden = true;
-            button.textContent = '';
-            button.removeAttribute('data-menu-key');
-            button.removeAttribute('aria-disabled');
-            button.tabIndex = -1;
-            button.disabled = true;
-        }
         if (returnFocus && id) this.restoreFocus(id);
     }
 
     ownsTarget(target: Node): boolean {
-        return this.menu?.contains(target) ?? false;
+        return this.popup?.contains(target) ?? false;
     }
 
     cancel(requestFrame = true): void {
         const options = this.options;
         const id = this.anchorId;
         if (!options || !id) return;
-        const ownsFocus = this.menu?.contains(options.root.ownerDocument.activeElement);
+        const ownsFocus = this.popup?.contains(options.root.ownerDocument.activeElement);
         this.close();
         if (ownsFocus) {
             this.queueFocus(id);
@@ -131,85 +124,69 @@ export class ColumnMenuController {
         this.close();
         options.header.removeEventListener('click', this.onHeaderClick);
         options.header.removeEventListener('keydown', this.onHeaderKey);
-        this.menu?.removeEventListener('keydown', this.onMenuKey);
-        this.menu?.removeEventListener('click', this.onMenuClick);
-        this.menu?.remove();
+        options.header.removeEventListener('mousedown', this.onHeaderMouseDown);
+        options.header.removeEventListener('contextmenu', this.onHeaderContextMenu);
+        const menu = this.popup?.element;
+        menu?.removeEventListener('keydown', this.onMenuKey);
+        menu?.removeEventListener('contextmenu', this.onMenuContextMenu);
+        menu?.removeEventListener('click', this.onMenuClick);
+        this.popup?.destroy();
         this.pendingFocus = null;
-        this.buttons.length = 0;
-        this.menu = null;
+        this.returnElement = null;
+        this.popup = null;
         this.options = null;
     }
 
-    open(id: string): boolean {
+    /**
+     * Opens the menu of a column. Without `point` the menu is anchored to the column's trigger
+     * and a second open of the same column closes it. With `point`, a pointer position in client
+     * coordinates, it opens there and reopens an already open menu at the new position.
+     */
+    open(id: string, point?: Readonly<{ x: number; y: number }>): boolean {
         const options = this.options;
-        const menu = this.menu;
-        if (!options || !menu || this.busy || !options.isAnchorVisible(id)) return false;
+        const popup = this.popup;
+        if (!options || !popup || this.busy || !options.isAnchorVisible(id)) return false;
         const trigger = this.findTrigger(id);
         if (!trigger) return false;
-        if (this.anchorId === id) {
+        if (this.anchorId === id && !point) {
             this.close(true);
             return true;
         }
         this.close();
         this.pendingFocus = null;
+        this.returnElement = null;
         this.busy = true;
         try {
             const rootRect = options.root.getBoundingClientRect();
-            const anchorRect = trigger.getBoundingClientRect();
+            const triggerRect = trigger.getBoundingClientRect();
             if (
                 rootRect.width <= 0 ||
                 rootRect.height <= 0 ||
-                anchorRect.bottom <= rootRect.top ||
-                anchorRect.top >= rootRect.bottom
+                triggerRect.bottom <= rootRect.top ||
+                triggerRect.top >= rootRect.bottom
             )
                 return false;
+            const anchorRect = point
+                ? { left: point.x, right: point.x, top: point.y, bottom: point.y }
+                : triggerRect;
             const entries = options.getItems(id);
-            if (entries.length > 43) throw new Error('Column menu item capacity exceeded');
-            this.entries = entries;
+            if (entries.length > MAX_MENU_ITEMS)
+                throw new Error('Column menu item capacity exceeded');
+            // An empty list means no menu; the trigger then opens nothing.
+            if (entries.length === 0) return false;
             this.anchorId = id;
             options.onOpen?.(id);
             this.version = options.getLayoutVersion();
             const header = trigger.closest<HTMLElement>('.grid-header-cell');
-            menu.setAttribute(
+            popup.element.dataset.columnId = id;
+            popup.show(entries, rootRect, anchorRect, options.getDirection());
+            popup.element.setAttribute(
                 'aria-label',
                 header?.querySelector('.grid-header-label')?.textContent ?? id,
             );
-            menu.dataset.columnId = id;
-            while (this.buttons.length < entries.length) {
-                const button = options.root.ownerDocument.createElement('button');
-                button.className = 'grid-column-menu-item';
-                button.type = 'button';
-                button.setAttribute('role', 'menuitem');
-                button.tabIndex = -1;
-                button.dataset.menuIndex = String(this.buttons.length);
-                this.buttons.push(button);
-                menu.appendChild(button);
-            }
-            entries.forEach((entry, index) => {
-                const button = this.buttons[index];
-                button.hidden = false;
-                button.textContent = entry.name;
-                button.disabled = entry.isDisabled;
-                button.setAttribute('aria-disabled', String(entry.isDisabled));
-                button.dataset.menuKey = entry.key;
-            });
-            menu.style.maxHeight = `${Math.max(0, rootRect.height - 8)}px`;
-            menu.hidden = false;
-            const rect = menu.getBoundingClientRect();
-            const x =
-                options.getDirection() === 'rtl'
-                    ? anchorRect.right - rootRect.left - rect.width
-                    : anchorRect.left - rootRect.left;
-            const below = anchorRect.bottom - rootRect.top;
-            const y =
-                below + rect.height <= rootRect.height - 4
-                    ? below
-                    : Math.max(4, anchorRect.top - rootRect.top - rect.height);
-            menu.style.left = `${Math.max(4, Math.min(x, rootRect.width - rect.width - 4))}px`;
-            menu.style.top = `${Math.max(4, Math.min(y, rootRect.height - rect.height - 4))}px`;
             trigger.setAttribute('aria-expanded', 'true');
             options.root.ownerDocument.addEventListener('pointerdown', this.onOutsidePointer, true);
-            this.focusItem(getNextEnabledMenuIndex(entries, -1, 'Home'));
+            popup.focusFirst();
         } catch (cause) {
             this.close();
             options.onError('columnMenuProvider', id, cause);
@@ -222,8 +199,9 @@ export class ColumnMenuController {
     private activate(index: number): void {
         const options = this.options;
         const id = this.anchorId;
-        const entry = this.entries[index];
-        if (!options || !id || !entry || entry.isDisabled || this.busy) return;
+        const entry = this.popup?.entries[index];
+        if (!options || !id || !entry || entry.kind !== 'item' || entry.isDisabled || this.busy)
+            return;
         if (this.version !== options.getLayoutVersion() || !options.isAnchorVisible(id)) {
             this.cancel();
             return;
@@ -253,20 +231,6 @@ export class ColumnMenuController {
         }
     }
 
-    private focusItem(index: number | null): void {
-        if (index === null || !this.menu) return;
-        this.buttons.forEach((button, candidate) => {
-            button.tabIndex = candidate === index ? 0 : -1;
-        });
-        const button = this.buttons[index];
-        button.focus({ preventScroll: true });
-        const top = button.offsetTop;
-        const bottom = top + button.offsetHeight;
-        if (top < this.menu.scrollTop) this.menu.scrollTop = top;
-        else if (bottom > this.menu.scrollTop + this.menu.clientHeight)
-            this.menu.scrollTop = bottom - this.menu.clientHeight;
-    }
-
     private findTrigger(id: string): HTMLButtonElement | null {
         if (!this.options) return null;
         return (
@@ -284,6 +248,13 @@ export class ColumnMenuController {
     private restoreFocus(id: string): void {
         const options = this.options;
         if (!options) return;
+        const returnElement = this.returnElement;
+        this.returnElement = null;
+        if (returnElement?.isConnected) {
+            if (options.onReturnFocusTo) options.onReturnFocusTo(returnElement);
+            else returnElement.focus({ preventScroll: true });
+            return;
+        }
         if (options.onReturnFocus) {
             options.onReturnFocus(id);
             return;
@@ -329,7 +300,8 @@ export class ColumnMenuController {
         if (
             !(
                 (event.key === 'ArrowDown' && event.altKey && !event.shiftKey) ||
-                (event.key === 'F10' && event.shiftKey && !event.altKey)
+                (event.key === 'F10' && event.shiftKey && !event.altKey) ||
+                (event.key === 'ContextMenu' && !event.shiftKey && !event.altKey)
             )
         )
             return;
@@ -339,10 +311,66 @@ export class ColumnMenuController {
             this.open(id);
         }
     };
+    /**
+     * Right-click on an actionable leaf header opens its menu at the pointer. The native menu is
+     * replaced only when a grid menu opens, so editable controls, group headers, a disabled menu
+     * and an empty item list keep it.
+     */
+    private readonly onHeaderContextMenu = (event: MouseEvent): void => {
+        const options = this.options;
+        const id = event.defaultPrevented ? null : this.menuHeaderId(event);
+        if (!options || !id) return;
+        const rootRect = options.root.getBoundingClientRect();
+        // A keyboard-generated event carries no useful pointer position; anchor to the trigger.
+        const fromPointer =
+            event.clientX > rootRect.left &&
+            event.clientX < rootRect.right &&
+            event.clientY > rootRect.top &&
+            event.clientY < rootRect.bottom;
+        const active = options.root.ownerDocument.activeElement;
+        const previous =
+            active instanceof
+                (options.root.ownerDocument.defaultView?.HTMLElement ?? HTMLElement) &&
+            active !== options.root.ownerDocument.body &&
+            !this.popup?.contains(active)
+                ? active
+                : null;
+        // A right-click while the menu is open keeps the element from before the first open.
+        const kept = this.returnElement;
+        if (this.open(id, fromPointer ? { x: event.clientX, y: event.clientY } : undefined)) {
+            this.returnElement = previous ?? kept;
+            event.preventDefault();
+        }
+    };
+    /** The column id of an actionable leaf header under the event target, if any. */
+    private menuHeaderId(event: Event): string | null {
+        const options = this.options;
+        const target = this.target(event);
+        if (!options || !target) return null;
+        if (
+            target.closest(
+                'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+            )
+        )
+            return null;
+        const cell = target.closest<HTMLElement>('.grid-header-cell');
+        const id = cell?.dataset.columnId;
+        return id && options.header.contains(cell) && this.findTrigger(id) ? id : null;
+    }
+    /**
+     * A secondary press on a menu header must not move focus. Otherwise the browser focuses the
+     * grid root first, which briefly paints the logical cell focus before the menu takes focus.
+     */
+    private readonly onHeaderMouseDown = (event: MouseEvent): void => {
+        if (event.button === 2 && this.menuHeaderId(event)) event.preventDefault();
+    };
+    /** The open menu is the grid's own context menu, so the native one never covers it. */
+    private readonly onMenuContextMenu = (event: MouseEvent): void => {
+        event.preventDefault();
+    };
     private readonly onMenuClick = (event: MouseEvent): void => {
-        const index =
-            this.target(event)?.closest<HTMLElement>('[data-menu-index]')?.dataset.menuIndex;
-        if (index !== undefined) this.activate(Number(index));
+        const index = this.popup?.indexOf(this.target(event));
+        if (index !== undefined) this.activate(index);
     };
     private readonly onMenuKey = (event: KeyboardEvent): void => {
         if (shouldIgnoreGridKey(event) || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -355,26 +383,20 @@ export class ColumnMenuController {
             this.close(true);
             return;
         }
-        const current =
-            this.target(event)?.closest<HTMLElement>('[data-menu-index]')?.dataset.menuIndex;
-        const next = getNextEnabledMenuIndex(
-            this.entries,
-            current === undefined ? -1 : Number(current),
-            event.key,
-        );
-        if (next !== null) {
-            event.preventDefault();
-            this.focusItem(next);
-        }
+        if (this.popup?.navigate(event.key, this.target(event))) event.preventDefault();
     };
     private readonly onOutsidePointer = (event: PointerEvent): void => {
         const target = this.target(event);
         if (
             !target ||
-            this.menu?.contains(target) ||
+            this.popup?.contains(target) ||
             (this.options?.header.contains(target) && target.closest('.grid-column-menu-trigger'))
         )
             return;
+        // A secondary press on a header reopens the menu and keeps its focus return; any other
+        // outside press leaves focus to the user.
+        if (!(event.button === 2 && this.options?.header.contains(target)))
+            this.returnElement = null;
         this.close();
     };
 }

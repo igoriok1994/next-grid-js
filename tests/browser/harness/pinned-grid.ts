@@ -37,7 +37,9 @@ interface CreateOptions {
         | 'asyncAction'
         | 'destroyAction'
         | 'tooMany'
-        | 'malformed';
+        | 'malformed'
+        | 'complete'
+        | 'empty';
     initialState?: Readonly<GridState>;
 }
 const host = document.querySelector<HTMLElement>('#grid');
@@ -128,37 +130,65 @@ function create(options: CreateOptions = {}): string | null {
     const menu: false | Readonly<ColumnMenuOptions<TestRow>> | undefined =
         options.menu === false
             ? false
-            : options.menu
+            : options.menu === 'complete' || options.menu === 'empty'
               ? {
-                    getItems: (params): readonly ColumnMenuItem<TestRow>[] => {
-                        frozenParams = Object.isFrozen(params) && Object.isFrozen(params.column);
-                        if (options.menu === 'throwProvider') throw new Error('provider failed');
-                        if (options.menu === 'mutateProvider')
-                            params.api.setColumnVisibility(params.colId, false);
-                        if (options.menu === 'asyncProvider')
-                            return Promise.reject(
-                                new Error('async provider'),
-                            ) as unknown as readonly ColumnMenuItem<TestRow>[];
-                        if (options.menu === 'malformed')
-                            return [
-                                { name: '<img src=x>', html: 'bad', action: (): void => undefined },
-                            ] as unknown as readonly ColumnMenuItem<TestRow>[];
-                        const action = (): unknown => {
-                            customCalls++;
-                            if (options.menu === 'throwAction') throw new Error('action failed');
-                            if (options.menu === 'asyncAction')
-                                return Promise.reject(new Error('async action'));
-                            if (options.menu === 'destroyAction') params.api.destroy();
-                            else params.api.setColumnVisibility(params.colId, false);
-                            return undefined;
-                        };
-                        return Array.from({ length: options.menu === 'tooMany' ? 33 : 1 }, () => ({
-                            name: '<img src=x onerror=bad()> Custom',
-                            action,
-                        }));
-                    },
+                    getMenuItems: ({ params, defaultItems }) =>
+                        options.menu === 'empty'
+                            ? []
+                            : [
+                                  {
+                                      kind: 'custom',
+                                      name: 'Count',
+                                      action: (): void => {
+                                          customCalls++;
+                                      },
+                                  },
+                                  { kind: 'separator' },
+                                  { kind: 'builtin', id: 'hide', name: `Hide ${params.name}` },
+                                  ...defaultItems.filter(
+                                      (item) => item.id === 'clear-sort' || item.id === 'reset',
+                                  ),
+                                  { kind: 'separator' },
+                              ],
                 }
-              : undefined;
+              : options.menu
+                ? {
+                      getItems: (params): readonly ColumnMenuItem<TestRow>[] => {
+                          frozenParams = Object.isFrozen(params) && Object.isFrozen(params.column);
+                          if (options.menu === 'throwProvider') throw new Error('provider failed');
+                          if (options.menu === 'mutateProvider')
+                              params.api.setColumnVisibility(params.colId, false);
+                          if (options.menu === 'asyncProvider')
+                              return Promise.reject(
+                                  new Error('async provider'),
+                              ) as unknown as readonly ColumnMenuItem<TestRow>[];
+                          if (options.menu === 'malformed')
+                              return [
+                                  {
+                                      name: '<img src=x>',
+                                      html: 'bad',
+                                      action: (): void => undefined,
+                                  },
+                              ] as unknown as readonly ColumnMenuItem<TestRow>[];
+                          const action = (): unknown => {
+                              customCalls++;
+                              if (options.menu === 'throwAction') throw new Error('action failed');
+                              if (options.menu === 'asyncAction')
+                                  return Promise.reject(new Error('async action'));
+                              if (options.menu === 'destroyAction') params.api.destroy();
+                              else params.api.setColumnVisibility(params.colId, false);
+                              return undefined;
+                          };
+                          return Array.from(
+                              { length: options.menu === 'tooMany' ? 33 : 1 },
+                              () => ({
+                                  name: '<img src=x onerror=bad()> Custom',
+                                  action,
+                              }),
+                          );
+                      },
+                  }
+                : undefined;
     try {
         grid = new Grid({
             container,

@@ -48,6 +48,7 @@ interface RenderServices<T extends object> {
     readonly edit: GridEditController<T> | null;
     readonly selection: GridSelectionController | null;
     readonly menu: ColumnMenuController | null;
+    readonly bodyMenu: import('./BodyMenuController').BodyMenuController | null;
     readonly rowSelectionEnabled: boolean;
     readonly getFullWidthRows?: (
         range: Readonly<IndexRange>,
@@ -245,6 +246,7 @@ export class GridRenderPipeline<T extends object> {
                 : undefined,
         );
         services.menu?.afterRender();
+        services.bodyMenu?.afterRender();
         services.dom.gridRoot.setAttribute(
             'role',
             services.commands.getHierarchyView() ||

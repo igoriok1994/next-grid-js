@@ -365,7 +365,8 @@
     }
 }
 
-.grid-column-menu {
+.grid-column-menu,
+.grid-body-menu {
     position: absolute;
     z-index: 10;
     width: var(--next-grid-menu-width, 240px);
@@ -382,7 +383,8 @@
     }
 }
 
-.grid-column-menu-item {
+.grid-column-menu-item,
+.grid-body-menu-item {
     display: block;
     width: 100%;
     padding: 6px 8px;
@@ -407,6 +409,23 @@
     &[hidden] {
         display: none;
     }
+}
+
+.grid-column-menu-separator,
+.grid-body-menu-separator {
+    height: 0;
+    margin: 4px 0;
+    border-top: 1px solid var(--next-grid-control-border-color, #c7c7c7);
+    &[hidden] {
+        display: none;
+    }
+}
+
+.grid-container .grid-cell.grid-menu-target,
+.grid-container .grid-row.grid-menu-target {
+    // The menu acts on this target, not on the selection; it shows without moving focus.
+    outline: 2px dashed var(--next-grid-focus-color, #1a73e8);
+    outline-offset: -2px;
 }
 
 .grid-column-reorder-handle {

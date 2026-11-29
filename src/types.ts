@@ -137,6 +137,9 @@ export type {
     ColumnMenuParams,
     ColumnMenuItem,
     ColumnMenuOptions,
+    ColumnMenuBuiltinId,
+    ColumnMenuItemDef,
+    ColumnMenuItemsInput,
     ColumnStateItem,
     ColumnState,
     ColumnStateItemPatch,
@@ -146,6 +149,20 @@ export type {
     ComputedColumnDef,
     ColumnDef,
 } from './types/columns';
+
+export type {
+    MenuBuiltinItem,
+    MenuCustomItem,
+    MenuSeparatorItem,
+    MenuItemDef,
+    MenuItemsInput,
+    BodyMenuTarget,
+    BodyMenuParams,
+    BodyMenuBuiltinId,
+    BodyMenuItemDef,
+    BodyMenuItemsInput,
+    BodyMenuOptions,
+} from './types/menus';
 
 export type {
     ValueChangeOrigin,

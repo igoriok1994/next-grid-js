@@ -1,5 +1,6 @@
 import { Grid } from '../../../src/grid/Grid';
 import type {
+    BodyMenuItemDef,
     GridOptions,
     GridState,
     RemoteRowsResult,
@@ -45,7 +46,20 @@ export const stats = {
     fullWidthUpdates: 0,
     errors: [] as string[],
     events: [] as string[],
+    menus: [] as string[],
 };
+/** With `bodymenu`, the parent and the nested child each get a body menu that logs its owner. */
+const bodyMenu = (owner: string): Pick<GridOptions<Row>, 'bodyMenu'> =>
+    query.has('bodymenu')
+        ? {
+              bodyMenu: {
+                  getMenuItems: ({ params }): readonly BodyMenuItemDef<Row>[] => {
+                      stats.menus.push(`${owner}:${JSON.stringify(params.target)}`);
+                      return [{ kind: 'custom', name: `${owner} action`, action: () => undefined }];
+                  },
+              },
+          }
+        : {};
 const pending: (() => void)[] = [];
 const make = (index: number): Row => ({
     id: `r${index}`,
@@ -206,6 +220,7 @@ function renderDetail(
         const child = new Grid({
             container: childHost,
             ariaLabel: 'Detail child',
+            ...(bodyMenu('child') as object),
             getRowId: (row): string => row.id,
             rowData: Array.from({ length: 20 }, (_, index) => ({
                 id: String(index),
@@ -246,6 +261,7 @@ export const grid = new Grid<Row>({
     ...source,
     container: host,
     ariaLabel: 'Detail parent',
+    ...bodyMenu('parent'),
     direction: query.has('rtl') ? 'rtl' : 'ltr',
     columnDefs: [
         { key: 'id', width: 110, pinned: 'start', isSortable: true },

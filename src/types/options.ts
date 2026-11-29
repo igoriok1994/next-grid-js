@@ -21,6 +21,7 @@ import type {
     ColumnStatePatch,
 } from './columns';
 import type { GridDiagnosticsOptions } from './diagnostics';
+import type { BodyMenuOptions } from './menus';
 import type {
     CellSpan,
     CellSpanState,
@@ -220,6 +221,8 @@ interface GridOptionsBase<T extends object> {
     defaultColDef?: Readonly<BaseColumnDef<T>>;
     columnGroups?: readonly ColumnGroupDef[];
     columnMenu?: false | Readonly<ColumnMenuOptions<T>>;
+    /** The menu of cells and rows. `false` keeps the native browser menu everywhere in the body. */
+    bodyMenu?: false | Readonly<BodyMenuOptions<T>>;
     clipboard?: false | Readonly<ClipboardOptions>;
     history?: false | Readonly<HistoryOptions>;
     fill?: false | Readonly<FillOptions>;

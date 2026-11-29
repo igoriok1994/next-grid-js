@@ -3,6 +3,7 @@ import {
     createRowIdentity,
     createCommandPipelineOptions,
     createColumnMenuOptions,
+    createBodyMenuOptions,
     createFooterInteractionOptions,
     createColumnResizeOptions,
     createColumnReorderOptions,
@@ -39,6 +40,7 @@ import type {
     ColumnStatePatch,
     ColumnPin,
     ColumnMenuOptions,
+    BodyMenuOptions,
     PaginationState,
     RowSource,
     SortModel,
@@ -97,6 +99,8 @@ import { FooterInteractionController } from './FooterInteractionController.ts';
 import { ColumnResizeController } from './ColumnResizeController.ts';
 import { ColumnReorderController } from './ColumnReorderController.ts';
 import { ColumnMenuController } from './ColumnMenuController';
+import { BodyMenuController } from './BodyMenuController';
+import { BodyMenuCommands, type BodyMenuCommandsHost } from './commands/BodyMenuCommands.ts';
 import { ColumnMeasurement } from '../rendering/ColumnMeasurement.ts';
 import {
     captureConstructionViewportMetrics,
@@ -167,6 +171,7 @@ interface GridHierarchyScrollAnchor<T extends object> {
 type GridModuleHost<T extends object> = GridBootstrapHost<T> &
     GridFrameCoordinatorHost<T> &
     ColumnMenuCommandsHost<T> &
+    BodyMenuCommandsHost<T> &
     DetailCommandsHost<T> &
     RowHeightResetCommandsHost<T> &
     GridFocusVisibilityHost<T>;
@@ -196,6 +201,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly columnReorderController: ColumnReorderController;
     private readonly columnMenuController: ColumnMenuController | null;
     private columnMenuOptions: false | Readonly<ColumnMenuOptions<T>>;
+    private readonly bodyMenuController: BodyMenuController | null;
+    private bodyMenuOptions: false | Readonly<BodyMenuOptions<T>>;
     private readonly resizeObserver: ResizeObserver;
     private diagnostics?: GridDiagnosticsOptions;
     private readonly eventService = new GridEventService();
@@ -288,6 +295,9 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly columnMenuCommands: ColumnMenuCommands<T> = new ColumnMenuCommands<T>(
         this.moduleHost,
     );
+    private readonly bodyMenuCommands: BodyMenuCommands<T> = new BodyMenuCommands<T>(
+        this.moduleHost,
+    );
     private readonly detailCommands: DetailCommands<T> = new DetailCommands<T>(this.moduleHost);
     private readonly rowHeightResetCommands: RowHeightResetCommands<T> =
         new RowHeightResetCommands<T>(this.moduleHost);
@@ -316,6 +326,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.direction = normalized.direction;
         this.minCenterWidth = normalized.minCenterWidth;
         this.columnMenuOptions = normalized.columnMenu;
+        this.bodyMenuOptions = normalized.bodyMenu;
         this.rowSelectionOptions = normalized.rowSelection;
         this.cellSelectionEnabled = normalized.cellSelection !== false;
         const selectionColumn =
@@ -692,6 +703,10 @@ export class Grid<T extends object> implements GridApi<T> {
         this.focusController = new GridFocusController(
             createFocusControllerOptions(this.moduleHost, normalized, cellSelection, rowSelection),
         );
+        this.bodyMenuController =
+            normalized.bodyMenu === false
+                ? null
+                : new BodyMenuController(createBodyMenuOptions(this.moduleHost));
         if (
             this.columnModel
                 .getColumns()
@@ -784,6 +799,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.pinnedInput.cancel();
         this.columnResizeController.cancel();
         this.columnMenuController?.cancel();
+        this.bodyMenuController?.cancel();
         this.scheduleRender();
     };
 
@@ -1460,6 +1476,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.columnResizeController.destroy();
         this.columnReorderController.destroy();
         this.columnMenuController?.destroy();
+        this.bodyMenuController?.destroy();
         this.resizeObserver.disconnect();
         if (this.rafId !== null)
             this.container.ownerDocument.defaultView?.cancelAnimationFrame(this.rafId);
@@ -1509,6 +1526,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.renderPipeline.destroy();
         this.diagnostics = undefined;
         this.columnMenuOptions = false;
+        this.bodyMenuOptions = false;
         this.dom.gridContainer.remove();
         if (editCleanupError && rendererCleanupError)
             throw new AggregateError(
@@ -1649,6 +1667,12 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             get columnMenuOptions(): Grid<T>['columnMenuOptions'] {
                 return grid.columnMenuOptions;
+            },
+            get bodyMenuController(): Grid<T>['bodyMenuController'] {
+                return grid.bodyMenuController;
+            },
+            get bodyMenuOptions(): Grid<T>['bodyMenuOptions'] {
+                return grid.bodyMenuOptions;
             },
             get columnModel(): Grid<T>['columnModel'] {
                 return grid.columnModel;
@@ -1919,6 +1943,9 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             get columnMenuCommands(): Grid<T>['columnMenuCommands'] {
                 return grid.columnMenuCommands;
+            },
+            get bodyMenuCommands(): Grid<T>['bodyMenuCommands'] {
+                return grid.bodyMenuCommands;
             },
             get detailCommands(): Grid<T>['detailCommands'] {
                 return grid.detailCommands;

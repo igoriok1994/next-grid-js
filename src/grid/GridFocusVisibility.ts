@@ -16,6 +16,7 @@ type GridOwner<T extends object> = Grid<T>;
 export interface GridFocusVisibilityHost<T extends object> {
     readonly calibration: GridOwner<T>['calibration'];
     readonly columnMenuController: GridOwner<T>['columnMenuController'];
+    readonly bodyMenuController: GridOwner<T>['bodyMenuController'];
     readonly columnModel: GridOwner<T>['columnModel'];
     readonly columnResizeController: GridOwner<T>['columnResizeController'];
     readonly commandPipeline: GridOwner<T>['commandPipeline'];
@@ -465,6 +466,7 @@ export class GridFocusVisibility<T extends object> {
         }
         this.host.columnResizeController.cancel();
         this.host.columnMenuController?.cancel();
+        this.host.bodyMenuController?.cancel();
         this.host.surfaceCoordinator.writeOffsets(left, top);
         this.retainHeightVisibility(request);
         this.host.scheduleRender();

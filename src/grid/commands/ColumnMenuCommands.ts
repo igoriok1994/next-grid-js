@@ -1,11 +1,21 @@
 import type { Grid } from '../Grid';
 import { type ColumnMenuEntry } from '../ColumnMenuController';
 import {
+    COLUMN_MENU_BUILTIN_IDS,
     createBuiltinMenuItems,
     normalizeCustomMenuItems,
     assertSynchronousMenuResult,
     type ColumnMenuCommand,
 } from '../ColumnMenuItems';
+import {
+    normalizeMenuItemDefs,
+    resolveMenuEntries,
+    type MenuEntryItem,
+    type NormalizedMenuItem,
+} from '../MenuItems';
+import type { ColumnMenuBuiltinId, ColumnMenuParams } from '../../types';
+
+type ColumnMenuOperation = 'columnMenuCommand' | 'columnMenuAction';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -38,7 +48,7 @@ export class ColumnMenuCommands<T extends object> {
             column: authored,
             api: this.host.api,
         });
-        const entries: ColumnMenuEntry[] = createBuiltinMenuItems({
+        const builtins: MenuEntryItem<ColumnMenuOperation>[] = createBuiltinMenuItems({
             colId: id,
             isClientSide: this.host.supportsProcessing(),
             isSortable: column.isSortable,
@@ -52,6 +62,7 @@ export class ColumnMenuCommands<T extends object> {
             sort: this.host.stateModel.getCommittedState().sort,
         }).map((item) =>
             Object.freeze({
+                kind: 'item' as const,
                 key: item.key,
                 name: item.name,
                 isDisabled: item.isDisabled,
@@ -59,29 +70,68 @@ export class ColumnMenuCommands<T extends object> {
                 run: (): void => this.executeMenuCommand(item.command),
             }),
         );
-        const provider =
-            this.host.columnMenuOptions === false
-                ? undefined
-                : this.host.columnMenuOptions.getItems;
-        if (provider) {
-            const custom = this.host.commandPipeline.runMenuProvider(() => {
-                const result = provider(params);
-                assertSynchronousMenuResult(result);
-                return normalizeCustomMenuItems<T>(result);
-            });
-            custom.forEach((item, index) =>
-                entries.push(
-                    Object.freeze({
-                        key: `custom-${index}`,
-                        name: item.name,
-                        isDisabled: item.isDisabled,
-                        operation: 'columnMenuAction',
-                        run: (): unknown => item.action(params),
-                    }),
+        const options = this.host.columnMenuOptions;
+        const items = options === false ? undefined : this.providerItems(options, params);
+        const byId = new Map<ColumnMenuBuiltinId, MenuEntryItem<ColumnMenuOperation>>(
+            builtins.map((entry) => [entry.key as ColumnMenuBuiltinId, entry]),
+        );
+        return resolveMenuEntries(
+            items ??
+                COLUMN_MENU_BUILTIN_IDS.map((id) =>
+                    Object.freeze({ kind: 'builtin', id, name: undefined }),
                 ),
-            );
+            byId,
+            (item, index) =>
+                Object.freeze({
+                    kind: 'item',
+                    key: `custom-${index}`,
+                    name: item.name,
+                    isDisabled: item.isDisabled,
+                    operation: 'columnMenuAction',
+                    run: (): unknown => item.action(params),
+                }),
+        );
+    }
+
+    /**
+     * The list a provider asks for, or undefined for the default list. `getItems` appends custom
+     * items after the built-ins; `getMenuItems` returns the complete list.
+     */
+    private providerItems(
+        options: Exclude<GridOwner<T>['columnMenuOptions'], false>,
+        params: Readonly<ColumnMenuParams<T>>,
+    ): readonly NormalizedMenuItem<ColumnMenuBuiltinId, ColumnMenuParams<T>>[] | undefined {
+        const { getItems, getMenuItems } = options;
+        if (getMenuItems) {
+            const input = Object.freeze({
+                params,
+                defaultItems: Object.freeze(
+                    COLUMN_MENU_BUILTIN_IDS.map((id) =>
+                        Object.freeze({ kind: 'builtin' as const, id }),
+                    ),
+                ),
+            });
+            return this.host.commandPipeline.runMenuProvider(() => {
+                const result = getMenuItems(input);
+                assertSynchronousMenuResult(result);
+                return normalizeMenuItemDefs<ColumnMenuBuiltinId, ColumnMenuParams<T>>(
+                    result,
+                    COLUMN_MENU_BUILTIN_IDS,
+                );
+            });
         }
-        return Object.freeze(entries);
+        if (!getItems) return undefined;
+        const custom = this.host.commandPipeline.runMenuProvider(() => {
+            const result = getItems(params);
+            assertSynchronousMenuResult(result);
+            return normalizeCustomMenuItems<T>(result);
+        });
+        return Object.freeze([
+            ...COLUMN_MENU_BUILTIN_IDS.map((id) =>
+                Object.freeze({ kind: 'builtin' as const, id, name: undefined }),
+            ),
+            ...custom.map((item) => Object.freeze({ kind: 'custom' as const, ...item })),
+        ]);
     }
 
     private executeMenuCommand(command: ColumnMenuCommand): void {

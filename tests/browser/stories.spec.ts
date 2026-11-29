@@ -2224,6 +2224,50 @@ for (const theme of ['light', 'dark']) {
         await expect(page.locator('.grid-column-menu, .grid-column-menu-trigger')).toHaveCount(0);
         expect(errors).toEqual([]);
     });
+    test(`header right-click opens the complete getMenuItems list (${theme})`, async ({ page }) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await openStory(page, 'grid-columns--custom-menu-items', theme);
+        await page
+            .locator('.grid-header-cell[data-column-id="name"] .grid-header-label')
+            .click({ button: 'right' });
+        const menu = page.getByRole('menu');
+        await expect(menu.getByRole('menuitem')).toHaveText([
+            'Hide "Product" (custom)',
+            'Sort A to Z',
+            'Sort Z to A',
+            'Remove sort',
+            'Pin start',
+            'Pin end',
+            'Unpin',
+        ]);
+        await expect(menu.getByRole('separator')).toHaveCount(2);
+        await menu.getByRole('menuitem', { name: 'Sort Z to A', exact: true }).click();
+        await expect(menu).toHaveCount(0);
+        await expect(page.locator('.grid-header-cell[data-column-id="name"]')).toHaveAttribute(
+            'aria-sort',
+            'descending',
+        );
+        expect(errors).toEqual([]);
+    });
+    test(`cell right-click opens the body menu without moving focus (${theme})`, async ({
+        page,
+    }) => {
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await openStory(page, 'grid-columns--custom-menu-items', theme);
+        const target = page.locator(
+            '.grid-row[data-row-index="2"] .grid-cell[data-column-id="name"]',
+        );
+        await target.click({ button: 'right', position: { x: 20, y: 10 } });
+        const menu = page.getByRole('menu');
+        await expect(menu.getByRole('menuitem')).toHaveText(['Show target', 'Hide this column']);
+        await expect(target).toHaveClass(/grid-menu-target/);
+        await menu.getByRole('menuitem', { name: 'Show target', exact: true }).click();
+        await expect(page.getByRole('status')).toContainText('column name');
+        await expect(target).not.toHaveClass(/grid-menu-target/);
+        expect(errors).toEqual([]);
+    });
     test(`column controls, full restore and responsive sizing work in ${theme} theme`, async ({
         page,
     }, testInfo) => {

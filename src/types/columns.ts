@@ -7,6 +7,7 @@ import type {
 import type { GridApi } from './options';
 import type { ColumnFilterModel } from './state';
 import type { RegionRowAddress } from './layout';
+import type { MenuItemDef, MenuItemsInput } from './menus';
 
 export type CellDataType = 'auto' | 'text' | 'number' | 'boolean' | 'date' | 'dateTime';
 
@@ -86,8 +87,39 @@ export interface ColumnMenuItem<T extends object> {
     readonly action: (params: Readonly<ColumnMenuParams<T>>) => void;
 }
 
+/** Stable ids of the column menu built-in items, in their default order. */
+export type ColumnMenuBuiltinId =
+    | 'sort-asc'
+    | 'sort-desc'
+    | 'clear-sort'
+    | 'hide'
+    | 'show-all'
+    | 'pin-start'
+    | 'pin-end'
+    | 'unpin'
+    | 'autosize'
+    | 'fit'
+    | 'reset';
+
+export type ColumnMenuItemDef<T extends object> = MenuItemDef<
+    ColumnMenuBuiltinId,
+    ColumnMenuParams<T>
+>;
+
+export type ColumnMenuItemsInput<T extends object> = MenuItemsInput<
+    ColumnMenuBuiltinId,
+    ColumnMenuParams<T>
+>;
+
+/**
+ * `getItems` appends custom items after the built-ins. `getMenuItems` returns the complete list,
+ * built-ins included; an empty list means no menu. Set at most one of them.
+ */
 export interface ColumnMenuOptions<T extends object> {
     readonly getItems?: (params: Readonly<ColumnMenuParams<T>>) => readonly ColumnMenuItem<T>[];
+    readonly getMenuItems?: (
+        input: Readonly<ColumnMenuItemsInput<T>>,
+    ) => readonly ColumnMenuItemDef<T>[];
 }
 
 export interface ColumnStateItem {

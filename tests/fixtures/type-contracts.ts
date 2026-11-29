@@ -9,6 +9,7 @@ import type {
     RowNode,
     RowSource,
     ColumnMenuItem,
+    ColumnMenuItemDef,
     ColumnMenuOptions,
     DisplayNode,
     HierarchyNodeKey,
@@ -126,3 +127,15 @@ export const htmlMenuItem: ColumnMenuItem<PlainRow> = {
 };
 // @ts-expect-error Custom menu items require an action.
 export const noMenuAction: ColumnMenuItem<PlainRow> = { name: 'Bad' };
+export const completeMenu: ColumnMenuOptions<PlainRow> = {
+    getMenuItems: ({ params, defaultItems }): readonly ColumnMenuItemDef<PlainRow>[] => [
+        { kind: 'custom', name: 'Info', action: ({ colId }) => void colId },
+        { kind: 'separator' },
+        ...defaultItems.filter((item) => item.id !== 'reset'),
+        { kind: 'builtin', id: 'hide', name: `Hide ${params.name}` },
+    ],
+};
+// @ts-expect-error Built-in references use the stable column menu ids.
+export const unknownBuiltin: ColumnMenuItemDef<PlainRow> = { kind: 'builtin', id: 'copy' };
+// @ts-expect-error Complete-list items name their kind.
+export const kindlessItem: ColumnMenuItemDef<PlainRow> = { name: 'Bad', action: () => undefined };

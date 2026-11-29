@@ -101,6 +101,14 @@ export class GridFocusController {
         this.afterBind();
     }
 
+    /**
+     * Gives the navigation root DOM focus as an explicit handoff, for example when a menu closes.
+     * It is not a new entry, so the logical focus stays and nothing scrolls into view.
+     */
+    returnRootFocus(): void {
+        this.focusRoot();
+    }
+
     private focusRoot(): void {
         const options = this.options;
         if (!options) return;

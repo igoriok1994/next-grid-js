@@ -216,7 +216,26 @@ describe('Grid options normalization', () => {
         assert.deepEqual(normalized.columnMenu, option);
         assert.notEqual(normalized.columnMenu, option);
         assert.ok(Object.isFrozen(normalized.columnMenu));
-        for (const value of [null, true, [], 0, { getItems: 1 }, { html: '<b>x</b>' }])
+        const getMenuItems = (): readonly [] => [];
+        assert.deepEqual(
+            normalizeGridOptions({ ...base, columnMenu: { getMenuItems } }).columnMenu,
+            {
+                getMenuItems,
+            },
+        );
+        assert.throws(
+            () => normalizeGridOptions({ ...base, columnMenu: { getItems, getMenuItems } }),
+            /getItems or getMenuItems, not both/,
+        );
+        for (const value of [
+            null,
+            true,
+            [],
+            0,
+            { getItems: 1 },
+            { getMenuItems: 1 },
+            { html: '<b>x</b>' },
+        ])
             assert.throws(
                 () =>
                     normalizeGridOptions({
@@ -224,6 +243,26 @@ describe('Grid options normalization', () => {
                         columnMenu: value,
                     } as unknown as GridOptions<TestRow>),
                 /menu/i,
+            );
+    });
+    test('body menu options are copied/frozen or disabled and reject malformed inputs', () => {
+        const base = { container: createForeignRealmContainer(), columnDefs: [] };
+        assert.deepEqual(normalizeGridOptions(base).bodyMenu, {});
+        assert.equal(normalizeGridOptions({ ...base, bodyMenu: false }).bodyMenu, false);
+        const getMenuItems = (): readonly [] => [];
+        const option = { getMenuItems };
+        const normalized = normalizeGridOptions({ ...base, bodyMenu: option });
+        assert.deepEqual(normalized.bodyMenu, option);
+        assert.notEqual(normalized.bodyMenu, option);
+        assert.ok(Object.isFrozen(normalized.bodyMenu));
+        for (const value of [null, true, [], 0, { getMenuItems: 1 }, { getItems: getMenuItems }])
+            assert.throws(
+                () =>
+                    normalizeGridOptions({
+                        ...base,
+                        bodyMenu: value,
+                    } as unknown as GridOptions<TestRow>),
+                /bodyMenu/,
             );
     });
     test('normalizes logical direction and minimum center width before DOM work', () => {

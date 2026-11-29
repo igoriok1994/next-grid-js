@@ -182,7 +182,9 @@ export type GridErrorOperation =
     | 'filter'
     | 'columnMenuProvider'
     | 'columnMenuAction'
-    | 'columnMenuCommand';
+    | 'columnMenuCommand'
+    | 'bodyMenuProvider'
+    | 'bodyMenuAction';
 
 export interface GridErrorEvent extends GridEventBase {
     readonly type: 'error';

@@ -940,6 +940,11 @@ export class GridCommandPipeline<T extends object> {
         return this.navigationCommands.getFocusPosition();
     }
 
+    /** The position a focus command would commit, without committing it. */
+    probeFocus(run: () => unknown): Readonly<FocusPosition> | undefined {
+        return this.navigationCommands.probeFocus(run);
+    }
+
     isFocusProjectionCurrent(): boolean {
         return this.navigationCommands.isFocusProjectionCurrent();
     }
@@ -1176,6 +1181,13 @@ export class GridCommandPipeline<T extends object> {
 
     getPivotView(): PivotResultView | null {
         return this.pivotViewCommands.getPivotView();
+    }
+
+    pivotCellAt(
+        index: number,
+        colId: string,
+    ): Readonly<import('../types').PivotResultCellAddress> | undefined {
+        return this.pivotViewCommands.pivotCellAt(index, colId);
     }
     completePivotPresentation(): void {
         return this.pivotViewCommands.completePivotPresentation();
@@ -1531,8 +1543,13 @@ export class GridCommandPipeline<T extends object> {
     }
 
     emitMenuError(
-        operation: 'columnMenuProvider' | 'columnMenuAction' | 'columnMenuCommand',
-        colId: string,
+        operation:
+            | 'columnMenuProvider'
+            | 'columnMenuAction'
+            | 'columnMenuCommand'
+            | 'bodyMenuProvider'
+            | 'bodyMenuAction',
+        colId: string | undefined,
         cause: unknown,
     ): void {
         if (this.destroyed) return;
@@ -1549,7 +1566,7 @@ export class GridCommandPipeline<T extends object> {
             focusVersion: this.focusModel.getVersion(),
             selectionVersion: this.selectionModel?.getVersion() ?? 0,
             operation,
-            colId,
+            ...(colId === undefined ? {} : { colId }),
             message: error.message,
         });
         try {

@@ -156,6 +156,41 @@ test('WP4 nested child owns edit keys and collapse returns focus before disposal
     ).toBe(1);
 });
 
+test('a nested child grid owns its body menu, and detail content keeps the native menu', async ({
+    page,
+}) => {
+    await page.goto('/detail-layout.html?child=1&bodymenu=1');
+    await page.locator('.grid-detail-toggle[data-row-index="0"]:not([hidden])').click();
+    const child = page.getByRole('grid', { name: 'Detail child' });
+    await expect(child).toBeVisible();
+    await child.locator('.grid-row[data-row-index="1"] .grid-cell[data-column-id="id"]').click({
+        button: 'right',
+    });
+    await expect(page.getByRole('menuitem', { name: 'child action' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'parent action' })).toHaveCount(0);
+    const menus = (): Promise<readonly string[]> =>
+        page.evaluate(async () => (await import('./detail-layout.ts')).stats.menus);
+    expect(await menus()).toEqual([
+        expect.stringMatching(/^child:.*"displayIndex":1.*"colId":"id"/),
+    ]);
+    await page.keyboard.press('Escape');
+    // Text that the application renders in the detail row is not a grid cell.
+    const prevented = await page.evaluate(() => {
+        const text = [...document.querySelectorAll('section[data-master] > span')][0]!;
+        const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+        text.dispatchEvent(event);
+        return event.defaultPrevented;
+    });
+    expect(prevented).toBe(false);
+    expect(await menus()).toHaveLength(1);
+    await page
+        .getByRole('grid', { name: 'Detail parent' })
+        .locator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="team"]')
+        // The column is wider than the viewport; click its visible start so nothing scrolls.
+        .click({ button: 'right', position: { x: 20, y: 10 } });
+    await expect(page.getByRole('menuitem', { name: 'parent action' })).toBeVisible();
+});
+
 test('WP4 ignored-abort async result after collapse is disposed without adoption', async ({
     page,
 }) => {

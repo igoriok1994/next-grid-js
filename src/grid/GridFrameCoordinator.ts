@@ -44,6 +44,7 @@ export interface GridFrameCoordinatorHost<T extends object> {
     readonly api: GridOwner<T>;
     readonly calibration: GridOwner<T>['calibration'];
     readonly columnMenuController: GridOwner<T>['columnMenuController'];
+    readonly bodyMenuController: GridOwner<T>['bodyMenuController'];
     readonly columnModel: GridOwner<T>['columnModel'];
     readonly columnReorderController: GridOwner<T>['columnReorderController'];
     readonly columnResizeController: GridOwner<T>['columnResizeController'];
@@ -1165,6 +1166,7 @@ export class GridFrameCoordinator<T extends object> {
         this.host.selectionController?.cancel();
         this.host.pinnedInput.cancel();
         this.host.columnMenuController?.cancel();
+        this.host.bodyMenuController?.cancel();
     }
 
     updatePresentation(

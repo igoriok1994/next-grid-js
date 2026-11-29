@@ -253,6 +253,59 @@ test('custom labels are text, context is frozen, and actions run after close thr
     expect(pageErrors).toEqual([]);
 });
 
+test('getMenuItems shows exactly the returned list, and an empty list opens no menu', async ({
+    page,
+}) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ menu: 'complete' }));
+    await open(page);
+    const menu = page.locator('.grid-column-menu');
+    // The trailing separator is dropped.
+    expect(
+        await menu.evaluate((node) =>
+            Array.from(node.children)
+                .filter((child) => !(child as HTMLElement).hidden)
+                .map((child) => `${child.getAttribute('role')}:${child.textContent ?? ''}`),
+        ),
+    ).toEqual([
+        'menuitem:Count',
+        'separator:',
+        'menuitem:Hide Column 0',
+        'menuitem:Clear sort',
+        'menuitem:Reset columns',
+    ]);
+    // A built-in that does not apply stays visible and disabled.
+    await expect(page.getByRole('menuitem', { name: 'Clear sort', exact: true })).toBeDisabled();
+    await expect(page.getByRole('menuitem', { name: 'Count', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'Hide Column 0', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'Reset columns', exact: true })).toBeFocused();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    expect(await page.evaluate(() => window.nextGridPinnedFixture.customCalls)).toBe(1);
+    await open(page);
+    await page.getByRole('menuitem', { name: 'Hide Column 0', exact: true }).click();
+    expect(
+        await page.evaluate(
+            () =>
+                window.nextGridPinnedFixture.grid
+                    .getColumnState()
+                    .columns.find((column) => column.colId === 'c0')?.isVisible,
+        ),
+    ).toBe(false);
+
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ menu: 'empty' }));
+    const trigger = page.getByRole('button', { name: 'Column menu for Column 0', exact: true });
+    await trigger.click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(await page.evaluate(() => window.nextGridPinnedFixture.errors.length)).toBe(0);
+    expect(pageErrors).toEqual([]);
+});
+
 for (const mode of [
     'throwProvider',
     'mutateProvider',
@@ -373,10 +426,10 @@ test('scroll, resize, transactions, outside pointer and Tab close with valid foc
     await expect(page.locator('.grid-column-menu')).toBeHidden();
 });
 
-test('right-clicking a header after scrolling preserves the viewport and logical cell focus', async ({
+test('right-clicking a header without a grid menu after scrolling preserves the viewport and logical cell focus', async ({
     page,
 }) => {
-    await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true }));
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true, menu: false }));
     const root = page.getByRole('grid');
     const cell = root.locator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="c1"]');
     await cell.click();
@@ -429,6 +482,144 @@ test('right-clicking a header after scrolling preserves the viewport and logical
     expect(await offsets()).toEqual(before);
     await page.keyboard.press('Control+Home');
     await expect.poll(async () => (await offsets()).top).toBe(0);
+});
+
+/** Records whether the next contextmenu event reaching the document had its default prevented. */
+async function watchContextMenu(page: Page): Promise<() => Promise<boolean | null>> {
+    await page.evaluate(() => {
+        const record = window as unknown as { lastContextMenuPrevented?: boolean | null };
+        record.lastContextMenuPrevented = null;
+        document.addEventListener('contextmenu', (event) => {
+            record.lastContextMenuPrevented = event.defaultPrevented;
+        });
+    });
+    return () =>
+        page.evaluate(
+            () =>
+                (window as unknown as { lastContextMenuPrevented?: boolean | null })
+                    .lastContextMenuPrevented ?? null,
+        );
+}
+
+test('right-clicking a header after scrolling opens its menu at the pointer without moving the viewport or logical focus', async ({
+    page,
+}) => {
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ pinned: true }));
+    const prevented = await watchContextMenu(page);
+    const root = page.getByRole('grid');
+    const cell = root.locator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="c1"]');
+    await cell.click();
+    const logicalFocus = (): Promise<Readonly<FocusPosition>> =>
+        page.evaluate(() => window.nextGridPinnedFixture.grid.getFocusPosition());
+    const focus = await logicalFocus();
+    const viewport = root.locator('.grid-body-viewport');
+    const box = (await viewport.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const offsets = (): Promise<{ left: number; top: number }> =>
+        viewport.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }));
+    await page.mouse.wheel(500, 0);
+    await expect.poll(async () => (await offsets()).left).toBeGreaterThan(300);
+    await page.mouse.wheel(0, 700);
+    await expect.poll(async () => (await offsets()).top).toBeGreaterThan(300);
+    await expect(cell).toHaveCount(0);
+    const before = await offsets();
+
+    const label = root.locator(
+        '.grid-header-pinned-left .grid-header-cell[data-column-id="c0"] .grid-header-label',
+    );
+    const labelBox = (await label.boundingBox())!;
+    const point = { x: labelBox.x + 4, y: labelBox.y + labelBox.height / 2 };
+    await page.mouse.click(point.x, point.y, { button: 'right' });
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    expect(await prevented()).toBe(true);
+    const menuBox = (await menu.boundingBox())!;
+    expect(Math.abs(menuBox.x - point.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(menuBox.y - point.y)).toBeLessThanOrEqual(1);
+    await expect(page.getByRole('menuitem', { name: 'Sort ascending', exact: true })).toBeFocused();
+    await expect(
+        root.locator('.grid-header-cell[data-column-id="c0"] .grid-column-menu-trigger'),
+    ).toHaveAttribute('aria-expanded', 'true');
+
+    // A second right-click on the same header reopens the menu at the new point.
+    await page.mouse.click(point.x + 20, point.y, { button: 'right' });
+    await expect(menu).toBeVisible();
+    expect(Math.abs((await menu.boundingBox())!.x - (point.x + 20))).toBeLessThanOrEqual(1);
+
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await viewport.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    expect(await offsets()).toEqual(before);
+    // Focus returns to the element that had it before the right-click, and the logical cell
+    // focus does not move to the header.
+    expect(await logicalFocus()).toEqual(focus);
+    await expect(root).toBeFocused();
+    await page.keyboard.press('Control+Home');
+    await expect.poll(async () => (await offsets()).top).toBe(0);
+});
+
+test('a right-click that opens the header menu never gives the grid root focus first', async ({
+    page,
+}) => {
+    const root = page.getByRole('grid');
+    await root.evaluate((node) => {
+        const record = window as unknown as { rootFocusEvents?: number };
+        record.rootFocusEvents = 0;
+        node.addEventListener('focus', () => record.rootFocusEvents!++);
+    });
+    await page
+        .locator('.grid-header-cell[data-column-id="c1"] .grid-header-label')
+        .click({ button: 'right' });
+    await expect(page.getByRole('menu')).toBeVisible();
+    expect(
+        await page.evaluate(
+            () => (window as unknown as { rootFocusEvents?: number }).rootFocusEvents,
+        ),
+    ).toBe(0);
+    await expect(root.locator('.grid-cell.grid-focus-active')).toHaveCount(0);
+});
+
+test('the native menu stays for a disabled menu, an empty item list and group headers', async ({
+    page,
+}) => {
+    const prevented = await watchContextMenu(page);
+    const rightClickLabel = async (selector: string): Promise<void> => {
+        await page.locator(selector).first().click({ button: 'right' });
+    };
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ menu: false }));
+    await rightClickLabel('.grid-header-cell[data-column-id="c0"]');
+    expect(await prevented()).toBe(false);
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ menu: 'empty' }));
+    await rightClickLabel('.grid-header-cell[data-column-id="c0"]');
+    expect(await prevented()).toBe(false);
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ groups: true }));
+    await page
+        .locator('.grid-header-group-cell', { hasText: 'All values' })
+        .click({ button: 'right' });
+    expect(await prevented()).toBe(false);
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    expect(await page.evaluate(() => window.nextGridPinnedFixture.errors.length)).toBe(0);
+});
+
+test('the ContextMenu key opens the menu of a focused header at its trigger', async ({ page }) => {
+    const prevented = await watchContextMenu(page);
+    const trigger = page.getByRole('button', { name: 'Column menu for Column 1', exact: true });
+    await trigger.focus();
+    await page.keyboard.press('ContextMenu');
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Sort ascending', exact: true })).toBeFocused();
+    // Where the browser follows the key with a contextmenu event, the open menu keeps the native
+    // menu away.
+    expect(await prevented()).not.toBe(false);
+    const triggerBox = (await trigger.boundingBox())!;
+    const menuBox = (await menu.boundingBox())!;
+    expect(menuBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 1);
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
 });
 
 const headerPointerInputs: readonly {

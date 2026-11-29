@@ -7,6 +7,8 @@ import type {
     GridStatePatch,
     CellRendererInstance,
     CellEditRequestEvent,
+    BodyMenuItemDef,
+    BodyMenuItemsInput,
 } from '../../../src/types';
 import '../../../src/styles/grid.scss';
 import { encodeHierarchyKey } from '../../../src/data/hierarchy/HierarchyKey';
@@ -31,6 +33,7 @@ interface CreateOptions {
     formatterError?: boolean;
     controls?: boolean;
     noMenu?: boolean;
+    bodyMenu?: false | 'record' | 'empty' | 'throwProvider' | 'throwAction';
     noSort?: boolean;
     rowSelection?: false | Readonly<RowSelectionOptions>;
     cellSelection?: false | Readonly<CellSelectionOptions>;
@@ -52,6 +55,8 @@ let values = 0;
 const events: string[] = [];
 let retainedProbe: { grid: Grid<Row>; row: WeakRef<Row> } | null = null;
 let frameHook: ((current: Grid<Row>) => void) | null = null;
+/** Body menu provider calls and item runs, as JSON targets. */
+let bodyMenuLog: string[] = [];
 let serverRequests: Readonly<RemoteRowsRequest>[] = [];
 let serverDestroys = 0;
 let serverEdits: Readonly<CellEditRequestEvent>[] = [];
@@ -73,6 +78,7 @@ function create(options: Readonly<CreateOptions> = {}): void {
     ids = 0;
     values = 0;
     events.length = 0;
+    bodyMenuLog = [];
     const count = options.rows ?? 1000;
     const columns = options.columns ?? 20;
     const columnDefs: readonly ColumnDef<Row>[] = Array.from({ length: columns }, (_, index) => ({
@@ -108,6 +114,48 @@ function create(options: Readonly<CreateOptions> = {}): void {
             (options.ariaLabelledBy !== undefined ? undefined : 'Interaction grid'),
         ariaLabelledBy: options.ariaLabelledBy,
         columnMenu: options.noMenu ? (false as const) : undefined,
+        bodyMenu:
+            options.bodyMenu === false
+                ? (false as const)
+                : options.bodyMenu
+                  ? {
+                        getMenuItems: ({
+                            params,
+                        }: Readonly<BodyMenuItemsInput<Row>>): readonly BodyMenuItemDef<Row>[] => {
+                            bodyMenuLog.push(
+                                `provider:${JSON.stringify(params.target)}:${params.isInSelection}`,
+                            );
+                            if (options.bodyMenu === 'empty') return [];
+                            if (options.bodyMenu === 'throwProvider')
+                                throw new Error('body provider failed');
+                            return [
+                                {
+                                    kind: 'custom',
+                                    name: 'Record target',
+                                    action: ({ target }): void => {
+                                        bodyMenuLog.push(`action:${JSON.stringify(target)}`);
+                                        if (options.bodyMenu === 'throwAction')
+                                            throw new Error('body action failed');
+                                    },
+                                },
+                                { kind: 'separator' },
+                                {
+                                    kind: 'custom',
+                                    name: 'Unavailable',
+                                    isDisabled: true,
+                                    action: (): void => undefined,
+                                },
+                                {
+                                    kind: 'custom',
+                                    name: 'Second action',
+                                    action: (): void => {
+                                        bodyMenuLog.push('second');
+                                    },
+                                },
+                            ];
+                        },
+                    }
+                  : undefined,
         columnGroups: options.groups
             ? [
                   {
@@ -690,6 +738,9 @@ const fixture = {
                   cellSelection: { mode: 'range' },
               })
             : new Grid(options);
+    },
+    get bodyMenuLog(): readonly string[] {
+        return [...bodyMenuLog];
     },
     get secondary(): Grid<Row> | null {
         return secondary;

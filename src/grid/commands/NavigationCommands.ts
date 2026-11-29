@@ -85,6 +85,8 @@ export class NavigationCommands<T extends object> {
     private readonly host: NavigationCommandsHost<T>;
     focusRowModelRevision = -1;
     private focusDataVersion = -1;
+    /** Set while `probeFocus` runs: `commitFocus` records the position instead of committing. */
+    private probe: { focus: Readonly<FocusPosition> | undefined } | null = null;
     private focusMappingVersion = -1;
     focusHierarchy: HierarchyAddressView<T> | null = null;
     focusAddress: Readonly<{
@@ -561,6 +563,22 @@ export class NavigationCommands<T extends object> {
         return this.commitFocus({ kind: 'header', colId }, normalized, source);
     }
 
+    /**
+     * Runs a focus command without committing it and returns the position it would commit, or
+     * undefined when it would not focus anything. Nothing is mutated, scrolled or emitted.
+     */
+    probeFocus(run: () => unknown): Readonly<FocusPosition> | undefined {
+        if (this.probe) throw new Error('Focus probes cannot nest');
+        const probe: { focus: Readonly<FocusPosition> | undefined } = { focus: undefined };
+        this.probe = probe;
+        try {
+            run();
+        } finally {
+            this.probe = null;
+        }
+        return probe.focus;
+    }
+
     commitFocus(
         focus: Readonly<FocusPosition>,
         options: Required<FocusOptions>,
@@ -568,6 +586,13 @@ export class NavigationCommands<T extends object> {
     ): boolean {
         if (focus?.kind === 'cell') {
             focus = this.normalizeSpanFocus(focus, this.host.getSpanProjection());
+        }
+        if (this.probe) {
+            this.probe.focus =
+                focus && this.host.hooks.canFocus?.(focus)
+                    ? Object.freeze({ ...focus })
+                    : undefined;
+            return true;
         }
         const pending =
             focus?.kind === 'region' ? null : this.host.prepareInteractionSource(source);

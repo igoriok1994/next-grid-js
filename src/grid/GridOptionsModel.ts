@@ -54,6 +54,7 @@ interface NormalizedGridOptionsBase<T extends object> {
     defaultColDef?: Readonly<BaseColumnDef<T>>;
     columnGroups?: readonly ColumnGroupDef[];
     columnMenu: false | Readonly<ColumnMenuOptions<T>>;
+    bodyMenu: false | Readonly<import('../types').BodyMenuOptions<T>>;
     rowHeight: number;
     detail?: GridOptions<T>['detail'];
     variableRowHeights: false | Readonly<RowHeightOptions<T>>;
@@ -147,13 +148,35 @@ export function normalizeGridOptions<T extends object>(
             typeof menu !== 'object' ||
             menu === null ||
             Array.isArray(menu) ||
-            Object.keys(menu).some((key) => key !== 'getItems') ||
-            (menu.getItems !== undefined && typeof menu.getItems !== 'function')
+            Object.keys(menu).some((key) => key !== 'getItems' && key !== 'getMenuItems') ||
+            (menu.getItems !== undefined && typeof menu.getItems !== 'function') ||
+            (menu.getMenuItems !== undefined && typeof menu.getMenuItems !== 'function')
         )
             throw new Error(
-                'Grid columnMenu must be false or an options record with an optional getItems callback',
+                'Grid columnMenu must be false or an options record with an optional getItems or getMenuItems callback',
+            );
+        if (menu.getItems !== undefined && menu.getMenuItems !== undefined)
+            throw new Error(
+                'Grid columnMenu accepts getItems or getMenuItems, not both: getItems appends to the built-in items, getMenuItems returns the complete list',
             );
         columnMenu = Object.freeze({ ...menu });
+    }
+
+    let bodyMenu: false | Readonly<import('../types').BodyMenuOptions<T>>;
+    if (options.bodyMenu === false) bodyMenu = false;
+    else {
+        const menu = options.bodyMenu === undefined ? {} : options.bodyMenu;
+        if (
+            typeof menu !== 'object' ||
+            menu === null ||
+            Array.isArray(menu) ||
+            Object.keys(menu).some((key) => key !== 'getMenuItems') ||
+            (menu.getMenuItems !== undefined && typeof menu.getMenuItems !== 'function')
+        )
+            throw new Error(
+                'Grid bodyMenu must be false or an options record with an optional getMenuItems callback',
+            );
+        bodyMenu = Object.freeze({ ...menu });
     }
 
     const hasRowData = options.rowData !== undefined;
@@ -390,6 +413,7 @@ export function normalizeGridOptions<T extends object>(
         defaultColDef: options.defaultColDef,
         columnGroups: options.columnGroups,
         columnMenu,
+        bodyMenu,
         rowHeight,
         variableRowHeights: heights === false ? false : Object.freeze({ ...heights }),
         rowHeightBounds: bounds,

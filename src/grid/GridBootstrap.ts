@@ -17,6 +17,8 @@ import { FooterInteractionController } from './FooterInteractionController.ts';
 import { ColumnResizeController } from './ColumnResizeController.ts';
 import { ColumnReorderController } from './ColumnReorderController.ts';
 import { ColumnMenuController, type ColumnMenuEntry } from './ColumnMenuController';
+import { BodyMenuController, type BodyMenuEntry } from './BodyMenuController';
+import type { BodyMenuTarget } from '../types';
 import { ColumnMeasurement } from '../rendering/ColumnMeasurement.ts';
 import { GridPresentationCoordinator } from './GridPresentationCoordinator';
 import { GridRenderPipeline } from './GridRenderPipeline';
@@ -85,6 +87,8 @@ export interface GridBootstrapHost<T extends object> {
     readonly clipboardController: GridOwner<T>['clipboardController'];
     readonly columnMenuCommands: GridOwner<T>['columnMenuCommands'];
     readonly columnMenuController: GridOwner<T>['columnMenuController'];
+    readonly bodyMenuCommands: GridOwner<T>['bodyMenuCommands'];
+    readonly bodyMenuController: GridOwner<T>['bodyMenuController'];
     readonly columnModel: GridOwner<T>['columnModel'];
     readonly columnReorderController: GridOwner<T>['columnReorderController'];
     readonly columnResizeController: GridOwner<T>['columnResizeController'];
@@ -330,10 +334,85 @@ export function createColumnMenuOptions<T extends object>(
         getDirection: (): 'ltr' | 'rtl' => grid.direction,
         requestFrame: (): void => grid.scheduleRender(),
         onReturnFocus: (id): void => grid.focusController.restoreHeaderFocus(id),
+        onReturnFocusTo: (element): void => {
+            if (element === grid.dom.gridRoot) grid.focusController.returnRootFocus();
+            else grid.commandPipeline.runDomFocus(() => element.focus({ preventScroll: true }));
+        },
         onOpen: (id): void => grid.focusController.captureHeaderAnchor(id),
         onError: (operation, id, cause): void => {
             if (!(cause instanceof GridValueError))
                 grid.commandPipeline.emitMenuError(operation, id, cause);
+        },
+    };
+}
+
+export function createBodyMenuOptions<T extends object>(
+    grid: GridBootstrapHost<T>,
+): ConstructorParameters<typeof BodyMenuController>[0] {
+    const pipeline = grid.commandPipeline;
+    const silent = { focusDom: false, ensureVisible: false } as const;
+    const probe = (run: () => unknown): Readonly<BodyMenuTarget> | null => {
+        try {
+            const focus = pipeline.probeFocus(run);
+            return focus && focus.kind !== 'header' ? focus : null;
+        } catch {
+            // A target that cannot be focused, for example during value processing, has no menu.
+            return null;
+        }
+    };
+    return {
+        container: grid.dom.gridContainer,
+        root: grid.dom.gridRoot,
+        hasItems: (): boolean => grid.bodyMenuCommands.hasItems(),
+        resolvePointerTarget: (row, cell): Readonly<BodyMenuTarget> | null => {
+            const colId = cell?.dataset.columnId;
+            const region = row.dataset.pinnedRegion;
+            if (region === 'top' || region === 'bottom') {
+                const rank = Number(row.dataset.pinnedRowIndex);
+                const pinned = pipeline.getPinnedRowsSnapshot()?.[region].rows[rank];
+                return pinned && colId
+                    ? probe(() =>
+                          pipeline.setFocusedRegionCell(pinned.address, colId, silent, 'ui'),
+                      )
+                    : null;
+            }
+            const displayIndex = Number(row.dataset.rowIndex);
+            if (!Number.isSafeInteger(displayIndex) || displayIndex < 0 || !colId) return null;
+            if (grid.focusVisibility.getFullWidthFocusAddress(displayIndex)) return null;
+            if (pipeline.getPivotView()) {
+                const pivotCell = pipeline.pivotCellAt(displayIndex, colId);
+                return pivotCell
+                    ? probe(() => pipeline.setFocusedPivotCell(pivotCell, silent, 'ui'))
+                    : null;
+            }
+            return probe(() =>
+                pipeline.setFocusedCell({ row: { displayIndex }, colId }, silent, 'ui'),
+            );
+        },
+        getKeyboardTarget: (): Readonly<BodyMenuTarget> | null => {
+            const focus = pipeline.getFocusPosition();
+            return focus && focus.kind !== 'header' ? focus : null;
+        },
+        getTargetElement: (target): HTMLElement | null =>
+            grid.focusVisibility.getBoundFocusTarget(target),
+        revealKeyboardTarget: (): void => grid.focusVisibility.enterNavigationFocus(true),
+        getItems: (target, isInSelection): readonly BodyMenuEntry[] =>
+            grid.bodyMenuCommands.getEntries(target, isInSelection),
+        getDirection: (): 'ltr' | 'rtl' => grid.direction,
+        requestFrame: (): void => grid.scheduleRender(),
+        returnFocus: (element): void => {
+            if (element === grid.dom.gridRoot) grid.focusController.returnRootFocus();
+            else pipeline.runDomFocus(() => element.focus({ preventScroll: true }));
+        },
+        onError: (operation, target, cause): void => {
+            if (cause instanceof GridValueError) return;
+            const colId =
+                target.kind === 'pivotResult'
+                    ? target.cell.column.colId
+                    : target.kind === 'fullWidth'
+                      ? undefined
+                      : target.colId;
+            pipeline.emitMenuError(operation, colId, cause);
         },
     };
 }
@@ -659,7 +738,9 @@ export function createFocusControllerOptions<T extends object>(
     return {
         root: grid.dom.gridRoot,
         ownedUiRoot: grid.dom.gridContainer,
-        isOwnedPopup: (target): boolean => grid.columnMenuController?.ownsTarget(target) ?? false,
+        isOwnedPopup: (target): boolean =>
+            (grid.columnMenuController?.ownsTarget(target) ?? false) ||
+            (grid.bodyMenuController?.ownsTarget(target) ?? false),
         ariaLabel: normalized.ariaLabel,
         getRegionControl: (position): HTMLElement | null =>
             Array.from(
@@ -1198,6 +1279,7 @@ export function createRenderPipelineOptions<T extends object>(
         edit: grid.editController,
         selection: grid.selectionController,
         menu: grid.columnMenuController,
+        bodyMenu: grid.bodyMenuController,
         rowSelectionEnabled: grid.rowSelectionOptions !== false,
         cellSelectionEnabled: grid.cellSelectionEnabled,
         getCheckboxColumnId: (): string | null => grid.focusVisibility.getCheckboxColumnId(),

@@ -1,4 +1,5 @@
 import type {
+    ColumnMenuBuiltinId,
     ColumnMenuItem,
     ColumnPin,
     ColumnStateItem,
@@ -13,8 +14,23 @@ export type ColumnMenuCommand =
     | Readonly<{ type: 'fit'; colIds: readonly string[] }>
     | Readonly<{ type: 'showAll' | 'reset' }>;
 
+/** Column menu built-in ids in their default order. */
+export const COLUMN_MENU_BUILTIN_IDS: readonly ColumnMenuBuiltinId[] = Object.freeze([
+    'sort-asc',
+    'sort-desc',
+    'clear-sort',
+    'hide',
+    'show-all',
+    'pin-start',
+    'pin-end',
+    'unpin',
+    'autosize',
+    'fit',
+    'reset',
+]);
+
 export interface BuiltinMenuItem {
-    readonly key: string;
+    readonly key: ColumnMenuBuiltinId;
     readonly name: string;
     readonly isDisabled: boolean;
     readonly command: ColumnMenuCommand;
@@ -37,7 +53,7 @@ export function createBuiltinMenuItems(context: Readonly<MenuContext>): readonly
     if (!column) throw new Error(`Unknown menu column "${colId}"`);
     const sortDisabled = !context.isClientSide || !context.isSortable;
     const item = (
-        key: string,
+        key: ColumnMenuBuiltinId,
         name: string,
         isDisabled: boolean,
         command: ColumnMenuCommand,
