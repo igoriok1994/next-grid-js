@@ -2,6 +2,7 @@
     "name": "next-grid-js",
     "version": "0.1.0",
     "description": "High-performance TypeScript data grid with DOM recycling virtualization",
+    "license": "MIT",
     "type": "module",
     "main": "dist/next-grid-js.umd.cjs",
     "module": "dist/next-grid-js.js",
