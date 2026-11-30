@@ -244,6 +244,13 @@ export class Grid<T extends object> implements GridApi<T> {
     private dataExporter: GridDataExport<T> | null = null;
     private readonly footerExport: Readonly<NormalizedDataExportOptions> | false;
     private footerExportBusy = false;
+    /** The export the footer button and the body menu items run, with the footer options. */
+    private readonly exportMenu: Readonly<{
+        formats: readonly DataExportFormat[];
+        loaded: boolean;
+        isAvailable: () => boolean;
+        run: (format: DataExportFormat) => void;
+    }>;
     private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
     private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
@@ -317,6 +324,13 @@ export class Grid<T extends object> implements GridApi<T> {
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
         this.footerExport = normalized.dataExport;
+        this.exportMenu = Object.freeze({
+            formats: normalized.dataExport ? normalized.dataExport.formats : [],
+            loaded: options.rowModelType !== undefined,
+            isAvailable: (): boolean =>
+                !this.footerExportBusy && !this.commandPipeline.getPivotView(),
+            run: (format: DataExportFormat): void => this.runUiExport(format),
+        });
         const footerExportConfig: Readonly<FooterExportConfig> | undefined = normalized.dataExport
             ? Object.freeze({
                   formats: normalized.dataExport.formats,
@@ -606,7 +620,7 @@ export class Grid<T extends object> implements GridApi<T> {
         });
         this.footerInteractionController = new FooterInteractionController({
             ...createFooterInteractionOptions(this.moduleHost),
-            onExport: (format): void => this.runFooterExport(format),
+            onExport: (format): void => this.runUiExport(format as DataExportFormat),
         });
         this.columnResizeController = new ColumnResizeController(
             createColumnResizeOptions(this.moduleHost),
@@ -1090,14 +1104,17 @@ export class Grid<T extends object> implements GridApi<T> {
         return result;
     }
 
-    /** The footer Export button: one export at a time, failures reported as grid errors. */
-    private runFooterExport(format: string): void {
-        const options = this.footerExport;
-        if (!options || this.footerExportBusy) return;
+    /**
+     * The footer Export button and the body menu export items: one export at a time with the
+     * footer options, failures reported as grid errors.
+     */
+    private runUiExport(format: DataExportFormat): void {
+        const options: Partial<NormalizedDataExportOptions> = this.footerExport || {};
+        if (this.footerExportBusy) return;
         this.footerExportBusy = true;
         this.footerRenderer.setExportBusy(true);
         this.downloadExport({
-            format: format as DataExportRequest['format'],
+            format,
             ...(options.values === undefined ? {} : { values: options.values }),
             ...(options.csv === undefined ? {} : { csv: options.csv }),
             ...(options.fileName === undefined ? {} : { fileName: options.fileName }),
@@ -1759,6 +1776,9 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             get bodyMenuOptions(): Grid<T>['bodyMenuOptions'] {
                 return grid.bodyMenuOptions;
+            },
+            get exportMenu(): Grid<T>['exportMenu'] {
+                return grid.exportMenu;
             },
             get columnModel(): Grid<T>['columnModel'] {
                 return grid.columnModel;

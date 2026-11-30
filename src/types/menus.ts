@@ -59,8 +59,20 @@ export interface BodyMenuParams<T extends object> {
  *   default list.
  * - `paste`: into the selection when the target is inside it, otherwise starting at the target
  *   cell.
+ * - `export-csv`, `export-xlsx`, `export-json`, `export-markdown`: download the grid's rows in
+ *   that format with the footer's export options, as the footer Export button does. With
+ *   `dataExport`, the formats it offers follow the clipboard items in the default list. They do
+ *   not depend on the target and are disabled in pivot mode and while an export runs.
  */
-export type BodyMenuBuiltinId = 'copy' | 'copy-row' | 'copy-with-headers' | 'paste';
+export type BodyMenuBuiltinId =
+    | 'copy'
+    | 'copy-row'
+    | 'copy-with-headers'
+    | 'paste'
+    | 'export-csv'
+    | 'export-xlsx'
+    | 'export-json'
+    | 'export-markdown';
 
 export type BodyMenuItemDef<T extends object> = MenuItemDef<BodyMenuBuiltinId, BodyMenuParams<T>>;
 

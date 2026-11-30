@@ -10,7 +10,7 @@ interface Row {
     amount: number;
     path?: readonly string[];
 }
-type Mode = 'flat' | 'grouped' | 'tree' | 'remote' | 'footer' | 'large';
+type Mode = 'flat' | 'grouped' | 'tree' | 'remote' | 'footer' | 'menu' | 'byId' | 'large';
 
 async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
     await page.goto('/interaction-grid.html');
@@ -76,8 +76,25 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
             ...(mode === 'tree'
                 ? { treeData: { getDataPath: (row: Row): readonly string[] => row.path! } }
                 : {}),
-            ...(mode === 'footer'
-                ? { dataExport: { formats: ['csv', 'json', 'xlsx'], fileName: 'people' } }
+            ...(mode === 'footer' || mode === 'menu'
+                ? {
+                      dataExport: {
+                          formats: ['csv', 'json', 'xlsx'],
+                          fileName: 'people',
+                          values: 'raw',
+                      },
+                      clipboard: mode === 'menu' ? {} : false,
+                  }
+                : {}),
+            ...(mode === 'byId'
+                ? {
+                      bodyMenu: {
+                          getMenuItems: (): readonly {
+                              kind: 'builtin';
+                              id: 'export-markdown';
+                          }[] => [{ kind: 'builtin', id: 'export-markdown' }],
+                      },
+                  }
                 : {}),
             columnDefs: [
                 { key: 'id', name: 'Id', width: 90, pinned: 'end' },
@@ -327,6 +344,65 @@ test('Excel export writes typed cells in a valid package', async ({ page }) => {
         '<c r="B5" t="inlineStr"><is><t>=HYPERLINK(&quot;x&quot;)</t></is></c>',
     );
     expect(sheet).toContain('<c r="D5" t="inlineStr"><is><t>r3</t></is></c>');
+});
+
+async function downloadText(page: Page, click: () => Promise<void>): Promise<[string, string]> {
+    const [download] = await Promise.all([page.waitForEvent('download'), click()]);
+    const text = await (await import('node:fs/promises')).readFile(await download.path(), 'utf8');
+    return [download.suggestedFilename(), text];
+}
+
+test('body menu export items follow the footer formats and write the same file', async ({
+    page,
+}) => {
+    await setup(page, 'menu');
+    const target = page.locator(
+        '.grid-row[role="row"][data-row-index="2"] .grid-cell[data-column-id="name"]',
+    );
+    await target.click({ button: 'right' });
+    const menu = page.getByRole('menu');
+    // Clipboard items first, then a separator and the footer's formats in its order.
+    expect(
+        await menu.evaluate((node) =>
+            Array.from(node.children)
+                .filter((child) => !(child as HTMLElement).hidden)
+                .map((child) => child.textContent || child.getAttribute('role')),
+        ),
+    ).toEqual([
+        'Copy cell',
+        'Copy row',
+        'Paste',
+        'separator',
+        'Export as CSV',
+        'Export as JSON',
+        'Export as Excel',
+    ]);
+    const [menuName, menuText] = await downloadText(page, () =>
+        page.getByRole('menuitem', { name: 'Export as CSV' }).click(),
+    );
+    await expect(menu).toHaveCount(0);
+    const footer = page.locator('.grid-footer');
+    const [footerName, footerText] = await downloadText(page, () =>
+        footer.locator('.grid-export-button').click(),
+    );
+    // The same options give the same file: name and content, raw values included.
+    expect(menuName).toBe('people.csv');
+    expect(footerName).toBe(menuName);
+    expect(footerText).toBe(menuText);
+    expect(menuText).toContain('North,"Name, 2",20,r2');
+});
+
+test('an export item referenced by id works without the footer control', async ({ page }) => {
+    await setup(page, 'byId');
+    await expect(page.locator('.grid-export')).toHaveCount(0);
+    await page
+        .locator('.grid-row[role="row"][data-row-index="1"] .grid-cell[data-column-id="name"]')
+        .click({ button: 'right' });
+    const [name, text] = await downloadText(page, () =>
+        page.getByRole('menuitem', { name: 'Export as Markdown' }).click(),
+    );
+    expect(name).toBe('export.md');
+    expect(text.split('\n')[0]).toBe('| Team | Name | Amount | Id |');
 });
 
 test('without dataExport the footer has no Export control', async ({ page }) => {
