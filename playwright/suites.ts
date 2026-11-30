@@ -76,6 +76,7 @@ const definitions = {
             'pinned-grid.spec.ts',
             'column-groups.spec.ts',
             'column-menu.spec.ts',
+            'header-focus-outline.spec.ts',
         ],
         engines: ALL,
         server: { type: 'fixtures', port: 6007 },

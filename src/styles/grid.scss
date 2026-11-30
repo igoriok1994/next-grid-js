@@ -96,6 +96,13 @@
     outline-color: var(--next-grid-focus-color, #1a73e8);
 }
 
+// A header that has logical focus after pointer use, for example after a column menu item was
+// clicked, shows no outline. The next key restores it, so keyboard users always see focus.
+// Forced colors keep this rule: their block below only changes the outline color.
+.grid-container .grid-pointer-modality .grid-header-cell.grid-focus-active {
+    outline: none;
+}
+
 .grid-container .grid-row .grid-cell.grid-cell-selected.grid-focus-active {
     outline-color: var(--next-grid-focus-color, #1a73e8);
 }

@@ -44,6 +44,13 @@ export interface GridFocusControllerOptions {
     readonly focusElement?: (element: HTMLElement) => void;
 }
 
+/**
+ * Set on the navigation root after a pointer press and removed by the next key. Header focus
+ * reached with the pointer then has no outline; keyboard focus keeps it.
+ */
+const POINTER_MODALITY = 'grid-pointer-modality';
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph']);
+
 /** DOM ownership only; logical focus, visibility and scheduling belong to their existing owners. */
 export class GridFocusController {
     private options: GridFocusControllerOptions | null;
@@ -72,6 +79,12 @@ export class GridFocusController {
         else options.root.setAttribute('aria-label', options.ariaLabel ?? 'Data grid');
         options.root.addEventListener('mousedown', this.onPointerPress, true);
         options.root.addEventListener('mouseup', this.onPointerRelease, true);
+        (options.ownedUiRoot ?? options.root).addEventListener(
+            'mousedown',
+            this.onModalityPress,
+            true,
+        );
+        (options.ownedUiRoot ?? options.root).addEventListener('keydown', this.onModalityKey, true);
         options.root.addEventListener('focus', this.onFocus);
         options.root.addEventListener('blur', this.onBlur);
         options.root.addEventListener('keydown', this.onContentKey);
@@ -378,6 +391,17 @@ export class GridFocusController {
         this.clearDescendant();
         options.root.removeEventListener('mousedown', this.onPointerPress, true);
         options.root.removeEventListener('mouseup', this.onPointerRelease, true);
+        (options.ownedUiRoot ?? options.root).removeEventListener(
+            'mousedown',
+            this.onModalityPress,
+            true,
+        );
+        (options.ownedUiRoot ?? options.root).removeEventListener(
+            'keydown',
+            this.onModalityKey,
+            true,
+        );
+        options.root.classList.remove(POINTER_MODALITY);
         options.root.removeEventListener('focus', this.onFocus);
         options.root.removeEventListener('blur', this.onBlur);
         options.root.removeEventListener('keydown', this.onContentKey);
@@ -514,6 +538,17 @@ export class GridFocusController {
         this.pointerEntry = true;
     };
 
+    /** Any press inside the grid, including its menus, makes pointer the input modality. */
+    private readonly onModalityPress = (): void => {
+        this.options?.root.classList.add(POINTER_MODALITY);
+    };
+
+    /** A key other than a lone modifier returns visible focus to keyboard users. */
+    private readonly onModalityKey = (event: KeyboardEvent): void => {
+        if (MODIFIER_KEYS.has(event.key)) return;
+        this.options?.root.classList.remove(POINTER_MODALITY);
+    };
+
     private readonly onPointerRelease = (): void => {
         this.pointerEntry = false;
     };
@@ -523,6 +558,9 @@ export class GridFocusController {
         if (!options) return;
         const pointer = this.pointerEntry;
         this.pointerEntry = false;
+        // An entry without a press, such as Tab from outside, is keyboard focus. A handoff, such
+        // as a menu returning focus after a click, keeps the current modality.
+        if (!pointer && !this.explicitFocus) options.root.classList.remove(POINTER_MODALITY);
         if (!this.explicitFocus) {
             this.regionControl = undefined;
             this.pendingRegionControl = false;

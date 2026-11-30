@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { join } from 'node:path';
 import { parseArguments, planRuns, playwrightArguments, specFilter } from '../playwright/runner.ts';
+import { suites } from '../playwright/suites.ts';
 
 test('runner keeps the values of Playwright options apart from suites and spec filters', () => {
     const options = parseArguments([
@@ -96,9 +97,12 @@ test('runner gives every engine and batch its own run id', () => {
     const { runs } = planRuns(parseArguments(['columns', 'regression', '--engines=all']));
     const ids = runs.map(({ suite, id }) => `${suite}/${id}`);
     assert.equal(new Set(ids).size, ids.length);
+    // Batches of the default four specs, numbered from one.
+    const batches = Math.ceil(suites.columns.specs.length / 4);
+    assert.ok(batches > 1);
     assert.deepEqual(
         ids.filter((id) => id.startsWith('columns/chromium')),
-        ['columns/chromium-batch1', 'columns/chromium-batch2'],
+        Array.from({ length: batches }, (_, index) => `columns/chromium-batch${index + 1}`),
     );
     assert.ok(ids.includes('regression/chromium'));
 });
