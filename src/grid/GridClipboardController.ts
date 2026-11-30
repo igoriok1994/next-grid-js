@@ -20,6 +20,7 @@ import {
     type ClipboardTargets,
 } from '../data/clipboard/ClipboardTargets.ts';
 import { decodeTsv, encodeTsv } from '../data/clipboard/TsvCodec.ts';
+import type { ClipboardFeedback } from './GridClipboardFeedback.ts';
 
 interface Options<T extends object> {
     readonly root: HTMLElement;
@@ -27,6 +28,8 @@ interface Options<T extends object> {
     readonly commands: GridCommandPipeline<T>;
     readonly columns: ColumnModel<T>;
     readonly values: ValueService<T>;
+    /** Receives completed keyboard and menu operations; API calls give no feedback. */
+    readonly feedback?: (feedback: Readonly<ClipboardFeedback>) => void;
 }
 interface Packet {
     readonly targets: Readonly<ClipboardTargets>;
@@ -41,6 +44,8 @@ interface CopyPacket extends Packet {
 interface RegionCopyPacket {
     readonly kind: 'region';
     readonly text: string;
+    /** Copied cells; 0 when a pivot copy does not count them. */
+    readonly count: number;
 }
 const PINNED_READONLY: Readonly<CellMutationResult> = Object.freeze({
     status: 'readonly',
@@ -177,10 +182,13 @@ export class GridClipboardController<T extends object> {
             return Promise.resolve(null);
         }
         if (!packet) return Promise.resolve(null);
-        const text = packet.text;
+        const copied = packet;
         // The write reports its own failure as a clipboardWrite error.
-        return this.write(text, 'ui').then(
-            () => text,
+        return this.write(copied.text, 'ui').then(
+            () => {
+                this.notifyCopy(copied, 'copy');
+                return copied.text;
+            },
             () => null,
         );
     }
@@ -230,12 +238,18 @@ export class GridClipboardController<T extends object> {
             try {
                 text = await this.read('ui');
             } catch {
-                // A refused or failed read is reported as a clipboardRead error.
+                // A refused or failed read is reported as a clipboardRead error; the hint tells
+                // the user that the keyboard shortcut still works.
+                this.notify({ kind: 'readBlocked' });
                 return null;
             }
-            if (!this.options || !this.current(packet)) return Object.freeze({ status: 'stale' });
+            if (!this.options || !this.current(packet)) {
+                this.notify({ kind: 'stale' });
+                return Object.freeze({ status: 'stale' });
+            }
             const result = this.pastePacket(packet, text, 'ui');
             this.feedback(result);
+            this.notifyPaste(result);
             return result;
         } catch (error) {
             this.nativeError('clipboardData', error);
@@ -383,7 +397,7 @@ export class GridClipboardController<T extends object> {
                     options.config.maxTextLength,
                     menuTarget,
                 );
-                return text === null ? null : Object.freeze({ kind: 'region', text });
+                return text === null ? null : Object.freeze({ kind: 'region', text, count: 0 });
             }
             const focus = request ? request.target : options.commands.getFocusPosition();
             if (focus?.kind === 'region') {
@@ -394,6 +408,7 @@ export class GridClipboardController<T extends object> {
                 );
                 return Object.freeze({
                     kind: 'region',
+                    count: colIds.length,
                     text: encodeTsv(
                         request?.headers ? [this.headerNames(colIds), values] : [values],
                         options.config.maxCells,
@@ -607,6 +622,42 @@ export class GridClipboardController<T extends object> {
             );
     }
 
+    private notify(feedback: Readonly<ClipboardFeedback>): void {
+        const sink = this.options?.feedback;
+        if (!sink) return;
+        try {
+            sink(feedback);
+        } catch {
+            // Feedback is presentation only; it never fails the operation that produced it.
+        }
+    }
+
+    private notifyCopy(packet: CopyPacket | RegionCopyPacket, kind: 'copy' | 'cut'): void {
+        if (packet.kind === 'region') {
+            this.notify({ kind, cells: [], count: packet.count });
+            return;
+        }
+        const cells = packet.targets.cells.map((cell) => ({
+            displayIndex: cell.displayIndex,
+            colId: cell.colId,
+        }));
+        this.notify({ kind, cells, count: cells.length });
+    }
+
+    private notifyPaste(result: Readonly<CellMutationResult>): void {
+        if (result.status === 'stale') this.notify({ kind: 'stale' });
+        else if ('changes' in result) {
+            if (!this.options) return;
+            const context = this.context();
+            const cells: { displayIndex: number; colId: string }[] = [];
+            for (const change of result.changes) {
+                const displayIndex = context.getDisplayIndexById(change.rowId);
+                if (displayIndex !== undefined) cells.push({ displayIndex, colId: change.colId });
+            }
+            this.notify({ kind: 'paste', cells, count: result.changes.length });
+        } else this.notify({ kind: 'rejected', message: result.message });
+    }
+
     private nativeError(operation: ClipboardOperation, error: unknown): void {
         if (error instanceof AggregateError) throw error;
         if (!(error instanceof GridValueError || error instanceof RowIdentityError))
@@ -620,6 +671,7 @@ export class GridClipboardController<T extends object> {
             if (event.type !== 'copy' && this.isRegionFocus()) {
                 event.preventDefault();
                 this.feedback(PINNED_READONLY);
+                this.notifyPaste(PINNED_READONLY);
                 return;
             }
             const data = event.clipboardData;
@@ -632,7 +684,9 @@ export class GridClipboardController<T extends object> {
                 const text = data.getData('text/plain');
                 operation = 'clipboardData';
                 event.preventDefault();
-                this.feedback(this.pastePacket(packet, text, 'ui'));
+                const result = this.pastePacket(packet, text, 'ui');
+                this.feedback(result);
+                this.notifyPaste(result);
             } else {
                 const packet = this.copyPacket(undefined, 'ui', event.type === 'cut');
                 if (!packet) return;
@@ -640,8 +694,12 @@ export class GridClipboardController<T extends object> {
                 data.setData('text/plain', packet.text);
                 operation = 'clipboardData';
                 event.preventDefault();
-                if (event.type === 'cut' && packet.kind === 'body')
-                    this.feedback(this.clear(packet, 'cut'));
+                if (event.type === 'cut' && packet.kind === 'body') {
+                    const result = this.clear(packet, 'cut');
+                    this.feedback(result);
+                    if (result.status === 'applied' || result.status === 'unchanged')
+                        this.notifyCopy(packet, 'cut');
+                } else this.notifyCopy(packet, 'copy');
             }
         } catch (error) {
             this.nativeError(operation, error);

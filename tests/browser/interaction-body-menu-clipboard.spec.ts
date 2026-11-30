@@ -263,3 +263,143 @@ test('without clipboard a body right-click keeps the native menu', async ({ page
     expect(await page.evaluate(() => Reflect.get(window, 'lastPrevented'))).toBe(false);
     await expect(page.getByRole('menu')).toHaveCount(0);
 });
+
+/** Dispatches a native clipboard event on the grid root, as Ctrl+C or Ctrl+V would. */
+async function native(page: Page, type: 'copy' | 'cut' | 'paste', text = ''): Promise<void> {
+    await page.evaluate(
+        ({ type, text }) => {
+            const event = new ClipboardEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                clipboardData: new DataTransfer(),
+            });
+            event.clipboardData!.setData('text/plain', text);
+            document.querySelector('.grid-interaction-root')!.dispatchEvent(event);
+        },
+        { type, text },
+    );
+}
+
+const status = (page: Page): Locator => page.locator('.grid-clipboard-status');
+const flashed = (page: Page, name: 'copied' | 'pasted'): Locator =>
+    page.locator(`.grid-cell.grid-cell-${name}`);
+
+test('keyboard copy flashes the copied cells, announces them and clears', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setCellRange(
+            { row: { displayIndex: 1 }, colId: 'text' },
+            { row: { displayIndex: 2 }, colId: 'value' },
+        );
+    });
+    await native(page, 'copy');
+    await expect(flashed(page, 'copied')).toHaveCount(4);
+    await expect(cell(page, 1, 'text')).toHaveClass(/grid-cell-copied/);
+    await expect(status(page)).toHaveText(/^Copied 4 cells/);
+    await expect(status(page)).toHaveAttribute('role', 'status');
+    // The announcement is for assistive technology only.
+    await expect(status(page)).not.toHaveClass(/grid-clipboard-hint/);
+    await expect(flashed(page, 'copied')).toHaveCount(0, { timeout: 3000 });
+});
+
+test('menu paste flashes the changed cells; rejected and stale pastes do not', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        (Reflect.get(window, 'clipboardIo') as Io).read = 'X\t5';
+    });
+    await menu(page, cell(page, 3, 'text'));
+    await item(page, 'Paste').click();
+    await expect(flashed(page, 'pasted')).toHaveCount(2);
+    await expect(cell(page, 3, 'value')).toHaveClass(/grid-cell-pasted/);
+    await expect(status(page)).toHaveText(/^Pasted 2 cells/);
+    await expect(flashed(page, 'pasted')).toHaveCount(0, { timeout: 3000 });
+
+    // A keyboard paste into a readonly column is rejected.
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setFocusedCell({ row: { displayIndex: 2 }, colId: 'id' });
+    });
+    await native(page, 'paste', 'nope');
+    await expect(status(page)).toHaveText(/^Nothing pasted: /);
+    await expect(flashed(page, 'pasted')).toHaveCount(0);
+
+    // A menu paste whose rows change during the read is stale.
+    await page.evaluate(() => {
+        (Reflect.get(window, 'clipboardIo') as Io).holdRead = true;
+    });
+    await menu(page, cell(page, 1, 'text'));
+    await item(page, 'Paste').click();
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setRowData([{ id: 'n0', text: 'New', value: 1 }]);
+        (Reflect.get(window, 'clipboardIo') as Io).resolveRead!('Stale');
+    });
+    await expect(status(page)).toHaveText(/^Nothing pasted: the grid changed/);
+    await expect(flashed(page, 'pasted')).toHaveCount(0);
+});
+
+test('a blocked menu read shows a visible hint to use the keyboard', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        (Reflect.get(window, 'clipboardIo') as Io).deny = true;
+    });
+    await menu(page, cell(page, 1, 'text'));
+    await item(page, 'Paste').click();
+    await expect(status(page)).toHaveClass(/grid-clipboard-hint/);
+    await expect(status(page)).toBeVisible();
+    await expect(status(page)).toHaveText(/(Ctrl\+V|⌘V) to paste/);
+    // The hint does not block the grid.
+    expect(await status(page).evaluate((node) => getComputedStyle(node).pointerEvents)).toBe(
+        'none',
+    );
+});
+
+test('the flash follows the row identity when rows move or recycle', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'text' });
+    });
+    await native(page, 'copy');
+    await expect(cell(page, 1, 'text')).toHaveClass(/grid-cell-copied/);
+    // Row r1 moves to display index 3; the node at index 1 now shows another row.
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setRowData(
+            ['r0', 'r2', 'r3', 'r1', 'r4'].map((id) => ({
+                id,
+                text: `T${id.slice(1)}`,
+                value: Number(id.slice(1)),
+            })),
+        );
+    });
+    await expect(cell(page, 3, 'text')).toHaveText('T1');
+    await expect(cell(page, 3, 'text')).toHaveClass(/grid-cell-copied/);
+    await expect(cell(page, 1, 'text')).not.toHaveClass(/grid-cell-copied/);
+    await expect(flashed(page, 'copied')).toHaveCount(1);
+});
+
+test('reduced motion keeps a static mark, and destroy removes all feedback', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await setup(page);
+    await native(page, 'copy');
+    const copied = cell(page, 0, 'id');
+    await expect(copied).toHaveClass(/grid-cell-copied/);
+    expect(await copied.evaluate((node) => getComputedStyle(node).animationName)).toBe('none');
+    expect(await copied.evaluate((node) => getComputedStyle(node).boxShadow)).not.toBe('none');
+    await page.evaluate(() => (Reflect.get(window, 'clipboardProbe') as Probe).grid.destroy());
+    await expect(status(page)).toHaveCount(0);
+    await expect(flashed(page, 'copied')).toHaveCount(0);
+});
+
+test('programmatic clipboard calls give no feedback', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(async () => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        await p.grid.copyToClipboard();
+        p.grid.pasteFromText('7');
+    });
+    await expect(status(page)).toHaveText('');
+    await expect(page.locator('.grid-cell-copied, .grid-cell-pasted')).toHaveCount(0);
+});

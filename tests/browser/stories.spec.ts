@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 
+/** The story's own status; the grid's clipboard announcer is a status element too. */
+const storyStatus = (page: Page): Locator =>
+    page.getByRole('status').and(page.locator(':not(.grid-clipboard-status)'));
+
 for (const theme of ['light', 'dark']) {
     test(`WP8 Server Pivot story (${theme})`, async ({ page }, info) => {
         await openStory(page, 'grid-pivot--server-pivot', theme);
@@ -659,9 +663,9 @@ for (const theme of ['light', 'dark']) {
             await page.getByRole('button', { name: 'Save state', exact: true }).click();
             await page.getByRole('button', { name: 'Expand all', exact: true }).click();
             await page.getByRole('button', { name: 'Select visible data', exact: true }).click();
-            await expect(page.getByRole('status')).toContainText('600 selected');
+            await expect(storyStatus(page)).toContainText('600 selected');
             await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
-            await expect(page.getByRole('status')).toContainText('0 selected');
+            await expect(storyStatus(page)).toContainText('0 selected');
             await page.getByRole('button', { name: 'Autosize', exact: true }).click();
             await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
             await page.getByRole('searchbox', { name: 'Search sales' }).fill('no sales match this');
@@ -1425,11 +1429,11 @@ for (const theme of ['light', 'dark'] as const) {
         await page.getByRole('button', { name: 'Select shipment note' }).click();
         await expect(first).toHaveAttribute('aria-selected', 'true');
         await page.getByRole('button', { name: 'Copy selection' }).click();
-        await expect(page.getByRole('status')).toHaveText('Updated loading window');
+        await expect(storyStatus(page)).toHaveText('Updated loading window');
         await page.getByRole('button', { name: 'Fill next shipment' }).click();
         await expect(second).toHaveText('Updated loading window');
         await page.getByRole('button', { name: 'Try invalid span' }).click();
-        await expect(page.getByRole('status')).toHaveText('Invalid span rejected');
+        await expect(storyStatus(page)).toHaveText('Invalid span rejected');
         await expect(first).toHaveAttribute('aria-colspan', '6');
     });
 }
@@ -1939,7 +1943,7 @@ test('column state story demonstrates legacy constructor, partial patch and full
     await page.getByRole('button', { name: 'Restore', exact: true }).click();
     await expect(page.locator('.grid-header-cell[data-column-id="quantity"]')).toHaveCount(1);
     await expect(page.getByRole('combobox', { name: 'Product width' })).toHaveValue('flex');
-    await expect(page.getByRole('status')).toBeEmpty();
+    await expect(storyStatus(page)).toBeEmpty();
 });
 
 test('filter stories apply, clear, and restore state', async ({ page }) => {
@@ -2049,7 +2053,7 @@ for (const theme of ['light', 'dark']) {
                 )
                 .toBeLessThanOrEqual(375);
             await expect(page.locator('.grid-row[role="row"][data-row-index="0"]')).toBeVisible();
-            await expect(page.getByRole('status')).toBeEmpty();
+            await expect(storyStatus(page)).toBeEmpty();
             await testInfo.attach(`pins-${direction}-${theme}-mobile.png`, {
                 body: await page.screenshot(),
                 contentType: 'image/png',
@@ -2199,7 +2203,7 @@ for (const theme of ['light', 'dark']) {
             contentType: 'image/png',
         });
         await page.getByRole('menuitem', { name: 'Fail custom action', exact: true }).click();
-        await expect(page.getByRole('status')).toHaveText('Custom action failed');
+        await expect(storyStatus(page)).toHaveText('Custom action failed');
         await page.getByRole('button', { name: 'Column menu for ID', exact: true }).click();
         await page.getByRole('menuitem', { name: 'Hide with custom action', exact: true }).click();
         await expect(page.locator('.grid-header-cell[data-column-id="id"]')).toHaveCount(0);
@@ -2273,7 +2277,7 @@ for (const theme of ['light', 'dark']) {
         await expect(menu.getByRole('menuitem', { name: 'Paste' })).toBeDisabled();
         await expect(target).toHaveClass(/grid-menu-target/);
         await menu.getByRole('menuitem', { name: 'Show target', exact: true }).click();
-        await expect(page.getByRole('status')).toContainText('column name');
+        await expect(storyStatus(page)).toContainText('column name');
         await expect(target).not.toHaveClass(/grid-menu-target/);
         expect(errors).toEqual([]);
     });
@@ -2300,9 +2304,9 @@ for (const theme of ['light', 'dark']) {
         );
         await page.getByRole('button', { name: 'Fit', exact: true }).click();
         await expect(page.getByRole('combobox', { name: 'Product width' })).toHaveValue('fixed');
-        await expect(page.getByRole('status')).toBeEmpty();
+        await expect(storyStatus(page)).toBeEmpty();
         await page.getByRole('button', { name: 'Autosize', exact: true }).click();
-        await expect(page.getByRole('status')).toBeEmpty();
+        await expect(storyStatus(page)).toBeEmpty();
         await expect(page.locator('.grid-column-measurement')).toHaveCount(0);
         await testInfo.attach(`columns-${theme}.png`, {
             body: await page.screenshot(),
@@ -2317,7 +2321,7 @@ for (const theme of ['light', 'dark']) {
             )
             .toBeLessThanOrEqual(375);
         await page.getByRole('button', { name: 'Fit', exact: true }).click();
-        await expect(page.getByRole('status')).toBeEmpty();
+        await expect(storyStatus(page)).toBeEmpty();
         await testInfo.attach(`columns-${theme}-mobile.png`, {
             body: await page.screenshot(),
             contentType: 'image/png',

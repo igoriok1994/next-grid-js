@@ -152,6 +152,7 @@ import { GridFocusController } from './GridFocusController';
 import { RowHoverController } from './RowHoverController';
 import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
+import { GridClipboardFeedback } from './GridClipboardFeedback.ts';
 import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController } from './GridSelectionController';
@@ -234,6 +235,7 @@ export class Grid<T extends object> implements GridApi<T> {
     private editController: GridEditController<T> | null = null;
     private transactionQueue: GridTransactionQueue<T> | null = null;
     private clipboardController: GridClipboardController<T> | null = null;
+    private clipboardFeedback: GridClipboardFeedback | null = null;
     private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
     private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
@@ -715,14 +717,24 @@ export class Grid<T extends object> implements GridApi<T> {
             this.editController = new GridEditController(
                 createEditControllerOptions(this.moduleHost),
             );
-        if (normalized.clipboard !== false)
+        if (normalized.clipboard !== false) {
+            const feedback = new GridClipboardFeedback({
+                container: this.container,
+                root: this.dom.gridRoot,
+                getRowKey: (displayIndex): string | undefined =>
+                    this.commandPipeline.getCellGestureRowKey(displayIndex),
+                requestFrame: (): void => this.scheduleRender(),
+            });
+            this.clipboardFeedback = feedback;
             this.clipboardController = new GridClipboardController({
                 root: this.dom.gridRoot,
                 config: normalized.clipboard,
                 commands: this.commandPipeline,
                 columns: this.columnModel,
                 values: this.valueService,
+                feedback: (event): void => feedback.show(event),
             });
+        }
         const historyEnabled = normalized.history !== false;
         const fillEnabled = normalized.fill !== false;
         this.keyboardController = new GridKeyboardController(
@@ -1456,6 +1468,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.transactionQueue = null;
         this.clipboardController?.destroy();
         this.clipboardController = null;
+        this.clipboardFeedback?.destroy();
+        this.clipboardFeedback = null;
         let editCleanupError: unknown;
         try {
             this.editController?.destroy();
@@ -1937,6 +1951,9 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             get cellSelectionEnabled(): Grid<T>['cellSelectionEnabled'] {
                 return grid.cellSelectionEnabled;
+            },
+            get clipboardFeedback(): Grid<T>['clipboardFeedback'] {
+                return grid.clipboardFeedback;
             },
             get clipboardController(): Grid<T>['clipboardController'] {
                 return grid.clipboardController;

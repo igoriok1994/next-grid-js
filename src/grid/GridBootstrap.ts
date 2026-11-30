@@ -85,6 +85,7 @@ export interface GridBootstrapHost<T extends object> {
     readonly assertActive: GridOwner<T>['assertActive'];
     readonly cellSelectionEnabled: GridOwner<T>['cellSelectionEnabled'];
     readonly clipboardController: GridOwner<T>['clipboardController'];
+    readonly clipboardFeedback: GridOwner<T>['clipboardFeedback'];
     readonly columnMenuCommands: GridOwner<T>['columnMenuCommands'];
     readonly columnMenuController: GridOwner<T>['columnMenuController'];
     readonly bodyMenuCommands: GridOwner<T>['bodyMenuCommands'];
@@ -1280,6 +1281,7 @@ export function createRenderPipelineOptions<T extends object>(
         selection: grid.selectionController,
         menu: grid.columnMenuController,
         bodyMenu: grid.bodyMenuController,
+        clipboardFeedback: grid.clipboardFeedback,
         rowSelectionEnabled: grid.rowSelectionOptions !== false,
         cellSelectionEnabled: grid.cellSelectionEnabled,
         getCheckboxColumnId: (): string | null => grid.focusVisibility.getCheckboxColumnId(),

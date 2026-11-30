@@ -421,6 +421,106 @@
     }
 }
 
+// Clipboard feedback: copied cells flash a frame and a tint, pasted cells a stronger tint.
+// The grid keeps the class for 800ms; reduced motion keeps a static mark for that time.
+@keyframes next-grid-cell-copied {
+    from {
+        box-shadow:
+            inset 0 0 0 2px
+                var(--next-grid-cell-copied-color, var(--next-grid-focus-color, #1a73e8)),
+            inset 0 0 0 100vmax
+                color-mix(
+                    in srgb,
+                    var(--next-grid-cell-copied-color, var(--next-grid-focus-color, #1a73e8)) 18%,
+                    transparent
+                );
+    }
+    to {
+        box-shadow:
+            inset 0 0 0 2px transparent,
+            inset 0 0 0 100vmax transparent;
+    }
+}
+
+@keyframes next-grid-cell-pasted {
+    from {
+        box-shadow: inset 0 0 0 100vmax
+            color-mix(
+                in srgb,
+                var(--next-grid-cell-pasted-color, var(--next-grid-focus-color, #1a73e8)) 32%,
+                transparent
+            );
+    }
+    to {
+        box-shadow: inset 0 0 0 100vmax transparent;
+    }
+}
+
+.grid-container .grid-cell.grid-cell-copied {
+    animation: next-grid-cell-copied 800ms ease-out both;
+}
+
+.grid-container .grid-cell.grid-cell-pasted {
+    animation: next-grid-cell-pasted 800ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .grid-container .grid-cell.grid-cell-copied,
+    .grid-container .grid-cell.grid-cell-pasted {
+        animation: none;
+        box-shadow: inset 0 0 0 2px
+            var(--next-grid-cell-copied-color, var(--next-grid-focus-color, #1a73e8));
+    }
+}
+
+@media (forced-colors: active) {
+    .grid-container .grid-cell.grid-cell-copied,
+    .grid-container .grid-cell.grid-cell-pasted {
+        animation: none;
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+
+// Announcements are for assistive technology; only the blocked-read hint is visible.
+.grid-clipboard-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+
+    &.grid-clipboard-hint {
+        z-index: 11;
+        inset-block-end: 12px;
+        inset-inline-start: 50%;
+        width: max-content;
+        max-width: calc(100% - 24px);
+        height: auto;
+        margin: 0;
+        padding: 6px 10px;
+        overflow: visible;
+        clip-path: none;
+        white-space: normal;
+        transform: translateX(-50%);
+        background: var(--next-grid-bg-color, #ffffff);
+        color: var(--next-grid-text-primary, #1a1a1a);
+        border: 1px solid var(--next-grid-control-border-color, #c7c7c7);
+        border-radius: var(--next-grid-border-radius, 8px);
+        box-shadow: var(--next-grid-shadow, 0 1px 6px rgba(0, 0, 0, 0.08));
+        pointer-events: none;
+    }
+}
+
+[dir='rtl'] .grid-clipboard-status.grid-clipboard-hint,
+.grid-clipboard-status.grid-clipboard-hint:dir(rtl) {
+    transform: translateX(50%);
+}
+
 .grid-container .grid-cell.grid-menu-target,
 .grid-container .grid-row.grid-menu-target {
     // The menu acts on this target, not on the selection; it shows without moving focus.
