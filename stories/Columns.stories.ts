@@ -72,14 +72,19 @@ function renderColumns(
               }))
             : definitions,
         direction: options.direction,
+        // The built-in body items act through the clipboard.
+        clipboard: options.completeMenu ? {} : undefined,
         bodyMenu: options.completeMenu
             ? {
                   // Right-click a cell: the items act on that cell, and focus does not move.
-                  getMenuItems: ({ params }): readonly BodyMenuItemDef<Product>[] => {
+                  getMenuItems: ({ params, defaultItems }): readonly BodyMenuItemDef<Product>[] => {
                       const target = params.target;
                       const colId =
                           target.kind === 'cell' || target.kind === 'region' ? target.colId : null;
                       return [
+                          ...defaultItems,
+                          { kind: 'builtin', id: 'copy-with-headers' },
+                          { kind: 'separator' },
                           {
                               kind: 'custom',
                               name: 'Show target',

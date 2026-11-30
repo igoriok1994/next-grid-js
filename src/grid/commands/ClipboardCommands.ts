@@ -13,7 +13,7 @@ import {
     type PinnedRegionAddress,
 } from '../../model/PinnedRegionAddress.ts';
 import type { ClipboardTargetContext } from '../../data/clipboard/ClipboardTargets.ts';
-import type { HierarchyNodeKey } from '../../types';
+import type { FocusPosition, HierarchyNodeKey } from '../../types';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -81,17 +81,23 @@ export class ClipboardCommands<T extends object> {
         return view?.getPinnedTotalCellValue?.(row, colId, raw);
     }
 
-    getPivotClipboardText(raw: boolean, maxCells: number, maxTextLength: number): string | null {
+    /** With `cell`, copies that result cell alone and ignores the focus and selection. */
+    getPivotClipboardText(
+        raw: boolean,
+        maxCells: number,
+        maxTextLength: number,
+        cell?: Readonly<FocusPosition>,
+    ): string | null {
         const view = this.host.getPivotView();
         if (!view) return null;
-        const focus = this.host.getFocusPosition();
+        const focus = cell ?? this.host.getFocusPosition();
         if (focus?.kind === 'region') {
             const value = this.getPinnedCellValue(focus.row, focus.colId, raw);
             if (value === undefined) throw new Error('Cannot copy unavailable pivot total cells');
             return encodeTsv([[value == null ? '' : String(value)]], maxCells, maxTextLength);
         }
         const state = this.host.getActiveSelectionState();
-        const ranges = state.version === 3 ? state.ranges : [];
+        const ranges = cell === undefined && state.version === 3 ? state.ranges : [];
         const read = (rank: number, colId: string): unknown => {
             if (view.isRemote() && view.getCellValue(rank, colId, true) === undefined)
                 throw new Error('Cannot copy unavailable server pivot cells');

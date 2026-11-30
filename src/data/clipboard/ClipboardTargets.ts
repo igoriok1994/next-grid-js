@@ -10,6 +10,8 @@ export interface ClipboardTargetContext {
     readonly dataEpoch: string;
     readonly ranges: readonly Readonly<CellRangeState>[];
     readonly focus: Readonly<FocusPosition>;
+    /** Whole display rows, every column. When set, `ranges` and `focus` are not read. */
+    readonly rows?: readonly number[];
     readonly getSourceIndex: (displayIndex: number) => number | undefined;
     readonly getDisplayIndexById: (id: string) => number | undefined;
     readonly assertCellRows?: (first: number, last: number) => void;
@@ -88,7 +90,11 @@ export function prepareClipboardTargets(
             } else addColumn(colId);
         }
     };
-    if (!context.ranges.length) {
+    if (context.rows) {
+        if (context.rows.length > maxCells / context.columns.length)
+            throw new RangeError('Clipboard cell limit exceeded');
+        for (const displayIndex of context.rows) add(displayIndex, context.columns);
+    } else if (!context.ranges.length) {
         const focus = context.focus;
         if (focus?.kind !== 'cell' || !available.has(focus.colId)) return null;
         add(focus.node ? context.hierarchy?.getDisplayIndex(focus.node.key) : focus.displayIndex, [

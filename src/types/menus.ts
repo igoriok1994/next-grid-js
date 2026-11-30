@@ -48,8 +48,19 @@ export interface BodyMenuParams<T extends object> {
     readonly api: GridApi<T>;
 }
 
-/** Body menu built-in ids. Built-in items are added with their commands. */
-export type BodyMenuBuiltinId = never;
+/**
+ * Body menu built-in ids. They need `clipboard`; without it they are shown disabled and the
+ * default list is empty.
+ *
+ * - `copy`: the selection when the target is inside it, otherwise the target cell.
+ * - `copy-row`: the selected rows when the target row is one of them, otherwise the target row,
+ *   with every visible column except the selection column.
+ * - `copy-with-headers`: like `copy`, with a first line of the copied column names. Not in the
+ *   default list.
+ * - `paste`: into the selection when the target is inside it, otherwise starting at the target
+ *   cell.
+ */
+export type BodyMenuBuiltinId = 'copy' | 'copy-row' | 'copy-with-headers' | 'paste';
 
 export type BodyMenuItemDef<T extends object> = MenuItemDef<BodyMenuBuiltinId, BodyMenuParams<T>>;
 
@@ -59,8 +70,9 @@ export type BodyMenuItemsInput<T extends object> = MenuItemsInput<
 >;
 
 /**
- * The menu of cells and rows. `getMenuItems` returns the complete list; without items the
- * native browser menu opens.
+ * The menu of cells and rows. Without `getMenuItems` it shows the default items, which are
+ * `copy`, `copy-row` and `paste` when `clipboard` is set and none otherwise. `getMenuItems`
+ * returns the complete list. Without items the native browser menu opens.
  */
 export interface BodyMenuOptions<T extends object> {
     readonly getMenuItems?: (

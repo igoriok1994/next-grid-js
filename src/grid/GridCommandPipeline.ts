@@ -1254,8 +1254,13 @@ export class GridCommandPipeline<T extends object> {
     ): boolean {
         return this.pivotViewCommands.setPivotGroupExpanded(row, expanded, source);
     }
-    getPivotClipboardText(raw: boolean, maxCells: number, maxTextLength: number): string | null {
-        return this.clipboardCommands.getPivotClipboardText(raw, maxCells, maxTextLength);
+    getPivotClipboardText(
+        raw: boolean,
+        maxCells: number,
+        maxTextLength: number,
+        cell?: Readonly<FocusPosition>,
+    ): string | null {
+        return this.clipboardCommands.getPivotClipboardText(raw, maxCells, maxTextLength, cell);
     }
 
     setPivot(options: false | Readonly<PivotOptions>): void {

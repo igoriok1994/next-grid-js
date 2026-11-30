@@ -87,6 +87,7 @@ const definitions = {
             'interaction-accessibility-ownership.spec.ts',
             'interaction-accessibility.spec.ts',
             'interaction-body-menu.spec.ts',
+            'interaction-body-menu-clipboard.spec.ts',
             'interaction-async-transactions.spec.ts',
             'interaction-cell-mutations.spec.ts',
             'interaction-cell-selection.spec.ts',

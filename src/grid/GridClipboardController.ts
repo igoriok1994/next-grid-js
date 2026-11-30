@@ -3,8 +3,11 @@ import type {
     CellValueChange,
     ClipboardCopyOptions,
     ClipboardOptions,
+    FocusPosition,
     GridEventSource,
 } from '../types.ts';
+import type { BodyMenuTarget } from '../types/menus.ts';
+import { isAsyncRowModel } from '../model/AsyncRowModel.ts';
 import type { ColumnModel } from '../model/ColumnModel.ts';
 import { RowIdentityError } from '../model/RowIdentityModel.ts';
 import { GridValueError, type ValueService } from '../model/ValueService.ts';
@@ -45,6 +48,21 @@ const PINNED_READONLY: Readonly<CellMutationResult> = Object.freeze({
     message: 'Pinned rows are read-only',
 });
 type Source = Extract<GridEventSource, 'api' | 'ui'>;
+
+/** A copy from the body menu: the frozen menu target instead of the focus and selection. */
+export interface ClipboardMenuCopy {
+    readonly target: Readonly<BodyMenuTarget>;
+    /** Inside the selection the copy covers the selection, as Ctrl+C does. */
+    readonly isInSelection: boolean;
+    /** Whole rows: the target row, or the selected rows when it is one of them. */
+    readonly rows: boolean;
+    /** A first line of the copied column names. */
+    readonly headers: boolean;
+}
+
+function cellText(value: unknown): string {
+    return value == null ? '' : value instanceof Date ? value.toISOString() : String(value);
+}
 type ClipboardOperation = 'clipboardRead' | 'clipboardWrite' | 'clipboardData';
 
 /** Optional native IO boundary; logical targets and all writes retain their existing owners. */
@@ -107,6 +125,124 @@ export class GridClipboardController<T extends object> {
         return packet ? this.clear(packet, 'delete') : null;
     }
 
+    /**
+     * Whether a menu copy has every row and cell it needs. Body targets are resolved without
+     * reading values, within `maxCells`, and nothing is reported.
+     */
+    canCopyTarget(request: Readonly<ClipboardMenuCopy>): boolean {
+        const options = this.options;
+        if (!options) return false;
+        try {
+            return options.commands.runValueProcessing(() => {
+                const { target } = request;
+                if (options.commands.getPivotView()) {
+                    if (request.rows || request.headers) return false;
+                    if (!request.isInSelection && target.kind !== 'pivotResult') return false;
+                    return this.copyPacket(undefined, 'ui', false, request, false) !== null;
+                }
+                if (target.kind === 'region')
+                    return options.commands.getPinnedRegionRank(target.row) !== undefined;
+                if (target.kind !== 'cell') return false;
+                const context = this.menuContext(request);
+                const targets =
+                    context && prepareClipboardTargets(context, options.config.maxCells, true);
+                if (!targets) return false;
+                // A remote row can have a source slot before its block loads. Async stores are
+                // read without callbacks; a direct row source is read lazily when the item runs.
+                const rows = options.commands.getRowModel();
+                return (
+                    !isAsyncRowModel(rows) ||
+                    targets.cells.every(
+                        (cell) =>
+                            cell.sourceIndex === undefined ||
+                            rows.getSourceRow(cell.sourceIndex) !== undefined,
+                    )
+                );
+            });
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Copies the menu target. The clipboard write starts synchronously, inside the activation
+     * that ran the item, as Safari requires.
+     */
+    copyTarget(request: Readonly<ClipboardMenuCopy>): Promise<string | null> {
+        let packet: CopyPacket | RegionCopyPacket | null;
+        try {
+            packet = this.copyPacket(undefined, 'ui', false, request);
+        } catch (error) {
+            this.nativeError('clipboardData', error);
+            return Promise.resolve(null);
+        }
+        if (!packet) return Promise.resolve(null);
+        const text = packet.text;
+        // The write reports its own failure as a clipboardWrite error.
+        return this.write(text, 'ui').then(
+            () => text,
+            () => null,
+        );
+    }
+
+    /** Paste needs an editable data cell on a source row, outside pivot and pinned rows. */
+    canPasteTarget(target: Readonly<BodyMenuTarget>, isInSelection: boolean): boolean {
+        const options = this.options;
+        if (!options || options.commands.getPivotView() || target.kind !== 'cell') return false;
+        try {
+            return options.commands.runValueProcessing(() => {
+                const context = this.pasteContext(target, isInSelection);
+                const targets = prepareClipboardTargets(context, options.config.maxCells);
+                return (
+                    targets !== null &&
+                    targets.cells.some((cell) => {
+                        const column = options.columns.getColumnById(cell.colId);
+                        return (
+                            cell.sourceIndex !== undefined &&
+                            column !== undefined &&
+                            column.kind === undefined &&
+                            column.isEditable !== false
+                        );
+                    })
+                );
+            });
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Pastes at the menu target: into the selection when the target is inside it, otherwise
+     * starting at the target cell. Targets are frozen before the read; when they change while the
+     * browser reads the clipboard, the result is stale and nothing is written. Failures are
+     * reported as grid errors and resolve to null.
+     */
+    async pasteTarget(
+        target: Readonly<BodyMenuTarget>,
+        isInSelection: boolean,
+    ): Promise<Readonly<CellMutationResult> | null> {
+        if (!this.options || this.options.commands.getPivotView() || target.kind !== 'cell')
+            return null;
+        try {
+            const packet = this.snapshot('ui', this.pasteContext(target, isInSelection));
+            if (!packet) return null;
+            let text: string;
+            try {
+                text = await this.read('ui');
+            } catch {
+                // A refused or failed read is reported as a clipboardRead error.
+                return null;
+            }
+            if (!this.options || !this.current(packet)) return Object.freeze({ status: 'stale' });
+            const result = this.pastePacket(packet, text, 'ui');
+            this.feedback(result);
+            return result;
+        } catch (error) {
+            this.nativeError('clipboardData', error);
+            return null;
+        }
+    }
+
     handleKey(event: KeyboardEvent): boolean {
         if (
             (event.key !== 'Delete' && event.key !== 'Backspace') ||
@@ -154,9 +290,57 @@ export class GridClipboardController<T extends object> {
         return this.options!.commands.getClipboardContext();
     }
 
-    private snapshot(source: Source): Packet | null {
+    /** The current context with the selection replaced by one focused cell. */
+    private cellContext(target: Readonly<FocusPosition>): ClipboardTargetContext {
+        return { ...this.context(), ranges: [], focus: target };
+    }
+
+    private pasteContext(
+        target: Readonly<BodyMenuTarget>,
+        isInSelection: boolean,
+    ): ClipboardTargetContext {
+        return isInSelection ? this.context() : this.cellContext(target);
+    }
+
+    /** Body cell copies only; pivot and pinned targets have their own branches. */
+    private menuContext(request: Readonly<ClipboardMenuCopy>): ClipboardTargetContext | null {
+        const { target } = request;
+        if (target.kind !== 'cell') return null;
+        const context = this.context();
+        if (!request.rows) return request.isInSelection ? context : this.cellContext(target);
+        const own = target.node
+            ? context.hierarchy?.getDisplayIndex(target.node.key)
+            : target.displayIndex;
+        if (own === undefined) return null;
+        const commands = this.options!.commands;
+        const selection = commands.getSelectionModel();
+        const sourceIndex = context.getSourceIndex(own);
+        const identity = commands.getHierarchyView()?.getIdentity() ?? commands.getIdentityModel();
+        const rowId = sourceIndex === undefined ? undefined : identity.getRowId(sourceIndex);
+        if (
+            !request.isInSelection ||
+            !selection ||
+            rowId === undefined ||
+            !selection.isRowSelected(rowId)
+        )
+            return { ...context, rows: [own] };
+        const entries = selection.getRowEntries();
+        if (entries.length > this.options!.config.maxCells / context.columns.length)
+            throw new RangeError('Clipboard cell limit exceeded');
+        const remote = isAsyncRowModel(commands.getRowModel());
+        const rows: number[] = [];
+        for (const entry of entries) {
+            const index = context.getDisplayIndexById(entry.rowId);
+            // A filtered-out client row is not displayed; an unloaded remote row is missing.
+            if (index !== undefined) rows.push(index);
+            else if (remote) throw new Error('Clipboard row unavailable');
+        }
+        return { ...context, rows };
+    }
+
+    private snapshot(source: Source, override?: ClipboardTargetContext): Packet | null {
         return this.query(() => {
-            const context = this.context();
+            const context = override ?? this.context();
             const targets = prepareClipboardTargets(context, this.options!.config.maxCells);
             return targets
                 ? Object.freeze({
@@ -172,8 +356,10 @@ export class GridClipboardController<T extends object> {
         input: Readonly<ClipboardCopyOptions> | undefined,
         source: Source,
         cutting = false,
+        request?: Readonly<ClipboardMenuCopy>,
+        query = true,
     ): CopyPacket | RegionCopyPacket | null {
-        return this.query(() => {
+        const work = (): CopyPacket | RegionCopyPacket | null => {
             const options = this.options!;
             if (
                 input !== undefined &&
@@ -187,34 +373,36 @@ export class GridClipboardController<T extends object> {
             if (requestedRaw !== undefined && typeof requestedRaw !== 'boolean')
                 throw new TypeError('Clipboard copy options only accept raw boolean');
             const raw = requestedRaw ?? options.config.copyMode === 'raw';
+            const menuTarget = request && !request.isInSelection ? request.target : undefined;
             if (options.commands.getPivotView()) {
+                if (request && (request.rows || request.headers)) return null;
+                if (menuTarget && menuTarget.kind !== 'pivotResult') return null;
                 const text = options.commands.getPivotClipboardText(
                     raw,
                     options.config.maxCells,
                     options.config.maxTextLength,
+                    menuTarget,
                 );
                 return text === null ? null : Object.freeze({ kind: 'region', text });
             }
-            const focus = options.commands.getFocusPosition();
+            const focus = request ? request.target : options.commands.getFocusPosition();
             if (focus?.kind === 'region') {
                 if (options.commands.getPinnedRegionRank(focus.row) === undefined) return null;
-                const value = options.commands.getPinnedCellValue(focus.row, focus.colId, raw);
-                const text =
-                    value == null
-                        ? ''
-                        : value instanceof Date
-                          ? value.toISOString()
-                          : String(value);
+                const colIds = request?.rows ? this.context().columns : [focus.colId];
+                const values = colIds.map((colId) =>
+                    cellText(options.commands.getPinnedCellValue(focus.row, colId, raw)),
+                );
                 return Object.freeze({
                     kind: 'region',
                     text: encodeTsv(
-                        [[text]],
+                        request?.headers ? [this.headerNames(colIds), values] : [values],
                         options.config.maxCells,
                         options.config.maxTextLength,
                     ),
                 });
             }
-            const context = this.context();
+            const context = request ? this.menuContext(request) : this.context();
+            if (!context) return null;
             const selected = cutting
                 ? prepareClipboardTargets(context, options.config.maxCells)
                 : null;
@@ -260,12 +448,7 @@ export class GridClipboardController<T extends object> {
                         const value = raw
                             ? options.values.getValue(column, data, cell.sourceIndex)
                             : options.values.formatValue(column, data, cell.sourceIndex);
-                        text =
-                            value == null
-                                ? ''
-                                : value instanceof Date
-                                  ? value.toISOString()
-                                  : String(value);
+                        text = cellText(value);
                     }
                 } catch (error) {
                     if (error instanceof GridValueError) throw error;
@@ -282,6 +465,7 @@ export class GridClipboardController<T extends object> {
                     throw new RangeError('Clipboard text limit exceeded');
                 matrix[cell.row][cell.column] = text;
             }
+            if (request?.headers) matrix.unshift(this.headerNames(targets.columns));
             return Object.freeze({
                 kind: 'body',
                 targets,
@@ -290,7 +474,12 @@ export class GridClipboardController<T extends object> {
                 versions: options.commands.getVersions(),
                 text: encodeTsv(matrix, options.config.maxCells, options.config.maxTextLength),
             });
-        }, source);
+        };
+        return query ? this.query(work, source) : work();
+    }
+
+    private headerNames(colIds: readonly string[]): string[] {
+        return colIds.map((colId) => this.options!.columns.getColumnById(colId)?.name ?? colId);
     }
 
     private pastePacket(
@@ -360,18 +549,18 @@ export class GridClipboardController<T extends object> {
         }
     }
 
-    private async write(text: string): Promise<void> {
+    private async write(text: string, source: Source = 'api'): Promise<void> {
         try {
             const clipboard = this.options?.root.ownerDocument.defaultView?.navigator.clipboard;
             if (!clipboard?.writeText) throw new Error('Clipboard write is unavailable');
             await clipboard.writeText(text);
         } catch (error) {
-            this.options?.commands.emitClipboardError('clipboardWrite', error, 'api');
+            this.options?.commands.emitClipboardError('clipboardWrite', error, source);
             throw error;
         }
     }
 
-    private async read(): Promise<string> {
+    private async read(source: Source = 'api'): Promise<string> {
         try {
             const clipboard = this.options?.root.ownerDocument.defaultView?.navigator.clipboard;
             if (!clipboard?.readText) throw new Error('Clipboard read is unavailable');
@@ -379,7 +568,7 @@ export class GridClipboardController<T extends object> {
             if (typeof text !== 'string') throw new TypeError('Clipboard read must return text');
             return text;
         } catch (error) {
-            this.options?.commands.emitClipboardError('clipboardRead', error, 'api');
+            this.options?.commands.emitClipboardError('clipboardRead', error, source);
             throw error;
         }
     }

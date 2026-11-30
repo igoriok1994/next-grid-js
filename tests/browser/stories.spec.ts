@@ -2261,7 +2261,16 @@ for (const theme of ['light', 'dark']) {
         );
         await target.click({ button: 'right', position: { x: 20, y: 10 } });
         const menu = page.getByRole('menu');
-        await expect(menu.getByRole('menuitem')).toHaveText(['Show target', 'Hide this column']);
+        await expect(menu.getByRole('menuitem')).toHaveText([
+            'Copy cell',
+            'Copy row',
+            'Paste',
+            'Copy with headers',
+            'Show target',
+            'Hide this column',
+        ]);
+        // No column of this story is editable.
+        await expect(menu.getByRole('menuitem', { name: 'Paste' })).toBeDisabled();
         await expect(target).toHaveClass(/grid-menu-target/);
         await menu.getByRole('menuitem', { name: 'Show target', exact: true }).click();
         await expect(page.getByRole('status')).toContainText('column name');

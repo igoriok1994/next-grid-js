@@ -257,6 +257,29 @@ describe('Bounded logical clipboard targets', () => {
     });
 });
 
+describe('Explicit clipboard rows', () => {
+    test('whole rows replace the focus and ranges and keep display order', () => {
+        const c = { ...context(), ranges: [range('r', ['r0'], ['a'])] };
+        const targets = prepareClipboardTargets({ ...c, rows: [4, 2, 99] }, 100)!;
+        assert.deepEqual(targets.rows, [2, 4]);
+        assert.deepEqual(targets.columns, ['a', 'b', 'c']);
+        assert.equal(targets.cells.length, 6);
+    });
+
+    test('whole rows stay within the cell limit and reject unavailable rows', () => {
+        assert.throws(() => prepareClipboardTargets({ ...context(), rows: [0, 1] }, 5), /limit/);
+        assert.throws(
+            () =>
+                prepareClipboardTargets(
+                    { ...context(), rows: [1], getSourceIndex: (): undefined => undefined },
+                    10,
+                ),
+            /unavailable/,
+        );
+        assert.equal(prepareClipboardTargets({ ...context(), rows: [] }, 10), null);
+    });
+});
+
 describe('Bounded TSV codec', () => {
     test('round trips bounded combinations of quoting cases', () => {
         const fields = ['', 'plain', 'a\tb', 'a"b', '"', '\n', '\r', '\r\n', '\u03a9'];
