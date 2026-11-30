@@ -33,7 +33,7 @@ interface CreateOptions {
     formatterError?: boolean;
     controls?: boolean;
     noMenu?: boolean;
-    bodyMenu?: false | 'record' | 'empty' | 'throwProvider' | 'throwAction';
+    bodyMenu?: false | 'record' | 'empty' | 'throwProvider' | 'throwAction' | 'invalid';
     noSort?: boolean;
     rowSelection?: false | Readonly<RowSelectionOptions>;
     cellSelection?: false | Readonly<CellSelectionOptions>;
@@ -128,6 +128,10 @@ function create(options: Readonly<CreateOptions> = {}): void {
                             if (options.bodyMenu === 'empty') return [];
                             if (options.bodyMenu === 'throwProvider')
                                 throw new Error('body provider failed');
+                            if (options.bodyMenu === 'invalid')
+                                return [
+                                    { kind: 'builtin', id: 'missing' },
+                                ] as unknown as readonly BodyMenuItemDef<Row>[];
                             return [
                                 {
                                     kind: 'custom',

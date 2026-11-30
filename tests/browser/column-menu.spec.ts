@@ -306,6 +306,53 @@ test('getMenuItems shows exactly the returned list, and an empty list opens no m
     expect(pageErrors).toEqual([]);
 });
 
+const visibleKeys = (page: Page): Promise<string[]> =>
+    page.locator('.grid-column-menu').evaluate((node) =>
+        Array.from(node.children)
+            .filter((child) => !(child as HTMLElement).hidden)
+            .map((child) => (child as HTMLElement).dataset.menuKey ?? child.getAttribute('role')!),
+    );
+
+test('getItems with an empty result keeps exactly the default items', async ({ page }) => {
+    await page.evaluate(() => window.nextGridPinnedFixture.create({}));
+    await open(page);
+    const defaults = await visibleKeys(page);
+    expect(defaults.length).toBeGreaterThan(3);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ menu: 'emptyItems' }));
+    await open(page);
+    // Nothing is appended, not even a separator.
+    expect(await visibleKeys(page)).toEqual(defaults);
+    expect(await page.evaluate(() => window.nextGridPinnedFixture.errors.length)).toBe(0);
+});
+
+test('a built-in removed from the list leaves no pooled node that can run it', async ({ page }) => {
+    await page.evaluate(() => window.nextGridPinnedFixture.create({ menu: 'shrinking' }));
+    await open(page);
+    expect((await visibleKeys(page)).length).toBeGreaterThan(3);
+    await page.keyboard.press('Escape');
+    const state = await page.evaluate(() => window.nextGridPinnedFixture.grid.getState());
+    await open(page);
+    expect(await visibleKeys(page)).toEqual(['hide']);
+    // Spare pooled buttons carry no entry and ignore a synthetic click.
+    const spares = await page.locator('.grid-column-menu').evaluate((node) => {
+        const hidden = Array.from(node.querySelectorAll<HTMLButtonElement>('button[hidden]'));
+        for (const button of hidden) button.click();
+        return hidden.map(
+            (button) =>
+                `${button.disabled}:${button.dataset.menuKey ?? ''}:${button.dataset.menuIndex ?? ''}`,
+        );
+    });
+    expect(spares.length).toBeGreaterThan(0);
+    expect(new Set(spares)).toEqual(new Set(['true::']));
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.keyboard.press('End');
+    await expect(page.locator('.grid-column-menu [data-menu-key="hide"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+    expect(await page.evaluate(() => window.nextGridPinnedFixture.grid.getState())).toEqual(state);
+    expect(await page.evaluate(() => window.nextGridPinnedFixture.errors.length)).toBe(0);
+});
+
 for (const mode of [
     'throwProvider',
     'mutateProvider',

@@ -39,7 +39,9 @@ interface CreateOptions {
         | 'tooMany'
         | 'malformed'
         | 'complete'
-        | 'empty';
+        | 'empty'
+        | 'emptyItems'
+        | 'shrinking';
     initialState?: Readonly<GridState>;
 }
 const host = document.querySelector<HTMLElement>('#grid');
@@ -50,6 +52,7 @@ const trace: string[] = [];
 const sources: GridEventSource[] = [];
 const errors: GridErrorEvent[] = [];
 let customCalls = 0;
+let menuOpens = 0;
 let frozenParams = false;
 let failFormatter = false;
 let destroyFromFormatter = false;
@@ -81,6 +84,7 @@ function create(options: CreateOptions = {}): string | null {
     sources.length = 0;
     errors.length = 0;
     customCalls = 0;
+    menuOpens = 0;
     frozenParams = false;
     failFormatter = false;
     destroyFromFormatter = false;
@@ -130,65 +134,78 @@ function create(options: CreateOptions = {}): string | null {
     const menu: false | Readonly<ColumnMenuOptions<TestRow>> | undefined =
         options.menu === false
             ? false
-            : options.menu === 'complete' || options.menu === 'empty'
-              ? {
-                    getMenuItems: ({ params, defaultItems }) =>
-                        options.menu === 'empty'
-                            ? []
-                            : [
-                                  {
-                                      kind: 'custom',
-                                      name: 'Count',
-                                      action: (): void => {
-                                          customCalls++;
-                                      },
-                                  },
-                                  { kind: 'separator' },
-                                  { kind: 'builtin', id: 'hide', name: `Hide ${params.name}` },
-                                  ...defaultItems.filter(
-                                      (item) => item.id === 'clear-sort' || item.id === 'reset',
-                                  ),
-                                  { kind: 'separator' },
-                              ],
-                }
-              : options.menu
+            : options.menu === 'emptyItems'
+              ? { getItems: (): readonly ColumnMenuItem<TestRow>[] => [] }
+              : options.menu === 'shrinking'
                 ? {
-                      getItems: (params): readonly ColumnMenuItem<TestRow>[] => {
-                          frozenParams = Object.isFrozen(params) && Object.isFrozen(params.column);
-                          if (options.menu === 'throwProvider') throw new Error('provider failed');
-                          if (options.menu === 'mutateProvider')
-                              params.api.setColumnVisibility(params.colId, false);
-                          if (options.menu === 'asyncProvider')
-                              return Promise.reject(
-                                  new Error('async provider'),
-                              ) as unknown as readonly ColumnMenuItem<TestRow>[];
-                          if (options.menu === 'malformed')
-                              return [
-                                  {
-                                      name: '<img src=x>',
-                                      html: 'bad',
-                                      action: (): void => undefined,
-                                  },
-                              ] as unknown as readonly ColumnMenuItem<TestRow>[];
-                          const action = (): unknown => {
-                              customCalls++;
-                              if (options.menu === 'throwAction') throw new Error('action failed');
-                              if (options.menu === 'asyncAction')
-                                  return Promise.reject(new Error('async action'));
-                              if (options.menu === 'destroyAction') params.api.destroy();
-                              else params.api.setColumnVisibility(params.colId, false);
-                              return undefined;
-                          };
-                          return Array.from(
-                              { length: options.menu === 'tooMany' ? 33 : 1 },
-                              () => ({
-                                  name: '<img src=x onerror=bad()> Custom',
-                                  action,
-                              }),
-                          );
-                      },
+                      // The first open shows every built-in; later opens keep only Hide.
+                      getMenuItems: ({ defaultItems }) =>
+                          menuOpens++ === 0
+                              ? defaultItems
+                              : defaultItems.filter((item) => item.id === 'hide'),
                   }
-                : undefined;
+                : options.menu === 'complete' || options.menu === 'empty'
+                  ? {
+                        getMenuItems: ({ params, defaultItems }) =>
+                            options.menu === 'empty'
+                                ? []
+                                : [
+                                      {
+                                          kind: 'custom',
+                                          name: 'Count',
+                                          action: (): void => {
+                                              customCalls++;
+                                          },
+                                      },
+                                      { kind: 'separator' },
+                                      { kind: 'builtin', id: 'hide', name: `Hide ${params.name}` },
+                                      ...defaultItems.filter(
+                                          (item) => item.id === 'clear-sort' || item.id === 'reset',
+                                      ),
+                                      { kind: 'separator' },
+                                  ],
+                    }
+                  : options.menu
+                    ? {
+                          getItems: (params): readonly ColumnMenuItem<TestRow>[] => {
+                              frozenParams =
+                                  Object.isFrozen(params) && Object.isFrozen(params.column);
+                              if (options.menu === 'throwProvider')
+                                  throw new Error('provider failed');
+                              if (options.menu === 'mutateProvider')
+                                  params.api.setColumnVisibility(params.colId, false);
+                              if (options.menu === 'asyncProvider')
+                                  return Promise.reject(
+                                      new Error('async provider'),
+                                  ) as unknown as readonly ColumnMenuItem<TestRow>[];
+                              if (options.menu === 'malformed')
+                                  return [
+                                      {
+                                          name: '<img src=x>',
+                                          html: 'bad',
+                                          action: (): void => undefined,
+                                      },
+                                  ] as unknown as readonly ColumnMenuItem<TestRow>[];
+                              const action = (): unknown => {
+                                  customCalls++;
+                                  if (options.menu === 'throwAction')
+                                      throw new Error('action failed');
+                                  if (options.menu === 'asyncAction')
+                                      return Promise.reject(new Error('async action'));
+                                  if (options.menu === 'destroyAction') params.api.destroy();
+                                  else params.api.setColumnVisibility(params.colId, false);
+                                  return undefined;
+                              };
+                              return Array.from(
+                                  { length: options.menu === 'tooMany' ? 33 : 1 },
+                                  () => ({
+                                      name: '<img src=x onerror=bad()> Custom',
+                                      action,
+                                  }),
+                              );
+                          },
+                      }
+                    : undefined;
     try {
         grid = new Grid({
             container,

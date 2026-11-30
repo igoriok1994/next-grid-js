@@ -16,6 +16,17 @@ export interface MenuAnchorRect {
 
 let menuSequence = 0;
 
+/** A pooled button without an entry: hidden, disabled and not addressable. */
+function resetButton(button: HTMLButtonElement): void {
+    button.hidden = true;
+    button.textContent = '';
+    button.removeAttribute('data-menu-key');
+    button.removeAttribute('data-menu-index');
+    button.removeAttribute('aria-disabled');
+    button.tabIndex = -1;
+    button.disabled = true;
+}
+
 /**
  * The DOM of one grid menu: a `role="menu"` element with pooled item buttons and separators,
  * placement inside a root, and roving focus. Opening, closing and focus return belong to the
@@ -78,15 +89,7 @@ export class MenuPopup<Operation extends string> {
         this.current = [];
         this.element.hidden = true;
         this.element.removeAttribute('aria-label');
-        for (const button of this.buttons) {
-            button.hidden = true;
-            button.textContent = '';
-            button.removeAttribute('data-menu-key');
-            button.removeAttribute('data-menu-index');
-            button.removeAttribute('aria-disabled');
-            button.tabIndex = -1;
-            button.disabled = true;
-        }
+        for (const button of this.buttons) resetButton(button);
         for (const separator of this.separators) separator.hidden = true;
         this.elements = [];
     }
@@ -155,11 +158,12 @@ export class MenuPopup<Operation extends string> {
             button.dataset.menuIndex = String(index);
             return button;
         });
-        this.element.replaceChildren(
-            ...this.elements,
-            ...this.buttons.slice(buttonCount),
-            ...this.separators.slice(separatorCount),
-        );
+        // Spare pooled nodes keep no entry, so an item left out of this list cannot run.
+        const spareButtons = this.buttons.slice(buttonCount);
+        const spareSeparators = this.separators.slice(separatorCount);
+        for (const button of spareButtons) resetButton(button);
+        for (const separator of spareSeparators) separator.hidden = true;
+        this.element.replaceChildren(...this.elements, ...spareButtons, ...spareSeparators);
     }
 
     private focusItem(index: number | null): void {

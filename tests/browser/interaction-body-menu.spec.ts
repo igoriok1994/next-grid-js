@@ -225,6 +225,14 @@ test('provider and action failures are reported and leave the grid usable', asyn
     await cell(page, 1, 'c1').click({ button: 'right' });
     await expect(page.getByRole('menu')).toHaveCount(0);
     expect(await record(page, 'gridErrors')).toEqual(['bodyMenuProvider:body provider failed']);
+    // Invalid output fails like a throwing provider and leaves the native menu.
+    await create(page, { rows: 50, bodyMenu: 'invalid' });
+    await cell(page, 1, 'c1').click({ button: 'right' });
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    expect(await record(page, 'lastContextMenuPrevented')).toBe(false);
+    expect(await record(page, 'gridErrors')).toEqual([
+        expect.stringMatching(/^bodyMenuProvider:.*known id/),
+    ]);
     await create(page, { rows: 50, bodyMenu: 'throwAction' });
     await cell(page, 1, 'c1').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Record target' }).click();
