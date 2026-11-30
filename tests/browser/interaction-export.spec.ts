@@ -10,7 +10,17 @@ interface Row {
     amount: number;
     path?: readonly string[];
 }
-type Mode = 'flat' | 'grouped' | 'tree' | 'remote' | 'footer' | 'menu' | 'byId' | 'large' | 'lazy';
+type Mode =
+    | 'flat'
+    | 'grouped'
+    | 'tree'
+    | 'remote'
+    | 'footer'
+    | 'menu'
+    | 'byId'
+    | 'large'
+    | 'lazy'
+    | 'single';
 
 async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
     await page.goto('/interaction-grid.html');
@@ -99,6 +109,16 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
                       clipboard: mode === 'menu' ? {} : false,
                   }
                 : {}),
+            ...(mode === 'single'
+                ? {
+                      dataExport: {
+                          formats: 'xlsx' as const,
+                          fileName: ({ format, rows }: { format: string; rows: string }): string =>
+                              `team-${rows}-${format}`,
+                      },
+                      clipboard: {},
+                  }
+                : {}),
             ...(mode === 'byId'
                 ? {
                       bodyMenu: {
@@ -167,7 +187,7 @@ test('CSV exports every filtered row in sort order across pages, with visible co
         rows: 'filtered',
         rowCount: 4,
         columnCount: 3,
-        fileName: 'export.csv',
+        fileName: expect.stringMatching(/^export-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/),
         mimeType: 'text/csv;charset=utf-8',
     });
     expect(result.text.startsWith('\uFEFF')).toBe(true);
@@ -329,6 +349,24 @@ test('the footer Export button downloads the chosen format', async ({ page }) =>
             () => (Reflect.get(window, 'exportProbe') as { errors: string[] }).errors,
         ),
     ).toEqual([]);
+});
+
+test('one format shows a single labelled button and one menu item', async ({ page }) => {
+    await setup(page, 'single');
+    const footer = page.locator('.grid-footer');
+    await expect(footer.locator('.grid-export-format')).toHaveCount(0);
+    const button = footer.getByRole('button', { name: 'Export Excel', exact: true });
+    await expect(button.locator('svg.grid-export-icon-sheet')).toHaveAttribute(
+        'aria-hidden',
+        'true',
+    );
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    expect(download.suggestedFilename()).toBe('team-filtered-xlsx.xlsx');
+    await page
+        .locator('.grid-row[role="row"][data-row-index="1"] .grid-cell[data-column-id="name"]')
+        .click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: /^Export/ })).toHaveCount(1);
+    await page.keyboard.press('Escape');
 });
 
 test('the footer format select has no outline after a click; a key restores it', async ({
@@ -515,7 +553,7 @@ test('an export item referenced by id works without the footer control', async (
     const [name, text] = await downloadText(page, () =>
         page.getByRole('menuitem', { name: 'Export as Markdown' }).click(),
     );
-    expect(name).toBe('export.md');
+    expect(name).toMatch(/^export-\d{4}-\d{2}-\d{2}-\d{4}\.md$/);
     expect(text.split('\n')[0]).toBe('| Team | Name | Amount | Id |');
 });
 

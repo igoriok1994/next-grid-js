@@ -1,4 +1,6 @@
 import type {
+    DataExportFileName,
+    DataExportFileNameContext,
     DataExportFormat,
     DataExportRequest,
     DataExportResult,
@@ -62,10 +64,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** A download name: no directories, and the format's extension when it is missing. */
-export function exportFileName(name: string | undefined, format: DataExportFormat): string {
-    const extension = FORMATS[format].extension;
-    const base = (name ?? 'export').replace(/[\\/]/g, '_').trim() || 'export';
+/** `YYYY-MM-DD-HHmm` in local time; no colons, which Windows file names cannot contain. */
+export function exportTimestamp(date: Date): string {
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    return (
+        `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-` +
+        `${pad(date.getHours())}${pad(date.getMinutes())}`
+    );
+}
+
+/**
+ * A download name: the given string, the result of the given function, or `export` with the
+ * start time; without directories, and with the format's extension when it is missing.
+ */
+export function exportFileName(
+    name: DataExportFileName | undefined,
+    context: Readonly<DataExportFileNameContext>,
+): string {
+    const extension = FORMATS[context.format].extension;
+    const fallback = `export-${exportTimestamp(context.date)}`;
+    const built: unknown = typeof name === 'function' ? name(Object.freeze({ ...context })) : name;
+    if (built !== undefined && typeof built !== 'string')
+        throw new TypeError('Export file name function must return a string');
+    const base = (built ?? fallback).replace(/[\\/]/g, '_').trim() || fallback;
     return base.toLowerCase().endsWith(`.${extension}`) ? base : `${base}.${extension}`;
 }
 
@@ -127,6 +148,12 @@ export class GridDataExport<T extends object> {
             );
         const raw =
             (normalized.values ?? (normalized.format === 'json' ? 'raw' : 'formatted')) === 'raw';
+        // The name is built before any row is read, so a failing name function costs nothing.
+        const fileName = exportFileName(normalized.fileName, {
+            format: normalized.format,
+            rows,
+            date: new Date(),
+        });
         const columns = this.columns();
         // In-memory rows keep their data objects, so rows replaced or moved while the export waits
         // are still written as they were at the start. A row source is read lazily, chunk by
@@ -183,7 +210,7 @@ export class GridDataExport<T extends object> {
             rowCount: captured.length,
             columnCount: columns.length,
             mimeType: FORMATS[normalized.format].mimeType,
-            fileName: exportFileName(normalized.fileName, normalized.format),
+            fileName,
         };
         if (normalized.format === 'xlsx') {
             const bytes = await (writer as XlsxWriter).finish();
@@ -250,8 +277,12 @@ export class GridDataExport<T extends object> {
             request.values !== 'raw'
         )
             throw new RangeError('Export values must be formatted or raw');
-        if (request.fileName !== undefined && typeof request.fileName !== 'string')
-            throw new TypeError('Export file name must be a string');
+        if (
+            request.fileName !== undefined &&
+            typeof request.fileName !== 'string' &&
+            typeof request.fileName !== 'function'
+        )
+            throw new TypeError('Export file name must be a string or a function');
         const signal = request.signal;
         if (
             signal !== undefined &&

@@ -511,7 +511,7 @@ export interface NormalizedDataExportOptions {
     readonly formats: readonly import('../types').DataExportFormat[];
     readonly values?: 'formatted' | 'raw';
     readonly csv?: Readonly<import('../types').DataExportCsvOptions>;
-    readonly fileName?: string;
+    readonly fileName?: import('../types').DataExportFileName;
 }
 
 const EXPORT_FORMATS: readonly import('../types').DataExportFormat[] = [
@@ -533,7 +533,8 @@ function normalizeDataExport(
         Reflect.ownKeys(input).some((key) => typeof key !== 'string' || !keys.includes(key))
     )
         throw new TypeError(`Grid dataExport must be false or a record of ${keys.join(', ')}`);
-    const formats = input.formats ?? EXPORT_FORMATS;
+    const formats =
+        typeof input.formats === 'string' ? [input.formats] : (input.formats ?? EXPORT_FORMATS);
     if (
         !Array.isArray(formats) ||
         formats.length === 0 ||
@@ -545,8 +546,12 @@ function normalizeDataExport(
         );
     if (input.values !== undefined && input.values !== 'formatted' && input.values !== 'raw')
         throw new RangeError('Grid dataExport values must be formatted or raw');
-    if (input.fileName !== undefined && typeof input.fileName !== 'string')
-        throw new TypeError('Grid dataExport fileName must be a string');
+    if (
+        input.fileName !== undefined &&
+        typeof input.fileName !== 'string' &&
+        typeof input.fileName !== 'function'
+    )
+        throw new TypeError('Grid dataExport fileName must be a string or a function');
     if (input.csv !== undefined && (input.csv === null || typeof input.csv !== 'object'))
         throw new TypeError('Grid dataExport csv must be an options record');
     return Object.freeze({

@@ -54,19 +54,28 @@ export const FooterNavigation: Story = {
             pagination: { enabled: true, page: 0, pageSize: 25 },
         });
         shell.toolbar.append(
-            createButton('Enable', () => grid.setPaginationState({
-                ...grid.getPaginationState(),
-                enabled: true,
-            }), true),
-            createButton('Disable', () => grid.setPaginationState({
-                ...grid.getPaginationState(),
-                enabled: false,
-            })),
-            createButton('Custom 17', () => grid.setPaginationState({
-                enabled: true,
-                page: 2,
-                pageSize: 17,
-            })),
+            createButton(
+                'Enable',
+                () =>
+                    grid.setPaginationState({
+                        ...grid.getPaginationState(),
+                        enabled: true,
+                    }),
+                true,
+            ),
+            createButton('Disable', () =>
+                grid.setPaginationState({
+                    ...grid.getPaginationState(),
+                    enabled: false,
+                }),
+            ),
+            createButton('Custom 17', () =>
+                grid.setPaginationState({
+                    enabled: true,
+                    page: 2,
+                    pageSize: 17,
+                }),
+            ),
             shell.status,
         );
         return shell.root;
@@ -96,6 +105,28 @@ export const FooterExport: Story = {
     },
 };
 
+export const FooterExcelExport: Story = {
+    name: 'Footer Excel Export',
+    render: () => {
+        const shell = createStoryShell();
+        // One format shows one button; the file name function adds the scope and the date.
+        createGrid(
+            shell,
+            ROWS,
+            { version: 1, pagination: { enabled: true, page: 0, pageSize: 25 } },
+            {
+                dataExport: {
+                    formats: 'xlsx',
+                    fileName: ({ rows, date }): string =>
+                        `members-${rows}-${date.toISOString().slice(0, 10)}`,
+                },
+            },
+        );
+        shell.toolbar.append(shell.status);
+        return shell.root;
+    },
+};
+
 export const LatePageClamp: Story = {
     name: 'Late Page Clamp',
     render: () => {
@@ -106,9 +137,14 @@ export const LatePageClamp: Story = {
             sort: [{ colId: 'score', direction: 'desc' }],
         });
         shell.toolbar.append(
-            createButton('Design only', () => grid.setFilterModel({
-                department: { type: 'text', operator: 'equals', value: 'Design' },
-            }), true),
+            createButton(
+                'Design only',
+                () =>
+                    grid.setFilterModel({
+                        department: { type: 'text', operator: 'equals', value: 'Design' },
+                    }),
+                true,
+            ),
             createButton('Clear filter', () => grid.setFilterModel({})),
             shell.status,
         );
@@ -125,10 +161,14 @@ export const EmptyAndNoMatch: Story = {
             pagination: { enabled: true, page: 0, pageSize: 25 },
         });
         shell.toolbar.append(
-            createButton('Empty', () => {
-                grid.setFilterModel({});
-                grid.setRowData([]);
-            }, true),
+            createButton(
+                'Empty',
+                () => {
+                    grid.setFilterModel({});
+                    grid.setRowData([]);
+                },
+                true,
+            ),
             createButton('No matches', () => {
                 grid.setRowData(ROWS);
                 grid.setFilterModel({
@@ -173,13 +213,8 @@ function createGrid(
     initialState: Readonly<GridStatePatch>,
     extra: Partial<Pick<GridOptions<PaginationRow>, 'dataExport'>> = {},
 ): GridApi<PaginationRow> {
-    const updateStatus = (
-        page: number,
-        rowCount: number,
-        totalRowCount: number,
-    ): void => {
-        shell.status.value =
-            `Page ${page + 1} | ${rowCount} shown | ${totalRowCount} matched`;
+    const updateStatus = (page: number, rowCount: number, totalRowCount: number): void => {
+        shell.status.value = `Page ${page + 1} | ${rowCount} shown | ${totalRowCount} matched`;
     };
     const grid = createStoryGrid<PaginationRow>({
         container: shell.gridHost,
@@ -200,11 +235,7 @@ function createGrid(
     return grid;
 }
 
-function createButton(
-    text: string,
-    action: () => void,
-    primary = false,
-): HTMLButtonElement {
+function createButton(text: string, action: () => void, primary = false): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = text;

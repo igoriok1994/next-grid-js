@@ -15,6 +15,34 @@ const FORMAT_LABELS: Readonly<Record<DataExportFormat, string>> = {
 };
 import { PAGE_SIZE_OPTIONS } from '../data/client/ClientSidePagination.ts';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * A 16px decorative icon drawn with the button's text color: a sheet with a grid for an Excel
+ * export, and a download arrow otherwise.
+ */
+function createExportIcon(doc: Document, spreadsheet: boolean): SVGSVGElement {
+    const svg = doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute(
+        'class',
+        spreadsheet ? 'grid-export-icon grid-export-icon-sheet' : 'grid-export-icon',
+    );
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const paths = spreadsheet
+        ? ['M2.5 2.5h11v11h-11z', 'M2.5 6h11M2.5 9.5h11M6.5 2.5v11']
+        : ['M8 2v8', 'M4.5 7 8 10.5 11.5 7', 'M3 13.5h10'];
+    for (const d of paths) {
+        const path = doc.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+    }
+    return svg;
+}
+
 type PaginationAction = 'first' | 'previous' | 'next' | 'last';
 
 export class FooterRenderer {
@@ -74,20 +102,37 @@ export class FooterRenderer {
         footer.replaceChildren(navigation, summary, this.recovery);
         if (exportConfig) {
             const group = createText(doc, 'grid-export');
-            const select = doc.createElement('select');
-            select.className = 'grid-export-format';
-            select.setAttribute('aria-label', 'Export format');
-            for (const format of exportConfig.formats) {
-                const option = doc.createElement('option');
-                option.value = format;
-                option.textContent = FORMAT_LABELS[format];
-                select.appendChild(option);
-            }
+            const formats = exportConfig.formats;
+            // One format needs no list: the button names it and carries it.
+            const single = formats.length === 1 ? formats[0] : undefined;
             const button = doc.createElement('button');
             button.type = 'button';
             button.className = 'grid-export-button';
-            button.textContent = exportConfig.loaded ? 'Export loaded rows' : 'Export';
-            group.append(select, button);
+            const label = doc.createElement('span');
+            label.textContent =
+                single === undefined
+                    ? exportConfig.loaded
+                        ? 'Export loaded rows'
+                        : 'Export'
+                    : exportConfig.loaded
+                      ? `Export loaded rows (${FORMAT_LABELS[single]})`
+                      : `Export ${FORMAT_LABELS[single]}`;
+            button.append(createExportIcon(doc, single === 'xlsx'), label);
+            if (single === undefined) {
+                const select = doc.createElement('select');
+                select.className = 'grid-export-format';
+                select.setAttribute('aria-label', 'Export format');
+                for (const format of formats) {
+                    const option = doc.createElement('option');
+                    option.value = format;
+                    option.textContent = FORMAT_LABELS[format];
+                    select.appendChild(option);
+                }
+                group.append(select, button);
+            } else {
+                button.dataset.exportFormat = single;
+                group.append(button);
+            }
             footer.appendChild(group);
             this.exportGroup = group;
             this.exportButton = button;

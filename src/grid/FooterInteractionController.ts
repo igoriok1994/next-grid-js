@@ -45,7 +45,8 @@ export class FooterInteractionController {
             const select = (
                 exportButton as HTMLElement
             ).parentElement?.querySelector<HTMLSelectElement>('.grid-export-format');
-            if (select) this.options.onExport?.(select.value);
+            const format = select?.value ?? (exportButton as HTMLElement).dataset.exportFormat;
+            if (format) this.options.onExport?.(format);
             return;
         }
         const rowRecovery = closestTarget(event.target, '.grid-rows-clear-pinned');

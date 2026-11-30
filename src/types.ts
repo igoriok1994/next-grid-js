@@ -168,6 +168,8 @@ export type {
     DataExportFormat,
     DataExportRows,
     DataExportCsvOptions,
+    DataExportFileName,
+    DataExportFileNameContext,
     DataExportRequest,
     DataExportResult,
     DataExportTextResult,

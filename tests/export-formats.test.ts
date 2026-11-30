@@ -8,7 +8,8 @@ import {
     exportText,
     type ExportCell,
 } from '../src/data/export/ExportFormats.ts';
-import { exportFileName } from '../src/grid/GridDataExport.ts';
+import { exportFileName, exportTimestamp } from '../src/grid/GridDataExport.ts';
+import type { DataExportFileNameContext, DataExportFormat } from '../src/types.ts';
 
 const columns = [
     { colId: 'name', name: 'Name' },
@@ -115,10 +116,36 @@ describe('Export helpers', () => {
     });
 
     test('file names get the extension once and lose directories', () => {
-        assert.equal(exportFileName(undefined, 'csv'), 'export.csv');
-        assert.equal(exportFileName('report', 'markdown'), 'report.md');
-        assert.equal(exportFileName('report.JSON', 'json'), 'report.JSON');
-        assert.equal(exportFileName('../a/b', 'csv'), '.._a_b.csv');
-        assert.equal(exportFileName('  ', 'csv'), 'export.csv');
+        // Local time, so the expected stamp does not depend on the test machine's time zone.
+        const date = new Date(2026, 11, 1, 9, 5);
+        const at = (format: DataExportFormat): Readonly<DataExportFileNameContext> => ({
+            format,
+            rows: 'filtered',
+            date,
+        });
+        assert.equal(exportFileName(undefined, at('csv')), 'export-2026-12-01-0905.csv');
+        assert.equal(exportFileName('report', at('markdown')), 'report.md');
+        assert.equal(exportFileName('report.JSON', at('json')), 'report.JSON');
+        assert.equal(exportFileName('../a/b', at('csv')), '.._a_b.csv');
+        assert.equal(exportFileName('  ', at('csv')), 'export-2026-12-01-0905.csv');
+    });
+
+    test('a file name function receives the format, rows and start date', () => {
+        const date = new Date(2026, 0, 2, 23, 59);
+        const seen: unknown[] = [];
+        const name = exportFileName(
+            (context) => {
+                seen.push(context);
+                return `people-${context.rows}-${exportTimestamp(context.date)}`;
+            },
+            { format: 'xlsx', rows: 'selected', date },
+        );
+        assert.equal(name, 'people-selected-2026-01-02-2359.xlsx');
+        assert.deepEqual(seen, [{ format: 'xlsx', rows: 'selected', date }]);
+        assert.ok(Object.isFrozen(seen[0]));
+        assert.throws(
+            () => exportFileName((() => 42) as never, { format: 'csv', rows: 'page', date }),
+            /must return a string/,
+        );
     });
 });

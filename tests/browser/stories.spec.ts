@@ -1960,6 +1960,17 @@ test('filter stories apply, clear, and restore state', async ({ page }) => {
     await expect(page.locator('.next-grid-story-status')).toHaveText(original ?? '');
 });
 
+test('the Excel-only footer story shows one button and names the file by function', async ({
+    page,
+}) => {
+    await openStory(page, 'grid-pagination--footer-excel-export');
+    await expect(page.locator('.grid-export-format')).toHaveCount(0);
+    const button = page.getByRole('button', { name: 'Export Excel', exact: true });
+    await expect(button.locator('svg.grid-export-icon-sheet')).toHaveCount(1);
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    expect(download.suggestedFilename()).toMatch(/^members-filtered-\d{4}-\d{2}-\d{2}\.xlsx$/);
+});
+
 test('the footer export story downloads every row, not only the current page', async ({ page }) => {
     await openStory(page, 'grid-pagination--footer-export');
     await expect(page.locator('.grid-pagination-page')).toHaveText('Page 1 of 6');
@@ -1977,7 +1988,7 @@ test('the footer export story downloads every row, not only the current page', a
             .split('\r\n'),
     ).toHaveLength(138);
     await page.getByRole('button', { name: 'Count CSV rows (API)' }).click();
-    await expect(storyStatus(page)).toHaveText('137 rows in export.csv');
+    await expect(storyStatus(page)).toHaveText(/^137 rows in export-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/);
 });
 
 test('footer navigation, custom page size, empty and no-match stories work', async ({ page }) => {
