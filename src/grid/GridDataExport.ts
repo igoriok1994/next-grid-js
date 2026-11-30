@@ -128,7 +128,16 @@ export class GridDataExport<T extends object> {
         const raw =
             (normalized.values ?? (normalized.format === 'json' ? 'raw' : 'formatted')) === 'raw';
         const columns = this.columns();
-        const captured = commands.runValueProcessing(() => this.capture(rows));
+        // In-memory rows keep their data objects, so rows replaced or moved while the export waits
+        // are still written as they were at the start. A row source is read lazily, chunk by
+        // chunk, so its rows are never all read at once; it stops instead when the data changes.
+        const model = commands.getRowModel();
+        const snapshot = model instanceof ClientSideRowModel;
+        const captured = commands.runValueProcessing(() => {
+            const scoped = this.capture(rows);
+            return snapshot ? this.withData(scoped) : scoped;
+        });
+        const stamp = this.dataStamp();
         const exportColumns: Readonly<ExportColumn>[] = columns.map((column) => ({
             colId: column.colId,
             name: column.name,
@@ -142,7 +151,8 @@ export class GridDataExport<T extends object> {
                   : normalized.format === 'json'
                     ? new JsonWriter(exportColumns)
                     : new MarkdownWriter(exportColumns);
-        const model = commands.getRowModel();
+        this.checkpoint(normalized.signal, stamp);
+        const hierarchy = commands.getHierarchyView();
         const view = this.options!.document.defaultView;
         let index = 0;
         while (index < captured.length) {
@@ -151,7 +161,10 @@ export class GridDataExport<T extends object> {
             this.read(() => {
                 while (index < end && Date.now() - started < CHUNK_MS) {
                     const row = captured[index++];
-                    const data = row.data ?? model.getSourceRow(row.sourceIndex);
+                    const data =
+                        row.data ??
+                        hierarchy?.getSourceRow(row.sourceIndex) ??
+                        model.getSourceRow(row.sourceIndex);
                     if (data === undefined)
                         throw new Error(`Export row ${row.sourceIndex} is unavailable`);
                     writer.row(columns.map((column) => this.cell(column, row, data, raw)));
@@ -162,8 +175,7 @@ export class GridDataExport<T extends object> {
                     if (view) view.setTimeout(resolve, 0);
                     else setTimeout(resolve, 0);
                 });
-                normalized.signal?.throwIfAborted();
-                if (!this.options) throw new Error('The grid was destroyed during the export');
+                this.checkpoint(normalized.signal, stamp);
             }
         }
         const base = {
@@ -175,13 +187,48 @@ export class GridDataExport<T extends object> {
         };
         if (normalized.format === 'xlsx') {
             const bytes = await (writer as XlsxWriter).finish();
-            if (!this.options) throw new Error('The grid was destroyed during the export');
+            this.checkpoint(normalized.signal, stamp);
             return Object.freeze({ ...base, format: 'xlsx', bytes });
         }
         return Object.freeze({
             ...base,
             format: normalized.format as Exclude<DataExportFormat, 'xlsx'>,
             text: (writer as ExportWriter).finish(),
+        });
+    }
+
+    /**
+     * After each wait: a cancelled export rejects with the signal's reason, and a destroyed grid
+     * or, for rows read lazily, changed data rejects with an error.
+     */
+    private checkpoint(signal: AbortSignal | undefined, stamp: string | null): void {
+        signal?.throwIfAborted();
+        if (!this.options) throw new Error('The grid was destroyed during the export');
+        if (stamp !== null && stamp !== this.dataStamp())
+            throw new Error('The rows changed during the export');
+    }
+
+    /** The data epoch and version of a source read lazily; null when rows are captured. */
+    private dataStamp(): string | null {
+        const commands = this.options!.commands;
+        const model = commands.getRowModel();
+        if (model instanceof ClientSideRowModel || isAsyncRowModel(model)) return null;
+        return `${commands.getIdentityModel().getDataEpoch()}:${model.getDataVersion()}`;
+    }
+
+    /** Fills in the data of in-memory rows captured by source index. */
+    private withData(
+        rows: readonly Readonly<CapturedRow<T>>[],
+    ): Readonly<CapturedRow<T> & { data: T }>[] {
+        const commands = this.options!.commands;
+        const model = commands.getRowModel();
+        const hierarchy = commands.getHierarchyView();
+        return rows.map((row) => {
+            if (row.data !== undefined) return row as Readonly<CapturedRow<T> & { data: T }>;
+            const data =
+                hierarchy?.getSourceRow(row.sourceIndex) ?? model.getSourceRow(row.sourceIndex);
+            if (data === undefined) throw new Error(`Export row ${row.sourceIndex} is unavailable`);
+            return { ...row, data };
         });
     }
 
@@ -267,19 +314,27 @@ export class GridDataExport<T extends object> {
         const model = commands.getRowModel();
         const hierarchy = commands.getHierarchyView();
         if (scope === 'loaded') {
-            if (hierarchy) return this.captureDisplayed(true);
-            if (!isAsyncRowModel(model)) return [];
-            return Array.from(model.getLoadedSourceIndices())
+            // Every cached row counts, including rows under collapsed groups.
+            const loaded = hierarchy
+                ? hierarchy.getEligibleSourceIndices()
+                : isAsyncRowModel(model)
+                  ? model.getLoadedSourceIndices()
+                  : null;
+            if (!loaded) return [];
+            return Array.from(loaded)
                 .sort((left, right) => left - right)
                 .flatMap((sourceIndex) => {
-                    const data = model.getSourceRow(sourceIndex);
-                    return data === undefined ? [] : [{ sourceIndex, data }];
+                    const data =
+                        hierarchy?.getSourceRow(sourceIndex) ?? model.getSourceRow(sourceIndex);
+                    if (data === undefined) return [];
+                    const auto = hierarchy ? groupPath(hierarchy, sourceIndex) : undefined;
+                    return [{ sourceIndex, data, ...(auto ? { auto } : {}) }];
                 });
         }
-        if (scope === 'page') return this.captureDisplayed(false);
+        if (scope === 'page') return this.captureDisplayed();
         let rows: Readonly<CapturedRow<T>>[];
         if (hierarchy instanceof ClientHierarchy) rows = this.captureHierarchy(hierarchy);
-        else if (hierarchy) rows = this.captureDisplayed(false);
+        else if (hierarchy) rows = this.captureDisplayed();
         else if (model instanceof ClientSideRowModel) {
             rows = [];
             for (let rank = 0; rank < model.getTotalRowCount(); rank++) {
@@ -303,8 +358,8 @@ export class GridDataExport<T extends object> {
         });
     }
 
-    /** The data rows of the current page, or the loaded rows of a remote hierarchy. */
-    private captureDisplayed(keepData: boolean): Readonly<CapturedRow<T>>[] {
+    /** The data rows of the current page. */
+    private captureDisplayed(): Readonly<CapturedRow<T>>[] {
         const commands = this.options!.commands;
         const model = commands.getRowModel();
         const hierarchy = commands.getHierarchyView();
@@ -315,10 +370,6 @@ export class GridDataExport<T extends object> {
                 ? hierarchy.getSourceIndex(index)
                 : model.getSourceIndex(index);
             if (sourceIndex === undefined) continue;
-            const data = keepData
-                ? (hierarchy?.getSourceRow(sourceIndex) ?? model.getSourceRow(sourceIndex))
-                : undefined;
-            if (keepData && data === undefined) continue;
             const auto = hierarchy
                 ? (groupPath(hierarchy, sourceIndex) ?? {
                       raw: hierarchy.getHierarchyCellValue(
@@ -333,11 +384,7 @@ export class GridDataExport<T extends object> {
                       ),
                   })
                 : undefined;
-            rows.push({
-                sourceIndex,
-                ...(data === undefined ? {} : { data }),
-                ...(auto ? { auto } : {}),
-            });
+            rows.push({ sourceIndex, ...(auto ? { auto } : {}) });
         }
         return rows;
     }

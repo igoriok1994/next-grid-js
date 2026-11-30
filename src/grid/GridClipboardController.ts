@@ -186,7 +186,11 @@ export class GridClipboardController<T extends object> {
         // The write reports its own failure as a clipboardWrite error.
         return this.write(copied.text, 'ui').then(
             () => {
-                this.notifyCopy(copied, 'copy');
+                // The rows may have changed while the browser wrote the text; the copied display
+                // indices would then address other rows, so only the count is announced.
+                if (copied.kind === 'body' && !this.current(copied))
+                    this.notify({ kind: 'copy', cells: [], count: copied.targets.cells.length });
+                else this.notifyCopy(copied, 'copy');
                 return copied.text;
             },
             () => {
@@ -208,15 +212,7 @@ export class GridClipboardController<T extends object> {
                 const targets = prepareClipboardTargets(context, options.config.maxCells);
                 return (
                     targets !== null &&
-                    targets.cells.some((cell) => {
-                        const column = options.columns.getColumnById(cell.colId);
-                        return (
-                            cell.sourceIndex !== undefined &&
-                            column !== undefined &&
-                            column.kind === undefined &&
-                            column.isEditable !== false
-                        );
-                    })
+                    targets.cells.some((cell) => this.isPasteEditable(cell.colId, cell.sourceIndex))
                 );
             });
         } catch {
@@ -637,6 +633,38 @@ export class GridClipboardController<T extends object> {
         }
     }
 
+    /**
+     * Whether a paste could write this cell: a data column on a loaded source row whose
+     * `isEditable`, a boolean or a callback for the row, allows it.
+     */
+    private isPasteEditable(colId: string, sourceIndex: number | undefined): boolean {
+        const commands = this.options!.commands;
+        const column = this.options!.columns.getColumnById(colId);
+        if (sourceIndex === undefined || column === undefined || column.kind !== undefined)
+            return false;
+        const isEditable = column.isEditable;
+        if (typeof isEditable !== 'function') return isEditable;
+        const hierarchy = commands.getHierarchyView();
+        const data =
+            hierarchy?.getSourceRow(sourceIndex) ??
+            commands.getRowModel().getSourceRow(sourceIndex);
+        if (data === undefined) return false;
+        const identity = hierarchy?.getIdentity() ?? commands.getIdentityModel();
+        const rowId = identity.getRowId(sourceIndex, data);
+        if (rowId === undefined) return false;
+        const editable = isEditable(
+            Object.freeze({
+                data,
+                colId,
+                sourceIndex,
+                rowId,
+                dataEpoch: identity.getDataEpoch(),
+                origin: 'paste' as const,
+            }),
+        );
+        return editable === true;
+    }
+
     private notifyCopy(packet: CopyPacket | RegionCopyPacket, kind: 'copy' | 'cut'): void {
         if (packet.kind === 'region') {
             this.notify({ kind, cells: [], count: packet.count });
@@ -647,6 +675,35 @@ export class GridClipboardController<T extends object> {
             colId: cell.colId,
         }));
         this.notify({ kind, cells, count: cells.length });
+    }
+
+    /** The cut or copied body cells by row ID, for feedback after the rows may have moved. */
+    private rowMarks(packet: CopyPacket): readonly Readonly<{ rowId: string; colId: string }>[] {
+        const commands = this.options!.commands;
+        const identity = commands.getHierarchyView()?.getIdentity() ?? commands.getIdentityModel();
+        const marks: { rowId: string; colId: string }[] = [];
+        for (const cell of packet.targets.cells) {
+            const rowId =
+                cell.sourceIndex === undefined ? undefined : identity.getRowId(cell.sourceIndex);
+            if (rowId !== undefined) marks.push({ rowId, colId: cell.colId });
+        }
+        return marks;
+    }
+
+    /** Marks the cells' current positions; a row now filtered out or off the page is skipped. */
+    private notifyMarks(
+        kind: 'cut',
+        marks: readonly Readonly<{ rowId: string; colId: string }>[],
+        count: number,
+    ): void {
+        if (!this.options) return;
+        const context = this.context();
+        const cells: { displayIndex: number; colId: string }[] = [];
+        for (const mark of marks) {
+            const displayIndex = context.getDisplayIndexById(mark.rowId);
+            if (displayIndex !== undefined) cells.push({ displayIndex, colId: mark.colId });
+        }
+        this.notify({ kind, cells, count });
     }
 
     private notifyPaste(result: Readonly<CellMutationResult>): void {
@@ -700,10 +757,13 @@ export class GridClipboardController<T extends object> {
                 operation = 'clipboardData';
                 event.preventDefault();
                 if (event.type === 'cut' && packet.kind === 'body') {
+                    // Clearing can re-sort or re-filter the rows, so the cut cells are found again
+                    // by row ID afterwards rather than by their display index before the clear.
+                    const marks = this.rowMarks(packet);
                     const result = this.clear(packet, 'cut');
                     this.feedback(result);
                     if (result.status === 'applied' || result.status === 'unchanged')
-                        this.notifyCopy(packet, 'cut');
+                        this.notifyMarks('cut', marks, packet.targets.cells.length);
                 } else this.notifyCopy(packet, 'copy');
             }
         } catch (error) {

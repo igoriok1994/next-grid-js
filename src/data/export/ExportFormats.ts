@@ -118,8 +118,14 @@ export class JsonWriter {
 
     row(cells: readonly Readonly<ExportCell>[]): void {
         const record: Record<string, unknown> = {};
+        // Defined, not assigned, so a column id such as `__proto__` stays an own field.
         this.columns.forEach((column, index) => {
-            record[column.colId] = jsonValue(cells[index].value);
+            Object.defineProperty(record, column.colId, {
+                value: jsonValue(cells[index].value),
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            });
         });
         this.records.push(record);
     }

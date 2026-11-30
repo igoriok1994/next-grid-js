@@ -18,8 +18,10 @@ interface Io {
     deny: boolean;
     holdRead: boolean;
     resolveRead?: (text: string) => void;
+    holdWrite?: boolean;
+    resolveWrite?: () => void;
 }
-type Mode = 'client' | 'disabled' | 'headers' | 'pinned';
+type Mode = 'client' | 'disabled' | 'headers' | 'pinned' | 'callback' | 'pasteOnly';
 
 /** A grid with the body menu built-ins and a fake Clipboard API. */
 async function setup(page: Page, mode: Mode = 'client'): Promise<void> {
@@ -34,7 +36,11 @@ async function setup(page: Page, mode: Mode = 'client'): Promise<void> {
                     if (io.deny)
                         return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
                     io.written.push(text);
-                    return Promise.resolve();
+                    return io.holdWrite
+                        ? new Promise((resolve) => {
+                              io.resolveWrite = resolve;
+                          })
+                        : Promise.resolve();
                 },
                 readText: (): Promise<string> =>
                     io.holdRead
@@ -80,14 +86,35 @@ async function setup(page: Page, mode: Mode = 'client'): Promise<void> {
                       },
                   }
                 : {}),
+            ...(mode === 'pasteOnly'
+                ? {
+                      bodyMenu: {
+                          getMenuItems: (): readonly BodyMenuItemDef<Row>[] => [
+                              { kind: 'builtin', id: 'paste' },
+                          ],
+                      },
+                  }
+                : {}),
             columnDefs: [
                 { key: 'id', name: 'Id', width: 100, pinned: 'start' },
-                { key: 'text', name: 'Text', width: 160, isEditable: true },
+                {
+                    key: 'text',
+                    name: 'Text',
+                    width: 160,
+                    isSortable: true,
+                    isEditable:
+                        mode === 'callback'
+                            ? ({ data }: { data: Row }): boolean => data.id !== 'r2'
+                            : true,
+                },
                 {
                     key: 'value',
                     name: 'Value',
                     width: 140,
-                    isEditable: true,
+                    isEditable:
+                        mode === 'callback'
+                            ? ({ data }: { data: Row }): boolean => data.id !== 'r2'
+                            : true,
                     cellDataType: 'number',
                     formatter: ({ value }): string => (value == null ? '' : `#${value}`),
                 },
@@ -305,6 +332,41 @@ test('keyboard copy flashes the copied cells, announces them and clears', async 
     await expect(flashed(page, 'copied')).toHaveCount(0, { timeout: 3000 });
 });
 
+test('keyboard cut clears the cell and flashes it', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'text' });
+    });
+    await native(page, 'cut');
+    await expect(cell(page, 1, 'text')).toHaveText('');
+    await expect(cell(page, 1, 'text')).toHaveClass(/grid-cell-copied/);
+    await expect(status(page)).toHaveText('Cut 1 cell');
+    expect((await probe(page)).origins).toEqual(['cut']);
+});
+
+test('a cut that re-sorts its row flashes the row where it moved', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setSortModel([{ colId: 'text', direction: 'asc' }]);
+        p.grid.setFocusedCell({ row: { displayIndex: 3 }, colId: 'text' });
+    });
+    await expect(cell(page, 3, 'text')).toHaveText('T3');
+    await native(page, 'cut');
+    // The cleared row moves; the row that takes its old place is not marked.
+    await expect(cell(page, 3, 'text')).not.toHaveText('T3');
+    await expect(cell(page, 3, 'text')).not.toHaveClass(/grid-cell-copied/);
+    const marked = flashed(page, 'copied');
+    await expect(marked).toHaveCount(1);
+    await expect(marked).toHaveText('');
+    const index = await marked.evaluate(
+        (element) => element.closest<HTMLElement>('[data-row-index]')!.dataset.rowIndex!,
+    );
+    await expect(cell(page, Number(index), 'id')).toHaveText('r3');
+    await expect(status(page)).toHaveText('Cut 1 cell');
+});
+
 test('menu paste flashes the changed cells; rejected and stale pastes do not', async ({ page }) => {
     await setup(page);
     await page.evaluate(() => {
@@ -355,6 +417,61 @@ test('a blocked menu read shows a visible hint to use the keyboard', async ({ pa
     expect(await status(page).evaluate((node) => getComputedStyle(node).pointerEvents)).toBe(
         'none',
     );
+});
+
+test('paste is disabled where an isEditable callback refuses the row', async ({ page }) => {
+    await setup(page, 'callback');
+    await menu(page, cell(page, 2, 'text'));
+    await expect(item(page, 'Paste')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await menu(page, cell(page, 3, 'text'));
+    await expect(item(page, 'Paste')).toBeEnabled();
+    await page.keyboard.press('Escape');
+});
+
+test('a menu of disabled items takes focus, keeps its label and closes with Escape', async ({
+    page,
+}) => {
+    await setup(page, 'pasteOnly');
+    await cell(page, 1, 'id').click();
+    await page.keyboard.press('Shift+F10');
+    const popup = page.getByRole('menu', { name: 'Cell actions' });
+    await expect(popup).toBeVisible();
+    await expect(item(page, 'Paste')).toBeDisabled();
+    await expect(popup).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(popup).toBeHidden();
+    await expect(page.locator('.grid-menu-target')).toHaveCount(0);
+    // Reopening keeps the accessible name.
+    await page.keyboard.press('Shift+F10');
+    await expect(page.getByRole('menu', { name: 'Cell actions' })).toBeFocused();
+    await page.keyboard.press('Escape');
+});
+
+test('a copy whose write finishes after the rows were replaced marks no cells', async ({
+    page,
+}) => {
+    await setup(page);
+    await page.evaluate(() => {
+        (Reflect.get(window, 'clipboardIo') as Io).holdWrite = true;
+    });
+    await menu(page, cell(page, 1, 'text'));
+    await item(page, 'Copy cell').click();
+    await page.evaluate(() => {
+        const p = Reflect.get(window, 'clipboardProbe') as Probe;
+        p.grid.setRowData(
+            Array.from({ length: 6 }, (_, index) => ({
+                id: `n${index}`,
+                text: `N${index}`,
+                value: index,
+            })),
+        );
+    });
+    await expect(cell(page, 1, 'text')).toHaveText('N1');
+    await page.evaluate(() => (Reflect.get(window, 'clipboardIo') as Io).resolveWrite?.());
+    await expect(status(page)).toHaveText('Copied 1 cell');
+    await expect(flashed(page, 'copied')).toHaveCount(0);
+    expect(await written(page)).toEqual(['T1']);
 });
 
 test('a refused menu copy shows a visible hint and no copy feedback', async ({ page }) => {

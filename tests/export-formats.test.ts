@@ -81,6 +81,17 @@ describe('JSON export', () => {
             { name: null, amount: '10' },
         ]);
     });
+
+    test('keeps a column whose id is __proto__ as an own field', () => {
+        const writer = new JsonWriter([
+            { colId: '__proto__', name: 'Proto' },
+            { colId: 'name', name: 'Name' },
+        ]);
+        writer.row([cell('p'), cell('a')]);
+        const text = writer.finish();
+        assert.match(text, /"__proto__": "p"/);
+        assert.deepEqual(Object.keys(JSON.parse(text)[0]), ['__proto__', 'name']);
+    });
 });
 
 describe('Markdown export', () => {

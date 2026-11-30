@@ -10,7 +10,7 @@ interface Row {
     amount: number;
     path?: readonly string[];
 }
-type Mode = 'flat' | 'grouped' | 'tree' | 'remote' | 'footer' | 'menu' | 'byId' | 'large';
+type Mode = 'flat' | 'grouped' | 'tree' | 'remote' | 'footer' | 'menu' | 'byId' | 'large' | 'lazy';
 
 async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
     await page.goto('/interaction-grid.html');
@@ -27,6 +27,16 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
         });
         const errors: string[] = [];
         const remote = mode === 'remote';
+        // A lazy row source that counts its reads.
+        const reads = { count: 0 };
+        const lazy = {
+            getRowCount: (): number => 50_000,
+            getRow: (index: number): Row | undefined => {
+                reads.count++;
+                return index < 50_000 ? make(index) : undefined;
+            },
+            getRowId: (row: Row): string => row.id,
+        };
         const grid = new Constructor<Row>({
             container: document.querySelector<HTMLElement>('#grid')!,
             ...(remote
@@ -56,18 +66,21 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
                           }),
                       },
                   }
-                : {
-                      rowData:
-                          mode === 'tree'
-                              ? [
-                                    { ...make(0), id: 'a', name: 'Parent A', path: ['A'] },
-                                    { ...make(1), id: 'a1', name: 'Child A1', path: ['A', 'A1'] },
-                                    { ...make(2), id: 'b', name: 'Parent B', path: ['B'] },
-                                ]
-                              : Array.from({ length: mode === 'large' ? 30_000 : 8 }, (_, index) =>
-                                    make(index),
-                                ),
-                  }),
+                : mode === 'lazy'
+                  ? { rowSource: lazy }
+                  : {
+                        rowData:
+                            mode === 'tree'
+                                ? [
+                                      { ...make(0), id: 'a', name: 'Parent A', path: ['A'] },
+                                      { ...make(1), id: 'a1', name: 'Child A1', path: ['A', 'A1'] },
+                                      { ...make(2), id: 'b', name: 'Parent B', path: ['B'] },
+                                  ]
+                                : Array.from(
+                                      { length: mode === 'large' ? 30_000 : 8 },
+                                      (_, index) => make(index),
+                                  ),
+                    }),
             getRowId: (row: Row): string => row.id,
             rowSelection: { mode: 'multiple' },
             ...(mode === 'grouped'
@@ -114,7 +127,7 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
         grid.addEventListener('error', (event): void => {
             errors.push(`${event.operation}:${event.message}`);
         });
-        Reflect.set(window, 'exportProbe', { grid, errors });
+        Reflect.set(window, 'exportProbe', { grid, errors, reads, lazy });
     }, mode);
 }
 
@@ -344,6 +357,82 @@ test('Excel export writes typed cells in a valid package', async ({ page }) => {
         '<c r="B5" t="inlineStr"><is><t>=HYPERLINK(&quot;x&quot;)</t></is></c>',
     );
     expect(sheet).toContain('<c r="D5" t="inlineStr"><is><t>r3</t></is></c>');
+});
+
+test('Excel export reads rows as they were at the start and can be cancelled at any wait', async ({
+    page,
+}) => {
+    await setup(page);
+    const outcome = await page.evaluate(async () => {
+        const { grid } = Reflect.get(window, 'exportProbe') as { grid: Grid<Row> };
+        // The Excel writer loads asynchronously; the replacement lands before rows are read.
+        const pending = grid.exportData({ format: 'xlsx' });
+        grid.setRowData([{ id: 'x', team: 'X', name: 'Replaced', amount: 1 }]);
+        const workbook = await pending;
+        const cancel = async (delay: boolean): Promise<string> => {
+            const controller = new AbortController();
+            const started = grid.exportData({ format: 'xlsx', signal: controller.signal });
+            if (delay) await new Promise((resolve) => setTimeout(resolve, 0));
+            controller.abort();
+            try {
+                await started;
+                return 'resolved';
+            } catch (error) {
+                return (error as DOMException).name;
+            }
+        };
+        return {
+            rowCount: workbook.rowCount,
+            bytes: Array.from(workbook.bytes),
+            immediate: await cancel(false),
+            later: await cancel(true),
+        };
+    });
+    expect(outcome.rowCount).toBe(8);
+    const sheet = readZip(new Uint8Array(outcome.bytes)).find(
+        (entry) => entry.name === 'xl/worksheets/sheet1.xml',
+    )!.text;
+    expect(sheet).toContain('Name, 0');
+    expect(sheet).not.toContain('Replaced');
+    expect(outcome.immediate).toBe('AbortError');
+    expect(outcome.later).toBe('AbortError');
+});
+
+test('a lazy row source is read chunk by chunk and stops when its data changes', async ({
+    page,
+}) => {
+    await setup(page, 'lazy');
+    const outcome = await page.evaluate(async () => {
+        const probe = Reflect.get(window, 'exportProbe') as {
+            grid: Grid<Row>;
+            reads: { count: number };
+            lazy: unknown;
+        };
+        const settle = async (pending: Promise<unknown>): Promise<string> => {
+            try {
+                await pending;
+                return 'resolved';
+            } catch (error) {
+                return error instanceof DOMException ? error.name : (error as Error).message;
+            }
+        };
+        probe.reads.count = 0;
+        const controller = new AbortController();
+        const cancelled = probe.grid.exportData({ format: 'csv', signal: controller.signal });
+        const readsBeforeReturn = probe.reads.count;
+        controller.abort();
+        const aborted = await settle(cancelled);
+        const changing = probe.grid.exportData({ format: 'csv' });
+        probe.grid.setRowSource(probe.lazy as never);
+        const changed = await settle(changing);
+        const full = await probe.grid.exportData({ format: 'csv' });
+        return { readsBeforeReturn, aborted, changed, rowCount: full.rowCount };
+    });
+    // The first chunk reads at most 2,000 rows before the export yields.
+    expect(outcome.readsBeforeReturn).toBeLessThanOrEqual(2000);
+    expect(outcome.aborted).toBe('AbortError');
+    expect(outcome.changed).toBe('The rows changed during the export');
+    expect(outcome.rowCount).toBe(50_000);
 });
 
 async function downloadText(page: Page, click: () => Promise<void>): Promise<[string, string]> {

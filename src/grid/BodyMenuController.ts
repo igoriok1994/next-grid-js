@@ -79,7 +79,6 @@ export class BodyMenuController {
             separator: 'grid-body-menu-separator',
         });
         const menu = this.popup.element;
-        menu.setAttribute('aria-label', 'Cell actions');
         options.container.appendChild(menu);
         options.root.addEventListener('mousedown', this.onMouseDown);
         options.root.addEventListener('contextmenu', this.onContextMenu);
@@ -162,6 +161,8 @@ export class BodyMenuController {
             )
                 menu.element.classList.add('grid-menu-target');
             popup.show(entries, rootRect, anchor, options.getDirection());
+            // Hiding the popup clears its label, so each opening sets it again.
+            popup.element.setAttribute('aria-label', 'Cell actions');
             options.container.ownerDocument.addEventListener(
                 'pointerdown',
                 this.onOutsidePointer,

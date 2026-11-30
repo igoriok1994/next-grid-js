@@ -113,8 +113,18 @@ export class MenuPopup<Operation extends string> {
         return true;
     }
 
+    /**
+     * Focuses the first enabled item. A menu whose items are all disabled takes focus itself, so
+     * Escape and Tab still reach it and close it.
+     */
     focusFirst(): void {
-        this.focusItem(getNextEnabledMenuIndex(this.current, -1, 'Home'));
+        const index = getNextEnabledMenuIndex(this.current, -1, 'Home');
+        if (index !== null) {
+            this.focusItem(index);
+            return;
+        }
+        this.element.tabIndex = -1;
+        this.element.focus({ preventScroll: true });
     }
 
     destroy(): void {

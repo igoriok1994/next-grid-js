@@ -842,6 +842,50 @@ test.describe('production server hierarchy', () => {
         ).toBe(1);
         await expect(page.locator('.grid-row')).toHaveCount(0);
     });
+    test('loaded export keeps the cached rows of a collapsed group', async ({ page }) => {
+        await page.evaluate(() => window.nextGridInteractionFixture.createServerHierarchy());
+        const row = page.locator('.grid-body-pinned-left .grid-row[data-row-index="0"]');
+        await expect(row.locator('.grid-group-label')).toHaveText('North');
+        await row.locator('.grid-group-toggle').click();
+        await expect(
+            page.locator(
+                '.grid-body-center-content .grid-row[data-row-index="1"] [data-column-id="id"]',
+            ),
+        ).toHaveText('0');
+        await row.locator('.grid-group-toggle').click();
+        await expect(
+            page.locator(
+                '.grid-body-center-content .grid-row[data-row-index="1"] [data-column-id="id"]',
+            ),
+        ).not.toHaveText('0');
+        const outcome = await page.evaluate(async () => {
+            const grid = window.nextGridInteractionFixture.grid;
+            // The rows the remote store still holds, read through the grid internals.
+            const view = (
+                Reflect.get(grid, 'commandPipeline') as {
+                    getHierarchyView(): {
+                        getEligibleSourceIndices(): Iterable<number>;
+                        getSourceRow(sourceIndex: number): { id: number } | undefined;
+                    };
+                }
+            ).getHierarchyView();
+            const cached = Array.from(view.getEligibleSourceIndices())
+                .sort((left, right) => left - right)
+                .map((sourceIndex) => view.getSourceRow(sourceIndex)!.id);
+            const result = await grid.exportData({ format: 'json' });
+            const rows = JSON.parse(result.text) as Record<string, unknown>[];
+            const group = Object.keys(rows[0] ?? {}).find((key) => key !== 'id' && key !== 'value');
+            return {
+                cached,
+                exported: rows.map((entry) => entry.id),
+                groups: rows.map((entry) => (group ? entry[group] : undefined)),
+            };
+        });
+        // No leaf row is displayed, yet every cached row is exported with its group path.
+        expect(outcome.cached.length).toBeGreaterThan(0);
+        expect(outcome.exported).toEqual(outcome.cached);
+        expect(outcome.groups.every((path) => Array.isArray(path) && path.length > 0)).toBe(true);
+    });
     test('constructor restores the effective source mode and accepted expansion, not only the option defaults', async ({
         page,
     }) => {
