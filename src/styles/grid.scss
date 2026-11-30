@@ -1082,6 +1082,14 @@
     }
 }
 
+// Chromium marks a select opened with the mouse as focus-visible. After pointer use the footer
+// selects show no outline; the next key brings it back.
+.grid-container.grid-pointer-modality :is(.grid-pagination-page-size, .grid-export-format) {
+    &:focus-visible {
+        outline: none;
+    }
+}
+
 .grid-columns-unpin-all,
 .grid-rows-clear-pinned {
     max-width: 100%;

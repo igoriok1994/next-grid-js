@@ -331,6 +331,25 @@ test('the footer Export button downloads the chosen format', async ({ page }) =>
     ).toEqual([]);
 });
 
+test('the footer format select has no outline after a click; a key restores it', async ({
+    page,
+}) => {
+    await setup(page, 'footer');
+    const select = page.locator('.grid-footer .grid-export-format');
+    const outline = (): Promise<string> =>
+        select.evaluate((node) => getComputedStyle(node).outlineStyle);
+    await select.click();
+    await expect(select).toBeFocused();
+    expect(await outline()).toBe('none');
+    // Escape closes the open list; the next keys move focus by keyboard and back.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.grid-footer .grid-export-button')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(select).toBeFocused();
+    await expect.poll(outline).toBe('solid');
+});
+
 test('Excel export writes typed cells in a valid package', async ({ page }) => {
     await setup(page);
     const result = await page.evaluate(async () => {

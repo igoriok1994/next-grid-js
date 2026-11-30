@@ -55,6 +55,8 @@ const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'A
 export class GridFocusController {
     private options: GridFocusControllerOptions | null;
     private explicitFocus = false;
+    /** A mouse button is down after a press inside the grid's own UI. */
+    private modalityPressed = false;
     // Set by a press inside the root until the focus it causes, a release, or a blur.
     private pointerEntry = false;
     private revision = '';
@@ -401,7 +403,8 @@ export class GridFocusController {
             this.onModalityKey,
             true,
         );
-        options.root.classList.remove(POINTER_MODALITY);
+        this.setPointerModality(false);
+        options.root.ownerDocument.removeEventListener('mouseup', this.onModalityRelease, true);
         options.root.removeEventListener('focus', this.onFocus);
         options.root.removeEventListener('blur', this.onBlur);
         options.root.removeEventListener('keydown', this.onContentKey);
@@ -540,14 +543,36 @@ export class GridFocusController {
 
     /** Any press inside the grid, including its menus, makes pointer the input modality. */
     private readonly onModalityPress = (): void => {
-        this.options?.root.classList.add(POINTER_MODALITY);
+        const options = this.options;
+        if (!options) return;
+        this.setPointerModality(true);
+        this.modalityPressed = true;
+        options.root.ownerDocument.addEventListener('mouseup', this.onModalityRelease, {
+            capture: true,
+            once: true,
+        });
+    };
+
+    private readonly onModalityRelease = (): void => {
+        this.modalityPressed = false;
     };
 
     /** A key other than a lone modifier returns visible focus to keyboard users. */
     private readonly onModalityKey = (event: KeyboardEvent): void => {
         if (MODIFIER_KEYS.has(event.key)) return;
-        this.options?.root.classList.remove(POINTER_MODALITY);
+        this.setPointerModality(false);
     };
+
+    /**
+     * The modality class is on the interaction root and on the grid's own UI root, so the footer
+     * controls, which sit outside the interaction root, follow it too.
+     */
+    private setPointerModality(pointer: boolean): void {
+        const options = this.options;
+        if (!options) return;
+        options.root.classList.toggle(POINTER_MODALITY, pointer);
+        options.ownedUiRoot?.classList.toggle(POINTER_MODALITY, pointer);
+    }
 
     private readonly onPointerRelease = (): void => {
         this.pointerEntry = false;
@@ -560,7 +585,7 @@ export class GridFocusController {
         this.pointerEntry = false;
         // An entry without a press, such as Tab from outside, is keyboard focus. A handoff, such
         // as a menu returning focus after a click, keeps the current modality.
-        if (!pointer && !this.explicitFocus) options.root.classList.remove(POINTER_MODALITY);
+        if (!pointer && !this.explicitFocus) this.setPointerModality(false);
         if (!this.explicitFocus) {
             this.regionControl = undefined;
             this.pendingRegionControl = false;
@@ -588,6 +613,16 @@ export class GridFocusController {
 
     private readonly onFocusIn = (event: FocusEvent): void => {
         const options = this.options;
+        // Focus that enters the grid's UI from outside without a press, such as Tab, is keyboard
+        // focus; the modality key listener never saw that key.
+        const owner = options?.ownedUiRoot ?? options?.root;
+        if (
+            owner &&
+            !this.modalityPressed &&
+            !this.explicitFocus &&
+            !owner.contains(event.relatedTarget as Node | null)
+        )
+            this.setPointerModality(false);
         const body = this.element(event.target);
         if (
             options &&
