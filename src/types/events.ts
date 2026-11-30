@@ -184,7 +184,8 @@ export type GridErrorOperation =
     | 'columnMenuAction'
     | 'columnMenuCommand'
     | 'bodyMenuProvider'
-    | 'bodyMenuAction';
+    | 'bodyMenuAction'
+    | 'export';
 
 export interface GridErrorEvent extends GridEventBase {
     readonly type: 'error';

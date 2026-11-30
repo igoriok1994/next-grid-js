@@ -1,0 +1,290 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { Grid } from '../../src/grid/Grid.ts';
+import type { DataExportRequest, DataExportResult, GridOptions } from '../../src/types.ts';
+
+interface Row {
+    id: string;
+    team: string;
+    name: string;
+    amount: number;
+    path?: readonly string[];
+}
+type Mode = 'flat' | 'grouped' | 'tree' | 'remote' | 'footer' | 'large';
+
+async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
+    await page.goto('/interaction-grid.html');
+    await page.waitForFunction(() => window.nextGridInteractionFixture?.stats.frames.length > 1);
+    await page.evaluate((mode) => {
+        const f = window.nextGridInteractionFixture;
+        const Constructor = f.grid.constructor as typeof Grid;
+        f.grid.destroy();
+        const make = (index: number): Row => ({
+            id: `r${index}`,
+            team: index % 2 ? 'South' : 'North',
+            name: index === 3 ? '=HYPERLINK("x")' : `Name, ${index}`,
+            amount: index * 10,
+        });
+        const errors: string[] = [];
+        const remote = mode === 'remote';
+        const grid = new Constructor<Row>({
+            container: document.querySelector<HTMLElement>('#grid')!,
+            ...(remote
+                ? {
+                      rowModelType: 'infinite' as const,
+                      remoteOptions: {
+                          initialRowCount: { kind: 'known' as const, count: 1000 },
+                          blockSize: 50,
+                          maxBlocks: 4,
+                          prefetchBlocks: 0,
+                      },
+                      datasource: {
+                          getRows: async (request: {
+                              startRow: number;
+                              endRow: number;
+                          }): Promise<{
+                              startRow: number;
+                              rows: Row[];
+                              rowCount: { kind: 'final'; count: number };
+                          }> => ({
+                              startRow: request.startRow,
+                              rows: Array.from(
+                                  { length: request.endRow - request.startRow },
+                                  (_, index) => make(request.startRow + index),
+                              ),
+                              rowCount: { kind: 'final', count: 1000 },
+                          }),
+                      },
+                  }
+                : {
+                      rowData:
+                          mode === 'tree'
+                              ? [
+                                    { ...make(0), id: 'a', name: 'Parent A', path: ['A'] },
+                                    { ...make(1), id: 'a1', name: 'Child A1', path: ['A', 'A1'] },
+                                    { ...make(2), id: 'b', name: 'Parent B', path: ['B'] },
+                                ]
+                              : Array.from({ length: mode === 'large' ? 30_000 : 8 }, (_, index) =>
+                                    make(index),
+                                ),
+                  }),
+            getRowId: (row: Row): string => row.id,
+            rowSelection: { mode: 'multiple' },
+            ...(mode === 'grouped'
+                ? { rowGrouping: { columns: ['team', 'name'] }, defaultExpandedDepth: 0 }
+                : {}),
+            ...(mode === 'tree'
+                ? { treeData: { getDataPath: (row: Row): readonly string[] => row.path! } }
+                : {}),
+            ...(mode === 'footer'
+                ? { dataExport: { formats: ['csv', 'json'], fileName: 'people' } }
+                : {}),
+            columnDefs: [
+                { key: 'id', name: 'Id', width: 90, pinned: 'end' },
+                { key: 'team', name: 'Team', width: 110, isFilterable: true, isSortable: true },
+                { key: 'name', name: 'Name', width: 160 },
+                {
+                    key: 'amount',
+                    name: 'Amount',
+                    width: 120,
+                    isSortable: true,
+                    cellDataType: 'number',
+                    formatter: ({ value }: { value: unknown }): string =>
+                        `$${Number(value).toFixed(2)}`,
+                },
+            ],
+        } as unknown as GridOptions<Row>);
+        grid.addEventListener('error', (event): void => {
+            errors.push(`${event.operation}:${event.message}`);
+        });
+        Reflect.set(window, 'exportProbe', { grid, errors });
+    }, mode);
+}
+
+function run(page: Page, request: DataExportRequest): Promise<DataExportResult> {
+    return page.evaluate(
+        (request) =>
+            (Reflect.get(window, 'exportProbe') as { grid: Grid<Row> }).grid.exportData(request),
+        request,
+    );
+}
+
+const lines = (text: string): string[] =>
+    text
+        .replace(/^\uFEFF/, '')
+        .trimEnd()
+        .split('\r\n');
+
+test('CSV exports every filtered row in sort order across pages, with visible columns', async ({
+    page,
+}) => {
+    await setup(page);
+    await page.evaluate(() => {
+        const { grid } = Reflect.get(window, 'exportProbe') as { grid: Grid<Row> };
+        grid.setFilterModel({ team: { type: 'text', operator: 'equals', value: 'North' } });
+        grid.applyState({
+            version: 5,
+            sort: [{ colId: 'amount', direction: 'desc' }],
+            pagination: { enabled: true, page: 0, pageSize: 2 },
+        });
+        grid.setColumnVisibility('team', false);
+    });
+    const result = await run(page, { format: 'csv' });
+    expect(result).toMatchObject({
+        format: 'csv',
+        rows: 'filtered',
+        rowCount: 4,
+        columnCount: 3,
+        fileName: 'export.csv',
+        mimeType: 'text/csv;charset=utf-8',
+    });
+    expect(result.text.startsWith('\uFEFF')).toBe(true);
+    // Pinned end column last, as displayed; the hidden column is left out; formula-like text
+    // is neutralized and quoted text keeps its comma.
+    expect(lines(result.text)).toEqual([
+        'Name,Amount,Id',
+        '"Name, 6",$60.00,r6',
+        '"Name, 4",$40.00,r4',
+        '"Name, 2",$20.00,r2',
+        '"Name, 0",$0.00,r0',
+    ]);
+
+    const page2 = await run(page, { format: 'csv', rows: 'page' });
+    expect(page2.rowCount).toBe(2);
+    expect(lines(page2.text).slice(1)).toEqual(['"Name, 6",$60.00,r6', '"Name, 4",$40.00,r4']);
+});
+
+test('selected rows, raw values, JSON and Markdown', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        const { grid } = Reflect.get(window, 'exportProbe') as { grid: Grid<Row> };
+        grid.setRowSelected({ rowId: 'r3' }, true);
+        grid.setRowSelected({ rowId: 'r1' }, true);
+    });
+    const selected = await run(page, { format: 'csv', rows: 'selected', csv: { bom: false } });
+    expect(lines(selected.text)).toEqual([
+        'Team,Name,Amount,Id',
+        'South,"Name, 1",$10.00,r1',
+        `South,"'=HYPERLINK(""x"")",$30.00,r3`,
+    ]);
+    const raw = await run(page, {
+        format: 'csv',
+        rows: 'selected',
+        values: 'raw',
+        csv: { separator: ';', neutralizeFormulas: false, bom: false },
+    });
+    expect(lines(raw.text).at(-1)).toBe('South;"=HYPERLINK(""x"")";30;r3');
+
+    const json = await run(page, { format: 'json', rows: 'selected' });
+    expect(json.mimeType).toBe('application/json;charset=utf-8');
+    expect(JSON.parse(json.text)).toEqual([
+        { team: 'South', name: 'Name, 1', amount: 10, id: 'r1' },
+        { team: 'South', name: '=HYPERLINK("x")', amount: 30, id: 'r3' },
+    ]);
+    const markdown = await run(page, { format: 'markdown', rows: 'selected', fileName: 'rows' });
+    expect(markdown.fileName).toBe('rows.md');
+    expect(markdown.text.split('\n').slice(0, 3)).toEqual([
+        '| Team | Name | Amount | Id |',
+        '| --- | --- | --- | --- |',
+        '| South | Name, 1 | $10.00 | r1 |',
+    ]);
+});
+
+test('grouped rows export every leaf, collapsed or not, with its group path', async ({ page }) => {
+    await setup(page, 'grouped');
+    const json = await run(page, { format: 'json' });
+    const rows = JSON.parse(json.text) as Record<string, unknown>[];
+    expect(json.rowCount).toBe(8);
+    expect(rows.map((row) => row.id)).toEqual(['r0', 'r2', 'r4', 'r6', 'r1', 'r3', 'r5', 'r7']);
+    // Group rows are left out, so each leaf carries the keys of its groups, top level first.
+    const groupColumn = Object.keys(rows[0]).find(
+        (key) => !['id', 'team', 'name', 'amount'].includes(key),
+    )!;
+    expect(rows[0][groupColumn]).toEqual(['North', 'Name, 0']);
+    expect(rows[4][groupColumn]).toEqual(['South', 'Name, 1']);
+    // Text formats join the labels with " / ". Only the start of a field can run as a formula.
+    const csv = await run(page, { format: 'csv', csv: { bom: false } });
+    const records = lines(csv.text);
+    expect(records[1]).toBe('"North / Name, 0",North,"Name, 0",$0.00,r0');
+    expect(records.find((record) => record.endsWith(',r3'))).toBe(
+        `"South / =HYPERLINK(""x"")",South,"'=HYPERLINK(""x"")",$30.00,r3`,
+    );
+    const page1 = await run(page, { format: 'csv', rows: 'page', csv: { bom: false } });
+    // Collapsed groups show no leaf rows on the page.
+    expect(page1.rowCount).toBe(0);
+});
+
+test('tree data exports parents that carry data, with their labels', async ({ page }) => {
+    await setup(page, 'tree');
+    const result = await run(page, { format: 'csv', csv: { bom: false } });
+    const [header, ...rows] = lines(result.text);
+    expect(header.split(',')[0]).not.toBe('Team');
+    expect(rows.map((row) => row.split(',')[0])).toEqual(['A', 'A1', 'B']);
+    expect(rows.map((row) => row.split(',').at(-1))).toEqual(['a', 'a1', 'b']);
+});
+
+test('remote sources export only loaded rows', async ({ page }) => {
+    await setup(page, 'remote');
+    await expect(page.locator('.grid-row[role="row"][data-row-index="1"]')).toBeVisible();
+    const result = await run(page, { format: 'csv', csv: { bom: false } });
+    expect(result.rows).toBe('loaded');
+    expect(result.rowCount).toBe(50);
+    expect(lines(result.text)[1]).toBe('North,"Name, 0",$0.00,r0');
+    await expect(run(page, { format: 'csv', rows: 'filtered' })).rejects.toThrow(
+        /only their loaded rows/,
+    );
+});
+
+test('invalid requests reject before reading rows, and an export can be cancelled', async ({
+    page,
+}) => {
+    await setup(page, 'large');
+    await expect(run(page, { format: 'xml' as 'csv' })).rejects.toThrow(/csv, json or markdown/);
+    await expect(run(page, { format: 'csv', rows: 'loaded' })).rejects.toThrow(/remote/);
+    await expect(run(page, { format: 'csv', csv: { separator: '"' } })).rejects.toThrow(
+        /separator/,
+    );
+    const outcome = await page.evaluate(async () => {
+        const { grid } = Reflect.get(window, 'exportProbe') as { grid: Grid<Row> };
+        const controller = new AbortController();
+        const pending = grid.exportData({ format: 'csv', signal: controller.signal });
+        // The first chunk yields to the browser; cancel before the next one.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        controller.abort();
+        try {
+            await pending;
+            return 'resolved';
+        } catch (error) {
+            return (error as DOMException).name;
+        }
+    });
+    expect(outcome).toBe('AbortError');
+    const full = await run(page, { format: 'csv' });
+    expect(full.rowCount).toBe(30_000);
+});
+
+test('the footer Export button downloads the chosen format', async ({ page }) => {
+    await setup(page, 'footer');
+    const footer = page.locator('.grid-footer');
+    await expect(footer.locator('.grid-export-button')).toHaveText('Export');
+    await expect(footer.getByRole('combobox', { name: 'Export format' })).toHaveValue('csv');
+    await footer.getByRole('combobox', { name: 'Export format' }).selectOption('json');
+    const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        footer.locator('.grid-export-button').click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('people.json');
+    const path = await download.path();
+    const text = await (await import('node:fs/promises')).readFile(path, 'utf8');
+    expect(JSON.parse(text)).toHaveLength(8);
+    await expect(footer.locator('.grid-export-button')).toBeEnabled();
+    expect(
+        await page.evaluate(
+            () => (Reflect.get(window, 'exportProbe') as { errors: string[] }).errors,
+        ),
+    ).toEqual([]);
+});
+
+test('without dataExport the footer has no Export control', async ({ page }) => {
+    await setup(page);
+    await expect(page.locator('.grid-export')).toHaveCount(0);
+});

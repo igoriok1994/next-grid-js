@@ -165,6 +165,15 @@ export type {
 } from './types/menus';
 
 export type {
+    DataExportFormat,
+    DataExportRows,
+    DataExportCsvOptions,
+    DataExportRequest,
+    DataExportResult,
+    DataExportOptions,
+} from './types/export';
+
+export type {
     ValueChangeOrigin,
     CellEditParams,
     ValueChangeParams,

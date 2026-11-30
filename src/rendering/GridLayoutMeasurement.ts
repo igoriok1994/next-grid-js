@@ -2,7 +2,7 @@ import type { PaginationState } from '../types';
 import type { ConstructionViewportMetrics } from './ConstructionViewportMetrics';
 import type { SurfaceViewportMetrics } from './SurfaceCoordinator';
 import { DomBuilder } from './DomBuilder';
-import { FooterRenderer } from './FooterRenderer';
+import { FooterRenderer, type FooterExportConfig } from './FooterRenderer';
 import { resolvePinnedRowBudget, type PinnedRowBudget } from '../model/PinnedRowModel';
 
 export interface GridPresentationInput {
@@ -12,6 +12,8 @@ export interface GridPresentationInput {
     readonly totalRowCount: number;
     readonly pagination: Readonly<PaginationState>;
     readonly pinBudgetExceeded: boolean;
+    /** The footer Export control, so the measured footer has the live height. */
+    readonly footerExport?: Readonly<FooterExportConfig>;
     readonly pinnedRows?: Readonly<{
         topHeight: number;
         bottomHeight: number;
@@ -93,7 +95,7 @@ export function measureGridPresentation(
         dom.bodyViewport.style.scrollbarWidth = liveScrollbarWidth;
         dom.bodyContent.style.width = `${input.canvasWidth}px`;
         dom.bodyContent.style.height = `${input.canvasHeight}px`;
-        footer = new FooterRenderer(dom.footerWrapper, dom.footer);
+        footer = new FooterRenderer(dom.footerWrapper, dom.footer, input.footerExport);
         footer.render(input.pagination, input.totalRowCount, input.pinBudgetExceeded);
         let pinnedRows: Readonly<PinnedRowBudget> | undefined;
         if (input.pinnedRows) {

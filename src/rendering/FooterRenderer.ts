@@ -1,4 +1,17 @@
-import type { PaginationState } from '../types';
+import type { DataExportFormat, PaginationState } from '../types';
+
+/** The footer Export control. It is fixed for the life of a grid. */
+export interface FooterExportConfig {
+    readonly formats: readonly DataExportFormat[];
+    /** Remote sources export only their loaded rows, and the button says so. */
+    readonly loaded: boolean;
+}
+
+const FORMAT_LABELS: Readonly<Record<DataExportFormat, string>> = {
+    csv: 'CSV',
+    json: 'JSON',
+    markdown: 'Markdown',
+};
 import { PAGE_SIZE_OPTIONS } from '../data/client/ClientSidePagination.ts';
 
 type PaginationAction = 'first' | 'previous' | 'next' | 'last';
@@ -18,8 +31,14 @@ export class FooterRenderer {
     private summary: HTMLElement | null;
     private recovery: HTMLButtonElement | null;
     private rowRecovery: HTMLButtonElement | null = null;
+    private exportGroup: HTMLElement | null = null;
+    private exportButton: HTMLButtonElement | null = null;
 
-    constructor(wrapper: HTMLElement, footer: HTMLElement) {
+    constructor(
+        wrapper: HTMLElement,
+        footer: HTMLElement,
+        exportConfig?: Readonly<FooterExportConfig>,
+    ) {
         this.wrapper = wrapper;
         this.footer = footer;
         const doc = footer.ownerDocument;
@@ -52,6 +71,35 @@ export class FooterRenderer {
         this.recovery.textContent = 'Unpin all columns';
         this.recovery.hidden = true;
         footer.replaceChildren(navigation, summary, this.recovery);
+        if (exportConfig) {
+            const group = createText(doc, 'grid-export');
+            const select = doc.createElement('select');
+            select.className = 'grid-export-format';
+            select.setAttribute('aria-label', 'Export format');
+            for (const format of exportConfig.formats) {
+                const option = doc.createElement('option');
+                option.value = format;
+                option.textContent = FORMAT_LABELS[format];
+                select.appendChild(option);
+            }
+            const button = doc.createElement('button');
+            button.type = 'button';
+            button.className = 'grid-export-button';
+            button.textContent = exportConfig.loaded ? 'Export loaded rows' : 'Export';
+            group.append(select, button);
+            footer.appendChild(group);
+            this.exportGroup = group;
+            this.exportButton = button;
+        }
+    }
+
+    /** Disables the Export button while an export runs. */
+    setExportBusy(busy: boolean): void {
+        const button = this.exportButton;
+        if (!button) return;
+        setDisabled(button, busy);
+        if (busy) button.setAttribute('aria-busy', 'true');
+        else button.removeAttribute('aria-busy');
     }
 
     render(
@@ -74,7 +122,10 @@ export class FooterRenderer {
             return;
         }
 
-        setHidden(this.wrapper, !pagination.enabled && !pinBudgetExceeded && !rowBudgetExceeded);
+        setHidden(
+            this.wrapper,
+            !pagination.enabled && !pinBudgetExceeded && !rowBudgetExceeded && !this.exportGroup,
+        );
         if (this.navigation) setHidden(this.navigation, !pagination.enabled);
         if (this.summary) setHidden(this.summary, !pagination.enabled);
         if (this.recovery) setHidden(this.recovery, !pinBudgetExceeded);
@@ -142,6 +193,8 @@ export class FooterRenderer {
         this.summary = null;
         this.recovery = null;
         this.rowRecovery = null;
+        this.exportGroup = null;
+        this.exportButton = null;
     }
 }
 

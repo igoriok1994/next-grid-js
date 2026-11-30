@@ -12,6 +12,8 @@ export interface FooterInteractionControllerOptions {
     readonly onCommand: (command: FooterPaginationCommand) => void;
     readonly onUnpinAll?: () => void;
     readonly onClearPinnedRows?: () => void;
+    /** The footer Export button, with the format chosen next to it. */
+    readonly onExport?: (format: string) => void;
 }
 
 export class FooterInteractionController {
@@ -34,6 +36,18 @@ export class FooterInteractionController {
     }
 
     private readonly onClick = (event: MouseEvent): void => {
+        const exportButton = closestTarget(event.target, '.grid-export-button');
+        if (
+            exportButton &&
+            this.root.contains(exportButton as Node) &&
+            !readBoolean(exportButton, 'disabled')
+        ) {
+            const select = (
+                exportButton as HTMLElement
+            ).parentElement?.querySelector<HTMLSelectElement>('.grid-export-format');
+            if (select) this.options.onExport?.(select.value);
+            return;
+        }
         const rowRecovery = closestTarget(event.target, '.grid-rows-clear-pinned');
         if (
             rowRecovery &&

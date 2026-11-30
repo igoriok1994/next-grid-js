@@ -96,6 +96,7 @@ const definitions = {
             'interaction-clipboard.spec.ts',
             'interaction-data-transactions.spec.ts',
             'interaction-editing.spec.ts',
+            'interaction-export.spec.ts',
             'interaction-focus.spec.ts',
             'interaction-history.spec.ts',
             'interaction-keyboard.spec.ts',

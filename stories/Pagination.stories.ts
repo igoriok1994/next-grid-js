@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { createStoryGrid } from './lifecycle';
-import type { ColumnDef, GridApi, GridStatePatch } from '../src';
+import type { ColumnDef, GridApi, GridOptions, GridStatePatch } from '../src';
 
 interface PaginationRow {
     id: number;
@@ -67,6 +67,29 @@ export const FooterNavigation: Story = {
                 page: 2,
                 pageSize: 17,
             })),
+            shell.status,
+        );
+        return shell.root;
+    },
+};
+
+export const FooterExport: Story = {
+    name: 'Footer Export',
+    render: () => {
+        const shell = createStoryShell();
+        // The footer exports every filtered row in sort order, not only the current page.
+        const grid = createGrid(
+            shell,
+            ROWS,
+            { version: 1, pagination: { enabled: true, page: 0, pageSize: 25 } },
+            { dataExport: { fileName: 'members' } },
+        );
+        shell.toolbar.append(
+            createButton('Count CSV rows (API)', () => {
+                void grid.exportData({ format: 'csv' }).then((result) => {
+                    shell.status.value = `${result.rowCount} rows in ${result.fileName}`;
+                });
+            }),
             shell.status,
         );
         return shell.root;
@@ -148,6 +171,7 @@ function createGrid(
     shell: StoryShell,
     rowData: readonly PaginationRow[],
     initialState: Readonly<GridStatePatch>,
+    extra: Partial<Pick<GridOptions<PaginationRow>, 'dataExport'>> = {},
 ): GridApi<PaginationRow> {
     const updateStatus = (
         page: number,
@@ -162,6 +186,7 @@ function createGrid(
         columnDefs: COLUMNS,
         rowData,
         initialState,
+        ...extra,
         onModelUpdated: (event): void => {
             updateStatus(event.state.pagination.page, event.rowCount, event.totalRowCount);
         },

@@ -153,6 +153,11 @@ import { RowHoverController } from './RowHoverController';
 import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
 import { GridClipboardFeedback } from './GridClipboardFeedback.ts';
+import { GridDataExport } from './GridDataExport.ts';
+import { downloadExportResult } from './ExportDownload.ts';
+import type { FooterExportConfig } from '../rendering/FooterRenderer.ts';
+import type { DataExportRequest, DataExportResult } from '../types/export.ts';
+import type { NormalizedDataExportOptions } from './GridOptionsModel.ts';
 import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController } from './GridSelectionController';
@@ -236,6 +241,9 @@ export class Grid<T extends object> implements GridApi<T> {
     private transactionQueue: GridTransactionQueue<T> | null = null;
     private clipboardController: GridClipboardController<T> | null = null;
     private clipboardFeedback: GridClipboardFeedback | null = null;
+    private dataExporter: GridDataExport<T> | null = null;
+    private readonly footerExport: Readonly<NormalizedDataExportOptions> | false;
+    private footerExportBusy = false;
     private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
     private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
@@ -308,6 +316,13 @@ export class Grid<T extends object> implements GridApi<T> {
     );
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
+        this.footerExport = normalized.dataExport;
+        const footerExportConfig: Readonly<FooterExportConfig> | undefined = normalized.dataExport
+            ? Object.freeze({
+                  formats: normalized.dataExport.formats,
+                  loaded: options.rowModelType !== undefined,
+              })
+            : undefined;
         // Long-lived input closures must not capture options containing the original dataset.
         const {
             rowHeight,
@@ -527,7 +542,11 @@ export class Grid<T extends object> implements GridApi<T> {
             promoteCenterRows,
         );
         this.rowHover = new RowHoverController(this.dom.gridRoot, this.rowRenderer.getActiveRows());
-        this.footerRenderer = new FooterRenderer(this.dom.footerWrapper, this.dom.footer);
+        this.footerRenderer = new FooterRenderer(
+            this.dom.footerWrapper,
+            this.dom.footer,
+            footerExportConfig,
+        );
         this.overlayRenderer = new OverlayRenderer(
             this.dom.overlayWrapper,
             this.dom.overlayNoRows,
@@ -585,9 +604,10 @@ export class Grid<T extends object> implements GridApi<T> {
                     sort: command.sort,
                 }),
         });
-        this.footerInteractionController = new FooterInteractionController(
-            createFooterInteractionOptions(this.moduleHost),
-        );
+        this.footerInteractionController = new FooterInteractionController({
+            ...createFooterInteractionOptions(this.moduleHost),
+            onExport: (format): void => this.runFooterExport(format),
+        });
         this.columnResizeController = new ColumnResizeController(
             createColumnResizeOptions(this.moduleHost),
         );
@@ -683,16 +703,25 @@ export class Grid<T extends object> implements GridApi<T> {
                 ),
             );
         }
+        const presentationOptions = createPresentationOptions(
+            this.moduleHost,
+            normalized,
+            advancedRows,
+            columnOverscan,
+            detailEnabled,
+        );
         this.presentation = new GridPresentationCoordinator<T>(
-            createPresentationOptions(
-                this.moduleHost,
-                normalized,
-                advancedRows,
-                columnOverscan,
-                detailEnabled,
-            ),
+            presentationOptions && footerExportConfig
+                ? { ...presentationOptions, footerExport: footerExportConfig }
+                : presentationOptions,
             calibration,
         );
+        this.dataExporter = new GridDataExport({
+            commands: this.commandPipeline,
+            columns: this.columnModel,
+            values: this.valueService,
+            document: this.container.ownerDocument,
+        });
 
         this.resizeObserver = new ResizeObserver(() => {
             // Initial/unchanged observer delivery is not a geometry change. The measured
@@ -1040,6 +1069,45 @@ export class Grid<T extends object> implements GridApi<T> {
     getClipboardText(options?: Readonly<ClipboardCopyOptions>): string | null {
         this.commandPipeline.assertCanMutate();
         return this.clipboardController?.getText(options) ?? null;
+    }
+
+    exportData(request: Readonly<DataExportRequest>): Promise<Readonly<DataExportResult>> {
+        if (!this.dataExporter) return Promise.reject(new Error('Cannot use a destroyed grid'));
+        try {
+            return this.dataExporter.export(request);
+        } catch (error) {
+            return Promise.reject(error);
+        }
+    }
+
+    async downloadExport(
+        request: Readonly<DataExportRequest>,
+    ): Promise<Readonly<DataExportResult>> {
+        const result = await this.exportData(request);
+        downloadExportResult(this.container.ownerDocument, result);
+        return result;
+    }
+
+    /** The footer Export button: one export at a time, failures reported as grid errors. */
+    private runFooterExport(format: string): void {
+        const options = this.footerExport;
+        if (!options || this.footerExportBusy) return;
+        this.footerExportBusy = true;
+        this.footerRenderer.setExportBusy(true);
+        this.downloadExport({
+            format: format as DataExportRequest['format'],
+            ...(options.values === undefined ? {} : { values: options.values }),
+            ...(options.csv === undefined ? {} : { csv: options.csv }),
+            ...(options.fileName === undefined ? {} : { fileName: options.fileName }),
+        })
+            .catch((error: unknown) => {
+                if (!(error instanceof DOMException && error.name === 'AbortError'))
+                    this.commandPipeline.emitExportError(error);
+            })
+            .finally(() => {
+                this.footerExportBusy = false;
+                this.footerRenderer.setExportBusy(false);
+            });
     }
 
     copyToClipboard(options?: Readonly<ClipboardCopyOptions>): Promise<string | null> {
@@ -1470,6 +1538,8 @@ export class Grid<T extends object> implements GridApi<T> {
         this.clipboardController = null;
         this.clipboardFeedback?.destroy();
         this.clipboardFeedback = null;
+        this.dataExporter?.destroy();
+        this.dataExporter = null;
         let editCleanupError: unknown;
         try {
             this.editController?.destroy();

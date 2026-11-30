@@ -55,6 +55,7 @@ interface NormalizedGridOptionsBase<T extends object> {
     columnGroups?: readonly ColumnGroupDef[];
     columnMenu: false | Readonly<ColumnMenuOptions<T>>;
     bodyMenu: false | Readonly<import('../types').BodyMenuOptions<T>>;
+    dataExport: false | Readonly<NormalizedDataExportOptions>;
     rowHeight: number;
     detail?: GridOptions<T>['detail'];
     variableRowHeights: false | Readonly<RowHeightOptions<T>>;
@@ -414,6 +415,7 @@ export function normalizeGridOptions<T extends object>(
         columnGroups: options.columnGroups,
         columnMenu,
         bodyMenu,
+        dataExport: normalizeDataExport(options.dataExport),
         rowHeight,
         variableRowHeights: heights === false ? false : Object.freeze({ ...heights }),
         rowHeightBounds: bounds,
@@ -503,6 +505,49 @@ function gridHierarchyOptions<T extends object>(
         aggregateFormatter,
     };
     return rowGrouping !== undefined ? { ...base, rowGrouping } : { ...base, treeData: treeData! };
+}
+
+export interface NormalizedDataExportOptions {
+    readonly formats: readonly import('../types').DataExportFormat[];
+    readonly values?: 'formatted' | 'raw';
+    readonly csv?: Readonly<import('../types').DataExportCsvOptions>;
+    readonly fileName?: string;
+}
+
+const EXPORT_FORMATS: readonly import('../types').DataExportFormat[] = ['csv', 'json', 'markdown'];
+
+function normalizeDataExport(
+    input: GridOptions<object>['dataExport'],
+): false | Readonly<NormalizedDataExportOptions> {
+    if (input === undefined || input === false) return false;
+    const keys = ['formats', 'values', 'csv', 'fileName'];
+    if (
+        input === null ||
+        typeof input !== 'object' ||
+        Array.isArray(input) ||
+        Reflect.ownKeys(input).some((key) => typeof key !== 'string' || !keys.includes(key))
+    )
+        throw new TypeError(`Grid dataExport must be false or a record of ${keys.join(', ')}`);
+    const formats = input.formats ?? EXPORT_FORMATS;
+    if (
+        !Array.isArray(formats) ||
+        formats.length === 0 ||
+        new Set(formats).size !== formats.length ||
+        formats.some((format) => !EXPORT_FORMATS.includes(format))
+    )
+        throw new RangeError('Grid dataExport formats must be distinct csv, json or markdown');
+    if (input.values !== undefined && input.values !== 'formatted' && input.values !== 'raw')
+        throw new RangeError('Grid dataExport values must be formatted or raw');
+    if (input.fileName !== undefined && typeof input.fileName !== 'string')
+        throw new TypeError('Grid dataExport fileName must be a string');
+    if (input.csv !== undefined && (input.csv === null || typeof input.csv !== 'object'))
+        throw new TypeError('Grid dataExport csv must be an options record');
+    return Object.freeze({
+        formats: Object.freeze([...formats]),
+        ...(input.values === undefined ? {} : { values: input.values }),
+        ...(input.csv === undefined ? {} : { csv: Object.freeze({ ...input.csv }) }),
+        ...(input.fileName === undefined ? {} : { fileName: input.fileName }),
+    });
 }
 
 function normalizeClipboard(

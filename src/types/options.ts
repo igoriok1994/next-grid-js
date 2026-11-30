@@ -168,6 +168,14 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     flushAsyncTransactions(): Promise<Readonly<AsyncRowTransactionResult> | null>;
     getClipboardText(options?: Readonly<ClipboardCopyOptions>): string | null;
     copyToClipboard(options?: Readonly<ClipboardCopyOptions>): Promise<string | null>;
+    /** Builds CSV, JSON or Markdown from the grid's rows without downloading it. */
+    exportData(
+        request: Readonly<import('./export').DataExportRequest>,
+    ): Promise<Readonly<import('./export').DataExportResult>>;
+    /** Builds an export and saves it as a file through the browser's download. */
+    downloadExport(
+        request: Readonly<import('./export').DataExportRequest>,
+    ): Promise<Readonly<import('./export').DataExportResult>>;
     cutToClipboard(
         options?: Readonly<ClipboardCopyOptions>,
     ): Promise<Readonly<CellMutationResult> | null>;
@@ -224,6 +232,8 @@ interface GridOptionsBase<T extends object> {
     /** The menu of cells and rows. `false` keeps the native browser menu everywhere in the body. */
     bodyMenu?: false | Readonly<BodyMenuOptions<T>>;
     clipboard?: false | Readonly<ClipboardOptions>;
+    /** The footer Export control; off by default. `exportData` works without it. */
+    dataExport?: false | Readonly<import('./export').DataExportOptions>;
     history?: false | Readonly<HistoryOptions>;
     fill?: false | Readonly<FillOptions>;
     direction?: 'ltr' | 'rtl';

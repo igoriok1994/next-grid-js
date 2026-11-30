@@ -30,6 +30,7 @@ interface PivotAnchorDebt {
 
 interface PresentationServices<T extends object> {
     readonly container: HTMLElement;
+    readonly footerExport?: Readonly<import('../rendering/FooterRenderer').FooterExportConfig>;
     readonly dom: GridDom;
     readonly direction: 'ltr' | 'rtl';
     readonly minCenterWidth: number;
@@ -179,6 +180,7 @@ export class GridPresentationCoordinator<T extends object> {
                 totalRowCount: candidate.totalRowCount,
                 pagination: candidate.state.pagination,
                 pinBudgetExceeded: candidate.layout.pinBudgetExceeded,
+                ...(services.footerExport ? { footerExport: services.footerExport } : {}),
                 ...(candidate.pinnedRows
                     ? {
                           pinnedRows: {

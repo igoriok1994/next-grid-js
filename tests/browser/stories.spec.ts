@@ -1960,6 +1960,26 @@ test('filter stories apply, clear, and restore state', async ({ page }) => {
     await expect(page.locator('.next-grid-story-status')).toHaveText(original ?? '');
 });
 
+test('the footer export story downloads every row, not only the current page', async ({ page }) => {
+    await openStory(page, 'grid-pagination--footer-export');
+    await expect(page.locator('.grid-pagination-page')).toHaveText('Page 1 of 6');
+    const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Export', exact: true }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('members.csv');
+    const text = await (await import('node:fs/promises')).readFile(await download.path(), 'utf8');
+    // A header and 137 records, each ending with CRLF.
+    expect(
+        text
+            .replace(/^\uFEFF/, '')
+            .trimEnd()
+            .split('\r\n'),
+    ).toHaveLength(138);
+    await page.getByRole('button', { name: 'Count CSV rows (API)' }).click();
+    await expect(storyStatus(page)).toHaveText('137 rows in export.csv');
+});
+
 test('footer navigation, custom page size, empty and no-match stories work', async ({ page }) => {
     await openStory(page, 'grid-pagination--footer-navigation');
     await page.getByRole('button', { name: 'Next page', exact: true }).click();

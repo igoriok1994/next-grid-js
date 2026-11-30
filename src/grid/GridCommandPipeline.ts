@@ -1599,6 +1599,12 @@ export class GridCommandPipeline<T extends object> {
         this.emitDataCommandError(operation, cause, source, 'Clipboard');
     }
 
+    /** A failed footer export; API callers receive the rejection instead. */
+    emitExportError(cause: unknown): void {
+        if (cause instanceof GridValueError || cause instanceof RowIdentityError) return;
+        this.emitDataCommandError('export', cause, 'ui', 'Export');
+    }
+
     emitPresentationError(cause: unknown, source: GridEventSource): void {
         if (cause instanceof AggregateError && this.valueDeliveryFailures.has(cause)) throw cause;
         if (cause instanceof GridValueError || cause instanceof RowIdentityError) {
