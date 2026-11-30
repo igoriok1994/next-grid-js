@@ -24,6 +24,8 @@ export interface MenuEntryItem<Operation extends string> {
     readonly isDisabled: boolean;
     readonly operation: Operation;
     readonly run: () => unknown;
+    /** True when the item ignores the menu target, such as an export of the whole grid. */
+    readonly ignoresTarget?: boolean;
 }
 
 export interface MenuEntrySeparator {

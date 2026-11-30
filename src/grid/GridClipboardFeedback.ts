@@ -8,7 +8,8 @@ export type ClipboardFeedback =
       }
     | { readonly kind: 'rejected'; readonly message: string }
     | { readonly kind: 'stale' }
-    | { readonly kind: 'readBlocked' };
+    | { readonly kind: 'readBlocked' }
+    | { readonly kind: 'writeBlocked' };
 
 interface Options {
     /** Holds the status element; the grid places popups here too. */
@@ -107,11 +108,14 @@ export class GridClipboardFeedback {
             case 'stale':
                 this.announce('Nothing pasted: the grid changed during the paste', false);
                 return;
-            case 'readBlocked': {
+            case 'readBlocked':
+            case 'writeBlocked': {
                 const view = options.container.ownerDocument.defaultView;
                 const mac = /Mac|iPhone|iPad/.test(view?.navigator.platform ?? '');
+                const paste = feedback.kind === 'readBlocked';
+                const key = `${mac ? '⌘' : 'Ctrl+'}${paste ? 'V' : 'C'}`;
                 this.announce(
-                    `The browser blocked clipboard access. Press ${mac ? '⌘V' : 'Ctrl+V'} to paste.`,
+                    `The browser blocked clipboard access. Press ${key} to ${paste ? 'paste' : 'copy'}.`,
                     true,
                 );
             }

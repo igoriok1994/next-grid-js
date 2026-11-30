@@ -154,7 +154,13 @@ export class BodyMenuController {
                 throw new Error('Body menu item capacity exceeded');
             if (entries.length === 0) return false;
             this.current = menu;
-            if (!menu.isInSelection) menu.element.classList.add('grid-menu-target');
+            // The outline shows what the items act on, so a menu whose items all ignore the
+            // target, such as exports of the whole grid, does not draw it.
+            if (
+                !menu.isInSelection &&
+                entries.some((entry) => entry.kind === 'item' && !entry.ignoresTarget)
+            )
+                menu.element.classList.add('grid-menu-target');
             popup.show(entries, rootRect, anchor, options.getDirection());
             options.container.ownerDocument.addEventListener(
                 'pointerdown',

@@ -31,6 +31,8 @@ async function setup(page: Page, mode: Mode = 'client'): Promise<void> {
             configurable: true,
             value: {
                 writeText: (text: string): Promise<void> => {
+                    if (io.deny)
+                        return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
                     io.written.push(text);
                     return Promise.resolve();
                 },
@@ -353,6 +355,20 @@ test('a blocked menu read shows a visible hint to use the keyboard', async ({ pa
     expect(await status(page).evaluate((node) => getComputedStyle(node).pointerEvents)).toBe(
         'none',
     );
+});
+
+test('a refused menu copy shows a visible hint and no copy feedback', async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+        (Reflect.get(window, 'clipboardIo') as Io).deny = true;
+    });
+    await menu(page, cell(page, 2, 'text'));
+    await item(page, 'Copy cell').click();
+    await expect(status(page)).toHaveClass(/grid-clipboard-hint/);
+    await expect(status(page)).toHaveText(/(Ctrl\+C|⌘C) to copy/);
+    await expect(flashed(page, 'copied')).toHaveCount(0);
+    expect(await written(page)).toEqual([]);
+    expect((await probe(page)).errors).toEqual([expect.stringMatching(/^clipboardWrite:/)]);
 });
 
 test('the flash follows the row identity when rows move or recycle', async ({ page }) => {

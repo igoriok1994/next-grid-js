@@ -147,6 +147,7 @@ export class BodyMenuCommands<T extends object> {
                 isDisabled: !exportMenu.isAvailable(),
                 operation: 'bodyMenuAction',
                 run: (): void => exportMenu.run(format),
+                ignoresTarget: true,
             });
         }
         const entry = (

@@ -189,7 +189,12 @@ export class GridClipboardController<T extends object> {
                 this.notifyCopy(copied, 'copy');
                 return copied.text;
             },
-            () => null,
+            () => {
+                // The failure is reported as a clipboardWrite error; the hint tells the user
+                // that the keyboard shortcut still works.
+                this.notify({ kind: 'writeBlocked' });
+                return null;
+            },
         );
     }
 

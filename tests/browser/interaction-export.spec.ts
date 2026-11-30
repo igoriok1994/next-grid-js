@@ -361,6 +361,8 @@ test('body menu export items follow the footer formats and write the same file',
     );
     await target.click({ button: 'right' });
     const menu = page.getByRole('menu');
+    // The clipboard items act on the cell, so it keeps the outline.
+    await expect(target).toHaveClass(/grid-menu-target/);
     // Clipboard items first, then a separator and the footer's formats in its order.
     expect(
         await menu.evaluate((node) =>
@@ -395,9 +397,13 @@ test('body menu export items follow the footer formats and write the same file',
 test('an export item referenced by id works without the footer control', async ({ page }) => {
     await setup(page, 'byId');
     await expect(page.locator('.grid-export')).toHaveCount(0);
-    await page
-        .locator('.grid-row[role="row"][data-row-index="1"] .grid-cell[data-column-id="name"]')
-        .click({ button: 'right' });
+    const target = page.locator(
+        '.grid-row[role="row"][data-row-index="1"] .grid-cell[data-column-id="name"]',
+    );
+    await target.click({ button: 'right' });
+    await expect(page.getByRole('menu')).toBeVisible();
+    // Export ignores the clicked cell, so the cell gets no target outline.
+    await expect(target).not.toHaveClass(/grid-menu-target/);
     const [name, text] = await downloadText(page, () =>
         page.getByRole('menuitem', { name: 'Export as Markdown' }).click(),
     );
