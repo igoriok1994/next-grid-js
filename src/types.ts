@@ -170,6 +170,9 @@ export type {
     DataExportCsvOptions,
     DataExportRequest,
     DataExportResult,
+    DataExportTextResult,
+    DataExportExcelResult,
+    DataExportResultFor,
     DataExportOptions,
 } from './types/export';
 

@@ -10,7 +10,8 @@ const REVOKE_DELAY_MS = 10_000;
 export function downloadExportResult(document: Document, result: Readonly<DataExportResult>): void {
     const view = document.defaultView;
     if (!view) throw new Error('Downloads need a browser window');
-    const url = view.URL.createObjectURL(new view.Blob([result.text], { type: result.mimeType }));
+    const content = result.format === 'xlsx' ? (result.bytes as BlobPart) : result.text;
+    const url = view.URL.createObjectURL(new view.Blob([content], { type: result.mimeType }));
     const link = document.createElement('a');
     link.href = url;
     link.download = result.fileName;

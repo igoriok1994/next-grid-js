@@ -169,13 +169,13 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     getClipboardText(options?: Readonly<ClipboardCopyOptions>): string | null;
     copyToClipboard(options?: Readonly<ClipboardCopyOptions>): Promise<string | null>;
     /** Builds CSV, JSON or Markdown from the grid's rows without downloading it. */
-    exportData(
-        request: Readonly<import('./export').DataExportRequest>,
-    ): Promise<Readonly<import('./export').DataExportResult>>;
+    exportData<F extends import('./export').DataExportFormat>(
+        request: Readonly<import('./export').DataExportRequest & { readonly format: F }>,
+    ): Promise<Readonly<import('./export').DataExportResultFor<F>>>;
     /** Builds an export and saves it as a file through the browser's download. */
-    downloadExport(
-        request: Readonly<import('./export').DataExportRequest>,
-    ): Promise<Readonly<import('./export').DataExportResult>>;
+    downloadExport<F extends import('./export').DataExportFormat>(
+        request: Readonly<import('./export').DataExportRequest & { readonly format: F }>,
+    ): Promise<Readonly<import('./export').DataExportResultFor<F>>>;
     cutToClipboard(
         options?: Readonly<ClipboardCopyOptions>,
     ): Promise<Readonly<CellMutationResult> | null>;

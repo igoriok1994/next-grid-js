@@ -14,6 +14,7 @@ import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
 import { decodeHierarchyKey } from '../data/hierarchy/HierarchyKey.ts';
 import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView.ts';
 import type { GridCommandPipeline } from './GridCommandPipeline.ts';
+import type { XlsxWriter } from '../data/export/XlsxWriter.ts';
 import {
     CsvWriter,
     DEFAULT_CSV_OPTIONS,
@@ -45,6 +46,10 @@ const FORMATS: Readonly<Record<DataExportFormat, { extension: string; mimeType: 
     csv: { extension: 'csv', mimeType: 'text/csv;charset=utf-8' },
     json: { extension: 'json', mimeType: 'application/json;charset=utf-8' },
     markdown: { extension: 'md', mimeType: 'text/markdown;charset=utf-8' },
+    xlsx: {
+        extension: 'xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    },
 };
 const ROWS: readonly DataExportRows[] = ['filtered', 'page', 'selected', 'loaded'];
 const REQUEST_KEYS = ['format', 'rows', 'values', 'csv', 'fileName', 'signal'];
@@ -128,12 +133,15 @@ export class GridDataExport<T extends object> {
             colId: column.colId,
             name: column.name,
         }));
-        const writer: ExportWriter =
-            normalized.format === 'csv'
-                ? new CsvWriter(exportColumns, { ...DEFAULT_CSV_OPTIONS, ...normalized.csv })
-                : normalized.format === 'json'
-                  ? new JsonWriter(exportColumns)
-                  : new MarkdownWriter(exportColumns);
+        // The Excel writer is loaded only when an Excel export runs.
+        const writer: ExportWriter | XlsxWriter =
+            normalized.format === 'xlsx'
+                ? new (await import('../data/export/XlsxWriter.ts')).XlsxWriter(exportColumns)
+                : normalized.format === 'csv'
+                  ? new CsvWriter(exportColumns, { ...DEFAULT_CSV_OPTIONS, ...normalized.csv })
+                  : normalized.format === 'json'
+                    ? new JsonWriter(exportColumns)
+                    : new MarkdownWriter(exportColumns);
         const model = commands.getRowModel();
         const view = this.options!.document.defaultView;
         let index = 0;
@@ -158,14 +166,22 @@ export class GridDataExport<T extends object> {
                 if (!this.options) throw new Error('The grid was destroyed during the export');
             }
         }
-        return Object.freeze({
-            format: normalized.format,
+        const base = {
             rows,
             rowCount: captured.length,
             columnCount: columns.length,
-            text: writer.finish(),
             mimeType: FORMATS[normalized.format].mimeType,
             fileName: exportFileName(normalized.fileName, normalized.format),
+        };
+        if (normalized.format === 'xlsx') {
+            const bytes = await (writer as XlsxWriter).finish();
+            if (!this.options) throw new Error('The grid was destroyed during the export');
+            return Object.freeze({ ...base, format: 'xlsx', bytes });
+        }
+        return Object.freeze({
+            ...base,
+            format: normalized.format as Exclude<DataExportFormat, 'xlsx'>,
+            text: (writer as ExportWriter).finish(),
         });
     }
 
@@ -178,7 +194,7 @@ export class GridDataExport<T extends object> {
         if (!isRecord(request) || Object.keys(request).some((key) => !REQUEST_KEYS.includes(key)))
             throw new TypeError(`Export request accepts ${REQUEST_KEYS.join(', ')}`);
         if (!Object.prototype.hasOwnProperty.call(FORMATS, request.format as string))
-            throw new RangeError('Export format must be csv, json or markdown');
+            throw new RangeError('Export format must be csv, json, markdown or xlsx');
         if (request.rows !== undefined && !ROWS.includes(request.rows))
             throw new RangeError(`Export rows must be ${ROWS.join(', ')}`);
         if (

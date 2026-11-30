@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Grid } from '../../src/grid/Grid.ts';
-import type { DataExportRequest, DataExportResult, GridOptions } from '../../src/types.ts';
+import type { DataExportRequest, DataExportTextResult, GridOptions } from '../../src/types.ts';
+import { readZip } from '../fixtures/zip-reader.ts';
 
 interface Row {
     id: string;
@@ -76,7 +77,7 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
                 ? { treeData: { getDataPath: (row: Row): readonly string[] => row.path! } }
                 : {}),
             ...(mode === 'footer'
-                ? { dataExport: { formats: ['csv', 'json'], fileName: 'people' } }
+                ? { dataExport: { formats: ['csv', 'json', 'xlsx'], fileName: 'people' } }
                 : {}),
             columnDefs: [
                 { key: 'id', name: 'Id', width: 90, pinned: 'end' },
@@ -100,7 +101,9 @@ async function setup(page: Page, mode: Mode = 'flat'): Promise<void> {
     }, mode);
 }
 
-function run(page: Page, request: DataExportRequest): Promise<DataExportResult> {
+type TextRequest = DataExportRequest & { readonly format: 'csv' | 'json' | 'markdown' };
+
+function run(page: Page, request: TextRequest): Promise<DataExportTextResult> {
     return page.evaluate(
         (request) =>
             (Reflect.get(window, 'exportProbe') as { grid: Grid<Row> }).grid.exportData(request),
@@ -238,7 +241,9 @@ test('invalid requests reject before reading rows, and an export can be cancelle
     page,
 }) => {
     await setup(page, 'large');
-    await expect(run(page, { format: 'xml' as 'csv' })).rejects.toThrow(/csv, json or markdown/);
+    await expect(run(page, { format: 'xml' as 'csv' })).rejects.toThrow(
+        /csv, json, markdown or xlsx/,
+    );
     await expect(run(page, { format: 'csv', rows: 'loaded' })).rejects.toThrow(/remote/);
     await expect(run(page, { format: 'csv', csv: { separator: '"' } })).rejects.toThrow(
         /separator/,
@@ -277,11 +282,51 @@ test('the footer Export button downloads the chosen format', async ({ page }) =>
     const text = await (await import('node:fs/promises')).readFile(path, 'utf8');
     expect(JSON.parse(text)).toHaveLength(8);
     await expect(footer.locator('.grid-export-button')).toBeEnabled();
+
+    await footer.getByRole('combobox', { name: 'Export format' }).selectOption({ label: 'Excel' });
+    const [workbook] = await Promise.all([
+        page.waitForEvent('download'),
+        footer.locator('.grid-export-button').click(),
+    ]);
+    expect(workbook.suggestedFilename()).toBe('people.xlsx');
+    const bytes = await (await import('node:fs/promises')).readFile(await workbook.path());
+    const sheet = readZip(new Uint8Array(bytes)).find(
+        (entry) => entry.name === 'xl/worksheets/sheet1.xml',
+    )!.text;
+    expect(sheet).toContain('<dimension ref="A1:D9"/>');
     expect(
         await page.evaluate(
             () => (Reflect.get(window, 'exportProbe') as { errors: string[] }).errors,
         ),
     ).toEqual([]);
+});
+
+test('Excel export writes typed cells in a valid package', async ({ page }) => {
+    await setup(page);
+    const result = await page.evaluate(async () => {
+        const { grid } = Reflect.get(window, 'exportProbe') as { grid: Grid<Row> };
+        const workbook = await grid.exportData({ format: 'xlsx', fileName: 'team' });
+        return { ...workbook, bytes: Array.from(workbook.bytes) };
+    });
+    expect(result).toMatchObject({
+        format: 'xlsx',
+        rows: 'filtered',
+        rowCount: 8,
+        columnCount: 4,
+        fileName: 'team.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const entries = readZip(new Uint8Array(result.bytes));
+    const sheet = entries.find((entry) => entry.name === 'xl/worksheets/sheet1.xml')!.text;
+    expect(sheet).toContain('<dimension ref="A1:D9"/>');
+    expect(sheet).toContain('<c r="A1" t="inlineStr" s="2"><is><t>Team</t></is></c>');
+    // The amount column is a number although the grid shows "$30.00"; text stays text, and a
+    // formula-like value is never a formula in Excel.
+    expect(sheet).toContain('<c r="C5"><v>30</v></c>');
+    expect(sheet).toContain(
+        '<c r="B5" t="inlineStr"><is><t>=HYPERLINK(&quot;x&quot;)</t></is></c>',
+    );
+    expect(sheet).toContain('<c r="D5" t="inlineStr"><is><t>r3</t></is></c>');
 });
 
 test('without dataExport the footer has no Export control', async ({ page }) => {

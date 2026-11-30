@@ -156,7 +156,7 @@ import { GridClipboardFeedback } from './GridClipboardFeedback.ts';
 import { GridDataExport } from './GridDataExport.ts';
 import { downloadExportResult } from './ExportDownload.ts';
 import type { FooterExportConfig } from '../rendering/FooterRenderer.ts';
-import type { DataExportRequest, DataExportResult } from '../types/export.ts';
+import type { DataExportFormat, DataExportRequest, DataExportResultFor } from '../types/export.ts';
 import type { NormalizedDataExportOptions } from './GridOptionsModel.ts';
 import { GridClipboardController } from './GridClipboardController.ts';
 import { GridKeyboardController } from './GridKeyboardController';
@@ -1071,18 +1071,20 @@ export class Grid<T extends object> implements GridApi<T> {
         return this.clipboardController?.getText(options) ?? null;
     }
 
-    exportData(request: Readonly<DataExportRequest>): Promise<Readonly<DataExportResult>> {
+    exportData<F extends DataExportFormat>(
+        request: Readonly<DataExportRequest & { readonly format: F }>,
+    ): Promise<Readonly<DataExportResultFor<F>>> {
         if (!this.dataExporter) return Promise.reject(new Error('Cannot use a destroyed grid'));
         try {
-            return this.dataExporter.export(request);
+            return this.dataExporter.export(request) as Promise<Readonly<DataExportResultFor<F>>>;
         } catch (error) {
             return Promise.reject(error);
         }
     }
 
-    async downloadExport(
-        request: Readonly<DataExportRequest>,
-    ): Promise<Readonly<DataExportResult>> {
+    async downloadExport<F extends DataExportFormat>(
+        request: Readonly<DataExportRequest & { readonly format: F }>,
+    ): Promise<Readonly<DataExportResultFor<F>>> {
         const result = await this.exportData(request);
         downloadExportResult(this.container.ownerDocument, result);
         return result;

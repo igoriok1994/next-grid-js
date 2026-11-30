@@ -11,6 +11,7 @@ const FORMAT_LABELS: Readonly<Record<DataExportFormat, string>> = {
     csv: 'CSV',
     json: 'JSON',
     markdown: 'Markdown',
+    xlsx: 'Excel',
 };
 import { PAGE_SIZE_OPTIONS } from '../data/client/ClientSidePagination.ts';
 

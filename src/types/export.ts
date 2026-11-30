@@ -1,6 +1,9 @@
-/** Data export: CSV, JSON and Markdown from the grid's rows, independent of what is rendered. */
+/**
+ * Data export: CSV, JSON, Markdown and Excel from the grid's rows, independent of what is
+ * rendered.
+ */
 
-export type DataExportFormat = 'csv' | 'json' | 'markdown';
+export type DataExportFormat = 'csv' | 'json' | 'markdown' | 'xlsx';
 
 /**
  * Which rows an export reads.
@@ -33,7 +36,8 @@ export interface DataExportRequest {
     readonly rows?: DataExportRows;
     /**
      * `formatted` writes what the cells show; `raw` writes the underlying values. Defaults to
-     * `raw` for JSON and `formatted` for the other formats.
+     * `raw` for JSON and `formatted` for the other formats. Excel writes numbers, booleans and
+     * dates as typed cells from their raw value either way, so a spreadsheet can calculate.
      */
     readonly values?: 'formatted' | 'raw';
     readonly csv?: Readonly<DataExportCsvOptions>;
@@ -46,19 +50,36 @@ export interface DataExportRequest {
     readonly signal?: AbortSignal;
 }
 
-export interface DataExportResult {
-    readonly format: DataExportFormat;
+interface DataExportResultBase {
     readonly rows: DataExportRows;
     readonly rowCount: number;
     readonly columnCount: number;
-    readonly text: string;
     readonly mimeType: string;
     readonly fileName: string;
 }
 
+/** CSV, JSON or Markdown as text. */
+export interface DataExportTextResult extends DataExportResultBase {
+    readonly format: Exclude<DataExportFormat, 'xlsx'>;
+    readonly text: string;
+}
+
+/** An Excel workbook as the bytes of an `.xlsx` file. */
+export interface DataExportExcelResult extends DataExportResultBase {
+    readonly format: 'xlsx';
+    readonly bytes: Uint8Array;
+}
+
+export type DataExportResult = DataExportTextResult | DataExportExcelResult;
+
+/** The result type of a request for `F`: bytes for Excel, text otherwise. */
+export type DataExportResultFor<F extends DataExportFormat> = F extends 'xlsx'
+    ? DataExportExcelResult
+    : DataExportTextResult;
+
 /** The footer Export control. Without it, `exportData` and `downloadExport` still work. */
 export interface DataExportOptions {
-    /** Formats offered in the footer, in this order. Defaults to CSV, JSON and Markdown. */
+    /** Formats offered in the footer, in this order. Defaults to CSV, Excel, JSON and Markdown. */
     readonly formats?: readonly DataExportFormat[];
     readonly values?: 'formatted' | 'raw';
     readonly csv?: Readonly<DataExportCsvOptions>;

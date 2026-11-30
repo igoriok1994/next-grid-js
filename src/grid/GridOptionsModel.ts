@@ -514,7 +514,12 @@ export interface NormalizedDataExportOptions {
     readonly fileName?: string;
 }
 
-const EXPORT_FORMATS: readonly import('../types').DataExportFormat[] = ['csv', 'json', 'markdown'];
+const EXPORT_FORMATS: readonly import('../types').DataExportFormat[] = [
+    'csv',
+    'xlsx',
+    'json',
+    'markdown',
+];
 
 function normalizeDataExport(
     input: GridOptions<object>['dataExport'],
@@ -535,7 +540,9 @@ function normalizeDataExport(
         new Set(formats).size !== formats.length ||
         formats.some((format) => !EXPORT_FORMATS.includes(format))
     )
-        throw new RangeError('Grid dataExport formats must be distinct csv, json or markdown');
+        throw new RangeError(
+            'Grid dataExport formats must be distinct csv, xlsx, json or markdown',
+        );
     if (input.values !== undefined && input.values !== 'formatted' && input.values !== 'raw')
         throw new RangeError('Grid dataExport values must be formatted or raw');
     if (input.fileName !== undefined && typeof input.fileName !== 'string')
