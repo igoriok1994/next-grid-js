@@ -14,7 +14,8 @@
 //
 // Costs are differences between two scenarios: a module or locale against `./core` alone, an
 // adapter against an application with the same framework and `./core` but no adapter; the
-// stylesheet is measured on its own. --check fails when an entry or cost exceeds its budget.
+// stylesheet is measured on its own. --check fails when an entry or cost exceeds its budget, or
+// when a scenario without a module carries one of that module's markers.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -222,6 +223,16 @@ const over = Object.entries(BUDGETS).flatMap(([name, budget]) => {
     if (size === undefined) return [`${name}: not measured (budget ${budget} KB)`];
     return size > budget ? [`${name}: ${size} KB, budget ${budget} KB`] : [];
 });
+// A scenario carries a module's code only when it imports the module: `full*` imports both,
+// `core+<module>` the one it names. A marker anywhere else is optional code that leaked in.
+for (const item of results)
+    for (const module of Object.keys(MARKERS)) {
+        const expected =
+            item.scenario.startsWith('full') || item.scenario.split('+').includes(module);
+        const found = Number(String(item[module]).split('/')[0]);
+        if (!expected && found > 0)
+            over.push(`${item.scenario}: ${item[module]} ${module} markers without the module`);
+    }
 const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
     cwd: source,
     encoding: 'utf8',
@@ -250,6 +261,6 @@ writeFileSync(
 );
 console.log(`Sizes: ${join(root, 'sizes.json')}`);
 if (over.length) {
-    console.log(`Over budget:\n${over.map((line) => `- ${line}`).join('\n')}`);
+    console.log(`Failed checks:\n${over.map((line) => `- ${line}`).join('\n')}`);
     if (process.argv.includes('--check')) process.exitCode = 1;
-} else console.log('Every budget holds.');
+} else console.log('Every budget holds, and no scenario carries a module it does not import.');
