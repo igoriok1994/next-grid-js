@@ -183,6 +183,91 @@ test('a renamed column with a new value getter shows the new header and values',
     await expect(cell(page, 0, 'a')).toHaveText('a3');
 });
 
+for (const remote of [false, true])
+    test(`${remote ? 'a remote' : 'a client'} model refuses definitions its sort or filter cannot keep`, async ({
+        page,
+    }) => {
+        await mount(page, { remote });
+        const result = await page.evaluate((script) => {
+            const attempt = eval(script) as (run: () => void) => string | null;
+            const { a, b, c } = window.defsColumns;
+            const grid = window.defsGrid;
+            grid.setSortModel([{ colId: 'b', direction: 'asc' }]);
+            grid.setFilterModel({ b: { type: 'number', operator: 'greaterThan', value: 1 } });
+            const before = JSON.stringify([grid.getState(), grid.getColumnState()]);
+            // Only display properties change, so no rows are reprocessed.
+            const unsortable = attempt(() =>
+                grid.setColumnDefs([a, { ...b, isSortable: false }, c]),
+            );
+            const unfilterable = attempt(() =>
+                grid.setColumnDefs([a, { ...b, isFilterable: false }, c]),
+            );
+            const retyped = attempt(() =>
+                grid.setColumnDefs([a, { ...b, cellDataType: 'text' }, c]),
+            );
+            const unchanged = JSON.stringify([grid.getState(), grid.getColumnState()]) === before;
+            const roundTrip = attempt(() => grid.applyState(grid.getState()));
+            return { unsortable, unfilterable, retyped, unchanged, roundTrip };
+        }, attemptScript);
+        expect(result).toEqual({
+            unsortable: 'Column "b" is not sortable',
+            unfilterable: 'Column "b" is not filterable',
+            retyped: 'Column "b" requires a text filter model',
+            unchanged: true,
+            roundTrip: null,
+        });
+    });
+
+test('pivot refuses making its suspended sort column unsortable', async ({ page }) => {
+    await mount(page);
+    const result = await page.evaluate((script) => {
+        const attempt = eval(script) as (run: () => void) => string | null;
+        const { a, b, c } = window.defsColumns;
+        const grid = window.defsGrid;
+        const team = { colId: 'team', key: 'team', name: 'Team' };
+        grid.setColumnDefs([a, b, c, team]);
+        grid.setSortModel([{ colId: 'b', direction: 'asc' }]);
+        grid.setPivot({
+            pivotColumns: ['team'],
+            rowGroupColumns: ['a'],
+            measures: [{ measureId: 'sum-b', colId: 'b', aggFunc: 'sum' }],
+        });
+        return {
+            unsortable: attempt(() =>
+                grid.setColumnDefs([a, { ...b, isSortable: false }, c, team]),
+            ),
+            exit: attempt(() => grid.setPivot(false)),
+            sort: grid.getState().sort,
+        };
+    }, attemptScript);
+    expect(result).toEqual({
+        unsortable: 'Column "b" is not sortable',
+        exit: null,
+        sort: [{ colId: 'b', direction: 'asc' }],
+    });
+});
+
+test('a kept width follows new minWidth and maxWidth', async ({ page }) => {
+    await mount(page);
+    const result = await page.evaluate((script) => {
+        const attempt = eval(script) as (run: () => void) => string | null;
+        const { a, b, c } = window.defsColumns;
+        const grid = window.defsGrid;
+        const width = (): number =>
+            grid.getColumnState().columns.find((item: { colId: string }) => item.colId === 'a')
+                .width;
+        grid.setColumnWidth('a', 100);
+        grid.setColumnDefs([{ ...a, width: 200, minWidth: 150 }, b, c]);
+        const raised = width();
+        const raisedTrip = attempt(() => grid.applyColumnState(grid.getColumnState()));
+        grid.setColumnDefs([{ ...a, width: 60, minWidth: 40, maxWidth: 80 }, b, c]);
+        const lowered = width();
+        const loweredTrip = attempt(() => grid.applyState(grid.getState()));
+        return { raised, raisedTrip, lowered, loweredTrip };
+    }, attemptScript);
+    expect(result).toEqual({ raised: 150, raisedTrip: null, lowered: 80, loweredTrip: null });
+});
+
 test('added, removed and reordered columns keep user state in one column event', async ({
     page,
 }) => {

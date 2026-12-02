@@ -339,9 +339,11 @@ export class ColumnModel<T extends object> {
 
         // In pivot the visual state belongs to the result columns; the source state is suspended.
         const base = this.pivotColumns ? this.sourceVisualState! : this.state;
-        const state = structural
-            ? placeColumns(base, columns, previous, this.hierarchyColumn?.colId)
-            : base;
+        // A kept width follows the new minWidth/maxWidth, so the state stays valid to restore.
+        const state = clampWidths(
+            structural ? placeColumns(base, columns, previous, this.hierarchyColumn?.colId) : base,
+            byId,
+        );
         const snapshot: DefinitionSnapshot<T> = {
             columns,
             columnsById: byId,
@@ -1377,6 +1379,26 @@ function sameColumnState<T extends object>(
  * ones leave, and each added column takes its definition's state after the nearest kept column
  * that precedes it in the new definition order (first, after the hierarchy column, when none does).
  */
+/** The state with every width inside its column's minWidth/maxWidth, or the same state. */
+function clampWidths<T extends object>(
+    state: Readonly<ColumnState>,
+    columns: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>,
+): Readonly<ColumnState> {
+    let clamped = false;
+    const items = state.columns.map((item) => {
+        const column = columns.get(item.colId);
+        if (!column) return item;
+        const width = Math.min(
+            Math.max(item.width, column.minWidth),
+            column.maxWidth ?? Number.POSITIVE_INFINITY,
+        );
+        if (width === item.width) return item;
+        clamped = true;
+        return { ...item, width };
+    });
+    return clamped ? freezeState(items) : state;
+}
+
 function placeColumns<T extends object>(
     base: Readonly<ColumnState>,
     columns: readonly Readonly<NormalizedColumn<T>>[],

@@ -16,7 +16,7 @@ grid.setColumnDefs(
 
 ## Identity and kept state
 
-A column is identified by its `colId`. A column whose `colId` stays keeps the state the user gave it: width, flex, visibility, pin and position. The state properties of its new definition (`width`, `flex`, `isVisible`, `pinned`) are ignored, so a re-render never undoes a resize. Call `applyColumnState` or `applyColumnStatePatch` to apply them.
+A column is identified by its `colId`. A column whose `colId` stays keeps the state the user gave it: width, flex, visibility, pin and position. The state properties of its new definition (`width`, `flex`, `isVisible`, `pinned`) are ignored, so a re-render never undoes a resize. Call `applyColumnState` or `applyColumnStatePatch` to apply them. A kept width that is outside the new `minWidth` or `maxWidth` moves to the nearest bound.
 
 A new column takes the state of its definition. It is placed after the nearest kept column that precedes it in the new definition order, or first when none does. A removed column leaves the state. `resetColumnState()` resets to the defaults of the new definitions.
 

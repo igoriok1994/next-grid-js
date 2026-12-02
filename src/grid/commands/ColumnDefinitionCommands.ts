@@ -45,6 +45,7 @@ export interface ColumnDefinitionCommandsHost<T extends object> {
     readonly getEditSession: Pipeline<T>['getEditSession'];
     readonly getState: Pipeline<T>['getState'];
     readonly hooks: Pipeline<T>['hooks'];
+    readonly pivotCommands: Pipeline<T>['pivotCommands'];
     readonly refreshRows: DataCommands<T>['refreshRows'];
     readonly rowModel: Pipeline<T>['rowModel'];
     readonly rowSelection: Pipeline<T>['rowSelection'];
@@ -108,6 +109,17 @@ export class ColumnDefinitionCommands<T extends object> {
         let processing: Readonly<GridStateChange> | null = null;
         let selection: Readonly<SelectionChange> | null = null;
         try {
+            // The kept sort and filters must stay valid for the new definitions (a sorted column
+            // made unsortable, a filtered one unfilterable or of another type), also when no
+            // rows are reprocessed: remote models and display-only changes.
+            this.host.stateModel.preparePatch({ version: 1, sort, filters });
+            // A pivot keeps the source sort for its exit.
+            for (const item of this.host.pivotCommands.getSuspended()?.sort ?? [])
+                if (
+                    !removed.has(item.colId) &&
+                    model.getColumnById(item.colId)?.isSortable === false
+                )
+                    throw new Error(`Column "${item.colId}" is not sortable`);
             if (ranges) {
                 selection = this.host.selectionModel!.prepareRanges(ranges);
                 if (selection) this.host.selectionModel!.commitPrepared(selection);
