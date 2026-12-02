@@ -101,6 +101,7 @@ const definitions = {
             'interaction-history.spec.ts',
             'interaction-keyboard.spec.ts',
             'interaction-lifecycle.spec.ts',
+            'interaction-modules.spec.ts',
             'interaction-pointer.spec.ts',
             'interaction-renderer-lifecycle-gc.spec.ts',
             'interaction-renderers.spec.ts',
@@ -172,6 +173,23 @@ const definitions = {
         ],
         engines: ALL,
         server: { type: 'fixtures', port: 6015, portFromEnv: true },
+        config: reports,
+    },
+    // Public package entries by name. `npm run test:package` runs it, with the public layout
+    // scenarios, on an installed `npm pack` archive (NEXTGRID_PACKAGE_DIR).
+    package: {
+        kind: 'functional',
+        specs: [
+            'package-entries.spec.ts',
+            'locale.spec.ts',
+            'theme.spec.ts',
+            'column-definitions.spec.ts',
+            'react-adapter.spec.ts',
+            'adapters.spec.ts',
+            'examples.spec.ts',
+        ],
+        engines: ALL,
+        server: { type: 'fixtures', port: 6007 },
         config: reports,
     },
     surfaces: {
@@ -279,8 +297,11 @@ export function defineSuite(name: SuiteName): PlaywrightTestConfig {
     const webServer =
         suite.server.type === 'fixtures'
             ? {
-                  command: `node node_modules/vite/bin/vite.js tests/browser/harness --host 127.0.0.1 --port ${port} --strictPort`,
-                  reuseExistingServer: suite.server.reuseExistingServer ?? !process.env.CI,
+                  command: `node node_modules/vite/bin/vite.js tests/browser/harness --config tests/browser/harness/vite.config.ts --host 127.0.0.1 --port ${port} --strictPort`,
+                  // A server started from src must not serve a run on the installed package.
+                  reuseExistingServer:
+                      !process.env.NEXTGRID_PACKAGE_DIR &&
+                      (suite.server.reuseExistingServer ?? !process.env.CI),
                   timeout: suite.server.timeout ?? 120_000,
               }
             : {

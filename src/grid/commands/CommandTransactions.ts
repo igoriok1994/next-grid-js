@@ -53,6 +53,7 @@ export interface CommandTransactionsHost<T extends object> {
     readonly isFocusProjectionCurrent: Pipeline<T>['isFocusProjectionCurrent'];
     modelVersion: Pipeline<T>['modelVersion'];
     readonly navigationCommands: Pipeline<T>['navigationCommands'];
+    pendingDefinitionChange: Pipeline<T>['pendingDefinitionChange'];
     readonly pendingPins: Pipeline<T>['pendingPins'];
     readonly pinnedRowsController: Pipeline<T>['pinnedRowsController'];
     readonly pivotViewCommands: Pipeline<T>['pivotViewCommands'];
@@ -429,6 +430,10 @@ export class CommandTransactions<T extends object> {
             datasource,
             detail,
         } = context;
+        // A `setColumnDefs` hand-off: this delivery also reports its column, pruning and range
+        // changes, against the state from before that call.
+        const definitions = this.host.pendingDefinitionChange;
+        if (definitions) this.host.pendingDefinitionChange = null;
         const transactionVersion = committedVersion ?? ++this.host.transactionVersion;
         const modelVersion =
             rowMutation && committedVersion === undefined
@@ -467,6 +472,7 @@ export class CommandTransactions<T extends object> {
             edit &&
             (rowMutation ||
                 coveredEdit ||
+                definitions?.endEdit ||
                 (columns && !survivingSpanEditor) ||
                 (focus && !this.host.editCommands.isEditedFocus(focus.focus)))
         ) {
@@ -476,7 +482,7 @@ export class CommandTransactions<T extends object> {
                     previous,
                     this.host.committingEditToken === previous.token
                         ? 'commit'
-                        : columns || coveredEdit
+                        : columns || coveredEdit || definitions?.endEdit
                           ? 'columnChange'
                           : rowMutation
                             ? 'dataChange'
@@ -486,13 +492,15 @@ export class CommandTransactions<T extends object> {
             );
         }
 
-        if (columns)
+        const columnsChanged = columns || definitions?.columns;
+        if (columnsChanged)
             events.push(
                 Object.freeze({
                     ...base,
                     type: 'columnStateChanged',
                     columns: state.columns,
-                    previousColumns: previousState?.columns ?? state.columns,
+                    previousColumns:
+                        (definitions?.previousState ?? previousState)?.columns ?? state.columns,
                 }),
             );
 
@@ -554,10 +562,11 @@ export class CommandTransactions<T extends object> {
                     previousCellSpans: spans.previousState,
                 }),
             );
-        if (change?.sortChanged) {
+        const processing = definitions?.processing;
+        if (change?.sortChanged || processing?.sortChanged) {
             events.push(Object.freeze({ ...base, type: 'sortChanged', sort: state.sort }));
         }
-        if (change?.filterChanged) {
+        if (change?.filterChanged || processing?.filterChanged) {
             events.push(
                 Object.freeze({
                     ...base,
@@ -576,9 +585,17 @@ export class CommandTransactions<T extends object> {
                 }),
             );
         }
+        const ownSelection =
+            selection?.selection !== selection?.previousSelection ? selection : null;
+        const prunedSelection = definitions?.selection;
         const changedSelection =
             context.resultSelection ??
-            (selection?.selection !== selection?.previousSelection ? selection : null);
+            (prunedSelection
+                ? {
+                      selection: ownSelection?.selection ?? prunedSelection.selection,
+                      previousSelection: prunedSelection.previousSelection,
+                  }
+                : ownSelection);
         if (changedSelection)
             events.push(
                 Object.freeze({
@@ -599,7 +616,8 @@ export class CommandTransactions<T extends object> {
             );
         if (
             change ||
-            columns ||
+            definitions ||
+            columnsChanged ||
             changedSelection ||
             hierarchyChanged ||
             pivotChanged ||
@@ -611,6 +629,7 @@ export class CommandTransactions<T extends object> {
                     ...base,
                     type: 'stateChanged',
                     previousState:
+                        definitions?.previousState ??
                         previousState ??
                         Object.freeze({
                             ...state,

@@ -68,6 +68,12 @@ export interface ComparatorParams<T extends object> {
 
 export type ColumnPin = 'start' | 'end' | null;
 
+/** The optional parts of a `setColumnDefs` call; an omitted one keeps its current value. */
+export interface ColumnDefinitionsUpdate<T extends object = Record<string, unknown>> {
+    readonly columnGroups?: readonly ColumnGroupDef[];
+    readonly defaultColDef?: Readonly<BaseColumnDef<T>>;
+}
+
 export interface ColumnGroupDef {
     readonly groupId: string;
     readonly name?: string;

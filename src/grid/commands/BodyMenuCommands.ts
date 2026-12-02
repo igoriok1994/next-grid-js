@@ -6,10 +6,10 @@ import type {
     BodyMenuBuiltinId,
     BodyMenuParams,
     BodyMenuTarget,
-    DataExportFormat,
     MenuBuiltinItem,
     MenuItemDef,
 } from '../../types';
+import { requiredMenuModule } from '../modules/ModuleRequirements.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -18,33 +18,8 @@ export interface BodyMenuCommandsHost<T extends object> {
     readonly api: GridOwner<T>;
     readonly bodyMenuOptions: GridOwner<T>['bodyMenuOptions'];
     readonly commandPipeline: GridOwner<T>['commandPipeline'];
-    readonly clipboardController: GridOwner<T>['clipboardController'];
-    readonly exportMenu: GridOwner<T>['exportMenu'];
+    readonly bodyMenuModules: GridOwner<T>['bodyMenuModules'];
 }
-
-/** Every body menu built-in. `copy-with-headers` is available by id only. */
-export const BODY_MENU_BUILTIN_IDS: readonly BodyMenuBuiltinId[] = Object.freeze([
-    'copy',
-    'copy-row',
-    'copy-with-headers',
-    'paste',
-    'export-csv',
-    'export-xlsx',
-    'export-json',
-    'export-markdown',
-]);
-const EXPORT_LABELS: Readonly<Record<DataExportFormat, string>> = {
-    csv: 'CSV',
-    xlsx: 'Excel',
-    json: 'JSON',
-    markdown: 'Markdown',
-};
-/** The default list when `clipboard` is set. */
-const BODY_MENU_DEFAULT_IDS: readonly BodyMenuBuiltinId[] = Object.freeze([
-    'copy',
-    'copy-row',
-    'paste',
-]);
 
 /** The default list groups clipboard and export items, with a separator between them. */
 function withGroupSeparators(
@@ -64,9 +39,18 @@ function withGroupSeparators(
 /** Body menu entry construction. Popup lifetime and focus stay in BodyMenuController. */
 export class BodyMenuCommands<T extends object> {
     private readonly host: BodyMenuCommandsHost<T>;
+    /** Core and module built-ins, resolved on first use; modules are fixed at construction. */
+    private builtinIds: readonly BodyMenuBuiltinId[] | null = null;
 
     constructor(host: BodyMenuCommandsHost<T>) {
         this.host = host;
+    }
+
+    private getBuiltinIds(): readonly BodyMenuBuiltinId[] {
+        this.builtinIds ??= Object.freeze(
+            this.host.bodyMenuModules.flatMap((module) => module.ids as BodyMenuBuiltinId[]),
+        );
+        return this.builtinIds;
     }
 
     /** Whether a menu can have items at all, so the grid knows when to keep the native menu. */
@@ -79,14 +63,13 @@ export class BodyMenuCommands<T extends object> {
     }
 
     /**
-     * Clipboard items need `clipboard`, and export items follow the formats of `dataExport`, so a
-     * grid with neither has no default items.
+     * Every built-in belongs to a module: clipboard items need `clipboard`, and export items
+     * follow the formats of `dataExport`, so a grid with neither has no default items.
      */
     private defaultIds(): readonly BodyMenuBuiltinId[] {
-        return [
-            ...(this.host.clipboardController ? BODY_MENU_DEFAULT_IDS : []),
-            ...this.host.exportMenu.formats.map((format) => `export-${format}` as const),
-        ];
+        return this.host.bodyMenuModules.flatMap(
+            (module) => module.defaultIds as BodyMenuBuiltinId[],
+        );
     }
 
     getEntries(target: Readonly<BodyMenuTarget>, isInSelection: boolean): readonly BodyMenuEntry[] {
@@ -108,7 +91,8 @@ export class BodyMenuCommands<T extends object> {
             assertSynchronousMenuResult(result);
             return normalizeMenuItemDefs<BodyMenuBuiltinId, BodyMenuParams<T>>(
                 result,
-                BODY_MENU_BUILTIN_IDS,
+                this.getBuiltinIds(),
+                requiredMenuModule,
             );
         });
         const builtins = new Map<BodyMenuBuiltinId, MenuEntryItem<'bodyMenuAction'>>();
@@ -127,65 +111,14 @@ export class BodyMenuCommands<T extends object> {
         );
     }
 
-    /**
-     * A built-in entry. Availability is checked when the menu opens; the item runs the frozen
-     * target, and its asynchronous clipboard work reports its own errors.
-     */
+    /** A built-in entry, created by the module that owns the id. */
     private builtin(
         id: BodyMenuBuiltinId,
         target: Readonly<BodyMenuTarget>,
         isInSelection: boolean,
     ): MenuEntryItem<'bodyMenuAction'> {
-        const clipboard = this.host.clipboardController;
-        if (id.startsWith('export-')) {
-            const format = id.slice('export-'.length) as DataExportFormat;
-            const exportMenu = this.host.exportMenu;
-            return Object.freeze({
-                kind: 'item',
-                key: id,
-                name: `Export ${exportMenu.loaded ? 'loaded rows ' : ''}as ${EXPORT_LABELS[format]}`,
-                isDisabled: !exportMenu.isAvailable(),
-                operation: 'bodyMenuAction',
-                run: (): void => exportMenu.run(format),
-                ignoresTarget: true,
-            });
-        }
-        const entry = (
-            name: string,
-            isAvailable: boolean,
-            run: () => Promise<unknown>,
-        ): MenuEntryItem<'bodyMenuAction'> =>
-            Object.freeze({
-                kind: 'item',
-                key: id,
-                name,
-                isDisabled: !isAvailable,
-                operation: 'bodyMenuAction',
-                run: (): void => {
-                    void run();
-                },
-            });
-        if (id === 'paste')
-            return entry('Paste', clipboard?.canPasteTarget(target, isInSelection) ?? false, () =>
-                clipboard!.pasteTarget(target, isInSelection),
-            );
-        const rows = id === 'copy-row';
-        const request = Object.freeze({
-            target,
-            isInSelection,
-            rows,
-            headers: id === 'copy-with-headers',
-        });
-        const name =
-            id === 'copy-with-headers'
-                ? 'Copy with headers'
-                : rows
-                  ? 'Copy row'
-                  : isInSelection
-                    ? 'Copy selection'
-                    : 'Copy cell';
-        return entry(name, clipboard?.canCopyTarget(request) ?? false, () =>
-            clipboard!.copyTarget(request),
-        );
+        const module = this.host.bodyMenuModules.find((entry) => entry.ids.includes(id));
+        // normalizeMenuItemDefs accepts only installed ids, so an owner exists.
+        return module!.createItem(id, target, isInSelection);
     }
 }

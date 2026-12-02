@@ -1,5 +1,6 @@
-import { Grid } from '../../../src';
-import type { FullWidthParams, MountedRowContent, DataRowHeightParams } from '../../../src';
+import 'next-grid-js/styles.css';
+import { Grid } from 'next-grid-js';
+import type { FullWidthParams, MountedRowContent, DataRowHeightParams } from 'next-grid-js';
 
 export async function verifyPresentationStyleReadOrder(): Promise<{
     readsWithProbe: number;

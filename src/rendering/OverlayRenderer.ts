@@ -1,6 +1,11 @@
-import type { OverlayState } from './OverlayModel.ts';
+import type { OverlayMessages, OverlayState } from './OverlayModel.ts';
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 
 export class OverlayRenderer {
+    /** The overlay texts of this grid, for `resolveOverlayState`. */
+    readonly messages: Required<OverlayMessages>;
+    /** The error text when row heights cannot be prepared. */
+    readonly rowHeightsError: string;
     private wrapper: HTMLElement | null;
     private noRows: HTMLElement | null;
     private loading: HTMLElement | null;
@@ -11,7 +16,16 @@ export class OverlayRenderer {
         wrapper: HTMLElement,
         noRows: HTMLElement,
         loading: HTMLElement,
+        text: GridText = DEFAULT_GRID_TEXT,
     ) {
+        this.messages = Object.freeze({
+            error: text.get('overlayError'),
+            loading: text.get('overlayLoading'),
+            processing: text.get('overlayProcessing'),
+            empty: text.get('overlayEmpty'),
+            noMatch: text.get('overlayNoMatch'),
+        });
+        this.rowHeightsError = text.get('overlayRowHeightsError');
         this.wrapper = wrapper;
         this.noRows = noRows;
         this.loading = loading;

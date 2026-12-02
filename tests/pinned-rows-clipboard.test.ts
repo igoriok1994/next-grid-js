@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GridClipboardController } from '../src/grid/GridClipboardController.ts';
+import { GridClipboardController } from '../src/modules/clipboard/GridClipboardController.ts';
 import { GridCommandPipeline } from '../src/grid/GridCommandPipeline.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';

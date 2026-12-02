@@ -1,3 +1,4 @@
+import { DEFAULT_VALUE_LABELS, type GridValueLabels } from '../locale/valueLabels.ts';
 import type {
     ColumnGroupDef,
     ColumnState,
@@ -79,6 +80,7 @@ export function reconcilePivotColumns(
 
 export function createPivotColumnGroups(
     schema: Readonly<PreparedPivotSchema>,
+    labels: Readonly<GridValueLabels> = DEFAULT_VALUE_LABELS,
 ): readonly ColumnGroupDef[] {
     type MutableGroup = { groupId: string; name: string; children: (string | MutableGroup)[] };
     const roots: MutableGroup[] = [];
@@ -97,13 +99,13 @@ export function createPivotColumnGroups(
             if (!group) {
                 const value =
                     column.key.totalKind === 'rowTotal'
-                        ? 'Totals'
+                        ? labels.pivotTotalsGroup
                         : decodeHierarchyKey(path[depth]);
                 group = {
                     groupId,
                     name:
                         value == null
-                            ? '(Blank)'
+                            ? labels.blank
                             : value instanceof Date
                               ? value.toISOString()
                               : String(value),

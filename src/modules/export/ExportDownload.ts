@@ -1,4 +1,4 @@
-import type { DataExportResult } from '../types/export.ts';
+import type { DataExportResult } from '../../types/export.ts';
 
 /** How long the object URL stays valid; some browsers start the download asynchronously. */
 const REVOKE_DELAY_MS = 10_000;

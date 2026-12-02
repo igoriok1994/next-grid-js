@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { GridDom, PinnedRowsDom } from './DomBuilder';
 import { DomBuilder } from './DomBuilder';
 import { RowPool } from './RowPool';
@@ -74,6 +75,8 @@ export class GridPinnedRowsRenderer<T extends object> {
     private readonly context: CellRendererContext<T>;
     private readonly rowHeight: number;
 
+    private readonly text: GridText;
+
     constructor(
         dom: GridDom,
         columns: ColumnModel<T>,
@@ -81,7 +84,9 @@ export class GridPinnedRowsRenderer<T extends object> {
         coordinator: SurfaceCoordinator,
         context: CellRendererContext<T>,
         rowHeight: number,
+        text: GridText = DEFAULT_GRID_TEXT,
     ) {
+        this.text = text;
         this.dom = dom;
         this.columns = columns;
         this.values = values;
@@ -150,6 +155,10 @@ export class GridPinnedRowsRenderer<T extends object> {
                 1,
                 dom.wrapper,
                 this.context,
+                undefined,
+                undefined,
+                true,
+                this.text,
             ),
         });
         const surfaces: PinnedRowsDom[] = [];

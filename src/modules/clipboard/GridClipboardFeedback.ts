@@ -1,3 +1,5 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../../locale/GridText.ts';
+import { localizeReason } from '../../locale/reasons.ts';
 /** A completed clipboard operation, from the keyboard or the body menu. */
 export type ClipboardFeedback =
     | {
@@ -19,6 +21,8 @@ interface Options {
     /** A stable key of the row shown at a display index, so recycled rows never inherit it. */
     readonly getRowKey: (displayIndex: number) => string | undefined;
     readonly requestFrame: () => void;
+    /** The grid's texts for the announcements; English when omitted. */
+    readonly text?: GridText;
 }
 
 /** How long cells keep the copy or paste class. The CSS animation fits inside it. */
@@ -35,10 +39,6 @@ interface Active {
 
 function cellKey(rowKey: string, colId: string): string {
     return `${rowKey}\u0000${colId}`;
-}
-
-function plural(count: number): string {
-    return count === 1 ? '1 cell' : `${count} cells`;
 }
 
 /**
@@ -90,32 +90,51 @@ export class GridClipboardFeedback {
                     if (rowKey !== undefined) keys.add(cellKey(rowKey, cell.colId));
                 }
                 this.highlight({ className: CLASSES[feedback.kind], keys });
-                const verb =
-                    feedback.kind === 'copy'
-                        ? 'Copied'
-                        : feedback.kind === 'cut'
-                          ? 'Cut'
-                          : 'Pasted';
+                const text = options.text ?? DEFAULT_GRID_TEXT;
+                const count = feedback.count;
                 this.announce(
-                    feedback.count > 0 ? `${verb} ${plural(feedback.count)}` : verb,
+                    feedback.kind === 'copy'
+                        ? count > 0
+                            ? text.get('clipboardCopiedCells', { count })
+                            : text.get('clipboardCopied')
+                        : feedback.kind === 'cut'
+                          ? count > 0
+                              ? text.get('clipboardCutCells', { count })
+                              : text.get('clipboardCut')
+                          : count > 0
+                            ? text.get('clipboardPastedCells', { count })
+                            : text.get('clipboardPasted'),
                     false,
                 );
                 return;
             }
-            case 'rejected':
-                this.announce(`Nothing pasted: ${feedback.message}`, false);
+            case 'rejected': {
+                const text = options.text ?? DEFAULT_GRID_TEXT;
+                this.announce(
+                    text.get('clipboardPasteRejected', {
+                        reason: localizeReason(text, feedback.message),
+                    }),
+                    false,
+                );
                 return;
+            }
             case 'stale':
-                this.announce('Nothing pasted: the grid changed during the paste', false);
+                this.announce(
+                    (options.text ?? DEFAULT_GRID_TEXT).get('clipboardPasteStale'),
+                    false,
+                );
                 return;
             case 'readBlocked':
             case 'writeBlocked': {
                 const view = options.container.ownerDocument.defaultView;
                 const mac = /Mac|iPhone|iPad/.test(view?.navigator.platform ?? '');
                 const paste = feedback.kind === 'readBlocked';
-                const key = `${mac ? '⌘' : 'Ctrl+'}${paste ? 'V' : 'C'}`;
+                const shortcut = `${mac ? '⌘' : 'Ctrl+'}${paste ? 'V' : 'C'}`;
                 this.announce(
-                    `The browser blocked clipboard access. Press ${key} to ${paste ? 'paste' : 'copy'}.`,
+                    (options.text ?? DEFAULT_GRID_TEXT).get(
+                        paste ? 'clipboardReadBlocked' : 'clipboardWriteBlocked',
+                        { shortcut },
+                    ),
                     true,
                 );
             }

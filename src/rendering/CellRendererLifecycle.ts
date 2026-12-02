@@ -32,6 +32,8 @@ interface RendererEntry {
     readonly update?: (params: unknown) => boolean;
     readonly element: HTMLElement;
     readonly colId: string;
+    /** The column's renderer function; replaced definitions recreate the instance. */
+    readonly renderer: unknown;
     owner: RendererOwner;
 }
 type RendererOperation = Extract<GridErrorOperation, `renderer${string}`>;
@@ -86,7 +88,15 @@ export class CellRendererLifecycle<T extends object> {
             document: cell.element.ownerDocument,
             api: context.api,
         });
-        this.bindPrepared(cell, column, params, owner, () => column.cellRenderer!(params), errors);
+        this.bindPrepared(
+            cell,
+            column,
+            params,
+            owner,
+            column.cellRenderer,
+            () => column.cellRenderer!(params),
+            errors,
+        );
     }
 
     bindPinned(
@@ -114,6 +124,7 @@ export class CellRendererLifecycle<T extends object> {
             column,
             params,
             owner,
+            column.pinnedCellRenderer,
             () => column.pinnedCellRenderer!(params),
             errors,
         );
@@ -135,6 +146,7 @@ export class CellRendererLifecycle<T extends object> {
         column: Readonly<NormalizedColumn<T>>,
         params: Readonly<P>,
         owner: RendererOwner,
+        renderer: unknown,
         factory: () => CellRendererInstance<T, P>,
         errors: (GridValueError | RowIdentityError)[],
     ): void {
@@ -144,7 +156,7 @@ export class CellRendererLifecycle<T extends object> {
         const current = this.renderers!.get(cell);
         if (current) {
             current.owner = owner;
-            if (current.update) {
+            if (current.update && current.renderer === renderer) {
                 const retained = invoke('rendererUpdate', () => current.update!(params));
                 if (current.element.parentElement !== cell.content)
                     invoke('rendererUpdate', (): never => {
@@ -207,6 +219,7 @@ export class CellRendererLifecycle<T extends object> {
                     : undefined,
                 element: root,
                 colId: column.colId,
+                renderer,
                 owner,
             };
             this.renderers!.set(cell, entry);

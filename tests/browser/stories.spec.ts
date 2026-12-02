@@ -2360,3 +2360,30 @@ for (const theme of ['light', 'dark']) {
         expect(errors).toEqual([]);
     });
 }
+
+test('WP6 React adapter story: context, column changes, ref and remount', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+        if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());
+    });
+    await openStory(page, 'adapters-react--component-renderers');
+    const status = page
+        .locator(
+            '.grid-row[data-row-index="0"] [data-column-id="status"] .next-grid-react-cell > span',
+        )
+        .first();
+    await expect(status).toHaveCSS('border-top-color', 'rgb(37, 99, 235)');
+    await page.getByRole('button', { name: 'Change accent (context)' }).click();
+    await expect(status).toHaveCSS('border-top-color', 'rgb(22, 163, 74)');
+    await page.getByRole('button', { name: 'Sort by total (ref)' }).click();
+    await expect(page.getByRole('list', { name: 'Events' })).toContainText(
+        'sortChanged: total desc',
+    );
+    await page.getByRole('button', { name: 'Remove Total column' }).click();
+    await expect(page.getByRole('columnheader', { name: 'Total' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Remount (new key)' }).click();
+    await expect(page.locator('.grid-container')).toHaveCount(1);
+    await expect(status).toBeVisible();
+    expect(errors).toEqual([]);
+});

@@ -1,0 +1,59 @@
+import type { Grid } from 'next-grid-js/core';
+import { GRID_PROPS, GridBinding, type NextGridOptions, type Props } from './binding.js';
+import { MountHost } from './renderers.js';
+
+export type { NextGridOptions } from './binding.js';
+
+/** What `use:nextGrid` takes besides the grid options. */
+export interface NextGridActionExtras<T extends object> {
+    /**
+     * The context component renderers and editors mount with: pass `getAllContexts()` from the
+     * component that uses the action so they see its `setContext` values. Read once.
+     */
+    readonly context?: Map<unknown, unknown>;
+    /** Called with the grid once it exists, and with `null` when the action is destroyed. */
+    readonly onGrid?: (grid: Grid<T> | null) => void;
+}
+
+export type NextGridActionOptions<T extends object> = NextGridOptions<T> & NextGridActionExtras<T>;
+
+const read = (options: object): Props => {
+    const values: Record<string, unknown> = {};
+    for (const key of GRID_PROPS) {
+        const value = (options as Record<string, unknown>)[key];
+        if (value !== undefined) values[key] = value;
+    }
+    return values;
+};
+
+/**
+ * A Svelte action that creates the grid in its element: `<div use:nextGrid={options}>`. Options
+ * with a grid setter update the live grid when the action's argument changes; the others are read
+ * once. `destroy` destroys the grid.
+ */
+export function nextGrid<T extends object>(
+    node: HTMLElement,
+    options: NextGridActionOptions<T>,
+): { update(options: NextGridActionOptions<T>): void; destroy(): void } {
+    let current = options;
+    let snapshot = read(options);
+    const host = new MountHost(options.context);
+    const binding = new GridBinding<T>(
+        'next-grid-svelte',
+        'for example inside a `{#key}` block',
+        () => snapshot,
+    );
+    const grid = binding.create(node, host);
+    options.onGrid?.(grid);
+    return {
+        update(next): void {
+            current = next;
+            snapshot = read(next);
+            binding.update();
+        },
+        destroy(): void {
+            binding.destroy();
+            current.onGrid?.(null);
+        },
+    };
+}

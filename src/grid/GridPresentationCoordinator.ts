@@ -30,7 +30,9 @@ interface PivotAnchorDebt {
 
 interface PresentationServices<T extends object> {
     readonly container: HTMLElement;
-    readonly footerExport?: Readonly<import('../rendering/FooterRenderer').FooterExportConfig>;
+    readonly footerParts?: readonly import('./modules/GridModules.ts').GridFooterPartFactory[];
+    /** The grid's texts, so the measured footer has the live text and height. */
+    readonly text?: import('../locale/GridText.ts').GridText;
     readonly dom: GridDom;
     readonly direction: 'ltr' | 'rtl';
     readonly minCenterWidth: number;
@@ -180,7 +182,8 @@ export class GridPresentationCoordinator<T extends object> {
                 totalRowCount: candidate.totalRowCount,
                 pagination: candidate.state.pagination,
                 pinBudgetExceeded: candidate.layout.pinBudgetExceeded,
-                ...(services.footerExport ? { footerExport: services.footerExport } : {}),
+                ...(services.footerParts ? { footerParts: services.footerParts } : {}),
+                ...(services.text ? { text: services.text } : {}),
                 ...(candidate.pinnedRows
                     ? {
                           pinnedRows: {
@@ -292,6 +295,7 @@ export class GridPresentationCoordinator<T extends object> {
             );
             services.overlay.render(
                 resolveOverlayState({
+                    messages: services.overlay.messages,
                     sourceRowCount: candidate.sourceRowCount,
                     totalRowCount:
                         candidate.eligibleRowCount === undefined

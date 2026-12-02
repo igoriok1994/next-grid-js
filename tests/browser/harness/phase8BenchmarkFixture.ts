@@ -1,6 +1,6 @@
 import { getPivotColumnId, getPivotSchemaKey } from '../../../src/data/pivot/PivotKey';
 import { encodeHierarchyKey } from '../../../src/data/hierarchy/HierarchyKey';
-import { Grid } from '../../../src/grid/Grid';
+import { Grid } from '../../../src/grid/FullGrid';
 import type { RemoteRowsResult } from '../../../src/data/remote/RemoteTypes';
 import type { DetailRenderer, FullWidthRenderer } from '../../../src/types/layout';
 import type {

@@ -24,6 +24,11 @@ import {
 import { paginationStatesEqual } from './commands/GridCommandSupport.ts';
 import { ViewportCommands, type ViewportCommandsHost } from './commands/ViewportCommands.ts';
 import { ColumnCommands, type ColumnCommandsHost } from './commands/ColumnCommands.ts';
+import {
+    ColumnDefinitionCommands,
+    type ColumnDefinitionCommandsHost,
+    type PendingDefinitionChange,
+} from './commands/ColumnDefinitionCommands.ts';
 import { SelectionCommands, type SelectionCommandsHost } from './commands/SelectionCommands.ts';
 import { NavigationCommands, type NavigationCommandsHost } from './commands/NavigationCommands.ts';
 import { EditCommands, type EditCommandsHost } from './commands/EditCommands.ts';
@@ -73,6 +78,8 @@ import type {
     GridState,
     GridStatePatch,
     LegacyGridState,
+    ColumnDef,
+    ColumnDefinitionsUpdate,
     ColumnState,
     ColumnStatePatch,
     ColumnPin,
@@ -241,6 +248,14 @@ export interface GridCommandPipelineHooks<T extends object> {
     ) => void;
     readonly focusDom?: () => void;
     readonly captureColumnContext?: (rowCount: number) => Readonly<ColumnLayoutContext>;
+    /**
+     * Validates column groups for new source column IDs (the current groups when omitted) and
+     * makes them the source header groups until `discard()`.
+     */
+    readonly stageColumnGroups?: (
+        groups: readonly import('../types').ColumnGroupDef[] | undefined,
+        columnIds: readonly string[],
+    ) => { accept(): void; discard(): void };
     readonly measureColumnWidths?: (ids: readonly string[]) => readonly number[];
     readonly preparePresentation?: (
         candidate: Readonly<GridPresentationCandidate<T>>,
@@ -359,6 +374,7 @@ type GridCommandHost<T extends object> = ClipboardCommandsHost<T> &
     NavigationCommandsHost<T> &
     SelectionCommandsHost<T> &
     ColumnCommandsHost<T> &
+    ColumnDefinitionCommandsHost<T> &
     ViewportCommandsHost<T> &
     RowMutationCommandsHost<T> &
     DataCommandsHost<T> &
@@ -384,6 +400,8 @@ export class GridCommandPipeline<T extends object> {
     });
     private remotePivotStatusDirty = false;
     declare private pinnedRowsController?: GridPinnedRowsController<T>;
+    /** Set by `setColumnDefs` while it hands off; taken by the mutation it delivers with. */
+    private pendingDefinitionChange: Readonly<PendingDefinitionChange> | null = null;
     declare private pendingPins?: Readonly<{
         top: readonly Readonly<PinnedRow<T>>[];
         bottom: readonly Readonly<PinnedRow<T>>[];
@@ -462,6 +480,8 @@ export class GridCommandPipeline<T extends object> {
         this.commandHost,
     );
     private readonly columnCommands: ColumnCommands<T> = new ColumnCommands<T>(this.commandHost);
+    private readonly columnDefinitionCommands: ColumnDefinitionCommands<T> =
+        new ColumnDefinitionCommands<T>(this.commandHost);
     private readonly viewportCommands: ViewportCommands<T> = new ViewportCommands<T>(
         this.commandHost,
     );
@@ -1137,6 +1157,14 @@ export class GridCommandPipeline<T extends object> {
 
     applyColumnState(state: Readonly<ColumnState>, source: GridEventSource): void {
         return this.columnCommands.applyColumnState(state, source);
+    }
+
+    setColumnDefs(
+        columnDefs: readonly ColumnDef<T>[],
+        update: Readonly<ColumnDefinitionsUpdate<T>>,
+        source: GridEventSource,
+    ): void {
+        return this.columnDefinitionCommands.setColumnDefs(columnDefs, update, source);
     }
 
     applyColumnStatePatch(patch: Readonly<ColumnStatePatch>, source: GridEventSource): void {
@@ -1914,6 +1942,9 @@ export class GridCommandPipeline<T extends object> {
             applyStatePatch(state: Readonly<GridStatePatch>, source: GridEventSource): void {
                 return pipeline.applyStatePatch(state, source);
             },
+            refreshRows(): void {
+                return pipeline.refreshRows();
+            },
             assertCanMutate(
                 preserveRestore?: Parameters<GridCommandPipeline<T>['assertCanMutate']>[0],
             ): void {
@@ -2365,6 +2396,12 @@ export class GridCommandPipeline<T extends object> {
             },
             get navigationCommands(): GridCommandPipeline<T>['navigationCommands'] {
                 return pipeline.navigationCommands;
+            },
+            get pendingDefinitionChange(): GridCommandPipeline<T>['pendingDefinitionChange'] {
+                return pipeline.pendingDefinitionChange;
+            },
+            set pendingDefinitionChange(value: GridCommandPipeline<T>['pendingDefinitionChange']) {
+                pipeline.pendingDefinitionChange = value;
             },
             get pendingPins(): GridCommandPipeline<T>['pendingPins'] {
                 return pipeline.pendingPins;

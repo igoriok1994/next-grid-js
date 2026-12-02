@@ -81,11 +81,12 @@ type GridOwner<T extends object> = Grid<T>;
 /** Grid-owned state and operations used by controller option factories; Grid remains their owner. */
 export interface GridBootstrapHost<T extends object> {
     readonly api: GridOwner<T>;
+    readonly stageColumnGroups: GridOwner<T>['stageColumnGroups'];
     readonly applyUiState: GridOwner<T>['applyUiState'];
     readonly assertActive: GridOwner<T>['assertActive'];
     readonly cellSelectionEnabled: GridOwner<T>['cellSelectionEnabled'];
-    readonly clipboardController: GridOwner<T>['clipboardController'];
-    readonly clipboardFeedback: GridOwner<T>['clipboardFeedback'];
+    readonly modules: GridOwner<T>['modules'];
+    readonly text: GridOwner<T>['text'];
     readonly columnMenuCommands: GridOwner<T>['columnMenuCommands'];
     readonly columnMenuController: GridOwner<T>['columnMenuController'];
     readonly bodyMenuCommands: GridOwner<T>['bodyMenuCommands'];
@@ -252,6 +253,8 @@ export function createCommandPipelineOptions<T extends object>(
                 ),
             captureColumnContext: (): Readonly<ColumnLayoutContext> =>
                 grid.frameCoordinator.captureColumnContext(),
+            stageColumnGroups: (groups, columnIds): { accept(): void; discard(): void } =>
+                grid.stageColumnGroups(groups, columnIds),
             preparePresentation: (candidate): (() => void) =>
                 grid.frameCoordinator.preparePresentation(candidate),
             prepareHierarchyInteraction: (view): Readonly<{ commit: () => void }> => ({
@@ -362,6 +365,7 @@ export function createBodyMenuOptions<T extends object>(
         }
     };
     return {
+        text: grid.text,
         container: grid.dom.gridContainer,
         root: grid.dom.gridRoot,
         hasItems: (): boolean => grid.bodyMenuCommands.hasItems(),
@@ -737,6 +741,7 @@ export function createFocusControllerOptions<T extends object>(
     rowSelection: false | Readonly<RowSelectionOptions>,
 ): ConstructorParameters<typeof GridFocusController>[0] {
     return {
+        text: grid.text,
         root: grid.dom.gridRoot,
         ownedUiRoot: grid.dom.gridContainer,
         isOwnedPopup: (target): boolean =>
@@ -871,6 +876,7 @@ export function createEditControllerOptions<T extends object>(
     grid: GridBootstrapHost<T>,
 ): ConstructorParameters<typeof GridEditController<T>>[0] {
     return {
+        text: grid.text,
         root: grid.dom.gridRoot,
         api: grid.api,
         commands: grid.commandPipeline,
@@ -1044,7 +1050,7 @@ export function createKeyboardControllerOptions<T extends object>(
             (grid.editController?.handleActiveKey(event) ?? false) ||
             grid.focusController.handleControlKey(event) ||
             (grid.editController?.handleStartKey(event) ?? false) ||
-            (grid.clipboardController?.handleKey(event) ?? false) ||
+            grid.modules.some((module) => module.handleKey?.(event) ?? false) ||
             (historyEnabled && grid.handleHistoryKey(event)) ||
             (fillEnabled && grid.handleFillKey(event)),
         onHierarchyKey: (event): boolean =>
@@ -1133,6 +1139,7 @@ export function createSelectionControllerOptions<T extends object>(
     rowSelection: false | Readonly<RowSelectionOptions>,
 ): ConstructorParameters<typeof GridSelectionController>[0] {
     return {
+        text: grid.text,
         root: grid.dom.gridRoot,
         getPointerRow: (event): number | undefined => {
             const viewport = grid.dom.bodyViewport;
@@ -1281,7 +1288,7 @@ export function createRenderPipelineOptions<T extends object>(
         selection: grid.selectionController,
         menu: grid.columnMenuController,
         bodyMenu: grid.bodyMenuController,
-        clipboardFeedback: grid.clipboardFeedback,
+        modules: grid.modules,
         rowSelectionEnabled: grid.rowSelectionOptions !== false,
         cellSelectionEnabled: grid.cellSelectionEnabled,
         getCheckboxColumnId: (): string | null => grid.focusVisibility.getCheckboxColumnId(),

@@ -1,0 +1,16 @@
+// Public package entries by name: `src` by default, the installed archive with
+// NEXTGRID_PACKAGE_DIR (see vite.config.ts). Use nothing but public exports here.
+import 'next-grid-js/styles.css';
+import { Grid } from 'next-grid-js';
+import { Grid as CoreGrid } from 'next-grid-js/core';
+import { ClipboardModule } from 'next-grid-js/clipboard';
+import { ExportModule } from 'next-grid-js/export';
+import { ru } from 'next-grid-js/locale/ru';
+
+const entries = { Grid, CoreGrid, ClipboardModule, ExportModule, ru };
+declare global {
+    interface Window {
+        nextGridPackage: typeof entries;
+    }
+}
+window.nextGridPackage = entries;

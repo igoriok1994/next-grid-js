@@ -19,24 +19,14 @@ export function createPaginationProjection(
     }
 
     if (!pagination.enabled) {
-        return freezeProjection(
-            { ...pagination, page: 0 },
-            totalRowCount,
-            0,
-            totalRowCount,
-        );
+        return freezeProjection({ ...pagination, page: 0 }, totalRowCount, 0, totalRowCount);
     }
 
     const pageCount = Math.max(1, Math.ceil(totalRowCount / pagination.pageSize));
     const page = Math.min(pagination.page, pageCount - 1);
     const windowStart = page * pagination.pageSize;
     const windowLength = Math.min(pagination.pageSize, totalRowCount - windowStart);
-    return freezeProjection(
-        { ...pagination, page },
-        totalRowCount,
-        windowStart,
-        windowLength,
-    );
+    return freezeProjection({ ...pagination, page }, totalRowCount, windowStart, windowLength);
 }
 
 function freezeProjection(

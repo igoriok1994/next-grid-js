@@ -5,7 +5,7 @@ export default tseslint.config(
     {
         // Generated output, local evidence and tool state; everything else in the repository is linted.
         ignores: [
-            'dist/',
+            '**/dist/',
             'storybook-static/',
             'agent_sandbox/',
             'test-results/',
@@ -46,5 +46,20 @@ export default tseslint.config(
             },
         },
         rules: { '@typescript-eslint/explicit-function-return-type': 'off' },
+    },
+    {
+        // Consumer fixtures that scripts/test-package.mjs runs in Node against the packed package.
+        files: ['tests/package-consumer/**/*.{js,mjs,cjs}'],
+        languageOptions: {
+            globals: {
+                require: 'readonly',
+                module: 'writable',
+                __dirname: 'readonly',
+                process: 'readonly',
+                console: 'readonly',
+                document: 'readonly',
+            },
+        },
+        rules: { '@typescript-eslint/no-require-imports': 'off' },
     },
 );

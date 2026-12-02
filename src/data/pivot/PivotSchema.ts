@@ -1,3 +1,4 @@
+import { DEFAULT_VALUE_LABELS } from '../../locale/valueLabels.ts';
 import type {
     PivotConfig,
     PivotKeyParams,
@@ -82,7 +83,7 @@ export function discoverPivotSchema<T extends object>(
     ): void => {
         const label =
             kind === 'rowTotal'
-                ? 'Total'
+                ? (input.columnModel.valueLabels ?? DEFAULT_VALUE_LABELS).pivotRowTotal
                 : pivotPath
                       .map((segment) => {
                           const value = decodeHierarchyKey(segment);

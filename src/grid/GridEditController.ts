@@ -1,3 +1,5 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
+import { localizeReason } from '../locale/reasons.ts';
 import type {
     CellAddress,
     CellMutationResult,
@@ -12,6 +14,8 @@ import type { GridEventService } from './GridEventService.ts';
 import { createCellEditor, type ManagedCellEditor } from './CellEditors.ts';
 
 interface Options<T extends object> {
+    /** The grid's texts; built-in refusal reasons are shown in its language. */
+    readonly text?: GridText;
     readonly root: HTMLElement;
     readonly api: GridApi<T>;
     readonly commands: GridCommandPipeline<T>;
@@ -82,6 +86,7 @@ export class GridEditController<T extends object> {
                 api: options.api,
             }),
             { run: <R>(work: () => R): R => commands.runValueProcessing(work) },
+            options.text,
         );
         return {
             dispose: (): void => editor.destroy(),
@@ -323,9 +328,13 @@ export class GridEditController<T extends object> {
         if (!entry.wrapper || entry.message === message) return;
         entry.message = message;
         const target = entry.editor.focusTarget;
+        const shown =
+            message === null
+                ? ''
+                : localizeReason(this.options?.text ?? DEFAULT_GRID_TEXT, message);
         entry.wrapper.classList.toggle('grid-editor-invalid', message !== null);
-        entry.wrapper.title = message ?? '';
-        entry.errorNode!.textContent = message ?? '';
+        entry.wrapper.title = shown;
+        entry.errorNode!.textContent = shown;
         if (message) {
             target.setAttribute('aria-invalid', 'true');
             target.setAttribute(

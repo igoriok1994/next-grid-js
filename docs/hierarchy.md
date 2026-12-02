@@ -258,5 +258,6 @@ native input latency or exact heap/object bytes.
 
 Three-engine DOM/keyboard/geometry evidence does not prove actual speech, native
 touch inertia/handoff or every hardware compositor/overlay configuration. Follow
-the hierarchy scenarios in [Deferred Work](../planning/deferred-work.md) before
+the hierarchy scenarios in Deferred Work (`planning/deferred-work.md` in the source
+repository) before
 claiming those environments are verified.

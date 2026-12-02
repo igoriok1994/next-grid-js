@@ -10,10 +10,14 @@
     "style": "dist/next-grid-js.css",
     "files": [
         "dist",
+        "docs",
         "README.md"
     ],
     "sideEffects": [
         "**/*.css"
+    ],
+    "workspaces": [
+        "packages/*"
     ],
     "exports": {
         ".": {
@@ -21,16 +25,51 @@
             "import": "./dist/next-grid-js.js",
             "require": "./dist/next-grid-js.umd.cjs"
         },
-        "./styles.css": "./dist/next-grid-js.css"
+        "./core": {
+            "types": "./dist/core.d.ts",
+            "default": "./dist/core.js"
+        },
+        "./clipboard": {
+            "types": "./dist/clipboard.d.ts",
+            "default": "./dist/clipboard.js"
+        },
+        "./export": {
+            "types": "./dist/export.d.ts",
+            "default": "./dist/export.js"
+        },
+        "./locale/ru": {
+            "types": "./dist/locale/ru.d.ts",
+            "default": "./dist/locale/ru.js"
+        },
+        "./styles.css": "./dist/next-grid-js.css",
+        "./package.json": "./package.json"
+    },
+    "typesVersions": {
+        "*": {
+            "core": [
+                "./dist/core.d.ts"
+            ],
+            "clipboard": [
+                "./dist/clipboard.d.ts"
+            ],
+            "export": [
+                "./dist/export.d.ts"
+            ],
+            "locale/ru": [
+                "./dist/locale/ru.d.ts"
+            ]
+        }
     },
     "scripts": {
         "dev": "storybook dev -p 6006",
-        "build": "tsc -p tsconfig.build.json && vite build",
+        "build": "tsc -p tsconfig.build.json && vite build && node scripts/fix-declaration-extensions.mjs && vite build --mode umd",
         "prepack": "npm run build",
+        "build:packages": "npm run build --workspaces",
         "typecheck": "tsc --noEmit",
         "typecheck:browser": "tsc --noEmit -p tests/browser/tsconfig.json",
         "typecheck:stories": "tsc --noEmit -p stories/tsconfig.json",
         "typecheck:test": "tsc --noEmit -p tests/tsconfig.json",
+        "typecheck:packages": "npm run typecheck --workspaces",
         "lint": "eslint .",
         "lint:fix": "eslint . --fix",
         "test": "npm run test:unit && npm run test:browser",
@@ -50,13 +89,15 @@
         "test:browser:stress": "node scripts/test-browser.mjs stress",
         "test:browser:surfaces": "node scripts/test-browser.mjs surfaces",
         "test:browser:pinning": "node scripts/test-browser.mjs pinning",
+        "test:package": "node scripts/test-package.mjs",
         "test:cross-engine": "node scripts/test-browser.mjs regression columns interaction layout hierarchy remote stories surfaces --engines=all",
         "bench:processing": "node scripts/test-browser.mjs processing",
         "bench:hierarchy": "node scripts/test-browser.mjs hierarchy-benchmark",
         "bench:phase8": "node scripts/test-browser.mjs phase8-benchmark",
+        "bench:quick": "node scripts/run-quick-benchmarks.mjs",
         "verify:phase8": "node scripts/run-phase8-gate.mjs",
         "verify:phase8:bench": "node scripts/run-phase8-benchmarks.mjs",
-        "serve:fixtures": "vite tests/browser/harness --host 127.0.0.1 --port 6007 --strictPort",
+        "serve:fixtures": "vite tests/browser/harness --config tests/browser/harness/vite.config.ts --host 127.0.0.1 --port 6007 --strictPort",
         "build-storybook": "storybook build",
         "build-storybook:cf": "storybook build -c .storybook-deploy -o storybook-static",
         "deploy:storybook": "npm run build-storybook:cf && npx wrangler pages deploy storybook-static --project-name=nextgrid-storybook --branch=master",

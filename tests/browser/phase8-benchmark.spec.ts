@@ -9,11 +9,14 @@ const chosen = process.env.PHASE8_BENCH_CASE;
 for (const id of cpuCases) {
     if (chosen && id !== chosen) continue;
     test(`WP12 CPU ${id}`, async ({ page, browser }, info) => {
-        if (mode !== 'smoke' && mode !== 'capture')
-            throw new Error('Use verify:phase8:bench with an explicit stage');
+        if (mode !== 'smoke' && mode !== 'capture' && mode !== 'quick')
+            throw new Error('Use verify:phase8:bench or bench:quick with an explicit stage');
         const smoke = mode === 'smoke';
-        const samples = smoke ? 1 : 25;
-        if (!smoke) expect(browser.version()).toBe(process.env.PHASE8_BENCH_VERSION);
+        // Quick: the full fixture with one session and five samples, for before/after checks
+        // without the reference capture protocol. It records budgets but does not gate on them.
+        const quick = mode === 'quick';
+        const samples = smoke ? 1 : quick ? 5 : 25;
+        if (mode === 'capture') expect(browser.version()).toBe(process.env.PHASE8_BENCH_VERSION);
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
         await page.goto('/phase8-benchmark.html');
@@ -29,7 +32,7 @@ for (const id of cpuCases) {
             warmup: boolean;
         };
         const sessions: Sample[][] = [];
-        for (let session = 1; session <= (smoke ? 1 : 3); session++) {
+        for (let session = 1; session <= (smoke || quick ? 1 : 3); session++) {
             const observations: Sample[] = [];
             for (let sample = smoke ? 1 : 0; sample <= samples; sample++) {
                 const result = await page.evaluate(
@@ -67,10 +70,13 @@ for (const id of cpuCases) {
                 {
                     id,
                     smoke,
+                    quick,
+                    browser: browser.version(),
                     environment,
                     sessions: results,
                     p95,
                     limit,
+                    budgetFailures,
                     domFailures,
                     configurationIssues,
                 },
@@ -81,7 +87,7 @@ for (const id of cpuCases) {
         if (!smoke) {
             expect(configurationIssues, `Reference configuration for ${id}`).toEqual([]);
             expect(domFailures, `DOM ceilings for ${id}`).toEqual([]);
-            expect(budgetFailures, `CPU budgets for ${id}`).toEqual([]);
+            if (!quick) expect(budgetFailures, `CPU budgets for ${id}`).toEqual([]);
         } else {
             expect(configurationIssues, `Reference configuration for ${id}`).toEqual([]);
             if (id === 'XQ/enter' || id === 'XQ/exit') {

@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { IndexRange, SortDirection, SortModel, FocusPosition } from '../types';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { RowSurface } from './RowPool';
@@ -29,6 +30,8 @@ interface HeaderSlot {
     menuTrigger: HTMLButtonElement | null;
     columnIndex: number;
     colId: string | null;
+    /** The definition revision the labels were written for; replaced definitions rebind. */
+    definitionRevision: number;
     layoutVersion: number;
     sortDirection: SortDirection | null;
     sortPriority: number;
@@ -64,6 +67,7 @@ export class HeaderRenderer<T extends object> {
         private headerRowCount = 1,
         private readonly menuId?: string,
         private readonly showCheckbox = false,
+        private readonly text: GridText = DEFAULT_GRID_TEXT,
     ) {}
 
     ensureCapacity(requiredSize: number): void {
@@ -128,6 +132,7 @@ export class HeaderRenderer<T extends object> {
                 menuTrigger,
                 columnIndex: -1,
                 colId: null,
+                definitionRevision: -1,
                 layoutVersion: -1,
                 sortDirection: null,
                 sortPriority: 0,
@@ -162,6 +167,7 @@ export class HeaderRenderer<T extends object> {
         this.stats.bindingWrites = 0;
         const layout = this.columnModel.getLayoutSnapshot();
         const bindings = this.prepareBindings(range, surfaces);
+        const definitionRevision = this.columnModel.getDefinitionRevision();
         const desired = new Set(bindings.map((binding) => binding.column.colId));
         for (const [colId, slot] of this.activeCells) {
             if (!desired.has(colId)) {
@@ -181,6 +187,11 @@ export class HeaderRenderer<T extends object> {
                 slot.element.className = 'grid-header-cell';
                 slot.element.style.display = 'flex';
                 slot.element.dataset.columnId = column.colId;
+                this.activeCells.set(column.colId, slot);
+                bindingChanged = true;
+            }
+            if (slot.definitionRevision !== definitionRevision) {
+                slot.definitionRevision = definitionRevision;
                 slot.element.dataset.sortable = String(column.isSortable);
                 if (slot.menuTrigger) {
                     slot.menuTrigger.hidden = column.kind === 'selection';
@@ -188,8 +199,9 @@ export class HeaderRenderer<T extends object> {
                 if (slot.menuTrigger && column.kind !== 'selection') {
                     slot.element.classList.add('grid-header-has-menu');
                     slot.element.dataset.resizable = String(column.isResizable);
-                    slot.menuTrigger.setAttribute('aria-label', `Column menu for ${column.name}`);
-                    slot.menuTrigger.title = `Column menu for ${column.name}`;
+                    const menuLabel = this.text.get('ariaColumnMenu', { column: column.name });
+                    slot.menuTrigger.setAttribute('aria-label', menuLabel);
+                    slot.menuTrigger.title = menuLabel;
                     slot.menuTrigger.setAttribute('aria-haspopup', 'menu');
                     slot.menuTrigger.setAttribute('aria-controls', this.menuId!);
                     slot.menuTrigger.setAttribute('aria-expanded', 'false');
@@ -198,16 +210,19 @@ export class HeaderRenderer<T extends object> {
                 slot.element.classList.toggle('grid-selection-column', column.kind === 'selection');
                 if (column.kind === 'selection')
                     slot.element.setAttribute('aria-label', column.name);
+                else slot.element.removeAttribute('aria-label');
                 slot.resizeHandle.hidden = !column.isResizable;
-                slot.resizeHandle.setAttribute('aria-label', `Resize ${column.name}`);
-                slot.resizeHandle.title = `Resize ${column.name}`;
+                const resizeLabel = this.text.get('ariaResizeColumn', { column: column.name });
+                slot.resizeHandle.setAttribute('aria-label', resizeLabel);
+                slot.resizeHandle.title = resizeLabel;
                 slot.reorderHandle.hidden = !column.isMovable;
-                slot.reorderHandle.setAttribute('aria-label', `Move ${column.name}`);
-                slot.reorderHandle.title = `Move ${column.name}`;
+                const moveLabel = this.text.get('ariaMoveColumn', { column: column.name });
+                slot.reorderHandle.setAttribute('aria-label', moveLabel);
+                slot.reorderHandle.title = moveLabel;
                 slot.resizeHandle.setAttribute('aria-valuemin', String(column.minWidth));
                 if (column.maxWidth !== undefined)
                     slot.resizeHandle.setAttribute('aria-valuemax', String(column.maxWidth));
-                this.activeCells.set(column.colId, slot);
+                else slot.resizeHandle.removeAttribute('aria-valuemax');
                 bindingChanged = true;
             }
             if (slot.surface !== binding.surface) {
@@ -259,9 +274,11 @@ export class HeaderRenderer<T extends object> {
                 if (checkbox.indeterminate !== mixed) checkbox.indeterminate = mixed;
                 if (checkbox.disabled !== disabled) checkbox.disabled = disabled;
                 if (visible) {
-                    const label = selection.summary.loadedOnly
-                        ? 'Select all loaded rows'
-                        : 'Select all filtered rows';
+                    const label = this.text.get(
+                        selection.summary.loadedOnly
+                            ? 'ariaSelectAllLoaded'
+                            : 'ariaSelectAllFiltered',
+                    );
                     if (checkbox.getAttribute('aria-label') !== label)
                         checkbox.setAttribute('aria-label', label);
                     const aria = mixed ? 'mixed' : String(checked);
@@ -347,6 +364,7 @@ export class HeaderRenderer<T extends object> {
         this.activeCells.delete(colId);
         slot.columnIndex = -1;
         slot.colId = null;
+        slot.definitionRevision = -1;
         slot.layoutVersion = -1;
         slot.sortDirection = null;
         slot.sortPriority = 0;

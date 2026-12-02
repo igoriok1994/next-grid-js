@@ -8,7 +8,7 @@ import {
     exportText,
     type ExportCell,
 } from '../src/data/export/ExportFormats.ts';
-import { exportFileName, exportTimestamp } from '../src/grid/GridDataExport.ts';
+import { exportFileName, exportTimestamp } from '../src/modules/export/GridDataExport.ts';
 import type { DataExportFileNameContext, DataExportFormat } from '../src/types.ts';
 
 const columns = [

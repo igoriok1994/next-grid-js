@@ -56,9 +56,8 @@ export function processClientData(
         if (!column) throw new Error(`Prepared column "${colId}" is missing`);
         return { column, model };
     });
-    const quickColumns = tokens.length === 0
-        ? []
-        : prepared.columns.filter((column) => column.quickFilter);
+    const quickColumns =
+        tokens.length === 0 ? [] : prepared.columns.filter((column) => column.quickFilter);
     const quickScratch = {
         textByColumn: new Array<string | undefined>(quickColumns.length),
         rowGenerationByColumn: new Uint32Array(quickColumns.length),
@@ -149,10 +148,12 @@ function matchesColumnFilter(filter: CompiledKernelFilter, sourceIndex: number):
     }
     if (model.operator === 'and') {
         return model.conditions.every((condition) =>
-            matchesSimpleFilter(filter.column, condition, value, sourceIndex));
+            matchesSimpleFilter(filter.column, condition, value, sourceIndex),
+        );
     }
     return model.conditions.some((condition) =>
-        matchesSimpleFilter(filter.column, condition, value, sourceIndex));
+        matchesSimpleFilter(filter.column, condition, value, sourceIndex),
+    );
 }
 
 function matchesSimpleFilter(
@@ -196,13 +197,12 @@ function matchesSimpleFilter(
         case 'greaterThanOrEqual':
             return comparison >= 0;
         case 'inRange':
-            return 'valueTo' in model &&
+            return (
+                'valueTo' in model &&
                 model.valueTo !== undefined &&
                 comparison >= 0 &&
-                compareValues(
-                    normalized,
-                    normalizeFilterOperand(model.type, model.valueTo),
-                ) <= 0;
+                compareValues(normalized, normalizeFilterOperand(model.type, model.valueTo)) <= 0
+            );
         default:
             return false;
     }
@@ -218,29 +218,22 @@ function matchesQuickFilter(
     },
 ): boolean {
     const rowGeneration = sourceIndex + 1;
-    return tokens.every((token) => columns.some((column, columnIndex) => {
-        let text = scratch.textByColumn[columnIndex];
-        if (scratch.rowGenerationByColumn[columnIndex] !== rowGeneration) {
-            const value = column.values[sourceIndex];
-            assertKernelValue(
-                column.cellDataType,
-                value,
-                'filter',
-                column.colId,
-                sourceIndex,
-            );
-            text = formatKernelValue(column.cellDataType, value).toLowerCase();
-            scratch.textByColumn[columnIndex] = text;
-            scratch.rowGenerationByColumn[columnIndex] = rowGeneration;
-        }
-        return text?.includes(token) === true;
-    }));
+    return tokens.every((token) =>
+        columns.some((column, columnIndex) => {
+            let text = scratch.textByColumn[columnIndex];
+            if (scratch.rowGenerationByColumn[columnIndex] !== rowGeneration) {
+                const value = column.values[sourceIndex];
+                assertKernelValue(column.cellDataType, value, 'filter', column.colId, sourceIndex);
+                text = formatKernelValue(column.cellDataType, value).toLowerCase();
+                scratch.textByColumn[columnIndex] = text;
+                scratch.rowGenerationByColumn[columnIndex] = rowGeneration;
+            }
+            return text?.includes(token) === true;
+        }),
+    );
 }
 
-function formatKernelValue(
-    cellDataType: KernelCellDataType,
-    value: PreparedKernelValue,
-): string {
+function formatKernelValue(cellDataType: KernelCellDataType, value: PreparedKernelValue): string {
     if (value === null || value === undefined) return '';
     if (value instanceof Date) {
         const iso = value.toISOString();
@@ -262,7 +255,8 @@ function assertKernelValue(
         (cellDataType === 'number' && typeof value === 'number' && Number.isFinite(value)) ||
         (cellDataType === 'boolean' && typeof value === 'boolean') ||
         ((cellDataType === 'date' || cellDataType === 'dateTime') &&
-            value instanceof Date && Number.isFinite(value.getTime()));
+            value instanceof Date &&
+            Number.isFinite(value.getTime()));
     if (valid) return;
     const actualType = value instanceof Date ? 'invalid Date' : typeof value;
     throw new GridValueError(
@@ -299,13 +293,14 @@ function normalizeFilterOperand(
 }
 
 function isBlankValue(value: PreparedKernelValue): boolean {
-    return value === null ||
+    return (
+        value === null ||
         value === undefined ||
-        (typeof value === 'string' && value.trim().length === 0);
+        (typeof value === 'string' && value.trim().length === 0)
+    );
 }
 
 function compareValues(left: NormalizedValue, right: NormalizedValue): number {
     if (left === right) return 0;
     return left < right ? -1 : 1;
 }
-

@@ -86,9 +86,14 @@
     @include next-grid-light-tokens;
 
     --next-grid-row-height: 26px;
-    --next-grid-header-height: 30px;
     --next-grid-header-row-height: 30px;
+    // One header row unless column groups stack more; the grid sets it for grouped headers.
+    --next-grid-header-height: var(--next-grid-header-row-height);
     --next-grid-footer-height: 36px;
+    --next-grid-footer-gap: 8px;
+    --next-grid-footer-padding: 4px 8px;
+    --next-grid-footer-control-height: 26px;
+    --next-grid-menu-item-padding: 6px 8px;
     --next-grid-cell-padding: 0 10px;
     --next-grid-checkbox-size: 14px;
     --next-grid-checkbox-gap: 6px;
@@ -102,6 +107,42 @@
     --next-grid-cell-selected-border: var(--next-grid-focus-color);
     --next-grid-cell-selected-inactive-border: var(--next-grid-text-secondary);
     --next-grid-fill-handle-color: var(--next-grid-focus-color);
+    --next-grid-fill-handle-size: 8px;
+    --next-grid-fill-handle-border: var(--next-grid-cell-border-color);
+    --next-grid-cell-copied-color: var(--next-grid-focus-color);
+    --next-grid-cell-pasted-color: var(--next-grid-focus-color);
+    --next-grid-editor-background: var(--next-grid-control-bg);
+    --next-grid-editor-text: var(--next-grid-text-primary);
+    --next-grid-editor-border: var(--next-grid-focus-color);
+    --next-grid-editor-line-height: 1.5em;
+    --next-grid-editor-padding-inline: 8px;
+    --next-grid-pinned-row-background: var(--next-grid-bg-color);
+    --next-grid-resize-handle-width: 8px;
+    --next-grid-resize-guide-width: 1px;
+    --next-grid-resize-guide-color: var(--next-grid-focus-color);
+    --next-grid-menu-trigger-width: 16px;
+    --next-grid-menu-width: 240px;
+    --next-grid-control-disabled-opacity: 0.5;
+    /* Inline start padding of the hierarchy column, before its level indent. */
+    --next-grid-cell-padding-x: 8px;
+    --next-grid-hierarchy-indent: 16px;
+    --next-grid-hierarchy-toggle-size: 20px;
+}
+
+// `density: 'compact'`. `:where()` keeps the specificity of `.grid-container`, so a user's
+// token rule for `.grid-container` loaded after this stylesheet still wins, as the header row
+// height contract requires. The body row height comes from the grid's `rowHeight` (22px by
+// default in compact).
+.grid-container:where(.next-grid-density-compact) {
+    --next-grid-row-height: 22px;
+    --next-grid-header-row-height: 26px;
+    --next-grid-footer-height: 32px;
+    --next-grid-cell-padding: 0 6px;
+    --next-grid-cell-padding-x: 6px;
+    --next-grid-footer-gap: 6px;
+    --next-grid-footer-padding: 2px 6px;
+    --next-grid-footer-control-height: 22px;
+    --next-grid-menu-item-padding: 4px 8px;
 }
 
 @media (prefers-color-scheme: dark) {

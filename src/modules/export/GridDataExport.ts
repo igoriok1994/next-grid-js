@@ -5,18 +5,18 @@ import type {
     DataExportRequest,
     DataExportResult,
     DataExportRows,
-} from '../types/export.ts';
-import type { ColumnModel } from '../model/ColumnModel.ts';
-import type { NormalizedColumn } from '../model/ColumnModel.ts';
-import { RowIdentityError } from '../model/RowIdentityModel.ts';
-import { GridValueError, type ValueService } from '../model/ValueService.ts';
-import { ClientSideRowModel } from '../model/RowModel.ts';
-import { isAsyncRowModel } from '../model/AsyncRowModel.ts';
-import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
-import { decodeHierarchyKey } from '../data/hierarchy/HierarchyKey.ts';
-import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView.ts';
-import type { GridCommandPipeline } from './GridCommandPipeline.ts';
-import type { XlsxWriter } from '../data/export/XlsxWriter.ts';
+} from '../../types/export.ts';
+import type { ColumnModel } from '../../model/ColumnModel.ts';
+import type { NormalizedColumn } from '../../model/ColumnModel.ts';
+import { RowIdentityError } from '../../model/RowIdentityModel.ts';
+import { GridValueError, type ValueService } from '../../model/ValueService.ts';
+import { ClientSideRowModel } from '../../model/RowModel.ts';
+import { isAsyncRowModel } from '../../model/AsyncRowModel.ts';
+import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import { decodeHierarchyKey } from '../../data/hierarchy/HierarchyKey.ts';
+import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView.ts';
+import type { GridCommandPipeline } from '../../grid/GridCommandPipeline.ts';
+import type { XlsxWriter } from '../../data/export/XlsxWriter.ts';
 import {
     CsvWriter,
     DEFAULT_CSV_OPTIONS,
@@ -27,7 +27,7 @@ import {
     type ExportCell,
     type ExportColumn,
     type ExportWriter,
-} from '../data/export/ExportFormats.ts';
+} from '../../data/export/ExportFormats.ts';
 
 interface Options<T extends object> {
     readonly commands: GridCommandPipeline<T>;
@@ -172,7 +172,7 @@ export class GridDataExport<T extends object> {
         // The Excel writer is loaded only when an Excel export runs.
         const writer: ExportWriter | XlsxWriter =
             normalized.format === 'xlsx'
-                ? new (await import('../data/export/XlsxWriter.ts')).XlsxWriter(exportColumns)
+                ? new (await import('../../data/export/XlsxWriter.ts')).XlsxWriter(exportColumns)
                 : normalized.format === 'csv'
                   ? new CsvWriter(exportColumns, { ...DEFAULT_CSV_OPTIONS, ...normalized.csv })
                   : normalized.format === 'json'

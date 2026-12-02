@@ -46,7 +46,8 @@ export interface ClientPivotInput<T extends object> {
 export type PivotSourceColumns<T extends object> = Pick<
     ColumnModel<T>,
     'getColumns' | 'getColumnById' | 'getProcessingIndex'
->;
+> &
+    Partial<Pick<ColumnModel<T>, 'valueLabels'>>;
 
 export type PivotWorkInput<T extends object> = Omit<ClientPivotInput<T>, 'columnModel'> & {
     readonly columnModel: PivotSourceColumns<T>;

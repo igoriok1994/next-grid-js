@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { CellEditorInstance, CellEditorParams, GridErrorOperation } from '../types.ts';
 import type { NormalizedColumn } from '../model/ColumnModel.ts';
 import { GridValueError } from '../model/ValueService.ts';
@@ -135,6 +136,7 @@ export function createCellEditor<T extends object>(
     column: Readonly<NormalizedColumn<T>>,
     params: Readonly<CellEditorParams<T>>,
     guard: EditorGuard,
+    text: GridText = DEFAULT_GRID_TEXT,
 ): ManagedCellEditor {
     let instance: CellEditorInstance | undefined;
     let mayDispose = true;
@@ -144,7 +146,7 @@ export function createCellEditor<T extends object>(
                 ? column.cellEditor(params)
                 : column.editor
                   ? adaptNative(column.editor(params.value, params.data), params.document)
-                  : builtIn(params.value, column.cellDataType, params.document),
+                  : builtIn(params.value, column.cellDataType, params.document, text),
         );
         const element = invoke(params, 'editorFactory', () => {
             if (!instance || typeof instance !== 'object')
@@ -231,13 +233,14 @@ function builtIn(
     value: unknown,
     type: NormalizedColumn<object>['cellDataType'],
     document: Document,
+    text: GridText,
 ): CellEditorInstance {
     if (type === 'boolean' || (type === 'auto' && typeof value === 'boolean')) {
         const select = document.createElement('select');
         for (const [value, label] of [
             ['', ''],
-            ['true', 'True'],
-            ['false', 'False'],
+            ['true', text.get('editorTrue')],
+            ['false', text.get('editorFalse')],
         ]) {
             const option = document.createElement('option');
             option.value = value;

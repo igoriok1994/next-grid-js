@@ -1,0 +1,30 @@
+// Type check of the installed package, compiled under several module resolutions by
+// scripts/test-package.mjs (copied to check.mts and check.cts for the Node modes).
+import { Grid, type GridOptions } from 'next-grid-js';
+import { Grid as CoreGrid } from 'next-grid-js/core';
+import { ExportModule } from 'next-grid-js/export';
+import { ClipboardModule } from 'next-grid-js/clipboard';
+import { ru } from 'next-grid-js/locale/ru';
+import { en, type GridLocaleText } from 'next-grid-js';
+
+type Row = { id: string; name: string };
+const options: GridOptions<Row> = {
+    container: document.body,
+    rowData: [{ id: 'a', name: 'A' }],
+    getRowId: (row) => row.id,
+    columnDefs: [{ colId: 'name', key: 'name' }],
+};
+export const full: Grid<Row> = new Grid<Row>(options);
+export const core: CoreGrid<Row> = new CoreGrid<Row>({
+    ...options,
+    modules: [ExportModule, ClipboardModule],
+    clipboard: {},
+    dataExport: { formats: 'csv' },
+});
+export const isCore: boolean = full instanceof CoreGrid;
+export const russian: Grid<Row> = new Grid<Row>({ ...options, localeText: ru });
+const german = { ...en, overlayLoading: 'Laden' } satisfies GridLocaleText;
+export const partial: Grid<Row> = new Grid<Row>({
+    ...options,
+    localeText: { ...german, footerPageOf: ({ page, pageCount }) => `Seite ${page}/${pageCount}` },
+});

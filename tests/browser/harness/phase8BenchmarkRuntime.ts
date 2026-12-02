@@ -1,4 +1,4 @@
-import { Grid } from '../../../src/grid/Grid';
+import { Grid } from '../../../src/grid/FullGrid';
 import { GridRenderPipeline } from '../../../src/grid/GridRenderPipeline';
 import { GridFrameCoordinator } from '../../../src/grid/GridFrameCoordinator';
 import { RowPool } from '../../../src/rendering/RowPool';

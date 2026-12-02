@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyView';
 import type { CellSlot, RowSlot } from './RowPool';
 import { GridValueError } from '../model/ValueService';
@@ -9,6 +10,7 @@ export function bindHierarchyCellContent<T extends object>(
     slot: RowSlot,
     cell: CellSlot,
     colId: string,
+    locale: GridText = DEFAULT_GRID_TEXT,
 ): void {
     const text = resolveHierarchyCellText(hierarchy, slot.displayIndex, colId);
     const target = cell.content ?? cell.element;
@@ -26,7 +28,10 @@ export function bindHierarchyCellContent<T extends object>(
     toggle.hidden = !expandable;
     if (expandable) {
         toggle.setAttribute('aria-expanded', String(row.expanded));
-        toggle.setAttribute('aria-label', `${row.expanded ? 'Collapse' : 'Expand'} ${text}`);
+        toggle.setAttribute(
+            'aria-label',
+            locale.get(row.expanded ? 'ariaCollapseGroup' : 'ariaExpandGroup', { label: text }),
+        );
     } else {
         toggle.removeAttribute('aria-expanded');
         toggle.removeAttribute('aria-label');

@@ -1,5 +1,6 @@
-import { Grid } from '../../../src';
-import type { GridApi, MountedRowContent, RowContentParams } from '../../../src';
+import 'next-grid-js/styles.css';
+import { Grid } from 'next-grid-js';
+import type { GridApi, MountedRowContent, RowContentParams } from 'next-grid-js';
 
 interface Row {
     id: string;

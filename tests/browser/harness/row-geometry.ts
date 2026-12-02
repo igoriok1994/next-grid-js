@@ -1,5 +1,6 @@
-import { Grid } from '../../../src';
-import type { GridRenderDiagnostics } from '../../../src';
+import 'next-grid-js/styles.css';
+import { Grid } from 'next-grid-js';
+import type { GridRenderDiagnostics } from 'next-grid-js';
 
 const query = new URLSearchParams(location.search);
 export const rowHeight = Number(query.get('height') ?? 13.5);

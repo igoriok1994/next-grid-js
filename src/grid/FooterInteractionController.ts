@@ -12,8 +12,8 @@ export interface FooterInteractionControllerOptions {
     readonly onCommand: (command: FooterPaginationCommand) => void;
     readonly onUnpinAll?: () => void;
     readonly onClearPinnedRows?: () => void;
-    /** The footer Export button, with the format chosen next to it. */
-    readonly onExport?: (format: string) => void;
+    /** Offers a click to the module controls of the footer; true when one handled it. */
+    readonly onPartClick?: (target: Element) => boolean;
 }
 
 export class FooterInteractionController {
@@ -36,19 +36,9 @@ export class FooterInteractionController {
     }
 
     private readonly onClick = (event: MouseEvent): void => {
-        const exportButton = closestTarget(event.target, '.grid-export-button');
-        if (
-            exportButton &&
-            this.root.contains(exportButton as Node) &&
-            !readBoolean(exportButton, 'disabled')
-        ) {
-            const select = (
-                exportButton as HTMLElement
-            ).parentElement?.querySelector<HTMLSelectElement>('.grid-export-format');
-            const format = select?.value ?? (exportButton as HTMLElement).dataset.exportFormat;
-            if (format) this.options.onExport?.(format);
-            return;
-        }
+        // closest('*') is the target itself; it also works for elements of another window.
+        const target = closestTarget(event.target, '*') as Element | null;
+        if (target && this.root.contains(target) && this.options.onPartClick?.(target)) return;
         const rowRecovery = closestTarget(event.target, '.grid-rows-clear-pinned');
         if (
             rowRecovery &&

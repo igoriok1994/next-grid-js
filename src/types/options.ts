@@ -14,6 +14,7 @@ import type {
 import type {
     BaseColumnDef,
     ColumnDef,
+    ColumnDefinitionsUpdate,
     ColumnGroupDef,
     ColumnMenuOptions,
     ColumnPin,
@@ -87,6 +88,12 @@ import type {
 import type { AggregateDefinition } from '../data/hierarchy/HierarchyTypes';
 
 type NoRowIdentity = { getRowId?: never; rowKey?: never; generateRowId?: never };
+
+/** The color theme. `auto` follows theme classes on ancestors, then the OS preference. */
+export type GridTheme = 'auto' | 'light' | 'dark';
+
+/** Row, header and control sizes. `compact` is smaller; an explicit `rowHeight` still wins. */
+export type GridDensity = 'default' | 'compact';
 
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
     setCellSpans(spans: readonly Readonly<CellSpan>[]): void;
@@ -188,6 +195,10 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     undo(): Readonly<HistoryResult>;
     redo(): Readonly<HistoryResult>;
     clearHistory(): boolean;
+    /** The theme option; `auto` when the grid follows its surroundings. */
+    getTheme(): GridTheme;
+    /** Switches the color theme without recreating the grid. Themes change colors only. */
+    setTheme(theme: GridTheme): void;
     fillCells(
         source: Readonly<FillRange>,
         target: Readonly<FillRange>,
@@ -201,6 +212,17 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     getState(): Readonly<GridState>;
     applyState(state: Readonly<GridStatePatch>): void;
     getColumnState(): Readonly<ColumnState>;
+    /**
+     * Replaces the column definitions in one transaction. Columns are matched by `colId`: a kept
+     * column keeps its width, order, pin and visibility; an added one takes its definition's;
+     * sort, filter and ranges drop removed columns. Configuration that names a removed column
+     * (row grouping, a cell span, `checkboxColId`) refuses the call; while pivot is enabled the
+     * columns and their order must stay the same.
+     */
+    setColumnDefs(
+        columnDefs: readonly ColumnDef<T>[],
+        options?: Readonly<ColumnDefinitionsUpdate<T>>,
+    ): void;
     applyColumnState(state: Readonly<ColumnState>): void;
     applyColumnStatePatch(patch: Readonly<ColumnStatePatch>): void;
     resetColumnState(): void;
@@ -225,6 +247,16 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
 
 interface GridOptionsBase<T extends object> {
     container: HTMLElement;
+    /**
+     * Optional features for the core grid (`next-grid-js/core`). The root `Grid` of
+     * `next-grid-js` already includes every module; listing one again is harmless.
+     */
+    modules?: readonly import('./modules').GridModule[];
+    /**
+     * UI and ARIA texts: a complete or partial dictionary (for example `ru` from
+     * `next-grid-js/locale/ru`) or a resolver. Missing texts are English. Set at construction.
+     */
+    localeText?: import('../locale/GridLocaleText').GridLocaleTextOption;
     columnDefs: readonly ColumnDef<T>[];
     defaultColDef?: Readonly<BaseColumnDef<T>>;
     columnGroups?: readonly ColumnGroupDef[];
@@ -237,6 +269,18 @@ interface GridOptionsBase<T extends object> {
     history?: false | Readonly<HistoryOptions>;
     fill?: false | Readonly<FillOptions>;
     direction?: 'ltr' | 'rtl';
+    /** The color theme; `auto` by default. Change it later with `setTheme`. */
+    theme?: GridTheme;
+    /**
+     * Row, header and control sizes, set at construction. `compact` uses 22px body rows and
+     * 26px header rows; `rowHeight` and `headerRowHeight` win over it.
+     */
+    density?: GridDensity;
+    /**
+     * Height of one header row in pixels. Without it the `--next-grid-header-row-height` token
+     * decides, then the density. Grouped headers stack one such row per level.
+     */
+    headerRowHeight?: number;
     minCenterWidth?: number;
     minBodyHeight?: number;
     pinnedRows?: Readonly<{

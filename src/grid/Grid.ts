@@ -33,9 +33,13 @@ import type {
     GridEventType,
     GridEventSource,
     GridOptions,
+    GridTheme,
     GridState,
     GridStatePatch,
     LegacyGridState,
+    ColumnDef,
+    ColumnDefinitionsUpdate,
+    ColumnGroupDef,
     ColumnState,
     ColumnStatePatch,
     ColumnPin,
@@ -122,7 +126,7 @@ import type {
 } from '../types/layout';
 import type { PinnedRegionAddress } from '../model/PinnedRegionAddress';
 import { PinnedInputController } from './PinnedInputController';
-import { normalizeGridOptions } from './GridOptionsModel';
+import { normalizeGridOptions, normalizeTheme } from './GridOptionsModel';
 import { GridStateModel } from './GridStateModel';
 import { prepareTreeInput } from '../data/hierarchy/TreeIngestion';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
@@ -152,13 +156,18 @@ import { GridFocusController } from './GridFocusController';
 import { RowHoverController } from './RowHoverController';
 import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
-import { GridClipboardFeedback } from './GridClipboardFeedback.ts';
-import { GridDataExport } from './GridDataExport.ts';
-import { downloadExportResult } from './ExportDownload.ts';
-import type { FooterExportConfig } from '../rendering/FooterRenderer.ts';
 import type { DataExportFormat, DataExportRequest, DataExportResultFor } from '../types/export.ts';
-import type { NormalizedDataExportOptions } from './GridOptionsModel.ts';
-import { GridClipboardController } from './GridClipboardController.ts';
+import {
+    installGridModules,
+    type GridBodyMenuContribution,
+    type GridClipboardApi,
+    type GridModuleApi,
+    type GridModuleDefaults,
+    type GridModuleInstance,
+} from './modules/GridModules.ts';
+import { GridText } from '../locale/GridText.ts';
+import { createValueLabels } from '../locale/valueLabels.ts';
+import { missingApiError, type ModuleApiMethod } from './modules/ModuleRequirements.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
@@ -197,7 +206,11 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly headerRenderer: HeaderRenderer<T>;
     private readonly groupHeaderRenderer: GroupHeaderRenderer;
     private headerRowCount: number;
-    private readonly sourceHeaderGroups: ColumnGroupModel;
+    private sourceHeaderGroups: ColumnGroupModel;
+    private columnGroupDefs: readonly ColumnGroupDef[] | undefined;
+    /** Header schema of the source columns; `setColumnDefs` changes it to rebuild the groups. */
+    private sourceHeaderSchema = '';
+    private sourceHeaderRevision = 0;
     private headerSchema = '';
     private readonly footerRenderer: FooterRenderer;
     private readonly overlayRenderer: OverlayRenderer;
@@ -239,18 +252,16 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly selectionController: GridSelectionController | null;
     private editController: GridEditController<T> | null = null;
     private transactionQueue: GridTransactionQueue<T> | null = null;
-    private clipboardController: GridClipboardController<T> | null = null;
-    private clipboardFeedback: GridClipboardFeedback | null = null;
-    private dataExporter: GridDataExport<T> | null = null;
-    private readonly footerExport: Readonly<NormalizedDataExportOptions> | false;
-    private footerExportBusy = false;
-    /** The export the footer button and the body menu items run, with the footer options. */
-    private readonly exportMenu: Readonly<{
-        formats: readonly DataExportFormat[];
-        loaded: boolean;
-        isAvailable: () => boolean;
-        run: (format: DataExportFormat) => void;
-    }>;
+    /** The clipboard module's API while the feature is on; null without it or after destroy. */
+    private clipboardController: GridClipboardApi | null = null;
+    /** Installed modules, defaults of the constructor first; fixed at construction. */
+    private readonly modules: readonly GridModuleInstance<T>[];
+    /** The `theme` option; `auto` sets no theme class. */
+    private theme: GridTheme;
+    /** UI and ARIA texts, resolved from `localeText` at construction. */
+    private readonly text: GridText;
+    private readonly bodyMenuModules: readonly GridBodyMenuContribution[];
+    private readonly moduleApi: Readonly<GridModuleApi>;
     private readonly rowSelectionOptions: false | Readonly<RowSelectionOptions>;
     private readonly cellSelectionEnabled: boolean;
     private displayedRowCount = 0;
@@ -323,20 +334,20 @@ export class Grid<T extends object> implements GridApi<T> {
     );
     constructor(options: GridOptions<T>) {
         const normalized = normalizeGridOptions(options);
-        this.footerExport = normalized.dataExport;
-        this.exportMenu = Object.freeze({
-            formats: normalized.dataExport ? normalized.dataExport.formats : [],
-            loaded: options.rowModelType !== undefined,
-            isAvailable: (): boolean =>
-                !this.footerExportBusy && !this.commandPipeline.getPivotView(),
-            run: (format: DataExportFormat): void => this.runUiExport(format),
+        this.text = new GridText(options.localeText);
+        // Modules validate their options here, before any DOM exists.
+        this.modules = installGridModules(this, new.target as GridModuleDefaults, options, {
+            text: this.text,
         });
-        const footerExportConfig: Readonly<FooterExportConfig> | undefined = normalized.dataExport
-            ? Object.freeze({
-                  formats: normalized.dataExport.formats,
-                  loaded: options.rowModelType !== undefined,
-              })
-            : undefined;
+        this.bodyMenuModules = Object.freeze(
+            this.modules.flatMap((module) => (module.bodyMenu ? [module.bodyMenu] : [])),
+        );
+        this.moduleApi = Object.freeze(
+            Object.assign({}, ...this.modules.map((module) => module.api ?? {})) as GridModuleApi,
+        );
+        const footerParts = Object.freeze(
+            this.modules.flatMap((module) => (module.footer ? [module.footer] : [])),
+        );
         // Long-lived input closures must not capture options containing the original dataset.
         const {
             rowHeight,
@@ -375,6 +386,7 @@ export class Grid<T extends object> implements GridApi<T> {
                               : 'start',
                   }
                 : undefined,
+            createValueLabels(this.text),
         );
         if (
             normalized.rowSelection !== false &&
@@ -387,6 +399,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.columnModel.getColumnState().columns.map((column) => column.colId),
         );
         this.sourceHeaderGroups = groups;
+        this.columnGroupDefs = normalized.columnGroups;
         this.headerRowCount = groups.getDepth() + 1;
         const { initialState, configuredHierarchy, stagedConstructorRestore, hierarchy } =
             prepareInitialRestore(options, normalized, this.columnModel, detailEnabled);
@@ -453,6 +466,16 @@ export class Grid<T extends object> implements GridApi<T> {
             this.container,
             normalized.getFullWidth !== undefined || normalized.detail !== undefined,
         );
+        this.theme = normalized.theme;
+        this.applyThemeClass();
+        if (normalized.density === 'compact')
+            this.dom.gridContainer.classList.add('next-grid-density-compact');
+        // An explicit header row height wins over the token and the density.
+        if (normalized.headerRowHeight !== null)
+            this.dom.gridContainer.style.setProperty(
+                '--next-grid-header-row-height',
+                `${normalized.headerRowHeight}px`,
+            );
         this.dom.gridContainer.dir = this.direction;
         this.dom.gridContainer.classList.add('grid-separated-surfaces');
         if (!promoteCenterRows) this.dom.bodyCenterContent.classList.add('grid-server-side');
@@ -529,6 +552,7 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.fullWidthRenderer
                 ? new RowContentLifecycle(normalized.fullWidthRenderer, {
                       api: this,
+                      text: this.text,
                       attach: (slot, params, inner): void =>
                           this.rowContentController?.attach(slot, params, inner),
                       detach: (slot): void => this.rowContentController?.detach(slot),
@@ -547,6 +571,7 @@ export class Grid<T extends object> implements GridApi<T> {
                       (): void => this.scheduleRender(),
                       this,
                       {
+                          text: this.text,
                           attach: (slot, params, inner): void =>
                               this.detailContentController?.attach(slot, params, inner),
                           detach: (slot): void => this.detailContentController?.detach(slot),
@@ -554,17 +579,20 @@ export class Grid<T extends object> implements GridApi<T> {
                   )
                 : undefined,
             promoteCenterRows,
+            this.text,
         );
         this.rowHover = new RowHoverController(this.dom.gridRoot, this.rowRenderer.getActiveRows());
         this.footerRenderer = new FooterRenderer(
             this.dom.footerWrapper,
             this.dom.footer,
-            footerExportConfig,
+            footerParts,
+            this.text,
         );
         this.overlayRenderer = new OverlayRenderer(
             this.dom.overlayWrapper,
             this.dom.overlayNoRows,
             this.dom.overlayLoading,
+            this.text,
         );
         this.commandPipeline = new GridCommandPipeline(
             createCommandPipelineOptions(
@@ -605,6 +633,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.headerRowCount,
             this.columnMenuController?.getId(),
             showCheckbox,
+            this.text,
         );
         this.headerInteractionController = new HeaderInteractionController({
             root: this.dom.header,
@@ -620,7 +649,7 @@ export class Grid<T extends object> implements GridApi<T> {
         });
         this.footerInteractionController = new FooterInteractionController({
             ...createFooterInteractionOptions(this.moduleHost),
-            onExport: (format): void => this.runUiExport(format as DataExportFormat),
+            onPartClick: (target): boolean => this.footerRenderer.handlePartClick(target),
         });
         this.columnResizeController = new ColumnResizeController(
             createColumnResizeOptions(this.moduleHost),
@@ -725,17 +754,15 @@ export class Grid<T extends object> implements GridApi<T> {
             detailEnabled,
         );
         this.presentation = new GridPresentationCoordinator<T>(
-            presentationOptions && footerExportConfig
-                ? { ...presentationOptions, footerExport: footerExportConfig }
+            presentationOptions
+                ? {
+                      ...presentationOptions,
+                      ...(footerParts.length > 0 ? { footerParts } : {}),
+                      text: this.text,
+                  }
                 : presentationOptions,
             calibration,
         );
-        this.dataExporter = new GridDataExport({
-            commands: this.commandPipeline,
-            columns: this.columnModel,
-            values: this.valueService,
-            document: this.container.ownerDocument,
-        });
 
         this.resizeObserver = new ResizeObserver(() => {
             // Initial/unchanged observer delivery is not a geometry change. The measured
@@ -760,24 +787,21 @@ export class Grid<T extends object> implements GridApi<T> {
             this.editController = new GridEditController(
                 createEditControllerOptions(this.moduleHost),
             );
-        if (normalized.clipboard !== false) {
-            const feedback = new GridClipboardFeedback({
-                container: this.container,
-                root: this.dom.gridRoot,
-                getRowKey: (displayIndex): string | undefined =>
-                    this.commandPipeline.getCellGestureRowKey(displayIndex),
-                requestFrame: (): void => this.scheduleRender(),
-            });
-            this.clipboardFeedback = feedback;
-            this.clipboardController = new GridClipboardController({
-                root: this.dom.gridRoot,
-                config: normalized.clipboard,
-                commands: this.commandPipeline,
-                columns: this.columnModel,
-                values: this.valueService,
-                feedback: (event): void => feedback.show(event),
-            });
-        }
+        // Modules connect where the clipboard controller was created before WP2, so native
+        // listeners keep their registration order relative to the edit controller.
+        const moduleServices = Object.freeze({
+            commands: this.commandPipeline,
+            columns: this.columnModel,
+            values: this.valueService,
+            document: this.container.ownerDocument,
+            loaded: options.rowModelType !== undefined,
+            container: this.container,
+            root: this.dom.gridRoot,
+            requestFrame: (): void => this.scheduleRender(),
+        });
+        for (const module of this.modules) module.connect?.(moduleServices);
+        this.clipboardController =
+            this.modules.find((module) => module.clipboard)?.clipboard ?? null;
         const historyEnabled = normalized.history !== false;
         const fillEnabled = normalized.fill !== false;
         this.keyboardController = new GridKeyboardController(
@@ -1082,78 +1106,83 @@ export class Grid<T extends object> implements GridApi<T> {
 
     getClipboardText(options?: Readonly<ClipboardCopyOptions>): string | null {
         this.commandPipeline.assertCanMutate();
-        return this.clipboardController?.getText(options) ?? null;
+        return this.clipboardApi('getClipboardText')?.getText(options) ?? null;
+    }
+
+    /**
+     * The clipboard API after the live-grid check: null while the feature is off, and an error
+     * naming the module when the clipboard module is not installed.
+     */
+    private clipboardApi(method: ModuleApiMethod): GridClipboardApi | null {
+        if (!this.modules.some((module) => module.moduleName === 'clipboard'))
+            throw missingApiError(method);
+        return this.clipboardController;
+    }
+
+    /** `clipboardApi` for the asynchronous methods, which reject instead of throwing. */
+    private callClipboard<R>(
+        method: ModuleApiMethod,
+        run: (clipboard: GridClipboardApi) => Promise<R | null>,
+    ): Promise<R | null> {
+        this.commandPipeline.assertCanMutate();
+        let clipboard: GridClipboardApi | null;
+        try {
+            clipboard = this.clipboardApi(method);
+        } catch (error) {
+            return Promise.reject(error);
+        }
+        return clipboard ? run(clipboard) : Promise.resolve(null);
     }
 
     exportData<F extends DataExportFormat>(
         request: Readonly<DataExportRequest & { readonly format: F }>,
     ): Promise<Readonly<DataExportResultFor<F>>> {
-        if (!this.dataExporter) return Promise.reject(new Error('Cannot use a destroyed grid'));
-        try {
-            return this.dataExporter.export(request) as Promise<Readonly<DataExportResultFor<F>>>;
-        } catch (error) {
-            return Promise.reject(error);
-        }
+        return this.callModuleApi('exportData', request) as Promise<
+            Readonly<DataExportResultFor<F>>
+        >;
     }
 
-    async downloadExport<F extends DataExportFormat>(
+    downloadExport<F extends DataExportFormat>(
         request: Readonly<DataExportRequest & { readonly format: F }>,
     ): Promise<Readonly<DataExportResultFor<F>>> {
-        const result = await this.exportData(request);
-        downloadExportResult(this.container.ownerDocument, result);
-        return result;
+        return this.callModuleApi('downloadExport', request) as Promise<
+            Readonly<DataExportResultFor<F>>
+        >;
     }
 
-    /**
-     * The footer Export button and the body menu export items: one export at a time with the
-     * footer options, failures reported as grid errors.
-     */
-    private runUiExport(format: DataExportFormat): void {
-        const options: Partial<NormalizedDataExportOptions> = this.footerExport || {};
-        if (this.footerExportBusy) return;
-        this.footerExportBusy = true;
-        this.footerRenderer.setExportBusy(true);
-        this.downloadExport({
-            format,
-            ...(options.values === undefined ? {} : { values: options.values }),
-            ...(options.csv === undefined ? {} : { csv: options.csv }),
-            ...(options.fileName === undefined ? {} : { fileName: options.fileName }),
-        })
-            .catch((error: unknown) => {
-                if (!(error instanceof DOMException && error.name === 'AbortError'))
-                    this.commandPipeline.emitExportError(error);
-            })
-            .finally(() => {
-                this.footerExportBusy = false;
-                this.footerRenderer.setExportBusy(false);
-            });
+    /** A public method a module implements: a destroyed grid first, then the missing module. */
+    private callModuleApi(
+        method: 'exportData' | 'downloadExport',
+        request: Readonly<DataExportRequest>,
+    ): Promise<unknown> {
+        if (this.destroyed) return Promise.reject(new Error('Cannot use a destroyed grid'));
+        const implementation = this.moduleApi[method];
+        if (!implementation) return Promise.reject(missingApiError(method));
+        return implementation(request);
     }
 
     copyToClipboard(options?: Readonly<ClipboardCopyOptions>): Promise<string | null> {
-        this.commandPipeline.assertCanMutate();
-        return this.clipboardController?.copy(options) ?? Promise.resolve(null);
+        return this.callClipboard('copyToClipboard', (clipboard) => clipboard.copy(options));
     }
 
     cutToClipboard(
         options?: Readonly<ClipboardCopyOptions>,
     ): Promise<Readonly<CellMutationResult> | null> {
-        this.commandPipeline.assertCanMutate();
-        return this.clipboardController?.cut(options) ?? Promise.resolve(null);
+        return this.callClipboard('cutToClipboard', (clipboard) => clipboard.cut(options));
     }
 
     pasteFromText(text: string): Readonly<CellMutationResult> | null {
         this.commandPipeline.assertCanMutate();
-        return this.clipboardController?.pasteText(text) ?? null;
+        return this.clipboardApi('pasteFromText')?.pasteText(text) ?? null;
     }
 
     pasteFromClipboard(): Promise<Readonly<CellMutationResult> | null> {
-        this.commandPipeline.assertCanMutate();
-        return this.clipboardController?.paste() ?? Promise.resolve(null);
+        return this.callClipboard('pasteFromClipboard', (clipboard) => clipboard.paste());
     }
 
     deleteSelectedCells(): Readonly<CellMutationResult> | null {
         this.commandPipeline.assertCanMutate();
-        return this.clipboardController?.delete() ?? null;
+        return this.clipboardApi('deleteSelectedCells')?.delete() ?? null;
     }
 
     getHistoryState(): Readonly<HistoryState> {
@@ -1179,6 +1208,27 @@ export class Grid<T extends object> implements GridApi<T> {
 
     clearHistory(): boolean {
         return this.commandPipeline.clearHistory();
+    }
+
+    getTheme(): GridTheme {
+        this.assertActive();
+        return this.theme;
+    }
+
+    setTheme(theme: GridTheme): void {
+        this.assertActive();
+        const next = normalizeTheme(theme);
+        if (next === this.theme) return;
+        this.theme = next;
+        this.applyThemeClass();
+        // Themes change colors only; the frame refreshes cached style calibration.
+        this.scheduleRender();
+    }
+
+    private applyThemeClass(): void {
+        const classes = this.dom.gridContainer.classList;
+        classes.toggle('next-grid-theme-light', this.theme === 'light');
+        classes.toggle('next-grid-theme-dark', this.theme === 'dark');
     }
 
     fillCells(
@@ -1474,6 +1524,38 @@ export class Grid<T extends object> implements GridApi<T> {
         this.commandPipeline.applyColumnState(state, 'stateRestore');
     }
 
+    setColumnDefs(
+        columnDefs: readonly ColumnDef<T>[],
+        options: Readonly<ColumnDefinitionsUpdate<T>> = {},
+    ): void {
+        this.commandPipeline.setColumnDefs(columnDefs, options, 'api');
+    }
+
+    /** Validates header groups for new source columns and installs them until discarded. */
+    private stageColumnGroups(
+        groups: readonly ColumnGroupDef[] | undefined,
+        columnIds: readonly string[],
+    ): { accept(): void; discard(): void } {
+        const definitions = groups ?? this.columnGroupDefs;
+        const model = new ColumnGroupModel(definitions, columnIds);
+        const previous = {
+            groups: this.sourceHeaderGroups,
+            definitions: this.columnGroupDefs,
+            schema: this.sourceHeaderSchema,
+        };
+        this.sourceHeaderGroups = model;
+        this.columnGroupDefs = definitions;
+        this.sourceHeaderSchema = `source:${++this.sourceHeaderRevision}`;
+        return {
+            accept: (): void => {},
+            discard: (): void => {
+                this.sourceHeaderGroups = previous.groups;
+                this.columnGroupDefs = previous.definitions;
+                this.sourceHeaderSchema = previous.schema;
+            },
+        };
+    }
+
     applyColumnStatePatch(patch: Readonly<ColumnStatePatch>): void {
         this.commandPipeline.applyColumnStatePatch(patch, 'api');
     }
@@ -1553,12 +1635,9 @@ export class Grid<T extends object> implements GridApi<T> {
         this.hierarchyScrollAnchor = null;
         this.transactionQueue?.destroy();
         this.transactionQueue = null;
-        this.clipboardController?.destroy();
         this.clipboardController = null;
-        this.clipboardFeedback?.destroy();
-        this.clipboardFeedback = null;
-        this.dataExporter?.destroy();
-        this.dataExporter = null;
+        for (let index = this.modules.length - 1; index >= 0; index--)
+            this.modules[index].destroy?.();
         let editCleanupError: unknown;
         try {
             this.editController?.destroy();
@@ -1759,6 +1838,12 @@ export class Grid<T extends object> implements GridApi<T> {
             get api(): Grid<T> {
                 return grid;
             },
+            stageColumnGroups(
+                groups: readonly ColumnGroupDef[] | undefined,
+                columnIds: readonly string[],
+            ): { accept(): void; discard(): void } {
+                return grid.stageColumnGroups(groups, columnIds);
+            },
             assertActive(): void {
                 return grid.assertActive();
             },
@@ -1777,8 +1862,8 @@ export class Grid<T extends object> implements GridApi<T> {
             get bodyMenuOptions(): Grid<T>['bodyMenuOptions'] {
                 return grid.bodyMenuOptions;
             },
-            get exportMenu(): Grid<T>['exportMenu'] {
-                return grid.exportMenu;
+            get bodyMenuModules(): Grid<T>['bodyMenuModules'] {
+                return grid.bodyMenuModules;
             },
             get columnModel(): Grid<T>['columnModel'] {
                 return grid.columnModel;
@@ -2023,6 +2108,9 @@ export class Grid<T extends object> implements GridApi<T> {
             get sourceHeaderGroups(): Grid<T>['sourceHeaderGroups'] {
                 return grid.sourceHeaderGroups;
             },
+            get sourceHeaderSchema(): Grid<T>['sourceHeaderSchema'] {
+                return grid.sourceHeaderSchema;
+            },
             get stateModel(): Grid<T>['stateModel'] {
                 return grid.stateModel;
             },
@@ -2044,11 +2132,11 @@ export class Grid<T extends object> implements GridApi<T> {
             get cellSelectionEnabled(): Grid<T>['cellSelectionEnabled'] {
                 return grid.cellSelectionEnabled;
             },
-            get clipboardFeedback(): Grid<T>['clipboardFeedback'] {
-                return grid.clipboardFeedback;
+            get modules(): Grid<T>['modules'] {
+                return grid.modules;
             },
-            get clipboardController(): Grid<T>['clipboardController'] {
-                return grid.clipboardController;
+            get text(): Grid<T>['text'] {
+                return grid.text;
             },
             get columnMenuCommands(): Grid<T>['columnMenuCommands'] {
                 return grid.columnMenuCommands;

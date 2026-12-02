@@ -1,3 +1,4 @@
+import type { GridValueLabels } from '../../locale/valueLabels.ts';
 import { ColumnModel } from '../../model/ColumnModel.ts';
 import type { NormalizedRowIdentity } from '../../model/RowIdentityModel';
 import type {
@@ -164,6 +165,8 @@ export interface NormalizedAutoGroupColumn {
 }
 
 interface NormalizedActiveOptions {
+    /** The grid's labels for total rows and the auto column, from its column model. */
+    readonly labels: Readonly<GridValueLabels>;
     readonly state: Readonly<Exclude<HierarchyState, { mode: 'flat' }>>;
     readonly autoColumn: Readonly<NormalizedAutoGroupColumn>;
     readonly aggregateFunctions: Readonly<Record<string, Readonly<AggregateDefinition>>>;
@@ -352,10 +355,11 @@ export function normalizeHierarchyOptions<T extends object>(
         const ids = snapshotColumnIds(rowGrouping.columns, columns);
         if (!ids.length) throw new TypeError('Hierarchy grouping requires at least one column');
         assertFunction(rowGrouping.keyGetter, 'Hierarchy grouping keyGetter', false);
-        const autoColumn = snapshotAutoColumn(rowGrouping.autoColumn);
+        const autoColumn = snapshotAutoColumn(rowGrouping.autoColumn, columns.valueLabels);
         return Object.freeze({
             mode: 'group',
             ...callbacks,
+            labels: columns.valueLabels,
             autoColumn,
             rowGrouping: Object.freeze({
                 columns: ids,
@@ -395,7 +399,8 @@ export function normalizeHierarchyOptions<T extends object>(
     return Object.freeze({
         mode: 'tree',
         ...callbacks,
-        autoColumn: snapshotAutoColumn(tree.autoColumn),
+        labels: columns.valueLabels,
+        autoColumn: snapshotAutoColumn(tree.autoColumn, columns.valueLabels),
         treeData: normalizedTree,
         state: Object.freeze({ mode: 'tree', columns: Object.freeze([]), ...stateBase }),
     });
@@ -487,6 +492,7 @@ function snapshotAccumulator(
 
 function snapshotAutoColumn<T extends object>(
     input: AutoGroupColumnOptions<T> | undefined,
+    labels: Readonly<GridValueLabels>,
 ): Readonly<NormalizedAutoGroupColumn> {
     if (input !== undefined)
         assertFields(
@@ -500,7 +506,7 @@ function snapshotAutoColumn<T extends object>(
             ...input,
             colId: AUTO_GROUP_COLUMN_ID,
             valueGetter: (): undefined => undefined,
-            name: input?.name ?? 'Group',
+            name: input?.name ?? labels.groupColumn,
             width: input?.width ?? 220,
             minWidth: input?.minWidth ?? 40,
             isResizable: input?.isResizable ?? true,

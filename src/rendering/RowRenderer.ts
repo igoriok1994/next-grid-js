@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { IndexRange, VerticalScrollState, FocusPosition } from '../types';
 import type { ColumnLayoutSnapshot } from '../model/ColumnLayout';
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
@@ -75,6 +76,8 @@ export class RowRenderer<T extends object> {
     private selectionColumns: ReadonlySet<string>[] | null = null;
     private rowGeometry: RowGeometry | null = null;
     private uniformHeight: number | null;
+    private readonly loadingText: string;
+    private readonly loadErrorText: string;
     private ariaRowOffset: number;
     declare private pinnedRows?: Readonly<PinnedRowsRenderContext<T>>;
     declare private spanBinding?: SpanCellBinding<T>;
@@ -91,7 +94,10 @@ export class RowRenderer<T extends object> {
         private readonly rowContent?: RowContentLifecycle<T>,
         private readonly detailContent?: DetailContentLifecycle<T>,
         private readonly promoteCenterRows = true,
+        private readonly text: GridText = DEFAULT_GRID_TEXT,
     ) {
+        this.loadingText = text.get('cellLoading');
+        this.loadErrorText = text.get('cellLoadError');
         this.uniformHeight = rowHeight;
         this.ariaRowOffset = headerRowCount;
         this.rendererLifecycle = rendererContext
@@ -470,7 +476,7 @@ export class RowRenderer<T extends object> {
                         detailHost.setAttribute('role', 'region');
                         detailHost.setAttribute(
                             'aria-label',
-                            `Details for row ${displayIndex + 1}`,
+                            this.text.get('ariaDetailsForRow', { row: displayIndex + 1 }),
                         );
                     }
                     const height = `${this.rowGeometry!.heightOf(detailSlot)}px`;
@@ -491,7 +497,10 @@ export class RowRenderer<T extends object> {
                     this.rowContent.bind(slot, fullWidth, errors, this.rowContentGeneration ?? 0);
                     const host = slot.contentHost;
                     host.tabIndex = -1;
-                    host.setAttribute('aria-label', `Content for row ${displayIndex + 1}`);
+                    host.setAttribute(
+                        'aria-label',
+                        this.text.get('ariaContentForRow', { row: displayIndex + 1 }),
+                    );
                     if (host.hidden) host.hidden = false;
                     const height = `${slot.height}px`;
                     const transform = `translateY(${slot.top}px) translateZ(0)`;
@@ -713,7 +722,9 @@ export class RowRenderer<T extends object> {
         button.setAttribute('aria-expanded', String(expanded));
         button.setAttribute(
             'aria-label',
-            `${expanded ? 'Collapse' : 'Expand'} details for row ${slot.displayIndex + 1}`,
+            this.text.get(expanded ? 'ariaCollapseDetails' : 'ariaExpandDetails', {
+                row: slot.displayIndex + 1,
+            }),
         );
         if (expanded)
             button.setAttribute('aria-controls', `${this.idPrefix}-detail-${slot.displayIndex}`);
@@ -755,6 +766,7 @@ export class RowRenderer<T extends object> {
             this.columnModel,
             this.activeHierarchy !== null,
             context.cellEnabled ? (this.selectionColumns ??= []) : null,
+            this.text,
         );
     }
 
@@ -1147,9 +1159,9 @@ export class RowRenderer<T extends object> {
                       ? ''
                       : String(value)
                 : showPlaceholder && status === 'error'
-                  ? 'Unable to load'
+                  ? this.loadErrorText
                   : showPlaceholder && status === 'loading'
-                    ? 'Loading...'
+                    ? this.loadingText
                     : '';
             const target = cell.content ?? cell.element;
             if (column.kind === 'pivotGroup' && node) {
@@ -1166,7 +1178,9 @@ export class RowRenderer<T extends object> {
                     controls.toggle.setAttribute('aria-expanded', String(node.expanded));
                     controls.toggle.setAttribute(
                         'aria-label',
-                        `${node.expanded ? 'Collapse' : 'Expand'} ${text}`,
+                        this.text.get(node.expanded ? 'ariaCollapseGroup' : 'ariaExpandGroup', {
+                            label: text,
+                        }),
                     );
                 } else {
                     controls.toggle.removeAttribute('aria-expanded');
@@ -1229,7 +1243,14 @@ export class RowRenderer<T extends object> {
             (column.kind === 'hierarchy' || rowData === undefined)
         ) {
             if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
-            bindHierarchyCellContent(this.activeHierarchy!, hierarchyRow, slot, cell, column.colId);
+            bindHierarchyCellContent(
+                this.activeHierarchy!,
+                hierarchyRow,
+                slot,
+                cell,
+                column.colId,
+                this.text,
+            );
         } else if (rowData !== undefined && column.kind === undefined && column.cellRenderer) {
             this.rendererLifecycle!.bind(cell, column, rowData, sourceIndex, displayIndex, errors);
         } else {
@@ -1245,8 +1266,8 @@ export class RowRenderer<T extends object> {
                       status !== 'loaded' &&
                       status !== 'idle'
                         ? status === 'error'
-                            ? 'Unable to load'
-                            : 'Loading...'
+                            ? this.loadErrorText
+                            : this.loadingText
                         : ''
                     : this.valueService.formatValue(column, rowData, sourceIndex);
             writeCellText(cell.content ?? cell.element, content);

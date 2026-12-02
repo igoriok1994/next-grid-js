@@ -27,6 +27,7 @@ export interface ColumnMenuCommandsHost<T extends object> {
     readonly commandPipeline: GridOwner<T>['commandPipeline'];
     readonly stateModel: GridOwner<T>['stateModel'];
     readonly supportsProcessing: GridOwner<T>['supportsProcessing'];
+    readonly text: GridOwner<T>['text'];
 }
 
 /** Column menu entry construction and dispatch. Preserves the provider guard, custom parameters, built-in commands and the ui event source; popup lifetime and focus stay in ColumnMenuController. */
@@ -50,6 +51,7 @@ export class ColumnMenuCommands<T extends object> {
         });
         const builtins: MenuEntryItem<ColumnMenuOperation>[] = createBuiltinMenuItems({
             colId: id,
+            text: this.host.text,
             isClientSide: this.host.supportsProcessing(),
             isSortable: column.isSortable,
             isResizable: column.isResizable,

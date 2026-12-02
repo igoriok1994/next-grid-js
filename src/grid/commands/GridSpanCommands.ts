@@ -316,6 +316,11 @@ export class GridSpanCommands {
         return this.accepted.projection;
     }
 
+    /** The accepted span declarations. */
+    get declarations(): readonly Readonly<CellSpan>[] {
+        return this.accepted.declarations;
+    }
+
     get hasDeclarations(): boolean {
         return this.accepted !== EMPTY;
     }

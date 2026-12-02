@@ -1,4 +1,4 @@
-import { Grid } from '../../../src/grid/Grid.ts';
+import { Grid } from '../../../src/grid/FullGrid.ts';
 import { SurfaceCoordinator } from '../../../src/rendering/SurfaceCoordinator.ts';
 import type { GridOptions, RowHeightAddress } from '../../../src/types';
 import type { ViewportSubscription, RemoteRowsResult } from '../../../src/data/remote/RemoteTypes';

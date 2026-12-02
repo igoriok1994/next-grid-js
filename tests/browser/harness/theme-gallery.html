@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <title>NextGrid theme gallery</title>
+        <style>
+            body {
+                margin: 0;
+                font-family: sans-serif;
+            }
+            [data-panel] {
+                display: inline-flex;
+                flex-direction: column;
+                gap: 8px;
+                padding: 8px;
+                vertical-align: top;
+            }
+            .flat {
+                width: 520px;
+                height: 340px;
+            }
+            .grouped {
+                width: 520px;
+                height: 300px;
+            }
+        </style>
+    </head>
+    <body>
+        <section data-panel="light-ltr" data-direction="ltr" class="next-grid-theme-light">
+            <div class="flat"></div>
+            <div class="grouped"></div>
+        </section>
+        <section data-panel="light-rtl" data-direction="rtl" class="next-grid-theme-light">
+            <div class="flat"></div>
+            <div class="grouped"></div>
+        </section>
+        <section
+            data-panel="dark-ltr"
+            data-direction="ltr"
+            class="next-grid-theme-dark"
+            style="background: #111"
+        >
+            <div class="flat"></div>
+            <div class="grouped"></div>
+        </section>
+        <section
+            data-panel="dark-rtl"
+            data-direction="rtl"
+            class="next-grid-theme-dark"
+            style="background: #111"
+        >
+            <div class="flat"></div>
+            <div class="grouped"></div>
+        </section>
+        <script type="module" src="./theme-gallery.ts"></script>
+    </body>
+</html>

@@ -47,10 +47,12 @@ export function sortClientMapping<T extends object>(
         return {
             sourceIndex,
             data,
-            values: data === undefined
-                ? []
-                : sortColumns.map(({ column }) =>
-                    valueService.prepareSortValue(column, data, sourceIndex)),
+            values:
+                data === undefined
+                    ? []
+                    : sortColumns.map(({ column }) =>
+                          valueService.prepareSortValue(column, data, sourceIndex),
+                      ),
         };
     });
 
@@ -92,14 +94,9 @@ export function getNextSortModelForColumn(
     additive: boolean,
 ): SortModel {
     const currentIndex = current.findIndex((item) => item.colId === colId);
-    const currentDirection = currentIndex >= 0
-        ? current[currentIndex].direction
-        : undefined;
-    const nextDirection = currentDirection === undefined
-        ? 'asc'
-        : currentDirection === 'asc'
-          ? 'desc'
-          : undefined;
+    const currentDirection = currentIndex >= 0 ? current[currentIndex].direction : undefined;
+    const nextDirection =
+        currentDirection === undefined ? 'asc' : currentDirection === 'asc' ? 'desc' : undefined;
 
     if (!additive) {
         return nextDirection ? [{ colId, direction: nextDirection }] : [];
@@ -107,11 +104,10 @@ export function getNextSortModelForColumn(
 
     const next = current.filter((item) => item.colId !== colId);
     if (nextDirection) {
-        next.splice(
-            currentIndex < 0 ? next.length : currentIndex,
-            0,
-            { colId, direction: nextDirection },
-        );
+        next.splice(currentIndex < 0 ? next.length : currentIndex, 0, {
+            colId,
+            direction: nextDirection,
+        });
     }
     return next;
 }

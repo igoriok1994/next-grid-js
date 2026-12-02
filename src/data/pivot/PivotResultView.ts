@@ -1,3 +1,4 @@
+import { DEFAULT_VALUE_LABELS, type GridValueLabels } from '../../locale/valueLabels.ts';
 import type {
     PaginationState,
     PivotCounts,
@@ -52,6 +53,7 @@ export class PivotResultView {
     private geometry: RowGeometry;
     private disposed = false;
     private formatter: ((params: Readonly<PivotValueFormatterParams>) => string) | undefined;
+    private labels: Readonly<GridValueLabels> = DEFAULT_VALUE_LABELS;
     private columnById: ReadonlyMap<string, Readonly<PivotResultColumn>> | null = null;
     private groupColId: string | null = null;
 
@@ -182,6 +184,10 @@ export class PivotResultView {
     ): void {
         this.formatter = formatter;
     }
+    /** The grid's labels for total rows and blank keys; English until set. */
+    setLabels(labels: Readonly<GridValueLabels>): void {
+        this.labels = labels;
+    }
     private getColumnById(): ReadonlyMap<string, Readonly<PivotResultColumn>> {
         // The schema is fixed for the lifetime of a view; cells read it once per bound cell.
         return (this.columnById ??= new Map(
@@ -195,16 +201,18 @@ export class PivotResultView {
         const column = this.getColumnById().get(colId);
         if (!column) {
             if (colId !== this.getGroupColId()) return undefined;
-            if (node.address.key.totalKind === 'grandTotal') return 'Grand total';
+            if (node.address.key.totalKind === 'grandTotal') return this.labels.grandTotal;
             const key = node.address.key.groupPath.at(-1);
             const value = key === undefined ? null : decodeHierarchyKey(key);
             const label =
                 value == null
-                    ? '(Blank)'
+                    ? this.labels.blank
                     : value instanceof Date
                       ? value.toISOString()
                       : String(value);
-            return node.address.key.totalKind === 'groupTotal' ? `${label} total` : label;
+            return node.address.key.totalKind === 'groupTotal'
+                ? this.labels.groupTotal(label)
+                : label;
         }
         const value = node.values[colId];
         if (raw || !this.formatter || value === undefined) return value;

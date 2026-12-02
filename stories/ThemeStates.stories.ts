@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import type { ColumnDef, RemoteRowsResult } from '../src';
-import { createStoryGrid } from './lifecycle';
+import { Grid } from '../src';
+import type { ColumnDef, GridDensity, GridTheme, RemoteRowsResult } from '../src';
+import { ru } from '../src/locale/ru';
+import { createStoryGrid, registerStoryCleanup } from './lifecycle';
 import { badge, choices, numberEditor, numeric } from './showcase/common';
 
 const meta: Meta = { title: 'Grid/Themes' };
@@ -184,3 +186,72 @@ function render(direction: 'ltr' | 'rtl'): HTMLElement {
 
 export const InteractionStates: Story = { render: (): HTMLElement => render('ltr') };
 export const RtlInteractionStates: Story = { render: (): HTMLElement => render('rtl') };
+
+/**
+ * Theme (switched live with `setTheme`), density, direction and locale texts (all three set at
+ * construction).
+ */
+function renderThemeAndDensity(): HTMLElement {
+    const shell = document.createElement('div');
+    shell.className = 'next-grid-showcase-story';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'next-grid-story-toolbar';
+    const select = (label: string, values: readonly string[]): HTMLSelectElement => {
+        const element = document.createElement('select');
+        element.setAttribute('aria-label', label);
+        for (const value of values) element.add(new Option(value, value));
+        toolbar.append(element);
+        return element;
+    };
+    const theme = select('Theme', ['auto', 'light', 'dark']);
+    const density = select('Density', ['default', 'compact']);
+    const direction = select('Direction', ['ltr', 'rtl']);
+    const locale = select('Locale', ['en', 'ru']);
+    const host = document.createElement('div');
+    host.style.cssText = 'width: 760px; height: 420px';
+    shell.append(toolbar, host);
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+        id: String(i + 1),
+        region: ['North', 'South', 'East'][i % 3],
+        product: `Product ${i + 1}`,
+        quantity: (i * 37) % 101,
+    }));
+    type Row = (typeof rows)[number];
+    let grid: Grid<Row> | null = null;
+    // Remounts happen after the story render, so the story owns the current grid itself.
+    registerStoryCleanup(() => grid?.destroy());
+    const mount = (): void => {
+        grid?.destroy();
+        grid = new Grid<Row>({
+            container: host,
+            ariaLabel: 'Theme and density',
+            theme: theme.value as GridTheme,
+            density: density.value as GridDensity,
+            direction: direction.value as 'ltr' | 'rtl',
+            localeText: locale.value === 'ru' ? ru : undefined,
+            rowData: rows,
+            getRowId: (row): string => row.id,
+            rowSelection: { mode: 'multiple', showCheckbox: true },
+            cellSelection: { mode: 'range' },
+            columnDefs: [
+                { key: 'region', name: 'Region', width: 120, pinned: 'start' },
+                { key: 'product', name: 'Product', width: 220, isSortable: true },
+                { key: 'quantity', name: 'Quantity', cellDataType: 'number', isSortable: true },
+            ],
+            columnGroups: [{ groupId: 'item', name: 'Item', children: ['product', 'quantity'] }],
+            initialState: { version: 1, pagination: { enabled: true, page: 0, pageSize: 50 } },
+        });
+        grid.setCellRange(
+            { row: { displayIndex: 2 }, colId: 'product' },
+            { row: { displayIndex: 4 }, colId: 'quantity' },
+        );
+    };
+    theme.addEventListener('change', (): void => grid?.setTheme(theme.value as GridTheme));
+    density.addEventListener('change', mount);
+    direction.addEventListener('change', mount);
+    locale.addEventListener('change', mount);
+    mount();
+    return shell;
+}
+
+export const ThemeAndDensity: Story = { render: renderThemeAndDensity };

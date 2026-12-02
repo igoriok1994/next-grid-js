@@ -5,21 +5,21 @@ import type {
     ClipboardOptions,
     FocusPosition,
     GridEventSource,
-} from '../types.ts';
-import type { BodyMenuTarget } from '../types/menus.ts';
-import { isAsyncRowModel } from '../model/AsyncRowModel.ts';
-import type { ColumnModel } from '../model/ColumnModel.ts';
-import { RowIdentityError } from '../model/RowIdentityModel.ts';
-import { GridValueError, type ValueService } from '../model/ValueService.ts';
-import type { GridCommandPipeline, GridCommandVersions } from './GridCommandPipeline.ts';
+} from '../../types.ts';
+import type { BodyMenuTarget } from '../../types/menus.ts';
+import { isAsyncRowModel } from '../../model/AsyncRowModel.ts';
+import type { ColumnModel } from '../../model/ColumnModel.ts';
+import { RowIdentityError } from '../../model/RowIdentityModel.ts';
+import { GridValueError, type ValueService } from '../../model/ValueService.ts';
+import type { GridCommandPipeline, GridCommandVersions } from '../../grid/GridCommandPipeline.ts';
 import {
     prepareClipboardTargets,
     preparePasteChanges,
     normalizeSpanWriteChanges,
     type ClipboardTargetContext,
     type ClipboardTargets,
-} from '../data/clipboard/ClipboardTargets.ts';
-import { decodeTsv, encodeTsv } from '../data/clipboard/TsvCodec.ts';
+} from '../../data/clipboard/ClipboardTargets.ts';
+import { decodeTsv, encodeTsv } from '../../data/clipboard/TsvCodec.ts';
 import type { ClipboardFeedback } from './GridClipboardFeedback.ts';
 
 interface Options<T extends object> {

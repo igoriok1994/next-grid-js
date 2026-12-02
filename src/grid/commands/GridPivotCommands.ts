@@ -173,6 +173,7 @@ export class GridPivotCommands<T extends object> {
                               input.rowHeight,
                           );
                 nextView.setFormatter(this.runtime.pivotValueFormatter);
+                nextView.setLabels(input.columns.valueLabels);
                 nextView.preparePinnedTotals(input.pinnedTotals ?? false);
                 nextState = Object.freeze({
                     ...kernel.config,
@@ -207,7 +208,7 @@ export class GridPivotCommands<T extends object> {
                     definitions.unshift({
                         kind: 'pivotGroup',
                         colId: JSON.stringify(['pivotGroup', kernel.schema.schemaKey]),
-                        name: 'Group',
+                        name: input.columns.valueLabels.groupColumn,
                         ...this.runtime.pivotGroupColumn,
                     });
                 if (input.restoreColumns)

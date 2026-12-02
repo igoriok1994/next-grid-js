@@ -362,8 +362,10 @@ export class ClientHierarchy<T extends object> implements HierarchyAddressView<T
         const group = context.groups.get(totalOwner ?? handle)!;
         if (colId === context.input.runtime.autoColumn.colId) {
             if (!group) return '';
-            if (totalOwner === 0) return raw ? null : 'Grand total';
-            if (totalOwner !== undefined) return raw ? group.keyValue : `${group.label} total`;
+            const labels = context.input.runtime.labels;
+            if (totalOwner === 0) return raw ? null : labels.grandTotal;
+            if (totalOwner !== undefined)
+                return raw ? group.keyValue : labels.groupTotal(group.label);
             return raw ? group.keyValue : group.label;
         }
         if (!context.state.valueColumns.some((column) => column.colId === colId)) return '';

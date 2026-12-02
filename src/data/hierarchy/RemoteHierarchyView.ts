@@ -1,3 +1,4 @@
+import { DEFAULT_VALUE_LABELS, type GridValueLabels } from '../../locale/valueLabels.ts';
 import type { HierarchyAddressView, HierarchyRow } from './HierarchyView';
 import type {
     HierarchyCounts,
@@ -42,6 +43,8 @@ export interface RemoteHierarchyViewOptions<T extends object> {
     readonly pinnedSuppliedCounts?: Readonly<Record<PinnedRowRegion, number>>;
     readonly model: RemoteRowModel<T>;
     readonly autoColumnId: string;
+    /** Labels of the total rows; English when omitted. */
+    readonly labels?: Readonly<GridValueLabels>;
     /** Required for structural/data-address reads; rendering alone needs no identity callback. */
     readonly identity?: RowIdentityModel<T>;
     readonly change?: Readonly<PreparedRemoteHierarchyState<T>>;
@@ -542,14 +545,15 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         const owner = node.kind === 'aggregate' ? node.parentHandle : node.handle;
         const group = owner === null ? undefined : this.store.getIndex().getNode(owner);
         if (colId === this.options.autoColumnId) {
+            const labels = this.options.labels ?? DEFAULT_VALUE_LABELS;
             if (node.kind === 'aggregate' && node.totalKind === 'grandTotal')
-                return raw ? null : 'Grand total';
+                return raw ? null : labels.grandTotal;
             if (node.kind === 'leaf') return '';
             if (group?.kind !== 'group') return '';
             return raw
                 ? decodeHierarchyKey(group.segment)
                 : node.kind === 'aggregate'
-                  ? `${group.label} total`
+                  ? labels.groupTotal(group.label)
                   : group.label;
         }
         if (node.kind === 'leaf')

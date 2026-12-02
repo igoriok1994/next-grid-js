@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type {
     RealRowParams,
     DetailOptions,
@@ -31,6 +32,8 @@ interface Entry<T extends object> {
 }
 
 interface Services<T extends object> {
+    /** The grid's texts; English when omitted. */
+    readonly text?: GridText;
     readonly attach?: (
         slot: RowContentSlot,
         params: Readonly<DetailContentParams<T>>,
@@ -185,7 +188,9 @@ export class DetailContentLifecycle<T extends object> {
             };
             this.entries.set(slot, next);
             entry = next;
-            slot.contentInner.textContent = 'Loading details...';
+            slot.contentInner.textContent = (this.services?.text ?? DEFAULT_GRID_TEXT).get(
+                'detailLoading',
+            );
             slot.contentHost?.classList.remove('grid-cell-error');
             const renderer = this.options.renderer;
             const api = this.api;
@@ -251,7 +256,9 @@ export class DetailContentLifecycle<T extends object> {
     ): void {
         this.detach(slot, entry, errors);
         this.retire(entry, errors, false);
-        slot.contentInner!.textContent = 'Unable to load details';
+        slot.contentInner!.textContent = (this.services?.text ?? DEFAULT_GRID_TEXT).get(
+            'detailLoadError',
+        );
         slot.contentHost?.classList.add('grid-cell-error');
         errors.push(
             new GridValueError(

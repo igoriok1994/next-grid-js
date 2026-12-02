@@ -5,10 +5,11 @@ import type {
     ColumnMenuOptions,
     GridDiagnosticsOptions,
     GridOptions,
+    GridTheme,
+    GridDensity,
     RowSource,
     RowSelectionOptions,
     CellSelectionOptions,
-    ClipboardOptions,
     HistoryOptions,
     FillOptions,
     HierarchyOptions,
@@ -40,6 +41,8 @@ import {
     type PivotRuntime,
 } from './GridPivotState.ts';
 const DEFAULT_ROW_HEIGHT = 26;
+/** The body row height of `density: 'compact'`, matching its CSS token. */
+const COMPACT_ROW_HEIGHT = 22;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
 
@@ -55,7 +58,6 @@ interface NormalizedGridOptionsBase<T extends object> {
     columnGroups?: readonly ColumnGroupDef[];
     columnMenu: false | Readonly<ColumnMenuOptions<T>>;
     bodyMenu: false | Readonly<import('../types').BodyMenuOptions<T>>;
-    dataExport: false | Readonly<NormalizedDataExportOptions>;
     rowHeight: number;
     detail?: GridOptions<T>['detail'];
     variableRowHeights: false | Readonly<RowHeightOptions<T>>;
@@ -67,6 +69,9 @@ interface NormalizedGridOptionsBase<T extends object> {
     rowOverscan: number;
     columnOverscan: number;
     direction: 'ltr' | 'rtl';
+    theme: GridTheme;
+    density: GridDensity;
+    headerRowHeight: number | null;
     minCenterWidth: number;
     minBodyHeight: number;
     pinnedRows?: GridOptions<T>['pinnedRows'];
@@ -75,7 +80,6 @@ interface NormalizedGridOptionsBase<T extends object> {
     rowIdentity: Readonly<NormalizedRowIdentity<T>> | null;
     rowSelection: false | Readonly<RowSelectionOptions>;
     cellSelection: false | Readonly<CellSelectionOptions>;
-    clipboard: false | Readonly<Required<ClipboardOptions>>;
     history: false | Readonly<Required<HistoryOptions>>;
     fill: false | Readonly<Required<FillOptions>>;
     ariaLabel?: string;
@@ -229,7 +233,12 @@ export function normalizeGridOptions<T extends object>(
     if (options.ariaLabel !== undefined && options.ariaLabelledBy !== undefined)
         throw new Error('Grid ariaLabel and ariaLabelledBy cannot both be supplied');
 
-    const rowHeight = options.rowHeight === undefined ? DEFAULT_ROW_HEIGHT : options.rowHeight;
+    const rowHeight =
+        options.rowHeight === undefined
+            ? options.density === 'compact'
+                ? COMPACT_ROW_HEIGHT
+                : DEFAULT_ROW_HEIGHT
+            : options.rowHeight;
     assertPositiveNumber(rowHeight, 'rowHeight');
     const heights = options.variableRowHeights === undefined ? false : options.variableRowHeights;
     if (options.detail !== undefined) {
@@ -345,6 +354,18 @@ export function normalizeGridOptions<T extends object>(
     const direction = options.direction ?? 'ltr';
     if (direction !== 'ltr' && direction !== 'rtl')
         throw new Error('Grid direction must be ltr or rtl');
+    const theme = normalizeTheme(options.theme ?? 'auto');
+    const density = options.density ?? 'default';
+    if (density !== 'default' && density !== 'compact')
+        throw new Error('Grid density must be default or compact');
+    const headerRowHeight = options.headerRowHeight ?? null;
+    if (
+        headerRowHeight !== null &&
+        (typeof headerRowHeight !== 'number' ||
+            !Number.isFinite(headerRowHeight) ||
+            headerRowHeight <= 0)
+    )
+        throw new Error('Grid headerRowHeight must be a positive finite number');
     const minCenterWidth = options.minCenterWidth === undefined ? 80 : options.minCenterWidth;
     if (!Number.isFinite(minCenterWidth) || minCenterWidth < 0)
         throw new Error('Grid minCenterWidth must be finite and nonnegative');
@@ -415,7 +436,6 @@ export function normalizeGridOptions<T extends object>(
         columnGroups: options.columnGroups,
         columnMenu,
         bodyMenu,
-        dataExport: normalizeDataExport(options.dataExport),
         rowHeight,
         variableRowHeights: heights === false ? false : Object.freeze({ ...heights }),
         rowHeightBounds: bounds,
@@ -426,12 +446,14 @@ export function normalizeGridOptions<T extends object>(
         rowOverscan,
         columnOverscan,
         direction,
+        theme,
+        density,
+        headerRowHeight,
         minCenterWidth,
         getRowId: options.getRowId,
         rowIdentity,
         rowSelection,
         cellSelection,
-        clipboard: normalizeClipboard(options.clipboard),
         history: normalizeHistoryOptions(options.history),
         fill: normalizeFillOptions(options.fill),
         ariaLabel: options.ariaLabel,
@@ -505,90 +527,6 @@ function gridHierarchyOptions<T extends object>(
         aggregateFormatter,
     };
     return rowGrouping !== undefined ? { ...base, rowGrouping } : { ...base, treeData: treeData! };
-}
-
-export interface NormalizedDataExportOptions {
-    readonly formats: readonly import('../types').DataExportFormat[];
-    readonly values?: 'formatted' | 'raw';
-    readonly csv?: Readonly<import('../types').DataExportCsvOptions>;
-    readonly fileName?: import('../types').DataExportFileName;
-}
-
-const EXPORT_FORMATS: readonly import('../types').DataExportFormat[] = [
-    'csv',
-    'xlsx',
-    'json',
-    'markdown',
-];
-
-function normalizeDataExport(
-    input: GridOptions<object>['dataExport'],
-): false | Readonly<NormalizedDataExportOptions> {
-    if (input === undefined || input === false) return false;
-    const keys = ['formats', 'values', 'csv', 'fileName'];
-    if (
-        input === null ||
-        typeof input !== 'object' ||
-        Array.isArray(input) ||
-        Reflect.ownKeys(input).some((key) => typeof key !== 'string' || !keys.includes(key))
-    )
-        throw new TypeError(`Grid dataExport must be false or a record of ${keys.join(', ')}`);
-    const formats =
-        typeof input.formats === 'string' ? [input.formats] : (input.formats ?? EXPORT_FORMATS);
-    if (
-        !Array.isArray(formats) ||
-        formats.length === 0 ||
-        new Set(formats).size !== formats.length ||
-        formats.some((format) => !EXPORT_FORMATS.includes(format))
-    )
-        throw new RangeError(
-            'Grid dataExport formats must be distinct csv, xlsx, json or markdown',
-        );
-    if (input.values !== undefined && input.values !== 'formatted' && input.values !== 'raw')
-        throw new RangeError('Grid dataExport values must be formatted or raw');
-    if (
-        input.fileName !== undefined &&
-        typeof input.fileName !== 'string' &&
-        typeof input.fileName !== 'function'
-    )
-        throw new TypeError('Grid dataExport fileName must be a string or a function');
-    if (input.csv !== undefined && (input.csv === null || typeof input.csv !== 'object'))
-        throw new TypeError('Grid dataExport csv must be an options record');
-    return Object.freeze({
-        formats: Object.freeze([...formats]),
-        ...(input.values === undefined ? {} : { values: input.values }),
-        ...(input.csv === undefined ? {} : { csv: Object.freeze({ ...input.csv }) }),
-        ...(input.fileName === undefined ? {} : { fileName: input.fileName }),
-    });
-}
-
-function normalizeClipboard(
-    input: GridOptions<object>['clipboard'],
-): false | Readonly<Required<ClipboardOptions>> {
-    if (input === undefined || input === false) return false;
-    if (
-        input === null ||
-        typeof input !== 'object' ||
-        Array.isArray(input) ||
-        Reflect.ownKeys(input).some(
-            (key) => key !== 'copyMode' && key !== 'maxCells' && key !== 'maxTextLength',
-        )
-    )
-        throw new TypeError('Grid clipboard must be false or a clipboard options record');
-    const copyMode = input.copyMode === undefined ? 'formatted' : input.copyMode;
-    const maxCells = input.maxCells === undefined ? 10_000 : input.maxCells;
-    const maxTextLength = input.maxTextLength === undefined ? 1_048_576 : input.maxTextLength;
-    if (
-        (copyMode !== 'formatted' && copyMode !== 'raw') ||
-        !Number.isSafeInteger(maxCells) ||
-        maxCells < 1 ||
-        maxCells > 10_000 ||
-        !Number.isSafeInteger(maxTextLength) ||
-        maxTextLength < 1 ||
-        maxTextLength > 4_194_304
-    )
-        throw new RangeError('Invalid grid clipboard mode or limit');
-    return Object.freeze({ copyMode, maxCells, maxTextLength });
 }
 
 function normalizeIdentity<T extends object>(
@@ -756,4 +694,10 @@ function assertInstalledLayoutOptions(options: Record<PropertyKey, unknown>): vo
         if (options[key] !== undefined && options[key] !== false)
             throw new Error(`Grid ${key} capability is not installed`);
     }
+}
+
+export function normalizeTheme(theme: unknown): GridTheme {
+    if (theme !== 'auto' && theme !== 'light' && theme !== 'dark')
+        throw new Error('Grid theme must be auto, light or dark');
+    return theme;
 }

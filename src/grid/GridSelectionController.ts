@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT } from '../locale/GridText.ts';
 import {
     advanceSelectionAutoscroll,
     hitTestSelectionCell,
@@ -27,6 +28,8 @@ export interface SelectionFrame<T extends object> extends SelectionHitContext<T>
 }
 
 interface RowSelectionControllerOptions {
+    /** The grid's texts; English when omitted. */
+    readonly text?: import('../locale/GridText.ts').GridText;
     readonly fill?: {
         readonly getSource: () => Readonly<FillSelection> | null;
         readonly getStamp: () => string;
@@ -98,7 +101,7 @@ export class GridSelectionController {
             this.fillHandle = options.root.ownerDocument.createElement('span');
             this.fillHandle.className = 'grid-fill-handle';
             this.fillHandle.setAttribute('aria-hidden', 'true');
-            this.fillHandle.title = 'Fill selection';
+            this.fillHandle.title = (options.text ?? DEFAULT_GRID_TEXT).get('fillHandle');
         }
         if (options.selectOnRowClick || options.cellSelectionEnabled || options.showCheckbox) {
             options.root.addEventListener('pointerdown', this.onPointerDown);

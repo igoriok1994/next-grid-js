@@ -1,4 +1,9 @@
 import { SourceFixtureGrid as Grid } from './SourceFixtureGrid';
+import { Grid as CoreGrid } from '../../../src/grid/Grid';
+import { Grid as FullGrid } from '../../../src/grid/FullGrid';
+import { installedModuleNames } from '../../../src/grid/modules/GridModules';
+import { ExportModule } from '../../../src/modules/export/ExportModule';
+import { ClipboardModule } from '../../../src/modules/clipboard/ClipboardModule';
 import type {
     CellSelectionOptions,
     ColumnDef,
@@ -762,10 +767,20 @@ const fixture = {
         return { frames, reads, ids, values, events: [...events] };
     },
 };
+/** The module contract classes for interaction-modules.spec.ts. */
+const modules = {
+    CoreGrid,
+    FullGrid,
+    ClipboardModule,
+    ExportModule,
+    installedModules: installedModuleNames,
+};
 declare global {
     interface Window {
         nextGridInteractionFixture: typeof fixture;
+        nextGridModules: typeof modules;
     }
 }
 window.nextGridInteractionFixture = fixture;
+window.nextGridModules = modules;
 create();

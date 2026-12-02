@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type {
     ColumnMenuBuiltinId,
     ColumnMenuItem,
@@ -45,6 +46,8 @@ interface MenuContext {
     readonly columns: readonly Readonly<ColumnStateItem>[];
     readonly resizableCenterIds: readonly string[];
     readonly sort: SortModel;
+    /** The grid's texts; English when omitted. */
+    readonly text?: GridText;
 }
 
 export function createBuiltinMenuItems(context: Readonly<MenuContext>): readonly BuiltinMenuItem[] {
@@ -52,6 +55,7 @@ export function createBuiltinMenuItems(context: Readonly<MenuContext>): readonly
     const column = context.columns.find((column) => column.colId === colId);
     if (!column) throw new Error(`Unknown menu column "${colId}"`);
     const sortDisabled = !context.isClientSide || !context.isSortable;
+    const text = context.text ?? DEFAULT_GRID_TEXT;
     const item = (
         key: ColumnMenuBuiltinId,
         name: string,
@@ -59,42 +63,59 @@ export function createBuiltinMenuItems(context: Readonly<MenuContext>): readonly
         command: ColumnMenuCommand,
     ): BuiltinMenuItem => Object.freeze({ key, name, isDisabled, command: Object.freeze(command) });
     return Object.freeze([
-        item('sort-asc', 'Sort ascending', sortDisabled, { type: 'sort', colId, direction: 'asc' }),
-        item('sort-desc', 'Sort descending', sortDisabled, {
+        item('sort-asc', text.get('columnMenuSortAscending'), sortDisabled, {
+            type: 'sort',
+            colId,
+            direction: 'asc',
+        }),
+        item('sort-desc', text.get('columnMenuSortDescending'), sortDisabled, {
             type: 'sort',
             colId,
             direction: 'desc',
         }),
         item(
             'clear-sort',
-            'Clear sort',
+            text.get('columnMenuClearSort'),
             sortDisabled || !context.sort.some((entry) => entry.colId === colId),
             { type: 'sort', colId, direction: null },
         ),
-        item('hide', 'Hide column', false, { type: 'hide', colId }),
+        item('hide', text.get('columnMenuHideColumn'), false, { type: 'hide', colId }),
         item(
             'show-all',
-            'Show all columns',
+            text.get('columnMenuShowAllColumns'),
             context.columns.every((column) => column.isVisible),
             { type: 'showAll' },
         ),
-        item('pin-start', 'Pin start', !context.isMovable || column.pinned === 'start', {
-            type: 'pin',
-            colId,
-            pinned: 'start',
-        }),
-        item('pin-end', 'Pin end', !context.isMovable || column.pinned === 'end', {
-            type: 'pin',
-            colId,
-            pinned: 'end',
-        }),
-        item('unpin', 'Unpin', !context.isMovable || column.pinned === null, {
+        item(
+            'pin-start',
+            text.get('columnMenuPinStart'),
+            !context.isMovable || column.pinned === 'start',
+            {
+                type: 'pin',
+                colId,
+                pinned: 'start',
+            },
+        ),
+        item(
+            'pin-end',
+            text.get('columnMenuPinEnd'),
+            !context.isMovable || column.pinned === 'end',
+            {
+                type: 'pin',
+                colId,
+                pinned: 'end',
+            },
+        ),
+        item('unpin', text.get('columnMenuUnpin'), !context.isMovable || column.pinned === null, {
             type: 'pin',
             colId,
             pinned: null,
         }),
-        item('autosize', 'Autosize column', !context.isResizable, { type: 'autosize', colId }),
-        item('fit', 'Fit columns to grid', context.resizableCenterIds.length === 0, {
+        item('autosize', text.get('columnMenuAutosizeColumn'), !context.isResizable, {
+            type: 'autosize',
+            colId,
+        }),
+        item('fit', text.get('columnMenuFitColumns'), context.resizableCenterIds.length === 0, {
             type: 'fit',
             colIds: Object.freeze([...context.resizableCenterIds]),
         }),

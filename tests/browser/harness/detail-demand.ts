@@ -1,4 +1,4 @@
-import { Grid } from '../../../src/grid/Grid';
+import { Grid } from '../../../src/grid/FullGrid';
 import '../../../src/styles/grid.scss';
 
 interface Row {

@@ -1,4 +1,4 @@
-import { Grid } from '../../../src/grid/Grid';
+import { Grid } from '../../../src/grid/FullGrid';
 import { DomBuilder } from '../../../src/rendering/DomBuilder';
 import { SurfaceCoordinator } from '../../../src/rendering/SurfaceCoordinator.ts';
 import { ColumnModel } from '../../../src/model/ColumnModel';

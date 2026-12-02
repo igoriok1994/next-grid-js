@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { ColumnModel } from '../model/ColumnModel';
 import type { RowIdentityModel } from '../model/RowIdentityModel';
 import { RowIdentityError } from '../model/RowIdentityModel.ts';
@@ -261,6 +262,7 @@ export function paintRowSelection<T extends object>(
     columns: ColumnModel<T>,
     hasHierarchy: boolean,
     selectionColumns: ReadonlySet<string>[] | null,
+    text: GridText = DEFAULT_GRID_TEXT,
 ): void {
     const state = slot.selection;
     if (!state) throw new Error('Missing enabled row-selection pool metadata');
@@ -388,7 +390,10 @@ export function paintRowSelection<T extends object>(
         }
         if (checkbox.checked !== selected) checkbox.checked = selected;
         if (checkbox.disabled !== (state.rowId === null)) checkbox.disabled = state.rowId === null;
-        const label = state.rowId === null ? 'Unavailable row' : `Select row ${state.rowId}`;
+        const label =
+            state.rowId === null
+                ? text.get('ariaUnavailableRow')
+                : text.get('ariaSelectRow', { rowId: state.rowId });
         if (checkbox.getAttribute('aria-label') !== label)
             checkbox.setAttribute('aria-label', label);
     }

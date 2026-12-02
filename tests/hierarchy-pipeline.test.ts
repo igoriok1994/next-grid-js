@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { GridCommandPipeline } from '../src/grid/GridCommandPipeline.ts';
-import { GridClipboardController } from '../src/grid/GridClipboardController.ts';
+import { GridClipboardController } from '../src/modules/clipboard/GridClipboardController.ts';
 import { decodeTsv } from '../src/data/clipboard/TsvCodec.ts';
 import type {
     GridCommandPipelineOptions,

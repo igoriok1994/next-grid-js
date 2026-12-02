@@ -144,6 +144,7 @@ export type {
     ColumnState,
     ColumnStateItemPatch,
     ColumnStatePatch,
+    ColumnDefinitionsUpdate,
     BaseColumnDef,
     DataColumnDef,
     ComputedColumnDef,
@@ -305,4 +306,4 @@ export type {
     SelectionState,
 } from './types/interaction';
 
-export type { GridApi, GridOptions } from './types/options';
+export type { GridApi, GridDensity, GridOptions, GridTheme } from './types/options';

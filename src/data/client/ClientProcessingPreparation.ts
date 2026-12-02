@@ -47,11 +47,14 @@ export function prepareClientData<T extends object>(
     const filterIds = new Set(Object.keys(state.filters));
     const sortIds = new Set(state.sort.map((item) => item.colId));
     const hasQuickFilter = state.quickFilter.length > 0;
-    const columns = columnModel.getColumns().filter((column) =>
-        filterIds.has(column.colId) ||
-        sortIds.has(column.colId) ||
-        (hasQuickFilter && column.isFilterable),
-    );
+    const columns = columnModel
+        .getColumns()
+        .filter(
+            (column) =>
+                filterIds.has(column.colId) ||
+                sortIds.has(column.colId) ||
+                (hasQuickFilter && column.isFilterable),
+        );
     const rowCount = rowModel.getSourceRowCount();
     const rowPresent = new Uint8Array(rowCount);
     const preparedColumns: PreparedKernelColumn[] = [];
@@ -73,12 +76,14 @@ export function prepareClientData<T extends object>(
             ownedBytes += estimateValueBytes(value);
         }
 
-        preparedColumns.push(Object.freeze({
-            colId: column.colId,
-            cellDataType: column.cellDataType as KernelCellDataType,
-            values: Object.freeze(values),
-            quickFilter,
-        }));
+        preparedColumns.push(
+            Object.freeze({
+                colId: column.colId,
+                cellDataType: column.cellDataType as KernelCellDataType,
+                values: Object.freeze(values),
+                quickFilter,
+            }),
+        );
     }
 
     return Object.freeze({
@@ -94,4 +99,3 @@ function estimateValueBytes(value: unknown): number {
     if (typeof value === 'number' || value instanceof Date) return 8;
     return 1;
 }
-

@@ -1,47 +1,7 @@
-import type { DataExportFormat, PaginationState } from '../types';
-
-/** The footer Export control. It is fixed for the life of a grid. */
-export interface FooterExportConfig {
-    readonly formats: readonly DataExportFormat[];
-    /** Remote sources export only their loaded rows, and the button says so. */
-    readonly loaded: boolean;
-}
-
-const FORMAT_LABELS: Readonly<Record<DataExportFormat, string>> = {
-    csv: 'CSV',
-    json: 'JSON',
-    markdown: 'Markdown',
-    xlsx: 'Excel',
-};
+import type { PaginationState } from '../types';
+import type { GridFooterPart, GridFooterPartFactory } from '../grid/modules/GridModules.ts';
 import { PAGE_SIZE_OPTIONS } from '../data/client/ClientSidePagination.ts';
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-/**
- * A 16px decorative icon drawn with the button's text color: a sheet with a grid for an Excel
- * export, and a download arrow otherwise.
- */
-function createExportIcon(doc: Document, spreadsheet: boolean): SVGSVGElement {
-    const svg = doc.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute(
-        'class',
-        spreadsheet ? 'grid-export-icon grid-export-icon-sheet' : 'grid-export-icon',
-    );
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('width', '16');
-    svg.setAttribute('height', '16');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    const paths = spreadsheet
-        ? ['M2.5 2.5h11v11h-11z', 'M2.5 6h11M2.5 9.5h11M6.5 2.5v11']
-        : ['M8 2v8', 'M4.5 7 8 10.5 11.5 7', 'M3 13.5h10'];
-    for (const d of paths) {
-        const path = doc.createElementNS(SVG_NS, 'path');
-        path.setAttribute('d', d);
-        svg.appendChild(path);
-    }
-    return svg;
-}
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 
 type PaginationAction = 'first' | 'previous' | 'next' | 'last';
 
@@ -60,27 +20,35 @@ export class FooterRenderer {
     private summary: HTMLElement | null;
     private recovery: HTMLButtonElement | null;
     private rowRecovery: HTMLButtonElement | null = null;
-    private exportGroup: HTMLElement | null = null;
-    private exportButton: HTMLButtonElement | null = null;
+    /** Module controls, such as the Export control, after the built-in footer controls. */
+    private parts: GridFooterPart[] = [];
+    private readonly text: GridText;
 
     constructor(
         wrapper: HTMLElement,
         footer: HTMLElement,
-        exportConfig?: Readonly<FooterExportConfig>,
+        parts: readonly GridFooterPartFactory[] = [],
+        text: GridText = DEFAULT_GRID_TEXT,
     ) {
         this.wrapper = wrapper;
         this.footer = footer;
+        this.text = text;
         const doc = footer.ownerDocument;
-        this.firstButton = createNavigationButton(doc, 'first', '|<', 'First page');
-        this.previousButton = createNavigationButton(doc, 'previous', '<', 'Previous page');
-        this.nextButton = createNavigationButton(doc, 'next', '>', 'Next page');
-        this.lastButton = createNavigationButton(doc, 'last', '>|', 'Last page');
+        this.firstButton = createNavigationButton(doc, 'first', '|<', text.get('footerFirstPage'));
+        this.previousButton = createNavigationButton(
+            doc,
+            'previous',
+            '<',
+            text.get('footerPreviousPage'),
+        );
+        this.nextButton = createNavigationButton(doc, 'next', '>', text.get('footerNextPage'));
+        this.lastButton = createNavigationButton(doc, 'last', '>|', text.get('footerLastPage'));
         this.pageLabel = createText(doc, 'grid-pagination-page');
         this.rangeLabel = createText(doc, 'grid-pagination-range');
         this.pageSizeSelect = doc.createElement('select');
         this.pageSizeSelect.className = 'grid-pagination-page-size';
-        this.pageSizeSelect.setAttribute('aria-label', 'Rows per page');
-        this.pageSizeSelect.title = 'Rows per page';
+        this.pageSizeSelect.setAttribute('aria-label', text.get('footerRowsPerPage'));
+        this.pageSizeSelect.title = text.get('footerRowsPerPage');
 
         const navigation = createText(doc, 'grid-pagination-navigation');
         navigation.append(
@@ -97,55 +65,19 @@ export class FooterRenderer {
         this.recovery = doc.createElement('button');
         this.recovery.type = 'button';
         this.recovery.className = 'grid-columns-unpin-all';
-        this.recovery.textContent = 'Unpin all columns';
+        this.recovery.textContent = text.get('footerUnpinAllColumns');
         this.recovery.hidden = true;
         footer.replaceChildren(navigation, summary, this.recovery);
-        if (exportConfig) {
-            const group = createText(doc, 'grid-export');
-            const formats = exportConfig.formats;
-            // One format needs no list: the button names it and carries it.
-            const single = formats.length === 1 ? formats[0] : undefined;
-            const button = doc.createElement('button');
-            button.type = 'button';
-            button.className = 'grid-export-button';
-            const label = doc.createElement('span');
-            label.textContent =
-                single === undefined
-                    ? exportConfig.loaded
-                        ? 'Export loaded rows'
-                        : 'Export'
-                    : exportConfig.loaded
-                      ? `Export loaded rows (${FORMAT_LABELS[single]})`
-                      : `Export ${FORMAT_LABELS[single]}`;
-            button.append(createExportIcon(doc, single === 'xlsx'), label);
-            if (single === undefined) {
-                const select = doc.createElement('select');
-                select.className = 'grid-export-format';
-                select.setAttribute('aria-label', 'Export format');
-                for (const format of formats) {
-                    const option = doc.createElement('option');
-                    option.value = format;
-                    option.textContent = FORMAT_LABELS[format];
-                    select.appendChild(option);
-                }
-                group.append(select, button);
-            } else {
-                button.dataset.exportFormat = single;
-                group.append(button);
-            }
-            footer.appendChild(group);
-            this.exportGroup = group;
-            this.exportButton = button;
+        for (const create of parts) {
+            const part = create(doc);
+            footer.appendChild(part.element);
+            this.parts.push(part);
         }
     }
 
-    /** Disables the Export button while an export runs. */
-    setExportBusy(busy: boolean): void {
-        const button = this.exportButton;
-        if (!button) return;
-        setDisabled(button, busy);
-        if (busy) button.setAttribute('aria-busy', 'true');
-        else button.removeAttribute('aria-busy');
+    /** Offers a click inside the footer to the module controls; true when one handled it. */
+    handlePartClick(target: Element): boolean {
+        return this.parts.some((part) => part.element.contains(target) && part.handleClick(target));
     }
 
     render(
@@ -170,7 +102,10 @@ export class FooterRenderer {
 
         setHidden(
             this.wrapper,
-            !pagination.enabled && !pinBudgetExceeded && !rowBudgetExceeded && !this.exportGroup,
+            !pagination.enabled &&
+                !pinBudgetExceeded &&
+                !rowBudgetExceeded &&
+                this.parts.length === 0,
         );
         if (this.navigation) setHidden(this.navigation, !pagination.enabled);
         if (this.summary) setHidden(this.summary, !pagination.enabled);
@@ -179,7 +114,7 @@ export class FooterRenderer {
             this.rowRecovery = this.footer.ownerDocument.createElement('button');
             this.rowRecovery.type = 'button';
             this.rowRecovery.className = 'grid-rows-clear-pinned';
-            this.rowRecovery.textContent = 'Clear pinned rows';
+            this.rowRecovery.textContent = this.text.get('footerClearPinnedRows');
             this.footer.appendChild(this.rowRecovery);
         }
         if (this.rowRecovery) setHidden(this.rowRecovery, !rowBudgetExceeded);
@@ -194,16 +129,23 @@ export class FooterRenderer {
 
         setText(
             this.pageLabel,
-            `Page ${pagination.page + 1} of ${estimated ? 'about ' : ''}${pageCount}`,
+            this.text.get(estimated ? 'footerPageOfAbout' : 'footerPageOf', {
+                page: pagination.page + 1,
+                pageCount,
+            }),
         );
         if (totalRowCount === 0) {
-            setText(this.rangeLabel, '0 rows');
+            setText(this.rangeLabel, this.text.get('footerNoRows'));
         } else {
             const firstRow = pagination.page * pagination.pageSize + 1;
             const lastRow = Math.min(totalRowCount, firstRow + pagination.pageSize - 1);
             setText(
                 this.rangeLabel,
-                `Rows ${firstRow}-${lastRow} of ${estimated ? 'about ' : ''}${totalRowCount}`,
+                this.text.get(estimated ? 'footerRowRangeAbout' : 'footerRowRange', {
+                    first: firstRow,
+                    last: lastRow,
+                    total: totalRowCount,
+                }),
             );
         }
 
@@ -223,6 +165,8 @@ export class FooterRenderer {
     }
 
     destroy(): void {
+        for (const part of this.parts) part.destroy();
+        this.parts = [];
         this.footer?.replaceChildren();
         if (this.wrapper) this.wrapper.hidden = true;
         this.wrapper = null;
@@ -239,8 +183,6 @@ export class FooterRenderer {
         this.summary = null;
         this.recovery = null;
         this.rowRecovery = null;
-        this.exportGroup = null;
-        this.exportButton = null;
     }
 }
 

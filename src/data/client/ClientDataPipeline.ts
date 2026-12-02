@@ -5,16 +5,10 @@ import { createPaginationProjection } from './ClientSidePagination.ts';
 import { sortClientMapping } from './ClientSideSort.ts';
 import type { ClientDisplayView, ClientSideRowModel } from '../../model/RowModel';
 import type { ValueService } from '../../model/ValueService';
-import {
-    isKernelEligible,
-    prepareClientData,
-} from './ClientProcessingPreparation.ts';
+import { isKernelEligible, prepareClientData } from './ClientProcessingPreparation.ts';
 import { processClientData } from './ClientProcessingKernel.ts';
 
-type ClientDataState = Pick<
-    GridState,
-    'filters' | 'quickFilter' | 'sort' | 'pagination'
->;
+type ClientDataState = Pick<GridState, 'filters' | 'quickFilter' | 'sort' | 'pagination'>;
 
 export interface ClientDataResult {
     readonly view: Readonly<ClientDisplayView>;
@@ -76,13 +70,7 @@ function createBaseMapping<T extends object>(
     if (mapping === null) {
         mapping = createIdentityMapping(rowModel.getSourceRowCount());
     }
-    return sortClientMapping(
-        mapping,
-        rowModel,
-        columnModel,
-        valueService,
-        state.sort,
-    );
+    return sortClientMapping(mapping, rowModel, columnModel, valueService, state.sort);
 }
 
 function createIdentityMapping(rowCount: number): Uint32Array {

@@ -49,10 +49,14 @@ function isNonblank(value: unknown): value is string {
     return typeof value === 'string' && value.trim() !== '';
 }
 
-/** Validates a `getMenuItems` result into copied, frozen items. */
+/**
+ * Validates a `getMenuItems` result into copied, frozen items. `requiredModule` names the
+ * module of a reserved id whose module is not installed.
+ */
 export function normalizeMenuItemDefs<Id extends string, P>(
     value: unknown,
     builtinIds: readonly Id[],
+    requiredModule?: (id: string) => string | undefined,
 ): readonly NormalizedMenuItem<Id, P>[] {
     if (!Array.isArray(value) || value.length > MAX_MENU_ITEMS)
         throw new Error(`Menu provider must return an array of at most ${MAX_MENU_ITEMS} items`);
@@ -64,6 +68,11 @@ export function normalizeMenuItemDefs<Id extends string, P>(
             switch (item.kind) {
                 case 'builtin': {
                     const id = item.id;
+                    const module =
+                        typeof id === 'string' && !builtinIds.includes(id as Id)
+                            ? requiredModule?.(id)
+                            : undefined;
+                    if (module) throw new Error(`Built-in menu item "${id}" requires ${module}`);
                     if (
                         !hasOnlyKeys(item, ['kind', 'id', 'name']) ||
                         typeof id !== 'string' ||

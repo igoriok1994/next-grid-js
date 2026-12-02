@@ -10,7 +10,13 @@ import {
 import type { ColumnLayoutContext } from '../../model/ColumnLayout.ts';
 import { distributeColumnWidths } from '../../model/ColumnLayout.ts';
 import { GridValueError } from '../../model/ValueService.ts';
-import type { GridEventSource, ColumnState, ColumnStatePatch, ColumnPin } from '../../types.ts';
+import type {
+    GridEventSource,
+    GridState,
+    ColumnState,
+    ColumnStatePatch,
+    ColumnPin,
+} from '../../types.ts';
 import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
@@ -124,6 +130,76 @@ export class ColumnCommands<T extends object> {
             state: this.host.stateModel.getCommittedState(),
             change: null,
             columns,
+            previousState,
+            rowMutation: false,
+            presentation,
+            selection,
+            focus,
+        });
+    }
+
+    /**
+     * Commits the layout of staged column definitions when no data path did: names, renderers,
+     * flags and added or removed columns that change no row. The pending definition change
+     * reports the column, range and edit changes against the state before `setColumnDefs`.
+     */
+    commitDefinitionLayout(previousState: Readonly<GridState>, source: GridEventSource): void {
+        const hierarchyCounts = this.host.getHierarchyView()?.getCounts();
+        const count = this.captureDisplayedRowCount();
+        const columns = this.host.columnModel.prepareReflow(this.captureColumnContext(count));
+        if (!columns) throw new Error('Staged column definitions produced no column transaction');
+        const presentation = this.host.preparePresentation(
+            this.host.stateModel.getCommittedState(),
+            columns,
+            count,
+            hierarchyCounts?.visibleNodes,
+            this.host.rowModel,
+            hierarchyCounts?.eligibleRows,
+            hierarchyCounts ? hierarchyCounts.sourceRows : undefined,
+            undefined,
+            undefined,
+            this.host.getClientHierarchy() ?? undefined,
+        );
+        const focus = this.host.navigationCommands.prepareFocusReconcile(
+            this.host.rowModel,
+            this.host.getIdentityModel(),
+            columns.layout,
+            count,
+            source,
+            undefined,
+            undefined,
+            presentation,
+        );
+        const contentSelection = presentation.fullWidth
+            ? this.host.runValueProcessing(() =>
+                  this.host.selectionCommands.prepareContentSelection(
+                      null,
+                      presentation,
+                      this.host.getIdentityModel(),
+                      this.host.selectionModel,
+                  ),
+              )
+            : null;
+        const selection = this.host.selectionCommands.prepareSpanSelection(
+            presentation,
+            source,
+            contentSelection,
+            this.host.selectionModel,
+        );
+        this.host.columnModel.assertCanCommit(columns);
+        if (selection) this.host.selectionModel!.assertCanCommit(selection);
+        if (focus) this.host.focusModel.assertCanCommit(focus);
+        if (selection) {
+            this.host.selectionModel!.commitPrepared(selection);
+            this.host.selectionCommands.retainSelectedIdentities();
+        }
+        this.host.columnModel.commitPrepared(columns);
+        this.host.navigationCommands.commitReconciledFocus(focus);
+        this.host.finishMutation({
+            source,
+            state: this.host.stateModel.getCommittedState(),
+            change: null,
+            columns: null,
             previousState,
             rowMutation: false,
             presentation,

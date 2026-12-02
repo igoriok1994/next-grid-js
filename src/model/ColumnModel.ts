@@ -1,3 +1,4 @@
+import { DEFAULT_VALUE_LABELS, type GridValueLabels } from '../locale/valueLabels.ts';
 import type {
     CellDataType,
     BaseColumnDef,
@@ -76,6 +77,34 @@ export interface PreparedColumnTransaction<T extends object> {
     readonly layout: Readonly<ColumnLayoutSnapshot<T>>;
 }
 
+/** What a `setColumnDefs` call changes, prepared by the column model before anything commits. */
+export interface PreparedColumnDefinitions {
+    /** Anything differs from the current definitions. */
+    readonly changed: boolean;
+    /** Columns were added, removed or reordered. */
+    readonly structural: boolean;
+    /** The source column IDs in the new definition order. */
+    readonly columnIds: readonly string[];
+    readonly added: readonly string[];
+    readonly removed: readonly string[];
+    /** Kept columns whose values, order or filter membership may differ. */
+    readonly processingChanged: readonly string[];
+    /** Kept columns whose editing behavior differs. */
+    readonly editingChanged: readonly string[];
+}
+
+interface DefinitionSnapshot<T extends object> {
+    readonly columns: readonly Readonly<NormalizedColumn<T>>[];
+    readonly columnsById: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>;
+    readonly sources: ReadonlyMap<string, ColumnDef<T>>;
+    readonly defaultColDef: Readonly<BaseColumnDef<T>> | undefined;
+    readonly state: Readonly<ColumnState>;
+    readonly sourceVisualState: Readonly<ColumnState> | null;
+    readonly initialState: Readonly<ColumnState>;
+    readonly processingIndices: ReadonlyMap<string, number>;
+    readonly definitionRevision: number;
+}
+
 export interface HierarchyColumnDefinition {
     readonly colId: string;
     readonly name: string;
@@ -133,6 +162,19 @@ export class ColumnModel<T extends object> {
         readonly count: number;
     } | null = null;
     private destroyed = false;
+    /** The definition object behind each source column, to reuse unchanged ones. */
+    private definitionSources: ReadonlyMap<string, ColumnDef<T>>;
+    private defaultColDef: Readonly<BaseColumnDef<T>> | undefined;
+    /** Source of `valueVersion` for redefined columns; construction uses 0. */
+    private definitionRevision = 0;
+    private preparedDefinitions = new WeakMap<
+        PreparedColumnDefinitions,
+        { readonly base: Readonly<ColumnState>; readonly next: DefinitionSnapshot<T> }
+    >();
+    /** The definitions before `stageDefinitions`, until they are accepted or discarded. */
+    private staged: DefinitionSnapshot<T> | null = null;
+    /** Staged definitions whose layout has not been committed yet. */
+    private layoutStale = false;
     private prepared = new WeakMap<
         PreparedColumnTransaction<T>,
         {
@@ -146,130 +188,33 @@ export class ColumnModel<T extends object> {
         }
     >();
 
+    /** The grid's value labels: generated column names and total row labels. */
+    readonly valueLabels: Readonly<GridValueLabels>;
+
     constructor(
         columnDefs: readonly ColumnDef<T>[],
         defaultColDef?: Readonly<BaseColumnDef<T>>,
         selection?: Readonly<{ pinned: 'start' | 'end' }>,
+        valueLabels: Readonly<GridValueLabels> = DEFAULT_VALUE_LABELS,
     ) {
+        this.valueLabels = valueLabels;
         assertDefinitions(columnDefs);
-        if (defaultColDef !== undefined) {
-            assertRecord(defaultColDef, 'defaultColDef');
-            for (const property of Object.keys(defaultColDef)) {
-                if (!SHARED_PROPERTIES.has(property)) {
-                    throw new Error(`defaultColDef cannot supply "${property}"`);
-                }
-            }
-            validateShared(defaultColDef, 'defaultColDef');
-        }
+        if (defaultColDef !== undefined) assertDefaultColDef(defaultColDef);
+        this.defaultColDef = defaultColDef;
         const columnsById = new Map<string, Readonly<NormalizedColumn<T>>>();
+        const sources = new Map<string, ColumnDef<T>>();
         this.columns = Object.freeze(
             columnDefs.map((def) => {
-                assertRecord(def, 'Column definition');
-                if (def.key !== undefined && typeof def.key !== 'string') {
-                    throw new Error('Column key must be a string');
+                const column = normalizeDefinition(def, defaultColDef, 0);
+                if (columnsById.has(column.colId)) {
+                    throw new Error(`Duplicate column colId "${column.colId}"`);
                 }
-                if (def.colId !== undefined && typeof def.colId !== 'string') {
-                    throw new Error('Column colId must be a non-empty string');
-                }
-                if (
-                    def.key === undefined &&
-                    (def.colId === undefined || def.valueGetter === undefined)
-                ) {
-                    throw new Error('Computed column requires an explicit colId and valueGetter');
-                }
-                const colId = def.colId ?? def.key;
-                if (typeof colId !== 'string' || colId.trim().length === 0) {
-                    throw new Error('Column colId must be a non-empty string');
-                }
-                if (columnsById.has(colId)) {
-                    throw new Error(`Duplicate column colId "${colId}"`);
-                }
-
-                const shared = { ...defaultColDef };
-                for (const [property, value] of Object.entries(def)) {
-                    if (value !== undefined && SHARED_PROPERTIES.has(property)) {
-                        Object.assign(shared, { [property]: value });
-                    }
-                }
-                validateShared(shared, colId);
-                const width = shared.width ?? DEFAULT_WIDTH;
-                if (!Number.isFinite(width) || width <= 0) {
-                    throw new Error(`Column "${String(def.key)}" width must be a positive number`);
-                }
-
-                const minWidth = shared.minWidth ?? 40;
-                const maxWidth = shared.maxWidth;
-                if (width < minWidth || (maxWidth !== undefined && width > maxWidth)) {
-                    throw new Error(
-                        `Column "${colId}" width violates minWidth/maxWidth constraints`,
-                    );
-                }
-                const cellDataType = shared.cellDataType ?? 'auto';
-                if (!CELL_DATA_TYPES.has(cellDataType)) {
-                    throw new Error(`Column "${colId}" has an unsupported cellDataType`);
-                }
-
-                const isSortable = shared.isSortable ?? false;
-                const isResizable = shared.isResizable ?? false;
-                const isFilterable = shared.isFilterable ?? false;
-                assertBoolean(isSortable, colId, 'isSortable');
-                assertBoolean(isResizable, colId, 'isResizable');
-                assertBoolean(isFilterable, colId, 'isFilterable');
-
-                const valueGetter = def.valueGetter;
-                const formatter = shared.formatter;
-                const comparator = shared.comparator;
-                const quickFilterTextGetter = shared.quickFilterTextGetter;
-                const filterPredicate = shared.filterPredicate;
-                const editor = shared.editor;
-                const cellEditor = shared.cellEditor;
-                const cellRenderer = shared.cellRenderer;
-                const pinnedCellRenderer = shared.pinnedCellRenderer;
-                assertOptionalFunction(valueGetter, colId, 'valueGetter');
-                assertOptionalFunction(formatter, colId, 'formatter');
-                assertOptionalFunction(comparator, colId, 'comparator');
-                assertOptionalFunction(quickFilterTextGetter, colId, 'quickFilterTextGetter');
-                assertOptionalFunction(filterPredicate, colId, 'filterPredicate');
-                assertOptionalFunction(editor, colId, 'editor');
-                assertOptionalFunction(cellEditor, colId, 'cellEditor');
-                assertOptionalFunction(cellRenderer, colId, 'cellRenderer');
-                assertOptionalFunction(pinnedCellRenderer, colId, 'pinnedCellRenderer');
-
-                const column = Object.freeze({
-                    colId,
-                    key: def.key,
-                    name: shared.name ?? def.key ?? colId,
-                    width,
-                    minWidth,
-                    maxWidth,
-                    flex: shared.flex ?? null,
-                    pinned: shared.pinned ?? null,
-                    isVisible: shared.isVisible ?? true,
-                    isMovable: shared.isMovable ?? true,
-                    cellDataType,
-                    isSortable,
-                    isResizable,
-                    isFilterable,
-                    isEditable: shared.isEditable ?? false,
-                    valueParser: shared.valueParser,
-                    valueValidator: shared.valueValidator,
-                    valueSetter: shared.valueSetter,
-                    valueEquals: shared.valueEquals,
-                    valueVersion: 0,
-                    valueGetter,
-                    formatter,
-                    comparator,
-                    quickFilterTextGetter,
-                    filterPredicate,
-                    editor,
-                    cellEditor,
-                    cellRenderer,
-                    pinnedCellRenderer,
-                });
-                columnsById.set(colId, column);
+                columnsById.set(column.colId, column);
+                sources.set(column.colId, def);
                 return column;
             }),
         );
+        this.definitionSources = sources;
         this.columnsById = columnsById;
         this.processingIndices = new Map(
             this.columns.map((column, index) => [column.colId, index]),
@@ -283,7 +228,7 @@ export class ColumnModel<T extends object> {
             ? Object.freeze({
                   kind: 'selection',
                   colId: utilityId,
-                  name: 'Row selection',
+                  name: valueLabels.rowSelectionColumn,
                   width: SELECTION_COLUMN_WIDTH,
                   minWidth: SELECTION_COLUMN_WIDTH,
                   maxWidth: SELECTION_COLUMN_WIDTH,
@@ -323,6 +268,194 @@ export class ColumnModel<T extends object> {
 
     getColumnState(): Readonly<ColumnState> {
         return this.state;
+    }
+
+    /**
+     * Validates and normalizes replacement definitions and reconciles the column state, without
+     * changing the model. Identity is `colId`: a kept column keeps its user state, an identical
+     * definition object (with unchanged defaults) keeps its normalized column, an added column
+     * takes its definition's state after the nearest kept column before it, and a removed column
+     * leaves the state.
+     */
+    prepareDefinitions(
+        columnDefs: readonly ColumnDef<T>[],
+        defaultColDef: Readonly<BaseColumnDef<T>> | undefined = this.defaultColDef,
+    ): Readonly<PreparedColumnDefinitions> {
+        this.assertActive();
+        if (this.staged) throw new Error('Column definitions are already staged');
+        assertDefinitions(columnDefs);
+        if (defaultColDef !== undefined) assertDefaultColDef(defaultColDef);
+        const sameDefaults = defaultColDef === this.defaultColDef;
+        const reserved = new Set(
+            [this.selectionColumn?.colId, this.hierarchyColumn?.colId].filter(
+                (id): id is string => id !== undefined,
+            ),
+        );
+        const previous = new Map(this.columns.map((column) => [column.colId, column]));
+        const sourceIds = new Map<ColumnDef<T>, string>();
+        if (sameDefaults)
+            for (const [id, source] of this.definitionSources) sourceIds.set(source, id);
+        let revision = this.definitionRevision;
+        const byId = new Map<string, Readonly<NormalizedColumn<T>>>();
+        const sources = new Map<string, ColumnDef<T>>();
+        const columns = Object.freeze(
+            columnDefs.map((def) => {
+                const reusedId = sourceIds.get(def);
+                const column =
+                    reusedId !== undefined && previous.has(reusedId)
+                        ? previous.get(reusedId)!
+                        : normalizeDefinition(def, defaultColDef, ++revision);
+                if (reserved.has(column.colId))
+                    throw new Error(`Column colId "${column.colId}" is reserved`);
+                if (byId.has(column.colId))
+                    throw new Error(`Duplicate column colId "${column.colId}"`);
+                byId.set(column.colId, column);
+                sources.set(column.colId, def);
+                return column;
+            }),
+        );
+        const oldIds = this.columns.map((column) => column.colId);
+        const newIds = columns.map((column) => column.colId);
+        const added = newIds.filter((id) => !previous.has(id));
+        const removed = oldIds.filter((id) => !byId.has(id));
+        const structural =
+            oldIds.length !== newIds.length || oldIds.some((id, index) => id !== newIds[index]);
+        if (structural && this.pivotColumns !== null)
+            throw new Error('Columns cannot be added, removed or reordered while pivot is enabled');
+        const processingChanged: string[] = [];
+        const editingChanged: string[] = [];
+        for (const column of columns) {
+            const old = previous.get(column.colId);
+            if (!old || old === column) continue;
+            if (PROCESSING_PROPERTIES.some((property) => old[property] !== column[property]))
+                processingChanged.push(column.colId);
+            if (EDITING_PROPERTIES.some((property) => old[property] !== column[property]))
+                editingChanged.push(column.colId);
+        }
+        const changed =
+            structural ||
+            !sameDefaults ||
+            columns.some((column) => previous.get(column.colId) !== column);
+
+        // In pivot the visual state belongs to the result columns; the source state is suspended.
+        const base = this.pivotColumns ? this.sourceVisualState! : this.state;
+        const state = structural
+            ? placeColumns(base, columns, previous, this.hierarchyColumn?.colId)
+            : base;
+        const snapshot: DefinitionSnapshot<T> = {
+            columns,
+            columnsById: byId,
+            sources,
+            defaultColDef,
+            state,
+            sourceVisualState: this.pivotColumns ? state : this.sourceVisualState,
+            initialState: freezeState(columns.map(columnStateItem)),
+            processingIndices: new Map(newIds.map((id, index) => [id, index])),
+            definitionRevision: revision,
+        };
+        const prepared = Object.freeze({
+            changed,
+            structural,
+            columnIds: Object.freeze(newIds),
+            added: Object.freeze(added),
+            removed: Object.freeze(removed),
+            processingChanged: Object.freeze(processingChanged),
+            editingChanged: Object.freeze(editingChanged),
+        });
+        this.preparedDefinitions.set(prepared, { base: this.state, next: snapshot });
+        return prepared;
+    }
+
+    /**
+     * Makes prepared definitions current for lookups and processing. The command then commits a
+     * column transaction (which rebuilds the layout) and accepts them, or discards them on failure.
+     */
+    stageDefinitions(prepared: Readonly<PreparedColumnDefinitions>): void {
+        this.assertActive();
+        if (this.staged) throw new Error('Column definitions are already staged');
+        const entry = this.preparedDefinitions.get(prepared);
+        if (!entry) throw new Error('Foreign or used column definitions');
+        if (entry.base !== this.state) throw new Error('Stale column definitions');
+        this.preparedDefinitions.delete(prepared);
+        this.staged = this.captureDefinitions();
+        const { next } = entry;
+        const stateById = new Map(next.state.columns.map((item) => [item.colId, item]));
+        this.columns = Object.freeze(
+            next.columns.map((column) => {
+                const item = stateById.get(column.colId);
+                return item && !sameColumnState(column, item)
+                    ? Object.freeze({ ...column, ...item })
+                    : column;
+            }),
+        );
+        const byId = new Map(this.columns.map((column) => [column.colId, column]));
+        if (this.hierarchyColumn) byId.set(this.hierarchyColumn.colId, this.hierarchyColumn);
+        this.columnsById = byId;
+        this.definitionSources = next.sources;
+        this.defaultColDef = next.defaultColDef;
+        if (!this.pivotColumns) this.state = next.state;
+        this.sourceVisualState = next.sourceVisualState;
+        this.initialState = next.initialState;
+        this.processingIndices = next.processingIndices;
+        this.definitionRevision = next.definitionRevision;
+        this.capacityCache = null;
+        this.layoutStale = true;
+    }
+
+    /** Changes whenever a column definition is replaced; renderers rebind their labels. */
+    getDefinitionRevision(): number {
+        return this.definitionRevision;
+    }
+
+    /** Staged definitions wait for a column transaction to commit their layout. */
+    hasStagedLayout(): boolean {
+        return this.layoutStale;
+    }
+
+    /** Keeps staged definitions once a column transaction has committed their layout. */
+    acceptStagedDefinitions(): void {
+        if (!this.staged) throw new Error('No column definitions are staged');
+        if (this.layoutStale)
+            throw new Error('Staged column definitions need a column transaction first');
+        this.staged = null;
+    }
+
+    /**
+     * Restores the definitions from before `stageDefinitions` when the command fails before it
+     * commits. Returns false when there is nothing to restore or a column transaction already
+     * committed them.
+     */
+    discardStagedDefinitions(): boolean {
+        const previous = this.staged;
+        if (!previous) return false;
+        this.staged = null;
+        if (!this.layoutStale) return false;
+        this.layoutStale = false;
+        this.columns = previous.columns;
+        this.columnsById = previous.columnsById;
+        this.definitionSources = previous.sources;
+        this.defaultColDef = previous.defaultColDef;
+        this.state = previous.state;
+        this.sourceVisualState = previous.sourceVisualState;
+        this.initialState = previous.initialState;
+        this.processingIndices = previous.processingIndices;
+        this.definitionRevision = previous.definitionRevision;
+        this.capacityCache = null;
+        return true;
+    }
+
+    private captureDefinitions(): DefinitionSnapshot<T> {
+        return {
+            columns: this.columns,
+            columnsById: this.columnsById,
+            sources: this.definitionSources,
+            defaultColDef: this.defaultColDef,
+            state: this.state,
+            sourceVisualState: this.sourceVisualState,
+            initialState: this.initialState,
+            processingIndices: this.processingIndices,
+            definitionRevision: this.definitionRevision,
+        };
     }
 
     preparePivotColumns(
@@ -742,6 +875,7 @@ export class ColumnModel<T extends object> {
         this.hierarchyInitialState = prepared.hierarchyInitialState;
         this.pivotColumns = prepared.pivotColumns;
         this.sourceVisualState = prepared.sourceVisualState;
+        this.layoutStale = false;
     }
 
     private prepare(
@@ -757,6 +891,7 @@ export class ColumnModel<T extends object> {
     ): PreparedColumnTransaction<T> | null {
         this.assertActive();
         if (
+            !this.layoutStale &&
             state === this.state &&
             definitions === this.visualDefinitions() &&
             hierarchyDefinition === this.hierarchyDefinition &&
@@ -846,6 +981,10 @@ export class ColumnModel<T extends object> {
         this.state = freezeState([]);
         this.initialState = this.state;
         this.prepared = new WeakMap();
+        this.preparedDefinitions = new WeakMap();
+        this.staged = null;
+        this.layoutStale = false;
+        this.definitionSources = new Map();
         this.capacityCache = null;
         this.layout = resolveColumnLayout(
             this.state,
@@ -1060,6 +1199,138 @@ export class ColumnModel<T extends object> {
 
 const STATE_FIELDS = ['colId', 'width', 'isVisible', 'pinned', 'flex'] as const;
 
+function assertDefaultColDef<T extends object>(defaultColDef: Readonly<BaseColumnDef<T>>): void {
+    assertRecord(defaultColDef, 'defaultColDef');
+    for (const property of Object.keys(defaultColDef)) {
+        if (!SHARED_PROPERTIES.has(property)) {
+            throw new Error(`defaultColDef cannot supply "${property}"`);
+        }
+    }
+    validateShared(defaultColDef, 'defaultColDef');
+}
+
+/** Validates one definition merged with the defaults and returns its frozen normalized column. */
+function normalizeDefinition<T extends object>(
+    def: ColumnDef<T>,
+    defaultColDef: Readonly<BaseColumnDef<T>> | undefined,
+    valueVersion: number,
+): Readonly<NormalizedColumn<T>> {
+    assertRecord(def, 'Column definition');
+    if (def.key !== undefined && typeof def.key !== 'string') {
+        throw new Error('Column key must be a string');
+    }
+    if (def.colId !== undefined && typeof def.colId !== 'string') {
+        throw new Error('Column colId must be a non-empty string');
+    }
+    if (def.key === undefined && (def.colId === undefined || def.valueGetter === undefined)) {
+        throw new Error('Computed column requires an explicit colId and valueGetter');
+    }
+    const colId = def.colId ?? def.key;
+    if (typeof colId !== 'string' || colId.trim().length === 0) {
+        throw new Error('Column colId must be a non-empty string');
+    }
+
+    const shared = { ...defaultColDef };
+    for (const [property, value] of Object.entries(def)) {
+        if (value !== undefined && SHARED_PROPERTIES.has(property)) {
+            Object.assign(shared, { [property]: value });
+        }
+    }
+    validateShared(shared, colId);
+    const width = shared.width ?? DEFAULT_WIDTH;
+    if (!Number.isFinite(width) || width <= 0) {
+        throw new Error(`Column "${String(def.key)}" width must be a positive number`);
+    }
+
+    const minWidth = shared.minWidth ?? 40;
+    const maxWidth = shared.maxWidth;
+    if (width < minWidth || (maxWidth !== undefined && width > maxWidth)) {
+        throw new Error(`Column "${colId}" width violates minWidth/maxWidth constraints`);
+    }
+    const cellDataType = shared.cellDataType ?? 'auto';
+    if (!CELL_DATA_TYPES.has(cellDataType)) {
+        throw new Error(`Column "${colId}" has an unsupported cellDataType`);
+    }
+
+    const isSortable = shared.isSortable ?? false;
+    const isResizable = shared.isResizable ?? false;
+    const isFilterable = shared.isFilterable ?? false;
+    assertBoolean(isSortable, colId, 'isSortable');
+    assertBoolean(isResizable, colId, 'isResizable');
+    assertBoolean(isFilterable, colId, 'isFilterable');
+
+    const valueGetter = def.valueGetter;
+    assertOptionalFunction(valueGetter, colId, 'valueGetter');
+    for (const property of FUNCTION_PROPERTIES)
+        assertOptionalFunction(shared[property], colId, property);
+
+    return Object.freeze({
+        colId,
+        key: def.key,
+        name: shared.name ?? def.key ?? colId,
+        width,
+        minWidth,
+        maxWidth,
+        flex: shared.flex ?? null,
+        pinned: shared.pinned ?? null,
+        isVisible: shared.isVisible ?? true,
+        isMovable: shared.isMovable ?? true,
+        cellDataType,
+        isSortable,
+        isResizable,
+        isFilterable,
+        isEditable: shared.isEditable ?? false,
+        valueParser: shared.valueParser,
+        valueValidator: shared.valueValidator,
+        valueSetter: shared.valueSetter,
+        valueEquals: shared.valueEquals,
+        valueVersion,
+        valueGetter,
+        formatter: shared.formatter,
+        comparator: shared.comparator,
+        quickFilterTextGetter: shared.quickFilterTextGetter,
+        filterPredicate: shared.filterPredicate,
+        editor: shared.editor,
+        cellEditor: shared.cellEditor,
+        cellRenderer: shared.cellRenderer,
+        pinnedCellRenderer: shared.pinnedCellRenderer,
+    });
+}
+
+const FUNCTION_PROPERTIES = [
+    'formatter',
+    'comparator',
+    'quickFilterTextGetter',
+    'filterPredicate',
+    'editor',
+    'cellEditor',
+    'cellRenderer',
+    'pinnedCellRenderer',
+] as const;
+
+/** Properties that decide row values, their order or their membership: changing one reprocesses. */
+const PROCESSING_PROPERTIES = [
+    'key',
+    'valueGetter',
+    'cellDataType',
+    'isFilterable',
+    'formatter',
+    'comparator',
+    'quickFilterTextGetter',
+    'filterPredicate',
+] as const;
+
+/** Properties that decide how a cell is edited: changing one ends an edit of that column. */
+const EDITING_PROPERTIES = [
+    'isEditable',
+    'valueParser',
+    'valueValidator',
+    'valueSetter',
+    'valueEquals',
+    'editor',
+    'cellEditor',
+] as const;
+
 export function getMovedColumnPatch(
     state: Readonly<ColumnState>,
     id: string,
@@ -1092,6 +1363,49 @@ function columnStateItem<T extends object>(
         pinned: column.pinned,
         flex: column.flex,
     });
+}
+
+function sameColumnState<T extends object>(
+    column: Readonly<NormalizedColumn<T>>,
+    item: Readonly<ColumnStateItem>,
+): boolean {
+    return STATE_FIELDS.every((field) => column[field] === item[field]);
+}
+
+/**
+ * The column state for replacement definitions: kept items stay where and as they are, removed
+ * ones leave, and each added column takes its definition's state after the nearest kept column
+ * that precedes it in the new definition order (first, after the hierarchy column, when none does).
+ */
+function placeColumns<T extends object>(
+    base: Readonly<ColumnState>,
+    columns: readonly Readonly<NormalizedColumn<T>>[],
+    previous: ReadonlyMap<string, Readonly<NormalizedColumn<T>>>,
+    hierarchyId: string | undefined,
+): Readonly<ColumnState> {
+    const ids = new Set(columns.map((column) => column.colId));
+    const after = new Map<string | null, Readonly<ColumnStateItem>[]>();
+    let anchor: string | null = null;
+    for (const column of columns) {
+        if (previous.has(column.colId)) anchor = column.colId;
+        else {
+            const list = after.get(anchor) ?? [];
+            list.push(columnStateItem(column));
+            after.set(anchor, list);
+        }
+    }
+    const items: Readonly<ColumnStateItem>[] = [];
+    const leading = after.get(null) ?? [];
+    if (hierarchyId === undefined) items.push(...leading);
+    for (const item of base.columns) {
+        if (item.colId === hierarchyId) {
+            items.push(item, ...leading);
+            continue;
+        }
+        if (!ids.has(item.colId)) continue;
+        items.push(item, ...(after.get(item.colId) ?? []));
+    }
+    return freezeState(items);
 }
 
 function sameHierarchyDefinition<T extends object>(

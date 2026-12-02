@@ -18,7 +18,8 @@ dependencies.
   fill and undo/redo.
 - Row grouping, aggregates, trees, client and server pivot, master/detail, full-width rows,
   pinned rows, cell spans and variable row heights.
-- Theming through `--next-grid-*` CSS custom properties, with light and dark themes.
+- Light and dark themes, compact density and forced-colors support, with `--next-grid-*` CSS
+  custom properties for the rest.
 
 ## Installation
 
@@ -31,6 +32,7 @@ npm install next-grid-js
 ```ts
 import { Grid } from 'next-grid-js';
 import type { GridApi } from 'next-grid-js';
+import 'next-grid-js/styles.css';
 
 interface Member {
     id: number;
@@ -61,16 +63,53 @@ grid.applyState({ version: 1, sort: [{ colId: 'score', direction: 'desc' }] });
 grid.destroy();
 ```
 
-Give the container an explicit width and height. The package entry loads the stylesheet; it is
-also exported as `next-grid-js/styles.css`.
+Give the container an explicit width and height. Import the stylesheet `next-grid-js/styles.css`
+once in the application; the JavaScript entries do not load it.
+
+## Entries and modules
+
+`next-grid-js` is the full grid. `next-grid-js/core` is the same grid without optional modules,
+for applications that add only what they use:
+
+```ts
+import { Grid } from 'next-grid-js/core';
+import { ClipboardModule } from 'next-grid-js/clipboard';
+import { ExportModule } from 'next-grid-js/export';
+
+new Grid<Member>({ container, columnDefs, rowData, modules: [ClipboardModule, ExportModule] });
+```
+
+Using a capability without its module fails with an error that names the module. See
+[Entries and modules](./docs/modules.md) for what each module covers and how to move from
+`next-grid-js` to `next-grid-js/core`, and [Versioning](./docs/versioning.md) for what 0.x
+releases may change and the supported bundlers, TypeScript settings and browsers.
+
+## Framework adapters
+
+Separate packages wrap the same grid for React, Vue and Svelte. They pass changed props to the
+live grid, render cell renderers and editors as framework components, and destroy the grid on
+unmount. They are not released yet.
+
+| Package            | Framework             | Gives                                              |
+| ------------------ | --------------------- | -------------------------------------------------- |
+| `next-grid-react`  | React 18 and 19       | `NextGrid` component, component cells and editors  |
+| `next-grid-vue`    | Vue 3.4 and later     | `NextGrid` component, component cells and editors  |
+| `next-grid-svelte` | Svelte 5.46 and later | `use:nextGrid` action, component cells and editors |
+
+Each package documents its props, update rules and renderer lifecycles in its own README.
 
 ## Documentation
 
-- [Capabilities and public contracts](./planning/capabilities.md)
+- [Entries and modules](./docs/modules.md)
+- [Versioning and compatibility](./docs/versioning.md)
+- [Localization](./docs/localization.md) and the [locale keys](./docs/locale-keys.md)
+- [Themes and density](./docs/theming.md)
 - [Grouping, trees and server-side hierarchy](./docs/hierarchy.md)
 - [Pivot](./docs/pivot.md)
 - [Advanced layout](./docs/advanced-layout.md)
-- Storybook examples: run `npm run dev` in a clone of this repository.
+- [Updating columns](./docs/columns.md)
+- In the source repository: the capabilities and public contracts in
+  `planning/capabilities.md`, and Storybook examples (`npm run dev`).
 
 ## Development
 
@@ -84,9 +123,8 @@ npm test
 
 Install Chromium once with `npm run test:browser:install`. `npm test` runs the unit tests and the
 browser suites in Chromium a few spec files at a time; `npm run test:cross-engine` adds Firefox
-and WebKit. Project rules for contributors and coding agents are in
-[INSTRUCTIONS.md](./INSTRUCTIONS.md), and the roadmap is in
-[planning/roadmap.md](./planning/roadmap.md).
+and WebKit. Project rules for contributors and coding agents are in `INSTRUCTIONS.md`, the
+roadmap is in `planning/roadmap.md`, and the release checklist is in `RELEASING.md`.
 
 ## License
 

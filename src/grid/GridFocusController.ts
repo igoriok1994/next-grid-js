@@ -13,6 +13,8 @@ function isBodyControl(element: HTMLElement | null): boolean {
 }
 
 export interface GridFocusControllerOptions {
+    /** The grid's texts. */
+    readonly text: import('../locale/GridText.ts').GridText;
     readonly root: HTMLElement;
     readonly ownedUiRoot?: HTMLElement;
     readonly isOwnedPopup?: (target: HTMLElement) => boolean;
@@ -78,7 +80,11 @@ export class GridFocusController {
         options.root.tabIndex = 0;
         if (options.ariaLabelledBy)
             options.root.setAttribute('aria-labelledby', options.ariaLabelledBy);
-        else options.root.setAttribute('aria-label', options.ariaLabel ?? 'Data grid');
+        else
+            options.root.setAttribute(
+                'aria-label',
+                options.ariaLabel ?? options.text.get('ariaGrid'),
+            );
         options.root.addEventListener('mousedown', this.onPointerPress, true);
         options.root.addEventListener('mouseup', this.onPointerRelease, true);
         (options.ownedUiRoot ?? options.root).addEventListener(

@@ -11,6 +11,7 @@ import type {
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
 import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
+import { normalizeClipboard } from '../src/modules/clipboard/ClipboardModule.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import { phase8StateSnapshot } from '../src/grid/GridStateV5.ts';
 
@@ -176,16 +177,15 @@ describe('Grid options normalization', () => {
     });
 
     test('clipboard is opt-in with frozen bounded defaults and strict untyped validation', () => {
-        const base = { container: createForeignRealmContainer(), columnDefs: [] };
-        assert.equal(normalizeGridOptions(base).clipboard, false);
-        assert.equal(normalizeGridOptions({ ...base, clipboard: false }).clipboard, false);
-        assert.deepEqual(normalizeGridOptions({ ...base, clipboard: {} }).clipboard, {
+        assert.equal(normalizeClipboard(undefined), false);
+        assert.equal(normalizeClipboard(false), false);
+        assert.deepEqual(normalizeClipboard({}), {
             copyMode: 'formatted',
             maxCells: 10_000,
             maxTextLength: 1_048_576,
         });
         const options = { copyMode: 'raw' as const, maxCells: 20, maxTextLength: 50 };
-        const normalized = normalizeGridOptions({ ...base, clipboard: options }).clipboard;
+        const normalized = normalizeClipboard(options);
         assert.deepEqual(normalized, options);
         assert.notEqual(normalized, options);
         assert.ok(Object.isFrozen(normalized));
@@ -201,8 +201,7 @@ describe('Grid options normalization', () => {
             { html: true },
         ])
             assert.throws(
-                () =>
-                    normalizeGridOptions({ ...base, clipboard } as unknown as GridOptions<TestRow>),
+                () => normalizeClipboard(clipboard as unknown as GridOptions<TestRow>['clipboard']),
                 /clipboard/i,
             );
     });

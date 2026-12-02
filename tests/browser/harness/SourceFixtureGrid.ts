@@ -1,4 +1,4 @@
-import { Grid } from '../../../src/grid/Grid';
+import { Grid } from '../../../src/grid/FullGrid';
 import type { FocusPosition, GridState, SelectionState } from '../../../src';
 
 /** Source-only regression fixtures fail explicitly if they accidentally enter pivot. */

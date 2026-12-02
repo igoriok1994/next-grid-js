@@ -1,0 +1,14 @@
+// Loads every entry of the installed package as ES modules in Node, without a DOM.
+import assert from 'node:assert/strict';
+
+const root = await import('next-grid-js');
+const core = await import('next-grid-js/core');
+const { ExportModule } = await import('next-grid-js/export');
+const { ClipboardModule } = await import('next-grid-js/clipboard');
+const { ru } = await import('next-grid-js/locale/ru');
+assert.equal(typeof root.Grid, 'function');
+assert.equal(Object.getPrototypeOf(root.Grid), core.Grid);
+assert.equal(ExportModule.moduleName, 'export');
+assert.equal(ClipboardModule.moduleName, 'clipboard');
+assert.deepEqual(Object.keys(ru).sort(), Object.keys(root.en).sort());
+console.log('ESM load: ok');

@@ -1,4 +1,4 @@
-import { Grid } from '../../../src/grid/Grid';
+import { Grid } from '../../../src/grid/FullGrid';
 import type { GridOptions, GridState, PivotOptions } from '../../../src';
 import '../../../src/styles/grid.scss';
 

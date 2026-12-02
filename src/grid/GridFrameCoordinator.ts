@@ -79,6 +79,7 @@ export interface GridFrameCoordinatorHost<T extends object> {
     layoutLimit: GridOwner<T>['layoutLimit'];
     measurementFailureKey: GridOwner<T>['measurementFailureKey'];
     readonly overlayRenderer: GridOwner<T>['overlayRenderer'];
+    readonly text: GridOwner<T>['text'];
     pendingCommandPresentation: GridOwner<T>['pendingCommandPresentation'];
     pendingHeightPresentation: GridOwner<T>['pendingHeightPresentation'];
     pendingHeightVisibility: GridOwner<T>['pendingHeightVisibility'];
@@ -100,6 +101,7 @@ export interface GridFrameCoordinatorHost<T extends object> {
     readonly selectionController: GridOwner<T>['selectionController'];
     readonly setHierarchyInputEnabled: GridOwner<T>['setHierarchyInputEnabled'];
     readonly sourceHeaderGroups: GridOwner<T>['sourceHeaderGroups'];
+    readonly sourceHeaderSchema: GridOwner<T>['sourceHeaderSchema'];
     readonly stateModel: GridOwner<T>['stateModel'];
     readonly surfaceCoordinator: GridOwner<T>['surfaceCoordinator'];
     readonly valueService: GridOwner<T>['valueService'];
@@ -126,7 +128,7 @@ export class GridFrameCoordinator<T extends object> {
                 this.cancelPresentationInteraction();
                 this.host.overlayRenderer.render({
                     kind: 'error',
-                    message: 'Unable to prepare row heights',
+                    message: this.host.overlayRenderer.rowHeightsError,
                 });
                 if (!error.reported) {
                     error.reported = true;
@@ -172,6 +174,7 @@ export class GridFrameCoordinator<T extends object> {
                             totalRowCount: null,
                             rowCount: null,
                             error: true,
+                            messages: this.host.overlayRenderer.messages,
                         }),
                     );
                     this.host.commandPipeline.emitPresentationError(error, 'datasource');
@@ -195,7 +198,11 @@ export class GridFrameCoordinator<T extends object> {
             invalidationKey: this.host.getPresentationInvalidationKey(),
         };
         if (attempts === 1) this.host.scheduleRender();
-        else this.host.overlayRenderer.render({ kind: 'error', message: 'Unable to display rows' });
+        else
+            this.host.overlayRenderer.render({
+                kind: 'error',
+                message: this.host.overlayRenderer.messages.error,
+            });
         const failures: unknown[] = [];
         try {
             this.host.commandPipeline.emitAcceptedDatasourceEvents();
@@ -951,13 +958,16 @@ export class GridFrameCoordinator<T extends object> {
         heights?: PreparedRowHeights,
     ): import('./GridCommandContext').PreparedPresentationCommit<T> {
         const pivot = candidate.pivotView;
-        const headerSchema = pivot?.kernel.schema.schemaRevision ?? '';
+        const headerSchema = pivot?.kernel.schema.schemaRevision ?? this.host.sourceHeaderSchema;
         const groups =
             headerSchema === this.host.headerSchema
                 ? null
                 : pivot
                   ? new ColumnGroupModel(
-                        createPivotColumnGroups(pivot.kernel.schema),
+                        createPivotColumnGroups(
+                            pivot.kernel.schema,
+                            this.host.columnModel.valueLabels,
+                        ),
                         pivot.kernel.schema.columns.map((column) => column.colId),
                     )
                   : this.host.sourceHeaderGroups;
@@ -1187,6 +1197,7 @@ export class GridFrameCoordinator<T extends object> {
         );
         this.host.overlayRenderer.render(
             resolveOverlayState({
+                messages: this.host.overlayRenderer.messages,
                 sourceRowCount: pivotCounts
                     ? pivotCounts.sourceRows
                     : counts
@@ -1384,6 +1395,7 @@ export class GridFrameCoordinator<T extends object> {
                         this.host.commandPipeline.getIdentityModel(),
                 },
                 this.host.viewportModel.getRowHeight(),
+                this.host.text,
             );
             if (!this.host.pinnedHostObserved) {
                 this.host.resizeObserver.observe(this.host.container);

@@ -397,6 +397,7 @@ export class ServerPivotCommands<T extends object> {
                                   configuration: pending,
                                   ...(sameSpanSource ? { identity: nextIdentity ?? identity } : {}),
                                   autoColumnId: runtime.autoColumn.colId,
+                                  labels: runtime.labels,
                                   aggregateFormatter: runtime.aggregateFormatter,
                                   ...this.host.pinnedHierarchyOptions(),
                               }),
@@ -563,6 +564,7 @@ export class ServerPivotCommands<T extends object> {
                               model: rows,
                               identity: nextIdentity!,
                               autoColumnId: runtime.autoColumn.colId,
+                              labels: runtime.labels,
                               aggregateFormatter: runtime.aggregateFormatter,
                               ...this.host.pinnedHierarchyOptions(),
                           })

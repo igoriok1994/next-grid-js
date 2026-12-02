@@ -30,130 +30,150 @@ test('themed flat header keeps prepared geometry reusable across refresh', async
     expect(result).toEqual({ headerHeight: 42, probes: 0 });
 });
 
-test('direct binding validates each rank once and never reads an out-of-range row', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyDirectRowBinding } = await import('./advanced-layout.ts');
-        return verifyDirectRowBinding();
-    });
-    expect(result).toEqual({ countReads: 3, rowReads: [0, 1], text: ['first', '', ''] });
-});
+test(
+    'direct binding validates each rank once and never reads an out-of-range row',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyDirectRowBinding } = await import('./advanced-layout.ts');
+            return verifyDirectRowBinding();
+        });
+        expect(result).toEqual({ countReads: 3, rowReads: [0, 1], text: ['first', '', ''] });
+    },
+);
 
-test('sorted and paginated client rows resolve their source rank once when binding', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyMappedRowBinding } = await import('./advanced-layout.ts');
-        return verifyMappedRowBinding();
-    });
-    expect(result).toEqual({
-        lookups: [0, 1],
-        bound: [
-            ['0', 'a'],
-            ['1', 'b'],
-        ],
-    });
-});
+test(
+    'sorted and paginated client rows resolve their source rank once when binding',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyMappedRowBinding } = await import('./advanced-layout.ts');
+            return verifyMappedRowBinding();
+        });
+        expect(result).toEqual({
+            lookups: [0, 1],
+            bound: [
+                ['0', 'a'],
+                ['1', 'b'],
+            ],
+        });
+    },
+);
 
-test('unchanged row ownership avoids rebuilding ids but still follows reorder and clipping', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyRowOwnershipReuse } = await import('./advanced-layout.ts');
-        return verifyRowOwnershipReuse();
-    });
-    expect(result).toEqual({ joins: 0, reordered: true, clipped: true });
-});
+test(
+    'unchanged row ownership avoids rebuilding ids but still follows reorder and clipping',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyRowOwnershipReuse } = await import('./advanced-layout.ts');
+            return verifyRowOwnershipReuse();
+        });
+        expect(result).toEqual({ joins: 0, reordered: true, clipped: true });
+    },
+);
 
-test('plain text cells reuse text nodes across refresh, replacement and row recycling', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyPlainTextReuse } = await import('./advanced-layout.ts');
-        return verifyPlainTextReuse();
-    });
-    expect(result).toEqual({
-        refreshed: true,
-        replaced: true,
-        formatted: ['1', '1', '2'],
-        hiddenText: '',
-        recycled: true,
-    });
-});
+test(
+    'plain text cells reuse text nodes across refresh, replacement and row recycling',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyPlainTextReuse } = await import('./advanced-layout.ts');
+            return verifyPlainTextReuse();
+        });
+        expect(result).toEqual({
+            refreshed: true,
+            replaced: true,
+            formatted: ['1', '1', '2'],
+            hiddenText: '',
+            recycled: true,
+        });
+    },
+);
 
-test('shared uniform geometry controls binding without per-row geometry calls', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifySharedUniformBinding } = await import('./advanced-layout.ts');
-        return verifySharedUniformBinding();
-    });
-    expect(result).toEqual({
-        calls: 0,
-        layoutReads: 2,
-        columnReads: 0,
-        shared: true,
-        placements: [
-            [0, 13.5],
-            [13.5, 13.5],
-            [27, 13.5],
-        ],
-        fallback: [26, 26, 26],
-    });
-});
+test(
+    'shared uniform geometry controls binding without per-row geometry calls',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifySharedUniformBinding } = await import('./advanced-layout.ts');
+            return verifySharedUniformBinding();
+        });
+        expect(result).toEqual({
+            calls: 0,
+            layoutReads: 2,
+            columnReads: 0,
+            shared: true,
+            placements: [
+                [0, 13.5],
+                [13.5, 13.5],
+                [27, 13.5],
+            ],
+            fallback: [26, 26, 26],
+        });
+    },
+);
 
-test('row height reset accepts fractions and keeps all row fragments aligned', async ({ page }) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyFractionalHeightReset } = await import('./advanced-layout.ts');
-        return verifyFractionalHeightReset();
-    });
-    expect(result).toEqual({
-        placements: [26, 13.5, 0.5, 26].map((height) => [
-            [0, height],
-            [height, height],
-            [2 * height, height],
-        ]),
-        invalidRejected: 5,
-        fragmentsAgree: true,
-    });
-});
+test(
+    'row height reset accepts fractions and keeps all row fragments aligned',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyFractionalHeightReset } = await import('./advanced-layout.ts');
+            return verifyFractionalHeightReset();
+        });
+        expect(result).toEqual({
+            placements: [26, 13.5, 0.5, 26].map((height) => [
+                [0, height],
+                [height, height],
+                [2 * height, height],
+            ]),
+            invalidRejected: 5,
+            fragmentsAgree: true,
+        });
+    },
+);
 
-test('hierarchy anchor capture and restore use committed geometry instead of the default height', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyHierarchyAnchorGeometry } = await import('./advanced-layout.ts');
-        return verifyHierarchyAnchorGeometry();
-    });
-    expect(result).toEqual({ capturedIndex: 1, intraRow: 15, restoredTop: 55 });
-});
+test(
+    'hierarchy anchor capture and restore use committed geometry instead of the default height',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyHierarchyAnchorGeometry } = await import('./advanced-layout.ts');
+            return verifyHierarchyAnchorGeometry();
+        });
+        expect(result).toEqual({ capturedIndex: 1, intraRow: 15, restoredTop: 55 });
+    },
+);
 
-test('scroll compensation writes only changed row transforms', async ({ page }) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyRowLayoutWrites } = await import('./advanced-layout.ts');
-        return verifyRowLayoutWrites();
-    });
-    expect(result).toEqual({
-        height: 0,
-        display: 0,
-        transform: 3,
-        positions: [1, 14.5, 28],
-        recycledTransforms: [
-            'translateY(-1px) translateZ(0px)',
-            'translateY(12.5px) translateZ(0px)',
-            'translateY(26px) translateZ(0px)',
-        ],
-    });
-});
+test(
+    'scroll compensation writes only changed row transforms',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyRowLayoutWrites } = await import('./advanced-layout.ts');
+            return verifyRowLayoutWrites();
+        });
+        expect(result).toEqual({
+            height: 0,
+            display: 0,
+            transform: 3,
+            positions: [1, 14.5, 28],
+            recycledTransforms: [
+                'translateY(-1px) translateZ(0px)',
+                'translateY(12.5px) translateZ(0px)',
+                'translateY(26px) translateZ(0px)',
+            ],
+        });
+    },
+);
 
 test('uniform data refresh reuses presentation but host width and height changes remeasure', async ({
     page,
@@ -168,39 +188,45 @@ test('uniform data refresh reuses presentation but host width and height changes
     expect(result.heightChanged).toBeGreaterThan(0);
 });
 
-test('disabled layout avoids indexed row binding and unused detail hooks', async ({ page }) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyDisabledLayoutWork } = await import('./advanced-layout.ts');
-        return verifyDisabledLayoutWork();
-    });
-    expect(result.fixedFrames).toBeGreaterThan(0);
-    expect(result.fixedGeometryFrames).toBe(result.fixedFrames);
-    expect(result.indexedFrames).toBeGreaterThan(0);
-    expect(result.indexedGeometryFrames).toBe(result.indexedFrames);
-    expect(result.detailCalls).toBe(0);
-    expect(result.geometryMismatches).toBe(0);
-});
+test(
+    'disabled layout avoids indexed row binding and unused detail hooks',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyDisabledLayoutWork } = await import('./advanced-layout.ts');
+            return verifyDisabledLayoutWork();
+        });
+        expect(result.fixedFrames).toBeGreaterThan(0);
+        expect(result.fixedGeometryFrames).toBe(result.fixedFrames);
+        expect(result.indexedFrames).toBeGreaterThan(0);
+        expect(result.indexedGeometryFrames).toBe(result.indexedFrames);
+        expect(result.detailCalls).toBe(0);
+        expect(result.geometryMismatches).toBe(0);
+    },
+);
 
-test('row binding resolves geometry once per row and preserves fractional placement', async ({
-    page,
-}) => {
-    await page.goto('/advanced-layout.html');
-    const result = await page.evaluate(async () => {
-        const { verifyRowGeometryBinding } = await import('./advanced-layout.ts');
-        return verifyRowGeometryBinding();
-    });
-    expect(result).toEqual({
-        lookups: 3,
-        placements: [
-            [0, 13.5],
-            [13.5, 13.5],
-            [27, 13.5],
-        ],
-        errors: 0,
-        detailGeometryChecks: 0,
-    });
-});
+test(
+    'row binding resolves geometry once per row and preserves fractional placement',
+    { tag: '@internal' },
+    async ({ page }) => {
+        await page.goto('/advanced-layout.html');
+        const result = await page.evaluate(async () => {
+            const { verifyRowGeometryBinding } = await import('./advanced-layout.ts');
+            return verifyRowGeometryBinding();
+        });
+        expect(result).toEqual({
+            lookups: 3,
+            placements: [
+                [0, 13.5],
+                [13.5, 13.5],
+                [27, 13.5],
+            ],
+            errors: 0,
+            detailGeometryChecks: 0,
+        });
+    },
+);
 
 test('WP0 safety rejects oversized construction with cleanup and mixed detail addresses', async ({
     page,

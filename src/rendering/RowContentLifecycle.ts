@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT, type GridText } from '../locale/GridText.ts';
 import type { FullWidthRenderer, MountedRowContent, RowContentParams } from '../types/layout';
 import type { GridApi } from '../types/options';
 import { GridValueError } from '../model/ValueService.ts';
@@ -8,6 +9,8 @@ import type { RowIdentityError } from '../model/RowIdentityModel';
 type Errors = (GridValueError | RowIdentityError)[];
 interface Services<T extends object> {
     readonly api: GridApi<T>;
+    /** The grid's texts; English when omitted. */
+    readonly text?: GridText;
     readonly beforeRetire?: (slot: RowSlot) => void;
     readonly attach?: (
         slot: RowSlot,
@@ -222,7 +225,9 @@ export class RowContentLifecycle<T extends object> {
         error: unknown,
         errors: Errors,
     ): void {
-        slot.contentInner!.textContent = 'Unable to display row';
+        slot.contentInner!.textContent = (this.services?.text ?? DEFAULT_GRID_TEXT).get(
+            'rowContentError',
+        );
         slot.contentHost?.classList.add('grid-cell-error');
         this.entries.set(slot, {
             descriptor,

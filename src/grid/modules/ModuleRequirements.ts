@@ -1,0 +1,75 @@
+/**
+ * What the core reports when a feature is used without its module. The table names reserved
+ * options, API methods and body menu ids only; it imports no module code.
+ */
+
+/** The public names of the modules, as users import them. */
+export type GridModuleExportName = 'ClipboardModule' | 'ExportModule';
+
+interface OptionRequirement {
+    readonly module: GridModuleExportName;
+    readonly moduleName: string;
+    /** Whether a value turns the feature on. `false` and omission are always valid. */
+    readonly isActive: (value: unknown) => boolean;
+}
+
+const isActive = (value: unknown): boolean => value !== undefined && value !== false;
+
+const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
+    clipboard: { module: 'ClipboardModule', moduleName: 'clipboard', isActive },
+    dataExport: {
+        module: 'ExportModule',
+        moduleName: 'export',
+        isActive,
+    },
+};
+
+/** API methods that a module implements; the core class keeps the public method. */
+export type ModuleApiMethod =
+    | 'exportData'
+    | 'downloadExport'
+    | 'getClipboardText'
+    | 'copyToClipboard'
+    | 'cutToClipboard'
+    | 'pasteFromText'
+    | 'pasteFromClipboard'
+    | 'deleteSelectedCells';
+
+const API_REQUIREMENTS: Readonly<Record<ModuleApiMethod, GridModuleExportName>> = {
+    exportData: 'ExportModule',
+    downloadExport: 'ExportModule',
+    getClipboardText: 'ClipboardModule',
+    copyToClipboard: 'ClipboardModule',
+    cutToClipboard: 'ClipboardModule',
+    pasteFromText: 'ClipboardModule',
+    pasteFromClipboard: 'ClipboardModule',
+    deleteSelectedCells: 'ClipboardModule',
+};
+
+const CLIPBOARD_MENU_IDS: ReadonlySet<string> = new Set([
+    'copy',
+    'copy-row',
+    'copy-with-headers',
+    'paste',
+]);
+
+/** Throws when an option of a missing module is active. */
+export function assertModuleOptions(
+    options: Readonly<Record<string, unknown>>,
+    installed: ReadonlySet<string>,
+): void {
+    for (const [key, requirement] of Object.entries(OPTION_REQUIREMENTS)) {
+        if (!installed.has(requirement.moduleName) && requirement.isActive(options[key]))
+            throw new Error(`Grid option "${key}" requires ${requirement.module}`);
+    }
+}
+
+export function missingApiError(method: ModuleApiMethod): Error {
+    return new Error(`${method} requires ${API_REQUIREMENTS[method]}`);
+}
+
+/** The module a reserved body menu id needs, or undefined for ids that are not reserved. */
+export function requiredMenuModule(id: string): GridModuleExportName | undefined {
+    if (CLIPBOARD_MENU_IDS.has(id)) return 'ClipboardModule';
+    return id.startsWith('export-') ? 'ExportModule' : undefined;
+}

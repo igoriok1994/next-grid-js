@@ -1,0 +1,407 @@
+import { createContext, createElement, useContext, useEffect, type ReactElement } from 'react';
+import { flushSync as flushReact } from 'react-dom';
+import { createRoot, type Root } from 'react-dom/client';
+import {
+    createApp,
+    createSSRApp,
+    defineComponent as defineVue,
+    h,
+    inject,
+    nextTick,
+    onMounted,
+    onUnmounted,
+    shallowRef,
+    type App,
+    type VNode,
+} from 'vue';
+import { renderToString as renderVueToString } from 'vue/server-renderer';
+import { flushSync as flushSvelte, mount as mountSvelte, unmount as unmountSvelte } from 'svelte';
+import { writable, type Writable } from 'svelte/store';
+import { Grid, type CellEditorInstance, type CellRendererInstance } from 'next-grid-js/core';
+import { NextGrid as ReactGrid, reactCellEditor, reactCellRenderer } from 'next-grid-react';
+import { NextGrid as VueGrid, vueCellEditor, vueCellRenderer } from 'next-grid-vue';
+import { svelteCellEditor, svelteCellRenderer } from 'next-grid-svelte';
+import 'next-grid-js/styles.css';
+import { counts } from './adapter-counts.ts';
+import SvelteBadge from './SvelteBadge.svelte';
+import SvelteEditor from './SvelteEditor.svelte';
+import SvelteHost from './SvelteHost.svelte';
+import * as fixture from './adapters.ts';
+
+/**
+ * One scenario set for vanilla and every adapter (Phase 9 WP6 Stage B): each driver mounts,
+ * updates and unmounts a grid in `#app` and supplies a renderer and an editor that render the
+ * same markup, so the specs expect the same DOM, state and events from all of them.
+ */
+
+export { counts };
+
+export interface Row {
+    id: string;
+    name: string;
+    score: number;
+}
+
+export const rows = (count = 5, offset = 0): Row[] =>
+    Array.from({ length: count }, (_, index) => ({
+        id: `r${index}`,
+        name: `Name ${index}`,
+        score: (index + offset) * 10,
+    }));
+
+export type Props = Record<string, unknown>;
+type Factory = (params: never) => unknown;
+
+export interface Driver {
+    readonly name: string;
+    /** A cell renderer rendering `<b class="badge" data-theme>` with the cell value. */
+    readonly badge: Factory;
+    /** A cell editor: an `input.score-editor` that commits on Enter or, by itself, on F2. */
+    readonly editor: Factory;
+    mount(props: Props, theme?: string): Promise<void>;
+    /** Changes the props of the mounted component; vanilla has none. */
+    update(props: Props): Promise<void>;
+    unmount(): Promise<void>;
+    grid(): Grid<Row> | null;
+}
+
+const app = (): HTMLElement => document.querySelector<HTMLElement>('#app')!;
+const style = { width: '600px', height: '300px' };
+
+// Leak instrumentation: listeners on window and document, and live observers.
+export const live = { listeners: 0, resizeObservers: 0, mutationObservers: 0 };
+for (const target of [window, document]) {
+    const add = target.addEventListener.bind(target);
+    const remove = target.removeEventListener.bind(target);
+    const keys = new Set<string>();
+    const key = (type: string, listener: unknown, options: unknown): string => {
+        const capture =
+            typeof options === 'boolean' ? options : !!(options as { capture?: boolean })?.capture;
+        return `${type}|${capture}|${listenerId(listener)}`;
+    };
+    target.addEventListener = (type: string, listener: never, options?: never): void => {
+        const id = key(type, listener, options);
+        if (listener && !keys.has(id)) {
+            keys.add(id);
+            live.listeners++;
+        }
+        add(type, listener, options);
+    };
+    target.removeEventListener = (type: string, listener: never, options?: never): void => {
+        const id = key(type, listener, options);
+        if (keys.delete(id)) live.listeners--;
+        remove(type, listener, options);
+    };
+}
+const ids = new WeakMap<object, number>();
+let nextId = 0;
+function listenerId(listener: unknown): number {
+    if (!listener || (typeof listener !== 'object' && typeof listener !== 'function')) return -1;
+    let id = ids.get(listener as object);
+    if (id === undefined) ids.set(listener as object, (id = nextId++));
+    return id;
+}
+for (const [name, field] of [
+    ['ResizeObserver', 'resizeObservers'],
+    ['MutationObserver', 'mutationObservers'],
+] as const) {
+    const Native = window[name] as unknown as new (callback: never) => { disconnect(): void };
+    class Counted extends Native {
+        private counted = false;
+        observe(...args: unknown[]): void {
+            if (!this.counted) {
+                this.counted = true;
+                live[field]++;
+            }
+            (Native.prototype as unknown as { observe(...args: unknown[]): void }).observe.apply(
+                this,
+                args,
+            );
+        }
+        disconnect(): void {
+            if (this.counted) {
+                this.counted = false;
+                live[field]--;
+            }
+            super.disconnect();
+        }
+    }
+    (window as unknown as Record<string, unknown>)[name] = Counted;
+}
+
+// Vanilla: DOM renderer and editor with the same markup.
+let vanillaTheme = 'none';
+const vanillaBadge = (params: {
+    value: unknown;
+    document: Document;
+}): CellRendererInstance<Row> => {
+    counts.mounted++;
+    const element = params.document.createElement('b');
+    element.className = 'badge';
+    element.dataset.theme = vanillaTheme;
+    element.textContent = String(params.value);
+    return {
+        element,
+        update: (next: { value: unknown }): boolean => {
+            element.textContent = String(next.value);
+            return true;
+        },
+        destroy: (): void => void counts.unmounted++,
+    } as never;
+};
+const vanillaEditor = (params: {
+    value: unknown;
+    document: Document;
+    api: { commitEditing(value: unknown): unknown };
+}): CellEditorInstance => {
+    counts.editors++;
+    const input = params.document.createElement('input');
+    input.className = 'score-editor';
+    input.value = String(params.value);
+    let value = params.value;
+    input.addEventListener('input', () => (value = Number(input.value)));
+    input.addEventListener('keydown', (event) => {
+        if (event.key === 'F2') {
+            event.stopPropagation();
+            params.api.commitEditing(value);
+        }
+    });
+    return {
+        element: input,
+        getValue: () => value,
+        focus: () => input.focus(),
+        destroy: () => void counts.editors--,
+    };
+};
+
+let vanillaGrid: Grid<Row> | null = null;
+const vanilla: Driver = {
+    name: 'vanilla',
+    badge: vanillaBadge as Factory,
+    editor: vanillaEditor as Factory,
+    async mount(props, theme = 'none') {
+        vanillaTheme = theme;
+        const container = document.createElement('div');
+        Object.assign(container.style, style);
+        app().append(container);
+        vanillaGrid = new Grid<Row>({ ...props, container } as never);
+    },
+    async update() {
+        throw new Error('A vanilla grid has no props to update');
+    },
+    async unmount() {
+        vanillaGrid?.destroy();
+        vanillaGrid = null;
+        app().replaceChildren();
+    },
+    grid: () => vanillaGrid,
+};
+
+// React.
+const ReactTheme = createContext('none');
+function ReactBadge({ value }: { value: unknown }): ReactElement {
+    const theme = useContext(ReactTheme);
+    useEffect(() => {
+        counts.mounted++;
+        return (): void => void counts.unmounted++;
+    }, []);
+    return createElement('b', { className: 'badge', 'data-theme': theme }, String(value));
+}
+function ReactEditor({
+    value,
+    setValue,
+    commit,
+}: {
+    value: unknown;
+    setValue(value: unknown): void;
+    commit(): void;
+}): ReactElement {
+    useEffect(() => {
+        counts.editors++;
+        return (): void => void counts.editors--;
+    }, []);
+    return createElement('input', {
+        className: 'score-editor',
+        defaultValue: String(value),
+        onChange: (event: { target: { value: string } }) => setValue(Number(event.target.value)),
+        onKeyDown: (event: { key: string; stopPropagation(): void }) => {
+            if (event.key === 'F2') {
+                event.stopPropagation();
+                commit();
+            }
+        },
+    });
+}
+let reactRoot: Root | null = null;
+let reactTheme = 'none';
+const reactRef: { current: Grid<Row> | null } = { current: null };
+const renderReact = (props: Props): void => {
+    flushReact(() =>
+        reactRoot!.render(
+            createElement(
+                ReactTheme.Provider,
+                { value: reactTheme },
+                createElement(ReactGrid as never, { ...props, style, ref: reactRef }),
+            ),
+        ),
+    );
+};
+const react: Driver = {
+    name: 'react',
+    badge: reactCellRenderer(ReactBadge as never) as Factory,
+    editor: reactCellEditor(ReactEditor as never) as Factory,
+    async mount(props, theme = 'none') {
+        reactTheme = theme;
+        reactRoot = createRoot(app());
+        renderReact(props);
+    },
+    async update(props) {
+        renderReact(props);
+    },
+    async unmount() {
+        flushReact(() => reactRoot?.unmount());
+        reactRoot = null;
+    },
+    grid: () => reactRef.current,
+};
+
+// Vue.
+const VueBadge = defineVue({
+    props: ['params'],
+    setup(props) {
+        const theme = inject('theme', 'none');
+        onMounted(() => void counts.mounted++);
+        onUnmounted(() => void counts.unmounted++);
+        return (): VNode =>
+            h('b', { class: 'badge', 'data-theme': theme }, String(props.params.value));
+    },
+});
+const VueEditor = defineVue({
+    props: ['params'],
+    setup(props) {
+        onMounted(() => void counts.editors++);
+        onUnmounted(() => void counts.editors--);
+        return (): VNode =>
+            h('input', {
+                class: 'score-editor',
+                value: String(props.params.value),
+                onInput: (event: Event) =>
+                    props.params.setValue(Number((event.target as HTMLInputElement).value)),
+                onKeydown: (event: KeyboardEvent) => {
+                    if (event.key === 'F2') {
+                        event.stopPropagation();
+                        props.params.commit();
+                    }
+                },
+            });
+    },
+});
+let vueApp: App | null = null;
+const vueProps = shallowRef<Props>({});
+let vueExposed: { grid: Grid<Row> | null } | null = null;
+const vue: Driver = {
+    name: 'vue',
+    badge: vueCellRenderer(VueBadge) as Factory,
+    editor: vueCellEditor(VueEditor) as Factory,
+    async mount(props, theme = 'none') {
+        vueProps.value = props;
+        vueApp = createApp({
+            setup() {
+                return (): VNode =>
+                    h(VueGrid as never, {
+                        ...vueProps.value,
+                        style,
+                        ref: (exposed: unknown) => {
+                            vueExposed = exposed as typeof vueExposed;
+                        },
+                    });
+            },
+        });
+        vueApp.provide('theme', theme);
+        vueApp.mount(app());
+        await nextTick();
+    },
+    async update(props) {
+        vueProps.value = props;
+        await nextTick();
+    },
+    async unmount() {
+        vueApp?.unmount();
+        vueApp = null;
+        await nextTick();
+    },
+    grid: () => vueExposed?.grid ?? null,
+};
+
+// Svelte: the action inside a component, as an application uses it.
+let svelteHost: object | null = null;
+let svelteOptions: Writable<Props> | null = null;
+let svelteGrid: Grid<Row> | null = null;
+const svelte: Driver = {
+    name: 'svelte',
+    badge: svelteCellRenderer(SvelteBadge as never) as Factory,
+    editor: svelteCellEditor(SvelteEditor as never) as Factory,
+    async mount(props, theme = 'none') {
+        svelteOptions = writable(props);
+        svelteHost = mountSvelte(SvelteHost, {
+            target: app(),
+            props: {
+                options: svelteOptions as never,
+                onGrid: (grid: unknown) => (svelteGrid = grid as Grid<Row> | null),
+            },
+            context: new Map([['theme', theme]]),
+        });
+        flushSvelte();
+    },
+    async update(props) {
+        svelteOptions!.set(props);
+        flushSvelte();
+    },
+    async unmount() {
+        if (svelteHost) await unmountSvelte(svelteHost);
+        svelteHost = null;
+        flushSvelte();
+    },
+    grid: () => svelteGrid,
+};
+
+export const drivers: Readonly<Record<string, Driver>> = { vanilla, react, vue, svelte };
+
+/**
+ * Renders a Vue `NextGrid` to a string as a server would, puts the markup in `#app` and hydrates
+ * it; the vue driver's `grid()` and `unmount()` then apply.
+ */
+export async function hydrateVue(props: Props): Promise<string> {
+    const make = (): App =>
+        createSSRApp({
+            setup: () => (): VNode =>
+                h(VueGrid as never, {
+                    ...props,
+                    style,
+                    ref: (exposed: unknown) => {
+                        vueExposed = exposed as typeof vueExposed;
+                    },
+                }),
+        });
+    const html = await renderVueToString(make());
+    app().innerHTML = html;
+    vueApp = make();
+    vueApp.mount(app());
+    await nextTick();
+    return html;
+}
+
+/** Waits for the frameworks' pending renders. */
+export async function settle(): Promise<void> {
+    await nextTick();
+    flushSvelte();
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+}
+
+declare global {
+    interface Window {
+        adapters: typeof import('./adapters.ts');
+    }
+}
+
+window.adapters = fixture;

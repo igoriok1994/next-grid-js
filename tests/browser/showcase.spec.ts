@@ -330,3 +330,28 @@ for (const [story, name, noun, lastId] of scenes) {
         });
     });
 }
+
+test('WP7 theme, density, direction and locale switch on one grid', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(
+        '/iframe.html?id=grid-themes--theme-and-density&viewMode=story&globals=theme:light',
+    );
+    const container = page.locator('.grid-container');
+    await expect(container).toHaveCount(1);
+    await expect(page.getByText('Rows 1-50 of 200')).toBeVisible();
+    await page.getByLabel('Locale', { exact: true }).selectOption('ru');
+    await expect(page.getByText('Строки 1–50 из 200')).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Строк на странице' })).toBeVisible();
+    await page.getByLabel('Density', { exact: true }).selectOption('compact');
+    await expect(container).toHaveClass(/next-grid-density-compact/);
+    await page.getByLabel('Direction', { exact: true }).selectOption('rtl');
+    await expect(container).toHaveAttribute('dir', 'rtl');
+    // Every option survives the remounts the others cause.
+    await expect(page.getByText('Строки 1–50 из 200')).toBeVisible();
+    await expect(container).toHaveClass(/next-grid-density-compact/);
+    await page.getByLabel('Theme', { exact: true }).selectOption('dark');
+    await expect(container).toHaveClass(/next-grid-theme-dark/);
+    await expect(container).toHaveCount(1);
+    expect(errors).toEqual([]);
+});

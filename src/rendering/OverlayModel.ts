@@ -1,3 +1,4 @@
+import { DEFAULT_GRID_TEXT } from '../locale/GridText.ts';
 export type OverlayKind = 'error' | 'loading' | 'processing' | 'empty' | 'noMatch' | 'hidden';
 
 type VisibleOverlayKind = Exclude<OverlayKind, 'hidden'>;
@@ -23,11 +24,11 @@ export type OverlayState =
       }>;
 
 const DEFAULT_MESSAGES: Readonly<Record<VisibleOverlayKind, string>> = Object.freeze({
-    error: 'Unable to display rows',
-    loading: 'Loading rows',
-    processing: 'Updating rows',
-    empty: 'No rows to display',
-    noMatch: 'No matching rows',
+    error: DEFAULT_GRID_TEXT.get('overlayError'),
+    loading: DEFAULT_GRID_TEXT.get('overlayLoading'),
+    processing: DEFAULT_GRID_TEXT.get('overlayProcessing'),
+    empty: DEFAULT_GRID_TEXT.get('overlayEmpty'),
+    noMatch: DEFAULT_GRID_TEXT.get('overlayNoMatch'),
 });
 
 export function resolveOverlayState(input: Readonly<OverlayInput>): OverlayState {
