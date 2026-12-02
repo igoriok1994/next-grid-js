@@ -83,6 +83,8 @@ export interface PreparedColumnDefinitions {
     readonly changed: boolean;
     /** Columns were added, removed or reordered. */
     readonly structural: boolean;
+    /** The column state changes: columns were added, removed or reordered, or widths moved. */
+    readonly stateChanged: boolean;
     /** The source column IDs in the new definition order. */
     readonly columnIds: readonly string[];
     readonly added: readonly string[];
@@ -358,6 +360,8 @@ export class ColumnModel<T extends object> {
         const prepared = Object.freeze({
             changed,
             structural,
+            // In pivot the visible state belongs to the result columns.
+            stateChanged: this.pivotColumns === null && state !== base,
             columnIds: Object.freeze(newIds),
             added: Object.freeze(added),
             removed: Object.freeze(removed),
@@ -858,7 +862,9 @@ export class ColumnModel<T extends object> {
     }
 
     prepareReflow(context: Readonly<ColumnLayoutContext>): PreparedColumnTransaction<T> | null {
-        return this.prepare(this.state, context, true);
+        // Staged definitions are a command, so their pinned widths keep minCenterWidth like
+        // `setColumnWidth`; only a container resize may exceed it.
+        return this.prepare(this.state, context, this.staged === null);
     }
 
     assertCanCommit(change: Readonly<PreparedColumnTransaction<T>>): void {

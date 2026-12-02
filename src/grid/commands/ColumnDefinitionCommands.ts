@@ -106,6 +106,8 @@ export class ColumnDefinitionCommands<T extends object> {
                 (committed.quickFilter !== '' && prepared.structural));
 
         model.stageDefinitions(prepared);
+        // In pivot the sort names result columns.
+        const hasSortColumn = (colId: string): boolean => model.hasVisualColumn(colId);
         let processing: Readonly<GridStateChange> | null = null;
         let selection: Readonly<SelectionChange> | null = null;
         const suspended = this.host.pivotCommands.getSuspended();
@@ -121,7 +123,7 @@ export class ColumnDefinitionCommands<T extends object> {
             // The kept sort and filters must stay valid for the new definitions (a sorted column
             // made unsortable, a filtered one unfilterable or of another type), also when no
             // rows are reprocessed: remote models and display-only changes.
-            this.host.stateModel.preparePatch({ version: 1, sort, filters });
+            this.host.stateModel.preparePatch({ version: 1, sort, filters }, hasSortColumn);
             // A pivot keeps the source sort for its exit.
             for (const item of suspended?.sort ?? [])
                 if (
@@ -134,12 +136,15 @@ export class ColumnDefinitionCommands<T extends object> {
                 if (selection) this.host.selectionModel!.commitPrepared(selection);
             }
             if (reprocess && pruned) {
-                processing = this.host.stateModel.preparePatch({ version: 1, sort, filters });
+                processing = this.host.stateModel.preparePatch(
+                    { version: 1, sort, filters },
+                    hasSortColumn,
+                );
                 if (processing) this.host.stateModel.commitPrepared(processing);
             }
             this.host.pendingDefinitionChange = Object.freeze({
                 previousState,
-                columns: prepared.structural,
+                columns: prepared.stateChanged,
                 processing,
                 selection,
                 endEdit,
@@ -157,11 +162,10 @@ export class ColumnDefinitionCommands<T extends object> {
                 this.host.pivotCommands.replaceSuspended(suspended);
                 if (processing)
                     this.host.stateModel.commitPrepared(
-                        this.host.stateModel.preparePatch({
-                            version: 1,
-                            sort: committed.sort,
-                            filters: committed.filters,
-                        })!,
+                        this.host.stateModel.preparePatch(
+                            { version: 1, sort: committed.sort, filters: committed.filters },
+                            hasSortColumn,
+                        )!,
                     );
                 if (selection)
                     this.host.selectionModel!.commitPrepared(

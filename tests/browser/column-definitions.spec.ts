@@ -574,3 +574,63 @@ test('a remote model refetches when pruning changes its query', async ({ page })
     expect(last!.sort).toEqual([{ colId: 'a', direction: 'asc' }]);
     await expect(cell(page, 0, 'a')).toHaveText('a0');
 });
+
+test('in pivot, a definition change keeps the sort of a result column', async ({ page }) => {
+    await mount(page);
+    const result = await page.evaluate((script) => {
+        const attempt = eval(script) as (run: () => void) => string | null;
+        const { a, b, c } = window.defsColumns;
+        const grid = window.defsGrid;
+        const team = { colId: 'team', key: 'team', name: 'Team' };
+        grid.setColumnDefs([a, b, c, team]);
+        grid.setPivot({
+            pivotColumns: ['team'],
+            rowGroupColumns: ['a'],
+            measures: [{ measureId: 'sum-b', colId: 'b', aggFunc: 'sum' }],
+        });
+        const colId = grid
+            .getColumnState()
+            .columns.map((item: { colId: string }) => item.colId)
+            .find((id: string) => !id.includes('pivotGroup'));
+        grid.setSortModel([{ colId, direction: 'desc' }]);
+        const error = attempt(() => grid.setColumnDefs([{ ...a, name: 'A2' }, b, c, team]));
+        const sorted = grid.getSortModel().map((item: { colId: string }) => item.colId);
+        return { error, kept: sorted.length === 1 && sorted[0] === colId };
+    }, attemptScript);
+    expect(result).toEqual({ error: null, kept: true });
+});
+
+test('a width the new bounds move reports the column state change', async ({ page }) => {
+    await mount(page);
+    const events = await page.evaluate(() => {
+        const { a, b, c } = window.defsColumns;
+        const grid = window.defsGrid;
+        grid.setColumnWidth('a', 100);
+        window.defsFixture.events.length = 0;
+        grid.setColumnDefs([{ ...a, width: 200, minWidth: 150 }, b, c]);
+        return [...window.defsFixture.events];
+    });
+    expect(events.filter((type) => type === 'columnStateChanged')).toHaveLength(1);
+});
+
+test('definitions refuse pinned widths that leave the center below minCenterWidth', async ({
+    page,
+}) => {
+    await mount(page);
+    const result = await page.evaluate((script) => {
+        const attempt = eval(script) as (run: () => void) => string | null;
+        const { a, b, c } = window.defsColumns;
+        const grid = window.defsGrid;
+        grid.setColumnPinned('b', 'start');
+        const before = JSON.stringify(grid.getColumnState());
+        const raised = attempt(() =>
+            grid.setColumnDefs([a, { ...b, width: 4000, minWidth: 4000 }, c]),
+        );
+        const added = attempt(() =>
+            grid.setColumnDefs([a, b, c, { colId: 'd', key: 'a', width: 4000, pinned: 'end' }]),
+        );
+        return { raised, added, unchanged: JSON.stringify(grid.getColumnState()) === before };
+    }, attemptScript);
+    const refused = 'Column pin budget leaves less than minCenterWidth for center';
+    expect(result).toEqual({ raised: refused, added: refused, unchanged: true });
+});

@@ -16,7 +16,7 @@ grid.setColumnDefs(
 
 ## Identity and kept state
 
-A column is identified by its `colId`. A column whose `colId` stays keeps the state the user gave it: width, flex, visibility, pin and position. The state properties of its new definition (`width`, `flex`, `isVisible`, `pinned`) are ignored, so a re-render never undoes a resize. Call `applyColumnState` or `applyColumnStatePatch` to apply them. A kept width that is outside the new `minWidth` or `maxWidth` moves to the nearest bound.
+A column is identified by its `colId`. A column whose `colId` stays keeps the state the user gave it: width, flex, visibility, pin and position. The state properties of its new definition (`width`, `flex`, `isVisible`, `pinned`) are ignored, so a re-render never undoes a resize. Call `applyColumnState` or `applyColumnStatePatch` to apply them. A kept width that is outside the new `minWidth` or `maxWidth` moves to the nearest bound, and `columnStateChanged` reports it.
 
 A new column takes the state of its definition. It is placed after the nearest kept column that precedes it in the new definition order, or first when none does. A removed column leaves the state. `resetColumnState()` resets to the defaults of the new definitions.
 
@@ -50,7 +50,7 @@ Change that configuration first.
 
 While pivot is enabled, only calls that keep the same `colId`s in the same order are accepted. Names, renderers and value functions may still change.
 
-A call whose new definitions are invalid for the current state also throws with nothing changed, for example one that makes a sorted column unsortable.
+A call whose new definitions are invalid for the current state also throws with nothing changed, for example one that makes a sorted column unsortable. Like `setColumnWidth` and `setColumnPinned`, it also throws when its pinned columns would leave the center narrower than `minCenterWidth`; only a smaller container may do that.
 
 ## Events
 
