@@ -86,6 +86,13 @@ export class GridPivotCommands<T extends object> {
     getSuspended(): Readonly<SuspendedGridViewState> | null {
         return this.suspended;
     }
+    /**
+     * Replaces the suspended source columns, so `setColumnDefs` keeps their widths inside new
+     * bounds; it restores the earlier state when the definition change fails.
+     */
+    replaceSuspended(suspended: Readonly<SuspendedGridViewState> | null): void {
+        this.suspended = suspended;
+    }
     getDormantColumns(): readonly Readonly<PivotDormantColumnState>[] {
         return this.dormant;
     }

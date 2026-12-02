@@ -108,13 +108,22 @@ export class ColumnDefinitionCommands<T extends object> {
         model.stageDefinitions(prepared);
         let processing: Readonly<GridStateChange> | null = null;
         let selection: Readonly<SelectionChange> | null = null;
+        const suspended = this.host.pivotCommands.getSuspended();
         try {
+            // A pivot restores the source columns on exit: their widths follow the new bounds.
+            if (suspended) {
+                const columns = model.clampColumnWidths(suspended.columns);
+                if (columns !== suspended.columns)
+                    this.host.pivotCommands.replaceSuspended(
+                        Object.freeze({ ...suspended, columns }),
+                    );
+            }
             // The kept sort and filters must stay valid for the new definitions (a sorted column
             // made unsortable, a filtered one unfilterable or of another type), also when no
             // rows are reprocessed: remote models and display-only changes.
             this.host.stateModel.preparePatch({ version: 1, sort, filters });
             // A pivot keeps the source sort for its exit.
-            for (const item of this.host.pivotCommands.getSuspended()?.sort ?? [])
+            for (const item of suspended?.sort ?? [])
                 if (
                     !removed.has(item.colId) &&
                     model.getColumnById(item.colId)?.isSortable === false
@@ -145,6 +154,7 @@ export class ColumnDefinitionCommands<T extends object> {
         } catch (error) {
             if (model.discardStagedDefinitions()) {
                 groups?.discard();
+                this.host.pivotCommands.replaceSuspended(suspended);
                 if (processing)
                     this.host.stateModel.commitPrepared(
                         this.host.stateModel.preparePatch({

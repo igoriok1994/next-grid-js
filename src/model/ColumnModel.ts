@@ -404,6 +404,11 @@ export class ColumnModel<T extends object> {
         this.layoutStale = true;
     }
 
+    /** The state with every width inside the current columns' minWidth/maxWidth. */
+    clampColumnWidths(state: Readonly<ColumnState>): Readonly<ColumnState> {
+        return clampWidths(state, this.columnsById);
+    }
+
     /** Changes whenever a column definition is replaced; renderers rebind their labels. */
     getDefinitionRevision(): number {
         return this.definitionRevision;

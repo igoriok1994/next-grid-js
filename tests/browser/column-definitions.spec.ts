@@ -247,6 +247,34 @@ test('pivot refuses making its suspended sort column unsortable', async ({ page 
     });
 });
 
+test('in pivot, the suspended source width follows new bounds for the exit', async ({ page }) => {
+    await mount(page);
+    const result = await page.evaluate((script) => {
+        const attempt = eval(script) as (run: () => void) => string | null;
+        const { a, b, c } = window.defsColumns;
+        const grid = window.defsGrid;
+        const team = { colId: 'team', key: 'team', name: 'Team' };
+        grid.setColumnDefs([a, b, c, team]);
+        grid.setColumnWidth('c', 150);
+        grid.setPivot({
+            pivotColumns: ['team'],
+            rowGroupColumns: ['a'],
+            measures: [{ measureId: 'sum-b', colId: 'b', aggFunc: 'sum' }],
+        });
+        grid.setColumnDefs([a, b, { ...c, width: 350, minWidth: 350 }, team]);
+        const suspended = grid
+            .getState()
+            .suspended.columns.columns.find((item: { colId: string }) => item.colId === 'c').width;
+        const roundTrip = attempt(() => grid.applyState(grid.getState()));
+        const exit = attempt(() => grid.setPivot(false));
+        const width = grid
+            .getColumnState()
+            .columns.find((item: { colId: string }) => item.colId === 'c').width;
+        return { suspended, roundTrip, exit, width };
+    }, attemptScript);
+    expect(result).toEqual({ suspended: 350, roundTrip: null, exit: null, width: 350 });
+});
+
 test('a kept width follows new minWidth and maxWidth', async ({ page }) => {
     await mount(page);
     const result = await page.evaluate((script) => {
