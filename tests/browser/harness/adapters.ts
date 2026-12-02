@@ -20,7 +20,7 @@ import { writable, type Writable } from 'svelte/store';
 import { Grid, type CellEditorInstance, type CellRendererInstance } from 'next-grid-js/core';
 import { NextGrid as ReactGrid, reactCellEditor, reactCellRenderer } from 'next-grid-react';
 import { NextGrid as VueGrid, vueCellEditor, vueCellRenderer } from 'next-grid-vue';
-import { svelteCellEditor, svelteCellRenderer } from 'next-grid-svelte';
+import { nextGrid, svelteCellEditor, svelteCellRenderer } from 'next-grid-svelte';
 import 'next-grid-js/styles.css';
 import { counts } from './adapter-counts.ts';
 import SvelteBadge from './SvelteBadge.svelte';
@@ -389,6 +389,31 @@ export async function hydrateVue(props: Props): Promise<string> {
     vueApp.mount(app());
     await nextTick();
     return html;
+}
+
+/**
+ * Runs the Svelte action with an `onGrid` that throws, as Svelte would: it gets no `destroy`
+ * back. Returns the error and the grid markup left in the element.
+ */
+export function svelteActionWithThrowingOnGrid(): { error: string; gridsLeft: number } {
+    const node = document.createElement('div');
+    Object.assign(node.style, style);
+    app().append(node);
+    let error = '';
+    try {
+        nextGrid<Row>(node, {
+            columnDefs: [{ colId: 'name', key: 'name' }],
+            rowData: rows(3),
+            onGrid: (grid) => {
+                if (grid) throw new Error('onGrid failed');
+            },
+        });
+    } catch (thrown) {
+        error = (thrown as Error).message;
+    }
+    const gridsLeft = node.querySelectorAll('.grid-container').length;
+    node.remove();
+    return { error, gridsLeft };
 }
 
 /** Waits for the frameworks' pending renders. */

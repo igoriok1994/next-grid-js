@@ -275,6 +275,11 @@ for (const framework of ADAPTERS) {
     });
 }
 
+test('svelte: the action destroys its grid when onGrid throws', async ({ page }) => {
+    const result = await page.evaluate(() => window.adapters.svelteActionWithThrowingOnGrid());
+    expect(result).toEqual({ error: 'onGrid failed', gridsLeft: 0 });
+});
+
 test('vue: server markup has no grid and hydrates without warnings', async ({ page }) => {
     const messages: string[] = [];
     page.on('console', (message) => {
