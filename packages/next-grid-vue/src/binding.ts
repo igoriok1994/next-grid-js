@@ -151,15 +151,40 @@ const RUNTIME_PROPS = new Set<string>([
 ]);
 
 /**
- * Plain data compares by value, so inline literals (`pivot={{ ... }}`) are no change. Functions,
- * class instances and arrays of rows compare by reference.
+ * Options read at creation whose functions the binding does not wrap: `modules` and
+ * `initialState` are data for the constructor, and the grid keeps texts it resolved through a
+ * `localeText` function, so a new function needs a remount like a new dictionary.
  */
-export function sameValue(a: unknown, b: unknown, depth = 0): boolean {
+const UNWRAPPED_PROPS: ReadonlySet<string> = new Set(['modules', 'initialState', 'localeText']);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+};
+
+function containsFunction(value: unknown, depth = 0): boolean {
+    if (typeof value === 'function') return true;
+    if (depth > 8) return false;
+    if (Array.isArray(value)) return value.some((item) => containsFunction(item, depth + 1));
+    return (
+        isPlainObject(value) &&
+        Object.values(value).some((item) => containsFunction(item, depth + 1))
+    );
+}
+
+/**
+ * Plain data compares by value, so inline literals (`pivot={{ ... }}`) are no change. Functions,
+ * class instances and arrays of rows compare by reference; with `functions`, any two functions
+ * match (the binding calls the latest one).
+ */
+export function sameValue(a: unknown, b: unknown, depth = 0, functions = false): boolean {
     if (Object.is(a, b)) return true;
+    if (functions && typeof a === 'function' && typeof b === 'function') return true;
     if (depth > 8 || typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
     if (Array.isArray(a)) {
         if (!Array.isArray(b) || a.length !== b.length) return false;
-        return a.every((item, index) => sameValue(item, b[index], depth + 1));
+        return a.every((item, index) => sameValue(item, b[index], depth + 1, functions));
     }
     const proto = Object.getPrototypeOf(a);
     if ((proto !== Object.prototype && proto !== null) || Object.getPrototypeOf(b) !== proto)
@@ -173,6 +198,7 @@ export function sameValue(a: unknown, b: unknown, depth = 0): boolean {
                 (a as Record<string, unknown>)[key],
                 (b as Record<string, unknown>)[key],
                 depth + 1,
+                functions,
             ),
     );
 }
@@ -348,8 +374,9 @@ export function applyProps<T extends object>(
             !ELEMENT_PROPS.has(key) &&
             !(key in EVENT_PROPS) &&
             key !== 'rowModelType' &&
-            !(typeof previous[key] === 'function' && typeof next[key] === 'function') &&
-            !sameValue(previous[key], next[key])
+            // The grid calls the latest of a wrapped function, also inside an option object
+            // (`columnMenu={{ getItems }}`), so a new closure is no change.
+            !sameValue(previous[key], next[key], 0, !UNWRAPPED_PROPS.has(key))
         )
             warn(key);
 
@@ -432,10 +459,13 @@ export class GridBinding<T extends object> {
                 }
                 continue;
             }
-            // Callbacks read at construction (`getRowId`, `getFullWidth`, …) call the latest
-            // prop, so an inline function is no change.
+            // Callbacks read at construction (`getRowId`, `getFullWidth`, `columnMenu.getItems`,
+            // …) call the latest prop, so an inline function is no change. Options with a
+            // setter get each new value from `applyProps` instead.
             options[key] =
-                typeof value === 'function' ? this.callback(key, value as Callback) : value;
+                RUNTIME_PROPS.has(key) || UNWRAPPED_PROPS.has(key)
+                    ? value
+                    : this.latest(value, [key], 0);
         }
         options.container = container;
         const previous = constructing;
@@ -481,11 +511,33 @@ export class GridBinding<T extends object> {
         };
     }
 
-    private callback(prop: string, initial: Callback): Callback {
-        return (...args) => {
-            const latest = this.read()[prop];
-            return (typeof latest === 'function' ? (latest as Callback) : initial)(...args);
-        };
+    /**
+     * The value with every function, also in nested plain objects and arrays, replaced by one
+     * that calls the function at the same path of the latest props (the first one when the
+     * path no longer holds a function). Values without functions stay as they are.
+     */
+    private latest(value: unknown, path: readonly (string | number)[], depth: number): unknown {
+        if (typeof value === 'function') {
+            const initial = value as Callback;
+            return (...args: unknown[]): unknown => {
+                let current: unknown = this.read();
+                for (const segment of path)
+                    current =
+                        typeof current === 'object' && current !== null
+                            ? (current as Record<string | number, unknown>)[segment]
+                            : undefined;
+                return (typeof current === 'function' ? (current as Callback) : initial)(...args);
+            };
+        }
+        if (depth > 8 || !containsFunction(value)) return value;
+        if (Array.isArray(value))
+            return value.map((item, index) => this.latest(item, [...path, index], depth + 1));
+        return Object.fromEntries(
+            Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+                key,
+                this.latest(item, [...path, key], depth + 1),
+            ]),
+        );
     }
 
     private warn(prop: string): void {

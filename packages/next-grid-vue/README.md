@@ -83,8 +83,10 @@ Plain objects and arrays in these props compare by value, so inline literals suc
 
 Every other prop is read when the grid is created. Changing it has no effect, and in development
 the adapter warns once per prop. To apply it, remount the grid with a new `key`. Callbacks read at
-creation (`getRowId`, `getFullWidth`, …) always call the latest function, so inline functions are
-fine.
+creation (`getRowId`, `getFullWidth`, and callbacks inside option objects such as
+`columnMenu.getItems` or `detail.renderer`) always call the latest function, so inline functions and
+inline option objects are fine. A `localeText` function is the exception: the grid keeps texts it
+resolved through it, so a new function needs a remount like a new dictionary.
 
 ## API access
 

@@ -91,8 +91,11 @@ Plain objects and arrays in these options compare by value, so inline literals a
 
 Every other option is read when the grid is created. Changing it has no effect, and in
 development the adapter warns once per option. To apply it, recreate the grid, for example inside
-a `{#key}` block. Callbacks read at creation (`getRowId`, `getFullWidth`, …) always call the
-latest function, so inline functions are fine.
+a `{#key}` block. Callbacks read at creation (`getRowId`, `getFullWidth`, and callbacks inside
+option objects such as `columnMenu.getItems` or `detail.renderer`) always call the latest
+function, so inline functions and inline option objects are fine. A `localeText` function is the
+exception: the grid keeps texts it resolved through it, so a new function needs a remount like a
+new dictionary.
 
 ## API access
 

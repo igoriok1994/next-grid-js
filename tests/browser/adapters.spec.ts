@@ -272,6 +272,56 @@ for (const framework of ADAPTERS) {
             expect(warnings.some((text) => text.includes('"rowHeight"'))).toBe(true);
             expect(warnings.some((text) => text.includes('"cellSelection"'))).toBe(true);
         });
+
+        test('callbacks inside option objects call the latest one without warnings', async ({
+            page,
+        }) => {
+            const warnings: string[] = [];
+            page.on('console', (message) => {
+                if (message.type() === 'warning' && message.text().includes('next-grid-'))
+                    warnings.push(message.text());
+            });
+            await page.evaluate(async (framework) => {
+                const f = window.adapters;
+                const driver = f.drivers[framework]!;
+                const props = (name: string): Record<string, unknown> => ({
+                    columnDefs: [{ colId: 'name', key: 'name', name: 'Name' }],
+                    rowData: f.rows(3),
+                    getRowId: (row: { id: string }): string => row.id,
+                    // A new inline object with a new closure on every render.
+                    columnMenu: { getItems: () => [{ name, action: (): void => {} }] },
+                });
+                await driver.mount(props('First'));
+                await driver.update(props('Second'));
+                await driver.update(props('Third'));
+            }, framework);
+            await page.locator('#app [data-column-id="name"] [aria-haspopup="menu"]').click();
+            await expect(page.getByRole('menuitem', { name: 'Third' })).toBeVisible();
+            await expect(page.getByRole('menuitem', { name: 'First' })).toHaveCount(0);
+            expect(warnings).toEqual([]);
+        });
+
+        test('a new localeText function warns like a new dictionary', async ({ page }) => {
+            const warnings: string[] = [];
+            page.on('console', (message) => {
+                if (message.type() === 'warning' && message.text().includes('next-grid-'))
+                    warnings.push(message.text());
+            });
+            await page.evaluate(async (framework) => {
+                const f = window.adapters;
+                const driver = f.drivers[framework]!;
+                const props = (): Record<string, unknown> => ({
+                    columnDefs: [{ colId: 'name', key: 'name', name: 'Name' }],
+                    rowData: f.rows(3),
+                    getRowId: (row: { id: string }): string => row.id,
+                    localeText: (): undefined => undefined,
+                });
+                await driver.mount(props());
+                await driver.update(props());
+            }, framework);
+            await expect.poll(() => warnings.length).toBe(1);
+            expect(warnings[0]).toContain('"localeText"');
+        });
     });
 }
 
