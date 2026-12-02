@@ -55,7 +55,7 @@ const CORE_GRID = "import { Grid } from 'next-grid-js/core';";
 Object.assign(SCENARIOS, {
     'core+ru': [
         `${CORE_GRID}\nimport { ru } from 'next-grid-js/locale/ru';`,
-        `new Grid({ ${BASE}, locale: ru });`,
+        `new Grid({ ${BASE}, localeText: ru });`,
     ],
     'react-base': [
         `${REACT_BASE}\n${CORE_GRID}`,

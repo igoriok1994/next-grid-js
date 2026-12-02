@@ -147,7 +147,7 @@ for (const name of ADAPTERS) {
     const folder = join(consumer, 'node_modules', name);
     if (lstatSync(folder).isSymbolicLink()) throw new Error(`${name} is a link`);
     const files = readdirSync(folder).sort();
-    const expected = ['README.md', 'dist', 'package.json'];
+    const expected = ['LICENSE.txt', 'README.md', 'dist', 'package.json'];
     if (files.join() !== expected.join())
         throw new Error(
             `${name} archive holds ${files.join(', ')}, expected ${expected.join(', ')}`,
