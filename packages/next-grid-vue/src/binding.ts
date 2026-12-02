@@ -195,87 +195,152 @@ function columnIds(defs: unknown): Set<string> {
 const changed = (previous: Props, next: Props, keys: readonly string[]): boolean =>
     keys.some((key) => !sameValue(previous[key], next[key]));
 
+/** The core's pivot column limit when the option is absent. */
+const DEFAULT_PIVOT_COLUMN_LIMIT = 256;
+
+/** One setter call and the props it applies. */
+interface Update {
+    readonly props: readonly string[];
+    readonly run: () => void;
+}
+
+/** What `applyProps` applied: `applied` keeps the earlier value of every prop that failed. */
+export interface AppliedProps {
+    readonly applied: Props;
+    /** The first error a setter threw, when `failed`. */
+    readonly error?: unknown;
+    readonly failed: boolean;
+}
+
 /**
  * Sends the props that changed between two renders to the grid's setters. Props without a
  * setter are reported to `warn` and otherwise ignored: changing them needs a remount.
+ *
+ * Every update runs even when an earlier one throws. A prop whose update threw, or whose change
+ * was refused, keeps its earlier value in `applied`, so comparing the next render with `applied`
+ * tries it again.
  */
 export function applyProps<T extends object>(
     grid: Grid<T>,
     previous: Props,
     next: Props,
     warn: (prop: string) => void,
-): void {
-    if (previous === next) return;
+): AppliedProps {
+    if (previous === next) return { applied: next, failed: false };
     const api = grid as unknown as Record<string, Callback>;
-    const updates: (() => void)[] = [];
+    const updates: Update[] = [];
+    const notApplied = new Set<string>();
 
-    // Data: the source kind is fixed at construction.
-    if (dataMode(previous) !== dataMode(next))
+    // Data: the source kind is fixed at construction. A refused change stays unapplied, so
+    // `previous` keeps describing the source the grid was created with.
+    if (dataMode(previous) !== dataMode(next)) {
         warn(next.rowModelType !== previous.rowModelType ? 'rowModelType' : 'rowSource');
-    else
-        updates.push(() => {
-            if (next.rowData !== previous.rowData) api.setRowData(next.rowData ?? []);
-            if (next.rowSource !== previous.rowSource && next.rowSource !== undefined)
-                api.setRowSource(next.rowSource);
-            if (next.datasource !== previous.datasource && next.datasource !== undefined)
-                api.setRemoteDatasource(next.datasource);
-            if (
-                next.viewportDatasource !== previous.viewportDatasource &&
-                next.viewportDatasource !== undefined
-            )
-                api.setViewportDatasource(next.viewportDatasource);
+        for (const key of [...DATA_PROPS, 'rowModelType']) notApplied.add(key);
+    } else
+        updates.push({
+            props: DATA_PROPS,
+            run: () => {
+                if (next.rowData !== previous.rowData) api.setRowData(next.rowData ?? []);
+                if (next.rowSource !== previous.rowSource && next.rowSource !== undefined)
+                    api.setRowSource(next.rowSource);
+                if (next.datasource !== previous.datasource && next.datasource !== undefined)
+                    api.setRemoteDatasource(next.datasource);
+                if (
+                    next.viewportDatasource !== previous.viewportDatasource &&
+                    next.viewportDatasource !== undefined
+                )
+                    api.setViewportDatasource(next.viewportDatasource);
+            },
         });
 
-    // Configuration that names columns: applied before columns are removed, after they are added.
-    const configuration: (() => void)[] = [];
+    // Configuration that names columns (hierarchy, pivot, spans).
+    const configuration: Update[] = [];
     if (changed(previous, next, HIERARCHY_PROPS))
-        configuration.push(() => {
-            if (next.rowGrouping === undefined && next.treeData === undefined)
-                api.setHierarchyOptions(false);
-            else
-                api.setHierarchyOptions(
-                    Object.fromEntries(
-                        HIERARCHY_PROPS.filter((key) => next[key] !== undefined).map((key) => [
-                            key,
-                            next[key],
-                        ]),
-                    ),
-                );
+        configuration.push({
+            props: HIERARCHY_PROPS,
+            run: () => {
+                if (next.rowGrouping === undefined && next.treeData === undefined)
+                    api.setHierarchyOptions(false);
+                else
+                    api.setHierarchyOptions(
+                        Object.fromEntries(
+                            HIERARCHY_PROPS.filter((key) => next[key] !== undefined).map((key) => [
+                                key,
+                                next[key],
+                            ]),
+                        ),
+                    );
+            },
         });
     if (!sameValue(previous.pivot, next.pivot))
-        configuration.push(() => api.setPivot(next.pivot ?? false));
+        configuration.push({ props: ['pivot'], run: () => api.setPivot(next.pivot ?? false) });
     if (!sameValue(previous.cellSpans, next.cellSpans))
-        configuration.push(() => api.setCellSpans(next.cellSpans ?? []));
+        configuration.push({
+            props: ['cellSpans'],
+            run: () => api.setCellSpans(next.cellSpans ?? []),
+        });
 
-    const columns: (() => void)[] = [];
     if (
         next.columnDefs !== previous.columnDefs ||
         !sameValue(previous.columnGroups, next.columnGroups) ||
         !sameValue(previous.defaultColDef, next.defaultColDef)
-    )
-        columns.push(() => {
-            const options: Record<string, unknown> = {};
-            if (!sameValue(previous.columnGroups, next.columnGroups))
-                options.columnGroups = next.columnGroups ?? [];
-            if (!sameValue(previous.defaultColDef, next.defaultColDef))
-                options.defaultColDef = next.defaultColDef ?? {};
-            api.setColumnDefs(next.columnDefs, options);
+    ) {
+        const options: Record<string, unknown> = {};
+        if (!sameValue(previous.columnGroups, next.columnGroups))
+            options.columnGroups = next.columnGroups ?? [];
+        if (!sameValue(previous.defaultColDef, next.defaultColDef))
+            options.defaultColDef = next.defaultColDef ?? {};
+        const columns = (defs: unknown, columnOptions: Record<string, unknown>): Update => ({
+            props: COLUMN_PROPS,
+            run: () => api.setColumnDefs(defs, columnOptions),
         });
-    const kept = columnIds(next.columnDefs);
-    const removes = [...columnIds(previous.columnDefs)].some((id) => !kept.has(id));
-    updates.push(...(removes ? [...configuration, ...columns] : [...columns, ...configuration]));
+        const before = columnIds(previous.columnDefs);
+        const after = columnIds(next.columnDefs);
+        const removed = Array.isArray(previous.columnDefs)
+            ? (previous.columnDefs as { colId?: string; key?: string }[]).filter((def) => {
+                  const id = def?.colId ?? def?.key;
+                  return typeof id === 'string' && !after.has(id);
+              })
+            : [];
+        const adds = [...after].some((id) => !before.has(id));
+        if (!removed.length) {
+            // New columns exist before the configuration names them.
+            updates.push(columns(next.columnDefs, options), ...configuration);
+        } else if (!adds || !configuration.length) {
+            // The configuration lets go of columns before they are removed.
+            updates.push(...configuration, columns(next.columnDefs, options));
+        } else {
+            // Both: add the new columns while keeping the removed ones, move the configuration,
+            // then remove. So one render can move grouping from column a to a new column b.
+            updates.push(
+                columns([...(next.columnDefs as unknown[]), ...removed], options),
+                ...configuration,
+                columns(next.columnDefs, {}),
+            );
+        }
+    } else updates.push(...configuration);
 
     if (!sameValue(previous.pinnedRows, next.pinnedRows))
-        updates.push(() => {
-            const rows = (next.pinnedRows ?? {}) as { top?: unknown; bottom?: unknown };
-            api.setPinnedRows('top', rows.top ?? []);
-            api.setPinnedRows('bottom', rows.bottom ?? []);
+        updates.push({
+            props: ['pinnedRows'],
+            run: () => {
+                const rows = (next.pinnedRows ?? {}) as { top?: unknown; bottom?: unknown };
+                api.setPinnedRows('top', rows.top ?? []);
+                api.setPinnedRows('bottom', rows.bottom ?? []);
+            },
         });
     if (!sameValue(previous.pinnedTotals, next.pinnedTotals))
-        updates.push(() => api.setPinnedTotals(next.pinnedTotals ?? false));
-    if (next.pivotColumnLimit !== previous.pivotColumnLimit && next.pivotColumnLimit !== undefined)
-        updates.push(() => api.setPivotColumnLimit(next.pivotColumnLimit));
-    if (next.theme !== previous.theme) updates.push(() => api.setTheme(next.theme ?? 'auto'));
+        updates.push({
+            props: ['pinnedTotals'],
+            run: () => api.setPinnedTotals(next.pinnedTotals ?? false),
+        });
+    if (next.pivotColumnLimit !== previous.pivotColumnLimit)
+        updates.push({
+            props: ['pivotColumnLimit'],
+            run: () => api.setPivotColumnLimit(next.pivotColumnLimit ?? DEFAULT_PIVOT_COLUMN_LIMIT),
+        });
+    if (next.theme !== previous.theme)
+        updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
 
     for (const key of new Set([...Object.keys(previous), ...Object.keys(next)]))
         if (
@@ -288,7 +353,23 @@ export function applyProps<T extends object>(
         )
             warn(key);
 
-    for (const update of updates) update();
+    let failed = false;
+    let error: unknown;
+    for (const update of updates)
+        try {
+            update.run();
+        } catch (thrown) {
+            if (!failed) error = thrown;
+            failed = true;
+            for (const key of update.props) notApplied.add(key);
+        }
+
+    if (!notApplied.size) return { applied: next, failed };
+    const applied: Record<string, unknown> = { ...next };
+    for (const key of notApplied)
+        if (previous[key] === undefined) delete applied[key];
+        else applied[key] = previous[key];
+    return failed ? { applied, error, failed } : { applied, failed };
 }
 
 /*
@@ -318,17 +399,20 @@ export class GridBinding<T extends object> {
     private applied: Props | null = null;
     private readonly listening = new Set<string>();
     private readonly warned = new Set<string>();
+    private readonly adapter: string;
+    private readonly remount: string;
+    private readonly read: () => Props;
 
     /**
      * @param adapter The package name used in warnings.
      * @param remount How an application remounts the grid in this framework.
      * @param read The latest props: event and callback wrappers read them when called.
      */
-    constructor(
-        private readonly adapter: string,
-        private readonly remount: string,
-        private readonly read: () => Props,
-    ) {}
+    constructor(adapter: string, remount: string, read: () => Props) {
+        this.adapter = adapter;
+        this.remount = remount;
+        this.read = read;
+    }
 
     get grid(): Grid<T> | null {
         return this.current;
@@ -378,8 +462,9 @@ export class GridBinding<T extends object> {
                 grid.addEventListener(type, this.listener(prop) as never);
                 this.listening.add(prop);
             }
-        this.applied = next;
-        applyProps(grid, previous, next, (prop) => this.warn(prop));
+        const result = applyProps(grid, previous, next, (prop) => this.warn(prop));
+        this.applied = result.applied;
+        if (result.failed) throw result.error;
     }
 
     destroy(): void {
