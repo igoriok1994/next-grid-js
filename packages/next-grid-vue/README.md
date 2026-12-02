@@ -76,6 +76,9 @@ Plain objects and arrays in these props compare by value, so inline literals suc
   make a changed column, and changed value functions rerun sorting and filtering. Column state the
   user changed (width, order, visibility, pins) stays. The rules are in "Updating columns" of the
   next-grid-js documentation.
+- Functions in `rowGrouping`, `treeData` and the value options (`getDataPath`, `keyGetter`,
+  `aggregateFunctions`, …) call the latest prop, so a new closure is no change and does not
+  rebuild the hierarchy. Changing another of these options rebuilds it.
 - A new `rowData` array replaces the rows and starts a new data epoch: cell renderers are
   recreated and the undo history is cleared. Use `applyRowTransaction` through the template ref
   to update rows in place.

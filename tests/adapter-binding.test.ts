@@ -71,8 +71,13 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             limit = next as number;
         }),
         setTheme: record('setTheme'),
-        setColumnDefs: record('setColumnDefs', (defs) => {
+        setColumnDefs: record('setColumnDefs', (defs, options) => {
             const ids = new Set((defs as { colId: string }[]).map((def) => def.colId));
+            const min = (options as { defaultColDef?: { minWidth?: number } } | undefined)
+                ?.defaultColDef?.minWidth;
+            for (const def of defs as { colId: string; width?: number }[])
+                if (min !== undefined && def.width !== undefined && def.width < min)
+                    throw new Error(`Column "${def.colId}" width violates minWidth`);
             if (pivot && [...ids].some((id) => !present.has(id)))
                 throw new Error('Columns cannot be added while pivot is active');
             for (const id of grouped)
@@ -185,8 +190,9 @@ test('one render replaces a column and moves grouping to the new column', () => 
         noWarn,
     );
     assert.equal(result.failed, false, String(result.error));
-    assert.deepEqual(fake.names(), ['setColumnDefs', 'setHierarchyOptions', 'setColumnDefs']);
-    assert.deepEqual(fake.calls[0][1], [b, a], 'the removed column stays until grouping moves');
+    assert.deepEqual(fake.names(), ['setHierarchyOptions', 'setColumnDefs', 'setHierarchyOptions']);
+    assert.deepEqual(fake.calls[0][1], false, 'grouping lets go of the removed column first');
+    assert.deepEqual(fake.calls[1][1], [b], 'the columns change once');
     assert.deepEqual(fake.columns(), ['b']);
     assert.deepEqual(fake.grouped(), ['b']);
 });
@@ -287,4 +293,95 @@ test('pinned rows keep the area that was applied when the other one fails', () =
     const retry = fakeGrid();
     applyProps(retry.grid, result.applied, previous, noWarn);
     assert.deepEqual(retry.pinned(), { top: oldTop });
+});
+
+test('a replacement with a new defaultColDef checks only the new columns', () => {
+    const a = { colId: 'a', width: 100 };
+    const b = { colId: 'b', width: 300 };
+    const fake = fakeGrid(['a']);
+    applyProps(fake.grid, {}, { rowGrouping: { columns: ['a'] } }, noWarn);
+    fake.calls.length = 0;
+
+    const result = applyProps(
+        fake.grid,
+        { columnDefs: [a], rowGrouping: { columns: ['a'] } },
+        { columnDefs: [b], defaultColDef: { minWidth: 200 }, rowGrouping: { columns: ['b'] } },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.columns(), ['b']);
+    assert.deepEqual(fake.grouped(), ['b']);
+});
+
+test('pivot off with replaced columns, and a changed pivot over replaced columns', () => {
+    const [a, b] = [{ colId: 'a' }, { colId: 'b' }];
+    const off = fakeGrid(['a']);
+    applyProps(off.grid, {}, { pivot: { resultColumns: 2 } }, noWarn);
+    off.calls.length = 0;
+    const offResult = applyProps(
+        off.grid,
+        { columnDefs: [a], pivot: { resultColumns: 2 } },
+        { columnDefs: [b] },
+        noWarn,
+    );
+    assert.equal(offResult.failed, false, String(offResult.error));
+    assert.deepEqual(off.names(), ['setPivot', 'setColumnDefs']);
+
+    const changed = fakeGrid(['a']);
+    applyProps(changed.grid, {}, { pivot: { resultColumns: 2 } }, noWarn);
+    changed.calls.length = 0;
+    const changedResult = applyProps(
+        changed.grid,
+        { columnDefs: [a], pivot: { resultColumns: 2 } },
+        { columnDefs: [a, b], pivot: { resultColumns: 3 } },
+        noWarn,
+    );
+    assert.equal(changedResult.failed, false, String(changedResult.error));
+    assert.deepEqual(changed.calls, [
+        ['setPivot', false],
+        ['setColumnDefs', [a, b], {}],
+        ['setPivot', { resultColumns: 3 }],
+    ]);
+});
+
+test('a failed configuration after its release leaves it absent, the columns applied', () => {
+    const [a, b] = [{ colId: 'a' }, { colId: 'b' }];
+    const fake = fakeGrid(['a']);
+    applyProps(fake.grid, {}, { rowGrouping: { columns: ['a'] } }, noWarn);
+    fake.calls.length = 0;
+
+    const result = applyProps(
+        fake.grid,
+        { columnDefs: [a], rowGrouping: { columns: ['a'] } },
+        { columnDefs: [b], rowGrouping: { columns: ['missing'] } },
+        noWarn,
+    );
+    assert.equal(result.failed, true);
+    assert.deepEqual(fake.columns(), ['b']);
+    assert.deepEqual(fake.grouped(), []);
+    assert.deepEqual(result.applied.columnDefs, [b]);
+    assert.equal('rowGrouping' in result.applied, false, 'the grid holds no grouping');
+});
+
+test('a new closure in the hierarchy options is no change and the grid calls the latest', () => {
+    const fake = fakeGrid();
+    const applied = applyProps(
+        fake.grid,
+        { treeData: { getDataPath: (row: { path: string[] }) => row.path } },
+        { treeData: { getDataPath: (row: { path: string[] }) => row.path } },
+        noWarn,
+    );
+    assert.deepEqual(fake.calls, []);
+    assert.equal(applied.failed, false);
+
+    let props: Props = { treeData: { getDataPath: (): string[] => ['first'] } };
+    const binding = new GridBinding<object>('test', 'remount', () => props);
+    Object.assign(binding, { current: fake.grid, applied: props });
+    props = { treeData: { getDataPath: (): string[] => ['second'] }, grandTotal: true };
+    binding.update();
+    const options = fake.calls.at(-1)![1] as { treeData: { getDataPath(): string[] } };
+    props = { treeData: { getDataPath: (): string[] => ['third'] }, grandTotal: true };
+    binding.update();
+    assert.deepEqual(fake.names(), ['setHierarchyOptions'], 'the new closure is no change');
+    assert.deepEqual(options.treeData.getDataPath(), ['third']);
 });

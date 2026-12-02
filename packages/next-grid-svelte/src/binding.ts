@@ -135,6 +135,8 @@ const HIERARCHY_PROPS = [
     'defaultExpandedDepth',
     'aggregateFormatter',
 ] as const;
+/** Runtime options whose functions call the latest prop, like options read at creation. */
+const LATEST_RUNTIME_PROPS: ReadonlySet<string> = new Set(HIERARCHY_PROPS);
 const DATA_PROPS = ['rowData', 'rowSource', 'datasource', 'viewportDatasource'] as const;
 const RUNTIME_PROPS = new Set<string>([
     ...COLUMN_PROPS,
@@ -218,8 +220,12 @@ function columnIds(defs: unknown): Set<string> {
     return ids;
 }
 
-const changed = (previous: Props, next: Props, keys: readonly string[]): boolean =>
-    keys.some((key) => !sameValue(previous[key], next[key]));
+const changed = (
+    previous: Props,
+    next: Props,
+    keys: readonly string[],
+    functions = false,
+): boolean => keys.some((key) => !sameValue(previous[key], next[key], 0, functions));
 
 /** The core's pivot column limit when the option is absent. */
 const DEFAULT_PIVOT_COLUMN_LIMIT = 256;
@@ -228,6 +234,13 @@ const DEFAULT_PIVOT_COLUMN_LIMIT = 256;
 interface Update {
     readonly props: readonly string[];
     readonly run: () => void;
+    /**
+     * Lets go of the columns the earlier value names (`setHierarchyOptions(false)`, ...). After a
+     * successful release the grid holds none of its props until `run` succeeds.
+     */
+    readonly release?: () => void;
+    /** This call is the release of its props. */
+    readonly releasing?: boolean;
 }
 
 /** What `applyProps` applied: `applied` keeps the earlier value of every prop that failed. */
@@ -251,6 +264,7 @@ export function applyProps<T extends object>(
     previous: Props,
     next: Props,
     warn: (prop: string) => void,
+    latest: (value: unknown, prop: string) => unknown = (value) => value,
 ): AppliedProps {
     if (previous === next) return { applied: next, failed: false };
     const api = grid as unknown as Record<string, Callback>;
@@ -292,11 +306,16 @@ export function applyProps<T extends object>(
     const pivotOff = pivotChanged && !next.pivot;
     if (pivotOff) updates.unshift({ props: ['pivot'], run: () => api.setPivot(false) });
 
-    // Configuration that names columns (hierarchy, pivot, spans).
+    // Configuration that names columns (hierarchy, pivot, spans). Functions in the hierarchy
+    // options call the latest prop, so an inline `getDataPath` or `keyGetter` is no change.
     const configuration: Update[] = [];
-    if (changed(previous, next, HIERARCHY_PROPS))
+    if (changed(previous, next, HIERARCHY_PROPS, true))
         configuration.push({
             props: HIERARCHY_PROPS,
+            release:
+                previous.rowGrouping !== undefined || previous.treeData !== undefined
+                    ? (): unknown => api.setHierarchyOptions(false)
+                    : undefined,
             run: () => {
                 if (next.rowGrouping === undefined && next.treeData === undefined)
                     api.setHierarchyOptions(false);
@@ -305,17 +324,27 @@ export function applyProps<T extends object>(
                         Object.fromEntries(
                             HIERARCHY_PROPS.filter((key) => next[key] !== undefined).map((key) => [
                                 key,
-                                next[key],
+                                latest(next[key], key),
                             ]),
                         ),
                     );
             },
         });
+    // An active pivot refuses column changes until it is released.
+    const pivotRelease = pivotChanged && !pivotOff && Boolean(previous.pivot);
     if (pivotChanged && !pivotOff)
-        configuration.push({ props: ['pivot'], run: () => api.setPivot(next.pivot) });
+        configuration.push({
+            props: ['pivot'],
+            release: previous.pivot ? (): unknown => api.setPivot(false) : undefined,
+            run: () => api.setPivot(next.pivot),
+        });
     if (!sameValue(previous.cellSpans, next.cellSpans))
         configuration.push({
             props: ['cellSpans'],
+            release:
+                Array.isArray(previous.cellSpans) && previous.cellSpans.length
+                    ? (): unknown => api.setCellSpans([])
+                    : undefined,
             run: () => api.setCellSpans(next.cellSpans ?? []),
         });
 
@@ -329,33 +358,28 @@ export function applyProps<T extends object>(
             options.columnGroups = next.columnGroups ?? [];
         if (!sameValue(previous.defaultColDef, next.defaultColDef))
             options.defaultColDef = next.defaultColDef ?? {};
-        const columns = (defs: unknown, columnOptions: Record<string, unknown>): Update => ({
+        const columns: Update = {
             props: COLUMN_PROPS,
-            run: () => api.setColumnDefs(defs, columnOptions),
-        });
+            run: () => api.setColumnDefs(next.columnDefs, options),
+        };
         const before = columnIds(previous.columnDefs);
         const after = columnIds(next.columnDefs);
-        const removed = Array.isArray(previous.columnDefs)
-            ? (previous.columnDefs as { colId?: string; key?: string }[]).filter((def) => {
-                  const id = def?.colId ?? def?.key;
-                  return typeof id === 'string' && !after.has(id);
-              })
-            : [];
+        const removes = [...before].some((id) => !after.has(id));
         const adds = [...after].some((id) => !before.has(id));
-        if (!removed.length) {
+        if ((adds || removes) && pivotRelease) {
+            // An active pivot refuses the change: it is released first and set again after.
+            updates.push(...releases(configuration), columns, ...configuration);
+        } else if (!removes) {
             // New columns exist before the configuration names them.
-            updates.push(columns(next.columnDefs, options), ...configuration);
+            updates.push(columns, ...configuration);
         } else if (!adds || !configuration.length) {
             // The configuration lets go of columns before they are removed.
-            updates.push(...configuration, columns(next.columnDefs, options));
+            updates.push(...configuration, columns);
         } else {
-            // Both: add the new columns while keeping the removed ones, move the configuration,
-            // then remove. So one render can move grouping from column a to a new column b.
-            updates.push(
-                columns([...(next.columnDefs as unknown[]), ...removed], options),
-                ...configuration,
-                columns(next.columnDefs, {}),
-            );
+            // Both: the earlier configuration lets go of the removed columns, the columns change
+            // once, and the new configuration names the new ones. So one render can move
+            // grouping from column a to a new column b.
+            updates.push(...releases(configuration), columns, ...configuration);
         }
     } else updates.push(...configuration);
 
@@ -397,21 +421,27 @@ export function applyProps<T extends object>(
         )
             warn(key);
 
+    // What the grid holds for each prop: the earlier value until an update succeeds, nothing
+    // after a release, the next value after the update.
+    const held = new Map<string, 'previous' | 'released' | 'next'>();
     let failed = false;
     let error: unknown;
-    for (const update of updates)
+    for (const update of updates) {
+        for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
         try {
             update.run();
+            for (const key of update.props) held.set(key, update.releasing ? 'released' : 'next');
         } catch (thrown) {
             if (!failed) error = thrown;
             failed = true;
-            for (const key of update.props) notApplied.add(key);
         }
+    }
+    for (const [key, state] of held) if (state !== 'next') notApplied.add(key);
 
     if (!notApplied.size) return { applied: next, failed };
     const applied: Record<string, unknown> = { ...next };
     for (const key of notApplied)
-        if (previous[key] === undefined) delete applied[key];
+        if (held.get(key) === 'released' || previous[key] === undefined) delete applied[key];
         else applied[key] = previous[key];
     // The pinned areas that were applied before one failed.
     if (notApplied.has('pinnedRows') && pinnedRows)
@@ -419,6 +449,13 @@ export function applyProps<T extends object>(
             applied.pinnedRows = previous.pinnedRows;
         else applied.pinnedRows = pinnedRows;
     return failed ? { applied, error, failed } : { applied, failed };
+}
+
+/** The releases of the configuration that has one, as updates of their own. */
+function releases(configuration: readonly Update[]): Update[] {
+    return configuration.flatMap((update) =>
+        update.release ? [{ props: update.props, run: update.release, releasing: true }] : [],
+    );
 }
 
 /*
@@ -485,7 +522,8 @@ export class GridBinding<T extends object> {
             // …) call the latest prop, so an inline function is no change. Options with a
             // setter get each new value from `applyProps` instead.
             options[key] =
-                RUNTIME_PROPS.has(key) || UNWRAPPED_PROPS.has(key)
+                (RUNTIME_PROPS.has(key) && !LATEST_RUNTIME_PROPS.has(key)) ||
+                UNWRAPPED_PROPS.has(key)
                     ? value
                     : this.latest(value, [key], 0);
         }
@@ -514,7 +552,13 @@ export class GridBinding<T extends object> {
                 grid.addEventListener(type, this.listener(prop) as never);
                 this.listening.add(prop);
             }
-        const result = applyProps(grid, previous, next, (prop) => this.warn(prop));
+        const result = applyProps(
+            grid,
+            previous,
+            next,
+            (prop) => this.warn(prop),
+            (value, prop) => this.latest(value, [prop], 0),
+        );
         this.applied = result.applied;
         if (result.failed) throw result.error;
     }

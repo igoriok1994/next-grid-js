@@ -11,9 +11,6 @@ import { hostOf as findHost } from './binding.js';
 
 /** What the components of one grid share: the application context they mount with. */
 export class MountHost {
-    /** Mounted components; `destroy` of the grid unmounts each through its renderer. */
-    readonly mounted = new Set<object>();
-
     constructor(public context: Map<unknown, unknown> | undefined) {}
 }
 
@@ -80,17 +77,13 @@ function rendererFactory<P extends { readonly api: object; readonly document: Do
             props: { params: store },
             context: host.context,
         });
-        host.mounted.add(instance);
         return {
             element,
             update: (next: P): boolean => {
                 store.set(next);
                 return true;
             },
-            destroy: (): void => {
-                host.mounted.delete(instance);
-                void unmount(instance);
-            },
+            destroy: (): void => void unmount(instance),
         };
     };
     cache.set(component, factory);
@@ -144,16 +137,12 @@ export function svelteCellEditor<T extends object>(
             props: { params: editorParams },
             context: host.context,
         });
-        host.mounted.add(instance);
         return {
             element,
             getValue: () => value,
             // `mount` renders the markup synchronously.
             focus: (): void => element.querySelector<HTMLElement>(FOCUSABLE)?.focus(),
-            destroy: (): void => {
-                host.mounted.delete(instance);
-                void unmount(instance);
-            },
+            destroy: (): void => void unmount(instance),
         };
     };
     editorFactories.set(component as AnyComponent, factory);
