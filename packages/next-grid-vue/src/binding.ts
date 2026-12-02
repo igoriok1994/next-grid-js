@@ -279,6 +279,19 @@ export function applyProps<T extends object>(
             },
         });
 
+    // A raised pivot limit comes before the schema that needs it, and turning pivot off before
+    // the column changes an active pivot refuses. A lowered limit waits for the narrower schema.
+    const previousLimit = previous.pivotColumnLimit ?? DEFAULT_PIVOT_COLUMN_LIMIT;
+    const nextLimit = next.pivotColumnLimit ?? DEFAULT_PIVOT_COLUMN_LIMIT;
+    const limit: Update | null =
+        next.pivotColumnLimit !== previous.pivotColumnLimit
+            ? { props: ['pivotColumnLimit'], run: () => api.setPivotColumnLimit(nextLimit) }
+            : null;
+    if (limit && nextLimit >= previousLimit) updates.unshift(limit);
+    const pivotChanged = !sameValue(previous.pivot, next.pivot);
+    const pivotOff = pivotChanged && !next.pivot;
+    if (pivotOff) updates.unshift({ props: ['pivot'], run: () => api.setPivot(false) });
+
     // Configuration that names columns (hierarchy, pivot, spans).
     const configuration: Update[] = [];
     if (changed(previous, next, HIERARCHY_PROPS))
@@ -298,8 +311,8 @@ export function applyProps<T extends object>(
                     );
             },
         });
-    if (!sameValue(previous.pivot, next.pivot))
-        configuration.push({ props: ['pivot'], run: () => api.setPivot(next.pivot ?? false) });
+    if (pivotChanged && !pivotOff)
+        configuration.push({ props: ['pivot'], run: () => api.setPivot(next.pivot) });
     if (!sameValue(previous.cellSpans, next.cellSpans))
         configuration.push({
             props: ['cellSpans'],
@@ -346,13 +359,21 @@ export function applyProps<T extends object>(
         }
     } else updates.push(...configuration);
 
+    // Each area is its own call: an area that was applied before the other failed is recorded.
+    let pinnedRows: Record<string, unknown> | null = null;
     if (!sameValue(previous.pinnedRows, next.pinnedRows))
         updates.push({
             props: ['pinnedRows'],
             run: () => {
-                const rows = (next.pinnedRows ?? {}) as { top?: unknown; bottom?: unknown };
-                api.setPinnedRows('top', rows.top ?? []);
-                api.setPinnedRows('bottom', rows.bottom ?? []);
+                const before = (previous.pinnedRows ?? {}) as Record<string, unknown>;
+                const after = (next.pinnedRows ?? {}) as Record<string, unknown>;
+                pinnedRows = { ...before };
+                for (const area of ['top', 'bottom'])
+                    if (!sameValue(before[area], after[area])) {
+                        api.setPinnedRows(area, after[area] ?? []);
+                        if (after[area] === undefined) delete pinnedRows[area];
+                        else pinnedRows[area] = after[area];
+                    }
             },
         });
     if (!sameValue(previous.pinnedTotals, next.pinnedTotals))
@@ -360,11 +381,7 @@ export function applyProps<T extends object>(
             props: ['pinnedTotals'],
             run: () => api.setPinnedTotals(next.pinnedTotals ?? false),
         });
-    if (next.pivotColumnLimit !== previous.pivotColumnLimit)
-        updates.push({
-            props: ['pivotColumnLimit'],
-            run: () => api.setPivotColumnLimit(next.pivotColumnLimit ?? DEFAULT_PIVOT_COLUMN_LIMIT),
-        });
+    if (limit && nextLimit < previousLimit) updates.push(limit);
     if (next.theme !== previous.theme)
         updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
 
@@ -396,6 +413,11 @@ export function applyProps<T extends object>(
     for (const key of notApplied)
         if (previous[key] === undefined) delete applied[key];
         else applied[key] = previous[key];
+    // The pinned areas that were applied before one failed.
+    if (notApplied.has('pinnedRows') && pinnedRows)
+        if (sameValue(pinnedRows, previous.pinnedRows ?? {}))
+            applied.pinnedRows = previous.pinnedRows;
+        else applied.pinnedRows = pinnedRows;
     return failed ? { applied, error, failed } : { applied, failed };
 }
 

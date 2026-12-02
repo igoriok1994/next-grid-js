@@ -27,6 +27,7 @@ interface FakeGrid {
     names(): string[];
     columns(): string[];
     grouped(): string[];
+    pinned(): Record<string, unknown>;
 }
 
 /**
@@ -37,6 +38,9 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
     const calls: Call[] = [];
     let present = new Set(columns);
     let grouped: string[] = [];
+    let pivot = false;
+    let limit = 256;
+    const pinned: Record<string, unknown> = {};
     const record =
         (name: string, run?: (...args: unknown[]) => void) =>
         (...args: unknown[]): void => {
@@ -49,14 +53,28 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         setRowSource: record('setRowSource'),
         setRemoteDatasource: record('setRemoteDatasource'),
         setViewportDatasource: record('setViewportDatasource'),
-        setPivot: record('setPivot'),
+        // The fake's pivot options name their schema width: `{ resultColumns }`.
+        setPivot: record('setPivot', (options) => {
+            const width = (options as { resultColumns?: number } | false) || null;
+            if (width && (width.resultColumns ?? 0) > limit)
+                throw new Error('Pivot schema exceeds the column limit');
+            pivot = options !== false;
+        }),
         setCellSpans: record('setCellSpans'),
-        setPinnedRows: record('setPinnedRows'),
+        setPinnedRows: record('setPinnedRows', (area, rows) => {
+            if (failing.has(`setPinnedRows:${String(area)}`))
+                throw new Error(`setPinnedRows ${String(area)} failed`);
+            pinned[area as string] = rows;
+        }),
         setPinnedTotals: record('setPinnedTotals'),
-        setPivotColumnLimit: record('setPivotColumnLimit'),
+        setPivotColumnLimit: record('setPivotColumnLimit', (next) => {
+            limit = next as number;
+        }),
         setTheme: record('setTheme'),
         setColumnDefs: record('setColumnDefs', (defs) => {
             const ids = new Set((defs as { colId: string }[]).map((def) => def.colId));
+            if (pivot && [...ids].some((id) => !present.has(id)))
+                throw new Error('Columns cannot be added while pivot is active');
             for (const id of grouped)
                 if (!ids.has(id)) throw new Error(`Column "${id}" is used by row grouping`);
             present = ids;
@@ -79,6 +97,7 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         names: () => calls.map(([name]) => name),
         columns: () => [...present],
         grouped: () => grouped,
+        pinned: () => ({ ...pinned }),
     };
 }
 
@@ -201,4 +220,71 @@ test('removing pivotColumnLimit restores the core default', () => {
     const fake = fakeGrid();
     applyProps(fake.grid, { pivotColumnLimit: 15 }, {}, noWarn);
     assert.deepEqual(fake.calls, [['setPivotColumnLimit', 256]]);
+});
+
+test('turning pivot off comes before the columns it kept from changing', () => {
+    const [a, b] = [{ colId: 'a' }, { colId: 'b' }];
+    const fake = fakeGrid(['a']);
+    applyProps(fake.grid, {}, { pivot: { resultColumns: 2 } }, noWarn);
+    fake.calls.length = 0;
+
+    const result = applyProps(
+        fake.grid,
+        { columnDefs: [a], pivot: { resultColumns: 2 } },
+        { columnDefs: [a, b] },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.names(), ['setPivot', 'setColumnDefs']);
+    assert.deepEqual(fake.columns(), ['a', 'b']);
+});
+
+test('a raised pivotColumnLimit comes before the pivot that needs it, a lowered one after', () => {
+    const raising = fakeGrid();
+    const raised = applyProps(
+        raising.grid,
+        {},
+        { pivot: { resultColumns: 300 }, pivotColumnLimit: 400 },
+        noWarn,
+    );
+    assert.equal(raised.failed, false, String(raised.error));
+    assert.deepEqual(raising.names(), ['setPivotColumnLimit', 'setPivot']);
+
+    const lowering = fakeGrid();
+    applyProps(lowering.grid, {}, { pivotColumnLimit: 400 }, noWarn);
+    applyProps(lowering.grid, {}, { pivot: { resultColumns: 300 } }, noWarn);
+    lowering.calls.length = 0;
+    const lowered = applyProps(
+        lowering.grid,
+        { pivot: { resultColumns: 300 }, pivotColumnLimit: 400 },
+        { pivot: { resultColumns: 10 }, pivotColumnLimit: 20 },
+        noWarn,
+    );
+    assert.equal(lowered.failed, false, String(lowered.error));
+    assert.deepEqual(lowering.names(), ['setPivot', 'setPivotColumnLimit']);
+});
+
+test('pinned rows keep the area that was applied when the other one fails', () => {
+    const [oldTop, newTop, oldBottom, newBottom] = [
+        [{ id: 1 }],
+        [{ id: 2 }],
+        [{ id: 3 }],
+        [{ id: 4 }],
+    ];
+    const fake = fakeGrid([], new Set(['setPinnedRows:bottom']));
+    const previous: Props = { pinnedRows: { top: oldTop, bottom: oldBottom } };
+    const result = applyProps(
+        fake.grid,
+        previous,
+        { pinnedRows: { top: newTop, bottom: newBottom } },
+        noWarn,
+    );
+    assert.equal(result.failed, true);
+    assert.deepEqual(fake.pinned(), { top: newTop });
+    assert.deepEqual(result.applied.pinnedRows, { top: newTop, bottom: oldBottom });
+
+    // Going back to the earlier props restores the top area.
+    const retry = fakeGrid();
+    applyProps(retry.grid, result.applied, previous, noWarn);
+    assert.deepEqual(retry.pinned(), { top: oldTop });
 });
