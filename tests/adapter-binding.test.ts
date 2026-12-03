@@ -836,3 +836,49 @@ test('a callback error is reported once, also when another prop changes with it'
     assert.equal(calls, 1, 'the failed rows are not set again in the same update');
     assert.equal(result.applied.rowData, start.rowData);
 });
+
+test('leaving pivot when a pinned row or the group total moves to the other area', () => {
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const start = {
+        rowData: [{ group: 1 }],
+        pinnedTotals: { group: 'bottom', placement: 'move' },
+        pinnedRows: { bottom: bottom(99) },
+    };
+    const inPivot = { ...start, pivot: { resultColumns: 2 }, pinnedRows: { bottom: bottom(100) } };
+    const setup = (): FakeGrid => {
+        const fake = fakeGrid();
+        applyProps(fake.grid, {}, start, noWarn);
+        applyProps(fake.grid, start, inPivot, noWarn);
+        fake.calls.length = 0;
+        return fake;
+    };
+
+    const moved = setup();
+    const movedNext = { ...start, pinnedRows: { top: bottom(1), bottom: bottom(99) } };
+    const movedResult = applyProps(moved.grid, inPivot, movedNext, noWarn);
+    assert.equal(movedResult.failed, false, String(movedResult.error));
+    assert.deepEqual(movedResult.applied, movedNext);
+    assert.equal((moved.pinned().top as unknown[]).length, 1);
+    assert.equal((moved.pinned().bottom as unknown[]).length, 99);
+
+    const total = setup();
+    const totalNext = {
+        ...start,
+        pinnedTotals: { group: 'top', placement: 'move' },
+        pinnedRows: inPivot.pinnedRows,
+    };
+    const totalResult = applyProps(total.grid, inPivot, totalNext, noWarn);
+    assert.equal(totalResult.failed, false, String(totalResult.error));
+    assert.deepEqual(totalResult.applied, totalNext);
+});
+
+test('a pinned area that grows fails alone after an area that shrank', () => {
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const previous = { pinnedRows: { bottom: bottom(3) } };
+    const next = { pinnedRows: { top: bottom(1), bottom: bottom(2) } };
+    const fake = fakeGrid([], new Set(['setPinnedRows:top']));
+    applyProps(fake.grid, {}, previous, noWarn);
+    const result = applyProps(fake.grid, previous, next, noWarn);
+    assert.equal(result.failed, true);
+    assert.deepEqual(result.applied, { pinnedRows: { bottom: next.pinnedRows.bottom } });
+});

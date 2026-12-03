@@ -237,6 +237,8 @@ const changed = (
     functions = false,
 ): boolean => keys.some((key) => !sameValue(previous[key], next[key], 0, functions));
 
+const PINNED_AREAS = ['top', 'bottom'] as const;
+
 /** The core's pivot column limit when the option is absent. */
 const DEFAULT_PIVOT_COLUMN_LIMIT = 256;
 
@@ -310,18 +312,24 @@ export function applyProps<T extends object>(
 
     // A pinned total takes a place of its region's 100, and new rows, a new grouping or new
     // column values (a grouped column's `valueGetter`, also under a grouping set through the
-    // grid) can add group totals, as can leaving pivot. Totals turned off let go of their places
+    // grid) can add group totals, and leaving pivot shows them again. Totals turned off let go of their places
     // first. When two of the totals, the pinned rows, the rows, the hierarchy and the columns
     // change together, the totals let go first too and are set again after the pinned rows.
     const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
     const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
     const columnsChanged = next.columnDefs !== previous.columnDefs;
+    const pivotLeft = Boolean(previous.pivot) && !next.pivot;
     const totalsReleasedFirst =
         Boolean(previous.pinnedTotals) &&
         (!next.pinnedTotals ||
-            [totalsChanged, rowsChanged, dataChanged, hierarchyChanged, columnsChanged].filter(
-                Boolean,
-            ).length >= 2);
+            [
+                totalsChanged,
+                rowsChanged,
+                dataChanged,
+                hierarchyChanged,
+                columnsChanged,
+                pivotLeft,
+            ].filter(Boolean).length >= 2);
 
     // A raised pivot limit comes before the schema that needs it, and turning pivot off before
     // the column changes an active pivot refuses. A lowered limit waits for the narrower schema.
@@ -435,34 +443,38 @@ export function applyProps<T extends object>(
     } else updates.push(...configuration);
 
     // Each area is its own call: an area that was applied before the other failed is recorded.
-    let pinnedRows: Record<string, unknown> | null = null;
-    const pinnedRowsUpdate: Update | null = rowsChanged
-        ? {
-              props: ['pinnedRows'],
-              run: (): void => {
-                  const before = (previous.pinnedRows ?? {}) as Record<string, unknown>;
-                  const after = (next.pinnedRows ?? {}) as Record<string, unknown>;
-                  pinnedRows = { ...before };
-                  for (const area of ['top', 'bottom'])
-                      if (!sameValue(before[area], after[area])) {
-                          api.setPinnedRows(area, after[area] ?? []);
-                          if (after[area] === undefined) delete pinnedRows[area];
-                          else pinnedRows[area] = after[area];
-                      }
-              },
-          }
-        : null;
     // Fewer pinned rows are never refused, and their places can be what leaving pivot, new rows
-    // or new columns need: when no area grows, they go first, after the totals that let go.
-    const count = (rows: unknown, area: string): number => {
-        const value = (rows as Record<string, unknown> | undefined)?.[area];
+    // or new columns need: an area that shrinks goes first, after the totals that let go, and an
+    // area that grows after the rest. So a row can move from one area to the other.
+    let pinnedRows: Record<string, unknown> | null = null;
+    const pinsBefore = (previous.pinnedRows ?? {}) as Record<string, unknown>;
+    const pinsAfter = (next.pinnedRows ?? {}) as Record<string, unknown>;
+    const setAreas = (areas: readonly string[]): void => {
+        pinnedRows ??= { ...pinsBefore };
+        for (const area of areas) {
+            api.setPinnedRows(area, pinsAfter[area] ?? []);
+            if (pinsAfter[area] === undefined) delete pinnedRows[area];
+            else pinnedRows[area] = pinsAfter[area];
+        }
+    };
+    const count = (rows: Record<string, unknown>, area: string): number => {
+        const value = rows[area];
         return Array.isArray(value) ? value.length : value === undefined ? 0 : Infinity;
     };
-    const rowsFreed = ['top', 'bottom'].every(
-        (area) => count(next.pinnedRows, area) <= count(previous.pinnedRows, area),
+    const changedAreas = rowsChanged
+        ? PINNED_AREAS.filter((area) => !sameValue(pinsBefore[area], pinsAfter[area]))
+        : [];
+    const shrinking = changedAreas.filter(
+        (area) => count(pinsAfter, area) <= count(pinsBefore, area),
     );
-    if (pinnedRowsUpdate && rowsFreed) updates.unshift(pinnedRowsUpdate);
-    else if (pinnedRowsUpdate) updates.push(pinnedRowsUpdate);
+    const growing = changedAreas.filter((area) => !shrinking.includes(area));
+    if (growing.length) updates.push({ props: ['pinnedRows'], run: () => setAreas(growing) });
+    if (shrinking.length)
+        updates.unshift({
+            props: ['pinnedRows'],
+            run: () => setAreas(shrinking),
+            releasing: growing.length > 0,
+        });
     if (totalsReleasedFirst)
         updates.unshift({
             props: ['pinnedTotals'],
@@ -506,6 +518,10 @@ export function applyProps<T extends object>(
         }
     }
     for (const [key, state] of held) if (state !== 'next') notApplied.add(key);
+    // A growing area can succeed after a shrinking one failed.
+    const pins: Record<string, unknown> | null = pinnedRows;
+    if (pins && PINNED_AREAS.some((area) => !sameValue(pins[area], pinsAfter[area])))
+        notApplied.add('pinnedRows');
 
     if (!notApplied.size) return { applied: next, failed };
     const applied: Record<string, unknown> = { ...next };
