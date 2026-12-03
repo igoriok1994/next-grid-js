@@ -70,7 +70,7 @@ const component = defineComponent({
             }
             return values;
         };
-        // A snapshot per render keeps the comparison with the previous render exact.
+        // A snapshot per change keeps the comparison with the previous props exact.
         let snapshot = read();
         const binding = new GridBinding<object>(
             'next-grid-vue',
