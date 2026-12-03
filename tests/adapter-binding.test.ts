@@ -37,6 +37,11 @@ interface FakeGrid {
 function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set()): FakeGrid {
     const calls: Call[] = [];
     let present = new Set(columns);
+    let rows: Record<string, unknown>[] = [];
+    let pivotOptions: { resultColumns?: number; axis?: string } | null = null;
+    // A pivot over `axis` has a result column per distinct value of the rows.
+    const width = (options: { resultColumns?: number; axis?: string }, data = rows): number =>
+        options.resultColumns ?? new Set(data.map((row) => row[options.axis!])).size;
     let grouped: string[] = [];
     let pivot = false;
     let limit = 256;
@@ -49,16 +54,22 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             run?.(...args);
         };
     const api = {
-        setRowData: record('setRowData'),
+        setRowData: record('setRowData', (next) => {
+            const data = next as Record<string, unknown>[];
+            if (pivotOptions && width(pivotOptions, data) > limit)
+                throw new Error(`Pivot generated column limit ${limit} exceeded`);
+            rows = data;
+        }),
         setRowSource: record('setRowSource'),
         setRemoteDatasource: record('setRemoteDatasource'),
         setViewportDatasource: record('setViewportDatasource'),
-        // The fake's pivot options name their schema width: `{ resultColumns }`.
+        // The fake's pivot options name their schema width, `{ resultColumns }`, or an `axis`.
         setPivot: record('setPivot', (options) => {
-            const width = (options as { resultColumns?: number } | false) || null;
-            if (width && (width.resultColumns ?? 0) > limit)
+            const next = (options as { resultColumns?: number; axis?: string } | false) || null;
+            if (next && width(next) > limit)
                 throw new Error('Pivot schema exceeds the column limit');
             pivot = options !== false;
+            pivotOptions = next;
         }),
         setCellSpans: record('setCellSpans'),
         setPinnedRows: record('setPinnedRows', (area, rows) => {
@@ -78,8 +89,15 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             for (const def of defs as { colId: string; width?: number }[])
                 if (min !== undefined && def.width !== undefined && def.width < min)
                     throw new Error(`Column "${def.colId}" width violates minWidth`);
-            if (pivot && [...ids].some((id) => !present.has(id)))
-                throw new Error('Columns cannot be added while pivot is active');
+            const order = [...ids];
+            const before = [...present];
+            if (
+                pivot &&
+                (order.length !== before.length || order.some((id, i) => id !== before[i]))
+            )
+                throw new Error(
+                    'Columns cannot be added, removed or reordered while pivot is enabled',
+                );
             for (const id of grouped)
                 if (!ids.has(id)) throw new Error(`Column "${id}" is used by row grouping`);
             present = ids;
@@ -384,4 +402,34 @@ test('a new closure in the hierarchy options is no change and the grid calls the
     binding.update();
     assert.deepEqual(fake.names(), ['setHierarchyOptions'], 'the new closure is no change');
     assert.deepEqual(options.treeData.getDataPath(), ['third']);
+});
+
+test('a column reorder with a changed pivot releases the pivot first', () => {
+    const [a, b] = [{ colId: 'a' }, { colId: 'b' }];
+    const fake = fakeGrid(['a', 'b']);
+    applyProps(fake.grid, {}, { pivot: { resultColumns: 2 } }, noWarn);
+    fake.calls.length = 0;
+    const previous = { columnDefs: [a, b], pivot: { resultColumns: 2 } };
+    const next = { columnDefs: [b, a], pivot: { resultColumns: 3 } };
+    const result = applyProps(fake.grid, previous, next, noWarn);
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.columns(), ['b', 'a']);
+    assert.deepEqual(fake.names(), ['setPivot', 'setColumnDefs', 'setPivot']);
+});
+
+test('new rows with a changed pivot axis release the pivot before the data', () => {
+    const fake = fakeGrid();
+    const many = Array.from({ length: 12 }, (_, key) => ({ key, group: 'g' }));
+    applyProps(fake.grid, {}, { rowData: [{ key: 1, group: 'g' }] }, noWarn);
+    applyProps(fake.grid, {}, { pivot: { axis: 'key' }, pivotColumnLimit: 4 }, noWarn);
+    fake.calls.length = 0;
+    const result = applyProps(
+        fake.grid,
+        { rowData: [{ key: 1, group: 'g' }], pivot: { axis: 'key' }, pivotColumnLimit: 4 },
+        { rowData: many, pivot: { axis: 'group' }, pivotColumnLimit: 4 },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.names(), ['setPivot', 'setRowData', 'setPivot']);
+    assert.deepEqual(fake.calls.at(-1), ['setPivot', { axis: 'group' }]);
 });

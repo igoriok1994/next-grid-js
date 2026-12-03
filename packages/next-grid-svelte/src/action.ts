@@ -11,7 +11,10 @@ export interface NextGridActionExtras<T extends object> {
      * component that uses the action so they see its `setContext` values. Read once.
      */
     readonly context?: Map<unknown, unknown>;
-    /** Called with the grid once it exists, and with `null` when the action is destroyed. */
+    /**
+     * Called with the grid once it exists, and with `null` when the action is destroyed. Read
+     * once: the callback that received the grid gets the `null`, also after the argument changes.
+     */
     readonly onGrid?: (grid: Grid<T> | null) => void;
 }
 
@@ -35,7 +38,8 @@ export function nextGrid<T extends object>(
     node: HTMLElement,
     options: NextGridActionOptions<T>,
 ): { update(options: NextGridActionOptions<T>): void; destroy(): void } {
-    let current = options;
+    // The callback that received the grid is the one told it is gone.
+    const onGrid = options.onGrid;
     let snapshot = read(options);
     const host = new MountHost(options.context);
     const binding = new GridBinding<T>(
@@ -53,13 +57,12 @@ export function nextGrid<T extends object>(
     }
     return {
         update(next): void {
-            current = next;
             snapshot = read(next);
             binding.update();
         },
         destroy(): void {
             binding.destroy();
-            current.onGrid?.(null);
+            onGrid?.(null);
         },
     };
 }

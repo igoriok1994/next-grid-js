@@ -57,6 +57,8 @@ options without `container`, plus two of its own:
 - `context`: the contexts component renderers and editors mount with. Pass `getAllContexts()` from
   the component that uses the action so they see its `setContext` values. Read once.
 - `onGrid`: called with the grid once it exists, and with `null` when the action is destroyed.
+  Read once: the callback that received the grid also gets the `null`, so a new closure in a later
+  argument changes nothing.
 
 Events are the `on*` options. Optional modules go in `modules`, as with the core entry: for
 example `ExportModule` from `next-grid-js/export`.

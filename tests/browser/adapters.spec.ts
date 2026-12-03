@@ -330,6 +330,13 @@ test('svelte: the action destroys its grid when onGrid throws', async ({ page })
     expect(result).toEqual({ error: 'onGrid failed', gridsLeft: 0 });
 });
 
+test('svelte: the onGrid that received the grid gets null when it is destroyed', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => window.adapters.svelteActionWithReplacedOnGrid());
+    expect(result).toEqual({ first: ['grid', 'null'], second: [] });
+});
+
 test('vue: server markup has no grid and hydrates without warnings', async ({ page }) => {
     const messages: string[] = [];
     page.on('console', (message) => {

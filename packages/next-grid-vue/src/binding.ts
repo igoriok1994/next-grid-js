@@ -210,12 +210,13 @@ function dataMode(props: Props): string {
     return props.rowSource !== undefined ? 'source' : 'client';
 }
 
-function columnIds(defs: unknown): Set<string> {
-    const ids = new Set<string>();
+/** The column ids in their order. */
+function columnIds(defs: unknown): string[] {
+    const ids: string[] = [];
     if (Array.isArray(defs))
         for (const def of defs as { colId?: string; key?: string }[]) {
             const id = def?.colId ?? def?.key;
-            if (typeof id === 'string') ids.add(id);
+            if (typeof id === 'string') ids.push(id);
         }
     return ids;
 }
@@ -332,10 +333,21 @@ export function applyProps<T extends object>(
         });
     // An active pivot refuses column changes until it is released.
     const pivotRelease = pivotChanged && !pivotOff && Boolean(previous.pivot);
+    // New rows are checked against the pivot limit under the axis the grid holds. When the axis
+    // changes too, the pivot is released before the data and set again after it.
+    const dataChanged =
+        dataMode(previous) === dataMode(next) &&
+        DATA_PROPS.some((key) => previous[key] !== next[key]);
+    const pivotReleasedFirst = pivotRelease && dataChanged;
+    if (pivotReleasedFirst)
+        updates.unshift({ props: ['pivot'], run: () => api.setPivot(false), releasing: true });
     if (pivotChanged && !pivotOff)
         configuration.push({
             props: ['pivot'],
-            release: previous.pivot ? (): unknown => api.setPivot(false) : undefined,
+            release:
+                previous.pivot && !pivotReleasedFirst
+                    ? (): unknown => api.setPivot(false)
+                    : undefined,
             run: () => api.setPivot(next.pivot),
         });
     if (!sameValue(previous.cellSpans, next.cellSpans))
@@ -364,10 +376,12 @@ export function applyProps<T extends object>(
         };
         const before = columnIds(previous.columnDefs);
         const after = columnIds(next.columnDefs);
-        const removes = [...before].some((id) => !after.has(id));
-        const adds = [...after].some((id) => !before.has(id));
-        if ((adds || removes) && pivotRelease) {
-            // An active pivot refuses the change: it is released first and set again after.
+        const removes = before.some((id) => !after.includes(id));
+        const adds = after.some((id) => !before.includes(id));
+        const reorders = !adds && !removes && before.some((id, index) => id !== after[index]);
+        if ((adds || removes || reorders) && pivotRelease) {
+            // An active pivot refuses the change, a reorder too: it is released first and set
+            // again after.
             updates.push(...releases(configuration), columns, ...configuration);
         } else if (!removes) {
             // New columns exist before the configuration names them.

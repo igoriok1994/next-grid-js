@@ -20,7 +20,12 @@ import { writable, type Writable } from 'svelte/store';
 import { Grid, type CellEditorInstance, type CellRendererInstance } from 'next-grid-js/core';
 import { NextGrid as ReactGrid, reactCellEditor, reactCellRenderer } from 'next-grid-react';
 import { NextGrid as VueGrid, vueCellEditor, vueCellRenderer } from 'next-grid-vue';
-import { nextGrid, svelteCellEditor, svelteCellRenderer } from 'next-grid-svelte';
+import {
+    nextGrid,
+    svelteCellEditor,
+    svelteCellRenderer,
+    type NextGridActionOptions,
+} from 'next-grid-svelte';
 import 'next-grid-js/styles.css';
 import { counts } from './adapter-counts.ts';
 import SvelteBadge from './SvelteBadge.svelte';
@@ -414,6 +419,30 @@ export function svelteActionWithThrowingOnGrid(): { error: string; gridsLeft: nu
     const gridsLeft = node.querySelectorAll('.grid-container').length;
     node.remove();
     return { error, gridsLeft };
+}
+
+/**
+ * Mounts the Svelte action with one `onGrid`, updates it with another and destroys it. Returns
+ * what each callback received.
+ */
+export function svelteActionWithReplacedOnGrid(): { first: string[]; second: string[] } {
+    const node = document.createElement('div');
+    Object.assign(node.style, style);
+    app().append(node);
+    const first: string[] = [];
+    const second: string[] = [];
+    const options = (log: string[]): NextGridActionOptions<Row> => ({
+        columnDefs: [{ colId: 'name', key: 'name' }],
+        rowData: rows(3),
+        onGrid: (grid): void => {
+            log.push(grid ? 'grid' : 'null');
+        },
+    });
+    const action = nextGrid<Row>(node, options(first));
+    action.update(options(second));
+    action.destroy();
+    node.remove();
+    return { first, second };
 }
 
 /** Waits for the frameworks' pending renders. */
