@@ -265,8 +265,7 @@ export interface AppliedProps {
  * Sends the props that changed between two renders to the grid's setters. Props without a
  * setter are reported to `warn` and otherwise ignored: changing them needs a remount.
  *
- * Every update runs even when an earlier one throws, and one that threw runs again when a later
- * one succeeded, which can free what it needs. A prop whose update threw, or whose change
+ * Every update runs even when an earlier one throws. A prop whose update threw, or whose change
  * was refused, keeps its earlier value in `applied`, so comparing the next render with `applied`
  * tries it again.
  */
@@ -310,26 +309,19 @@ export function applyProps<T extends object>(
     const hierarchyChanged = changed(previous, next, HIERARCHY_PROPS, true);
 
     // A pinned total takes a place of its region's 100, and new rows, a new grouping or new
-    // column values (a grouped column's `valueGetter`) can add group totals. When two of the
-    // totals, the pinned rows, the rows, the hierarchy and the grouped columns change together,
-    // the totals let go of their places before the data, the hierarchy and the columns: turned
-    // off there, or set again after the pinned rows.
+    // column values (a grouped column's `valueGetter`, also under a grouping set through the
+    // grid) can add group totals, as can leaving pivot. Totals turned off let go of their places
+    // first. When two of the totals, the pinned rows, the rows, the hierarchy and the columns
+    // change together, the totals let go first too and are set again after the pinned rows.
     const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
     const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
-    const groupedColumnsChanged =
-        next.columnDefs !== previous.columnDefs &&
-        (previous.rowGrouping !== undefined || next.rowGrouping !== undefined);
+    const columnsChanged = next.columnDefs !== previous.columnDefs;
     const totalsReleasedFirst =
         Boolean(previous.pinnedTotals) &&
-        [totalsChanged, rowsChanged, dataChanged, hierarchyChanged, groupedColumnsChanged].filter(
-            Boolean,
-        ).length >= 2;
-    if (totalsReleasedFirst)
-        updates.unshift({
-            props: ['pinnedTotals'],
-            run: () => api.setPinnedTotals(false),
-            releasing: Boolean(next.pinnedTotals),
-        });
+        (!next.pinnedTotals ||
+            [totalsChanged, rowsChanged, dataChanged, hierarchyChanged, columnsChanged].filter(
+                Boolean,
+            ).length >= 2);
 
     // A raised pivot limit comes before the schema that needs it, and turning pivot off before
     // the column changes an active pivot refuses. A lowered limit waits for the narrower schema.
@@ -444,20 +436,38 @@ export function applyProps<T extends object>(
 
     // Each area is its own call: an area that was applied before the other failed is recorded.
     let pinnedRows: Record<string, unknown> | null = null;
-    if (rowsChanged)
-        updates.push({
-            props: ['pinnedRows'],
-            run: () => {
-                const before = (previous.pinnedRows ?? {}) as Record<string, unknown>;
-                const after = (next.pinnedRows ?? {}) as Record<string, unknown>;
-                pinnedRows = { ...before };
-                for (const area of ['top', 'bottom'])
-                    if (!sameValue(before[area], after[area])) {
-                        api.setPinnedRows(area, after[area] ?? []);
-                        if (after[area] === undefined) delete pinnedRows[area];
-                        else pinnedRows[area] = after[area];
-                    }
-            },
+    const pinnedRowsUpdate: Update | null = rowsChanged
+        ? {
+              props: ['pinnedRows'],
+              run: (): void => {
+                  const before = (previous.pinnedRows ?? {}) as Record<string, unknown>;
+                  const after = (next.pinnedRows ?? {}) as Record<string, unknown>;
+                  pinnedRows = { ...before };
+                  for (const area of ['top', 'bottom'])
+                      if (!sameValue(before[area], after[area])) {
+                          api.setPinnedRows(area, after[area] ?? []);
+                          if (after[area] === undefined) delete pinnedRows[area];
+                          else pinnedRows[area] = after[area];
+                      }
+              },
+          }
+        : null;
+    // Fewer pinned rows are never refused, and their places can be what leaving pivot, new rows
+    // or new columns need: when no area grows, they go first, after the totals that let go.
+    const count = (rows: unknown, area: string): number => {
+        const value = (rows as Record<string, unknown> | undefined)?.[area];
+        return Array.isArray(value) ? value.length : value === undefined ? 0 : Infinity;
+    };
+    const rowsFreed = ['top', 'bottom'].every(
+        (area) => count(next.pinnedRows, area) <= count(previous.pinnedRows, area),
+    );
+    if (pinnedRowsUpdate && rowsFreed) updates.unshift(pinnedRowsUpdate);
+    else if (pinnedRowsUpdate) updates.push(pinnedRowsUpdate);
+    if (totalsReleasedFirst)
+        updates.unshift({
+            props: ['pinnedTotals'],
+            run: () => api.setPinnedTotals(false),
+            releasing: Boolean(next.pinnedTotals),
         });
     if ((totalsChanged || totalsReleasedFirst) && !(totalsReleasedFirst && !next.pinnedTotals))
         updates.push({
@@ -483,33 +493,18 @@ export function applyProps<T extends object>(
     // What the grid holds for each prop: the earlier value until an update succeeds, nothing
     // after a release, the next value after the update.
     const held = new Map<string, 'previous' | 'released' | 'next'>();
+    let failed = false;
     let error: unknown;
-    // An update can fail on what a later one changes: leaving pivot shows pinned rows that a
-    // later update removes, new column values add group totals the grid groups by itself. The
-    // updates that failed run again, in order, while a later update succeeded after them; one
-    // whose props have their next value already is done.
-    let pending = updates;
-    for (let first = true; ; first = false) {
-        const failing: Update[] = [];
-        let progressed = false;
-        error = undefined;
-        for (const update of pending) {
-            if (!first && update.props.every((key) => held.get(key) === 'next')) continue;
-            for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
-            try {
-                update.run();
-                for (const key of update.props)
-                    held.set(key, update.releasing ? 'released' : 'next');
-                if (failing.length) progressed = true;
-            } catch (thrown) {
-                if (!failing.length) error = thrown;
-                failing.push(update);
-            }
+    for (const update of updates) {
+        for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
+        try {
+            update.run();
+            for (const key of update.props) held.set(key, update.releasing ? 'released' : 'next');
+        } catch (thrown) {
+            if (!failed) error = thrown;
+            failed = true;
         }
-        pending = failing;
-        if (!failing.length || !progressed) break;
     }
-    const failed = pending.length > 0;
     for (const [key, state] of held) if (state !== 'next') notApplied.add(key);
 
     if (!notApplied.size) return { applied: next, failed };

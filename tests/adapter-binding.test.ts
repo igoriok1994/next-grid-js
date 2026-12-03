@@ -204,8 +204,7 @@ test('a failing setter does not skip the other updates and stays unapplied', () 
 
     assert.equal(result.failed, true);
     assert.match(String(result.error), /setRowData failed/);
-    // It runs again after the theme, which could have changed what it failed on.
-    assert.deepEqual(fake.names(), ['setRowData', 'setTheme', 'setRowData']);
+    assert.deepEqual(fake.names(), ['setRowData', 'setTheme']);
     assert.equal(result.applied.theme, 'dark');
     assert.equal(result.applied.rowData, previous.rowData, 'the failed prop keeps its old value');
 
@@ -226,7 +225,7 @@ test('the binding rethrows a setter error and retries it on the next update', ()
 
     props = { rowData: [{ id: 1 }], theme: 'dark' };
     assert.throws(() => binding.update(), /setRowData failed/);
-    assert.deepEqual(fake.names(), ['setRowData', 'setTheme', 'setRowData']);
+    assert.deepEqual(fake.names(), ['setRowData', 'setTheme']);
 
     fake.calls.length = 0;
     assert.throws(() => binding.update(), /setRowData failed/);
@@ -671,8 +670,8 @@ test('new rows that add a group total, with the totals turned off or fewer pinne
     assert.equal(fewerResult.failed, false, String(fewerResult.error));
     assert.deepEqual(fewer.names(), [
         'setPinnedTotals',
-        'setRowData',
         'setPinnedRows',
+        'setRowData',
         'setPinnedTotals',
     ]);
     assert.equal((fewer.pinned().bottom as unknown[]).length, 98);
@@ -814,4 +813,26 @@ test('a new value source of a column grouped through the grid API, with fewer pi
     assert.equal(result.failed, false, String(result.error));
     assert.deepEqual(result.applied, next);
     assert.equal((fake.pinned().bottom as unknown[]).length, 98);
+});
+
+test('a callback error is reported once, also when another prop changes with it', () => {
+    let calls = 0;
+    // A `getDataPath` that throws on its first call for a new row.
+    const getDataPath = (row: Record<string, unknown>): unknown[] => {
+        if (row.id === 3 && calls++ === 0) throw new Error('getDataPath failed');
+        return [String(row.id)];
+    };
+    const start = { rowData: [{ id: 1 }, { id: 2 }], treeData: { getDataPath }, theme: 'light' };
+    const fake = fakeGrid();
+    applyProps(fake.grid, {}, start, noWarn);
+    const result = applyProps(
+        fake.grid,
+        start,
+        { ...start, rowData: [{ id: 3 }], theme: 'dark' },
+        noWarn,
+    );
+    assert.equal(result.failed, true);
+    assert.match(String(result.error), /getDataPath failed/);
+    assert.equal(calls, 1, 'the failed rows are not set again in the same update');
+    assert.equal(result.applied.rowData, start.rowData);
 });
