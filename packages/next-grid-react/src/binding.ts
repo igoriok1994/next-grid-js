@@ -265,7 +265,8 @@ export interface AppliedProps {
  * Sends the props that changed between two renders to the grid's setters. Props without a
  * setter are reported to `warn` and otherwise ignored: changing them needs a remount.
  *
- * Every update runs even when an earlier one throws. A prop whose update threw, or whose change
+ * Every update runs even when an earlier one throws, and one that threw runs again when a later
+ * one succeeded, which can free what it needs. A prop whose update threw, or whose change
  * was refused, keeps its earlier value in `applied`, so comparing the next render with `applied`
  * tries it again.
  */
@@ -482,18 +483,33 @@ export function applyProps<T extends object>(
     // What the grid holds for each prop: the earlier value until an update succeeds, nothing
     // after a release, the next value after the update.
     const held = new Map<string, 'previous' | 'released' | 'next'>();
-    let failed = false;
     let error: unknown;
-    for (const update of updates) {
-        for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
-        try {
-            update.run();
-            for (const key of update.props) held.set(key, update.releasing ? 'released' : 'next');
-        } catch (thrown) {
-            if (!failed) error = thrown;
-            failed = true;
+    // An update can fail on what a later one changes: leaving pivot shows pinned rows that a
+    // later update removes, new column values add group totals the grid groups by itself. The
+    // updates that failed run again, in order, while a later update succeeded after them; one
+    // whose props have their next value already is done.
+    let pending = updates;
+    for (let first = true; ; first = false) {
+        const failing: Update[] = [];
+        let progressed = false;
+        error = undefined;
+        for (const update of pending) {
+            if (!first && update.props.every((key) => held.get(key) === 'next')) continue;
+            for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
+            try {
+                update.run();
+                for (const key of update.props)
+                    held.set(key, update.releasing ? 'released' : 'next');
+                if (failing.length) progressed = true;
+            } catch (thrown) {
+                if (!failing.length) error = thrown;
+                failing.push(update);
+            }
         }
+        pending = failing;
+        if (!failing.length || !progressed) break;
     }
+    const failed = pending.length > 0;
     for (const [key, state] of held) if (state !== 'next') notApplied.add(key);
 
     if (!notApplied.size) return { applied: next, failed };

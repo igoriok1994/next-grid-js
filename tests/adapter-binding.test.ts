@@ -74,8 +74,9 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
                 (counts[options.group] ?? 0) + new Set(data.map((row) => row[key])).size;
         return counts;
     };
+    // A pivot hides the pinned rows and the group totals; leaving it shows them again.
     const fits = (area: string, rows: number, total = totals(totalsOptions)[area] ?? 0): void => {
-        if (rows + total > 100) throw new Error('Pinned rows exceed 100 per region');
+        if (!pivot && rows + total > 100) throw new Error('Pinned rows exceed 100 per region');
     };
     const pinnedCount = (area: string): number =>
         ((pinned[area] as unknown[] | undefined) ?? []).length;
@@ -104,6 +105,10 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             const next = (options as { resultColumns?: number; axis?: string } | false) || null;
             if (next && width(next) > limit)
                 throw new Error('Pivot schema exceeds the column limit');
+            if (!next)
+                for (const [area, total] of Object.entries(totals(totalsOptions)))
+                    if (pinnedCount(area) + total > 100)
+                        throw new Error('Pinned rows exceed 100 per region');
             pivot = options !== false;
             pivotOptions = next;
         }),
@@ -199,7 +204,8 @@ test('a failing setter does not skip the other updates and stays unapplied', () 
 
     assert.equal(result.failed, true);
     assert.match(String(result.error), /setRowData failed/);
-    assert.deepEqual(fake.names(), ['setRowData', 'setTheme']);
+    // It runs again after the theme, which could have changed what it failed on.
+    assert.deepEqual(fake.names(), ['setRowData', 'setTheme', 'setRowData']);
     assert.equal(result.applied.theme, 'dark');
     assert.equal(result.applied.rowData, previous.rowData, 'the failed prop keeps its old value');
 
@@ -220,7 +226,7 @@ test('the binding rethrows a setter error and retries it on the next update', ()
 
     props = { rowData: [{ id: 1 }], theme: 'dark' };
     assert.throws(() => binding.update(), /setRowData failed/);
-    assert.deepEqual(fake.names(), ['setRowData', 'setTheme']);
+    assert.deepEqual(fake.names(), ['setRowData', 'setTheme', 'setRowData']);
 
     fake.calls.length = 0;
     assert.throws(() => binding.update(), /setRowData failed/);
@@ -749,4 +755,63 @@ test('a new value source of the grouped column that adds a group total', () => {
     const withoutTotals = { ...start, pinnedTotals: undefined };
     const offResult = applyProps(off.grid, start, { ...withoutTotals, columnDefs }, noWarn);
     assert.equal(offResult.failed, false, String(offResult.error));
+});
+
+test('leaving pivot with fewer pinned rows or without the totals that the exit shows', () => {
+    const group = { group: 'bottom', placement: 'move' } as const;
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const start = {
+        rowData: [{ group: 1 }],
+        pinnedTotals: group,
+        pinnedRows: { bottom: bottom(99) },
+    };
+    const inPivot = { ...start, pivot: { resultColumns: 2 }, pinnedRows: { bottom: bottom(100) } };
+    const setup = (): FakeGrid => {
+        const fake = fakeGrid();
+        applyProps(fake.grid, {}, start, noWarn);
+        applyProps(fake.grid, start, inPivot, noWarn);
+        fake.calls.length = 0;
+        return fake;
+    };
+
+    const fewer = setup();
+    const fewerResult = applyProps(fewer.grid, inPivot, start, noWarn);
+    assert.equal(fewerResult.failed, false, String(fewerResult.error));
+    assert.deepEqual(fewerResult.applied, start);
+    assert.equal((fewer.pinned().bottom as unknown[]).length, 99);
+
+    const off = setup();
+    const next = { rowData: start.rowData, pinnedRows: inPivot.pinnedRows };
+    const offResult = applyProps(off.grid, inPivot, next, noWarn);
+    assert.equal(offResult.failed, false, String(offResult.error));
+    assert.deepEqual(offResult.applied, next);
+});
+
+test('a new value source of a column grouped through the grid API, with fewer pinned rows', () => {
+    const group = { group: 'bottom', placement: 'move' } as const;
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const start = {
+        columnDefs: [{ colId: 'g' }],
+        rowData: [
+            { g: 1, b: 1 },
+            { g: 1, b: 2 },
+        ],
+        pinnedTotals: group,
+        pinnedRows: { bottom: bottom(99) },
+    };
+    const fake = fakeGrid(['g']);
+    applyProps(fake.grid, {}, start, noWarn);
+    (fake.grid as unknown as Record<string, (options: unknown) => void>).setHierarchyOptions({
+        rowGrouping: { columns: ['g'] },
+    });
+    fake.calls.length = 0;
+    const next = {
+        ...start,
+        columnDefs: [{ colId: 'g', source: 'b' }],
+        pinnedRows: { bottom: bottom(98) },
+    };
+    const result = applyProps(fake.grid, start, next, noWarn);
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(result.applied, next);
+    assert.equal((fake.pinned().bottom as unknown[]).length, 98);
 });
