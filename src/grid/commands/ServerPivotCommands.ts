@@ -534,6 +534,27 @@ export class ServerPivotCommands<T extends object> {
                       view ? { version: 3, ranges: retainedRanges } : null,
                       sourceSelectionChange,
                   );
+            // Supplied pins hidden by the pivot change alone: a pin change without row effects,
+            // and nothing at all when the pins are the same.
+            const rowsUnchanged =
+                !generation &&
+                !dataUpdate &&
+                !restore &&
+                !expansion &&
+                !change &&
+                !columns &&
+                view !== null &&
+                previousView !== null &&
+                !presentation.pinnedRows?.dataChanged &&
+                JSON.stringify(previousState.pivot) === JSON.stringify(transition.nextState) &&
+                JSON.stringify(previousState.suspended) === JSON.stringify(transition.suspended) &&
+                JSON.stringify(previousState.dormantColumns) ===
+                    JSON.stringify(transition.dormantColumns);
+            if (
+                rowsUnchanged &&
+                presentation.pinnedRows?.snapshot === presentation.pinnedRows?.previous
+            )
+                return false;
             transition.assertCanCommit();
             expansion?.assertCanCommit();
             if (change) this.host.stateModel.assertCanCommit(change);
@@ -581,7 +602,7 @@ export class ServerPivotCommands<T extends object> {
             }
             if (selection) this.host.selectionModel!.commitResultSelection(selection);
             this.host.navigationCommands.commitReconciledFocus(focus);
-            if (!dataUpdate) this.host.cellAnchor = null;
+            if (!dataUpdate && !rowsUnchanged) this.host.cellAnchor = null;
             this.host.pivotCommands.retire(previousView);
             if (generation?.releasePreviousSource)
                 this.host.runDatasourceCallback(generation.releasePreviousSource);
@@ -592,7 +613,7 @@ export class ServerPivotCommands<T extends object> {
                 change,
                 columns,
                 previousState,
-                rowMutation: !dataUpdate,
+                rowMutation: !dataUpdate && !rowsUnchanged,
                 presentation,
                 resultSelection: selection,
                 focus,

@@ -697,3 +697,30 @@ test('a full-width row counts the header rows of column groups added later', asy
     );
     await expect(fullWidth).toHaveAttribute('aria-rowindex', '3');
 });
+
+for (const change of ['renamed', 'rendered'] as const)
+    test(`an open editor in a text-only cell stays when its column is ${change}`, async ({
+        page,
+    }) => {
+        await mount(page, {
+            grid: { columnDefs: [{ colId: 'a', key: 'a', name: 'A', isEditable: true }] },
+        });
+        await cell(page, 0, 'a').dblclick();
+        const input = page.locator('#grid .grid-editor input');
+        await expect(input).toBeFocused();
+        await input.fill('typed');
+        await page.evaluate(async (change) => {
+            const { renderer } = window.defsColumns;
+            const a = { colId: 'a', key: 'a', name: 'A', isEditable: true };
+            window.defsGrid.setColumnDefs([
+                change === 'renamed' ? { ...a, name: 'Renamed' } : { ...a, cellRenderer: renderer },
+            ]);
+            await new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        }, change);
+        await expect(input).toBeFocused();
+        await expect(input).toHaveValue('typed');
+        await page.keyboard.press('Enter');
+        await expect(cell(page, 0, 'a')).toHaveText(change === 'renamed' ? 'typed' : '[typed]');
+    });

@@ -696,3 +696,21 @@ test('accepted server pivot repairs one bind without replaying logical publicati
     });
     expect(counts).toEqual({ logical: 1, calls: 1 });
 });
+
+test('pinned rows replaced in server pivot are no row change', async ({ page }) => {
+    await open(page);
+    await page.evaluate(async () =>
+        (await import('./pivot-remote.ts')).grid.setPivot(
+            (await import('./pivot-remote.ts')).config,
+        ),
+    );
+    await expect(page.getByRole('treegrid')).toHaveCount(1);
+    const events = await page.evaluate(async () => {
+        const f = await import('./pivot-remote.ts');
+        const seen: string[] = [];
+        f.grid.addEventListener('modelUpdated', () => seen.push('modelUpdated'));
+        f.grid.setPinnedRows('top', [{ id: 'p', data: {} as never }]);
+        return seen;
+    });
+    expect(events).toEqual([]);
+});

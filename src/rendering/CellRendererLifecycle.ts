@@ -11,6 +11,7 @@ import type { NormalizedColumn } from '../model/ColumnModel';
 import type { RowIdentityModel, RowIdentityError } from '../model/RowIdentityModel';
 import { GridValueError, type ValueService } from '../model/ValueService.ts';
 import type { CellSlot } from './RowPool';
+import { cellEditorOf } from './CellText.ts';
 
 /**
  * The element a renderer mounts in. Cells of a grid created without renderers have none until a
@@ -20,7 +21,11 @@ function contentOf(cell: CellSlot): HTMLElement {
     if (cell.content) return cell.content;
     const content = cell.element.ownerDocument.createElement('span');
     content.className = 'grid-cell-content';
-    cell.element.replaceChildren(content);
+    // An open editor stays in place, so it keeps its input and focus.
+    const editor = cellEditorOf(cell.element);
+    while (cell.element.firstChild && cell.element.firstChild !== editor)
+        cell.element.firstChild.remove();
+    cell.element.insertBefore(content, editor);
     cell.content = content;
     return content;
 }
