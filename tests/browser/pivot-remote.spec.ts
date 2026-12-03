@@ -705,6 +705,22 @@ test('pinned rows replaced in server pivot are no row change', async ({ page }) 
         ),
     );
     await expect(page.getByRole('treegrid')).toHaveCount(1);
+    // Loaded blocks are committed on the next frame, and a command issued before that frame
+    // takes their data with it. Wait until two frames pass without a model update.
+    await expect
+        .poll(() =>
+            page.evaluate(async () => {
+                const f = await import('./pivot-remote.ts');
+                let updates = 0;
+                const count = (): void => void updates++;
+                f.grid.addEventListener('modelUpdated', count);
+                for (let frame = 0; frame < 2; frame++)
+                    await new Promise((done) => requestAnimationFrame(done));
+                f.grid.removeEventListener('modelUpdated', count);
+                return updates;
+            }),
+        )
+        .toBe(0);
     const events = await page.evaluate(async () => {
         const f = await import('./pivot-remote.ts');
         const seen: string[] = [];
