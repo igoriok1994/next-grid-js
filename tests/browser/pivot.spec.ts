@@ -1136,3 +1136,28 @@ test('pinned rows replaced in pivot are the rows after the exit', async ({ page 
     });
     expect(result).toEqual({ inPivot: ['new'], after: ['new'], shown: 1 });
 });
+
+test('pinned totals changed in pivot are the totals after the exit', async ({ page }) => {
+    await page.goto('/pivot.html?pins');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const frame = (): Promise<void> =>
+            new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const bottom = (): number =>
+            document.querySelectorAll('.grid-pinned-rows-bottom [role=row]').length;
+        f.grid.setHierarchyOptions({
+            rowGrouping: { columns: ['group'] },
+            valueColumns: [{ colId: 'amount', aggFunc: 'sum' }],
+            grandTotal: true,
+        });
+        await frame();
+        const before = bottom();
+        f.enter();
+        f.grid.setPinnedTotals(false);
+        const inPivot = f.grid.getState().pinnedTotals;
+        f.grid.setPivot(false);
+        await frame();
+        return { before, inPivot, after: f.grid.getState().pinnedTotals, shown: bottom() };
+    });
+    expect(result).toEqual({ before: 1, inPivot: false, after: false, shown: 0 });
+});

@@ -312,9 +312,10 @@ export function applyProps<T extends object>(
 
     // A pinned total takes a place of its region's 100, and new rows, a new grouping or new
     // column values (a grouped column's `valueGetter`, also under a grouping set through the
-    // grid) can add group totals, and leaving pivot shows them again. Totals turned off let go of their places
-    // first. When two of the totals, the pinned rows, the rows, the hierarchy and the columns
-    // change together, the totals let go first too and are set again after the pinned rows.
+    // grid) can add group totals, and leaving pivot shows them again. Totals turned off let go
+    // of their places first. When two of the totals, the pinned rows, the rows, the hierarchy,
+    // the columns and leaving pivot change together, the totals let go first too and are set
+    // again after the pinned rows.
     const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
     const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
     const columnsChanged = next.columnDefs !== previous.columnDefs;
