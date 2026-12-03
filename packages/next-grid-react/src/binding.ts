@@ -302,6 +302,24 @@ export function applyProps<T extends object>(
                     api.setViewportDatasource(next.viewportDatasource);
             },
         });
+    const dataChanged =
+        dataMode(previous) === dataMode(next) &&
+        DATA_PROPS.some((key) => previous[key] !== next[key]);
+
+    // A pinned total takes a place of its region's 100, and new rows can add group totals. When
+    // the totals, the pinned rows or the rows change together, the totals let go of their places
+    // before the data: turned off there, or set again after the pinned rows.
+    const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
+    const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
+    const totalsReleasedFirst =
+        Boolean(previous.pinnedTotals) &&
+        [totalsChanged, rowsChanged, dataChanged].filter(Boolean).length >= 2;
+    if (totalsReleasedFirst)
+        updates.unshift({
+            props: ['pinnedTotals'],
+            run: () => api.setPinnedTotals(false),
+            releasing: Boolean(next.pinnedTotals),
+        });
 
     // A raised pivot limit comes before the schema that needs it, and turning pivot off before
     // the column changes an active pivot refuses. A lowered limit waits for the narrower schema.
@@ -314,10 +332,6 @@ export function applyProps<T extends object>(
     if (limit && nextLimit >= previousLimit) updates.unshift(limit);
     const pivotChanged = !sameValue(previous.pivot, next.pivot);
     const pivotOff = pivotChanged && !next.pivot;
-
-    const dataChanged =
-        dataMode(previous) === dataMode(next) &&
-        DATA_PROPS.some((key) => previous[key] !== next[key]);
 
     // Configuration that names columns (hierarchy, pivot, spans). Functions in the hierarchy
     // options call the latest prop, so an inline `getDataPath` or `keyGetter` is no change.
@@ -419,17 +433,6 @@ export function applyProps<T extends object>(
         }
     } else updates.push(...configuration);
 
-    // A pinned total takes a place of its region's 100. When the pinned rows change too, it lets
-    // go of its place first: turned off there, or set again after the rows.
-    const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
-    const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
-    const totalsReleasedFirst = totalsChanged && rowsChanged && Boolean(previous.pinnedTotals);
-    if (totalsReleasedFirst)
-        updates.push({
-            props: ['pinnedTotals'],
-            run: () => api.setPinnedTotals(false),
-            releasing: Boolean(next.pinnedTotals),
-        });
     // Each area is its own call: an area that was applied before the other failed is recorded.
     let pinnedRows: Record<string, unknown> | null = null;
     if (rowsChanged)
@@ -447,7 +450,7 @@ export function applyProps<T extends object>(
                     }
             },
         });
-    if (totalsChanged && !(totalsReleasedFirst && !next.pinnedTotals))
+    if ((totalsChanged || totalsReleasedFirst) && !(totalsReleasedFirst && !next.pinnedTotals))
         updates.push({
             props: ['pinnedTotals'],
             run: () => api.setPinnedTotals(next.pinnedTotals ?? false),

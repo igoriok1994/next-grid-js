@@ -56,11 +56,23 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
     let pivot = false;
     let limit = 256;
     const pinned: Record<string, unknown> = {};
-    // A pinned total takes one of the 100 places of its region.
-    let totals: Record<string, number> = {};
-    const fits = (area: string, rows: number, total = totals[area] ?? 0): void => {
+    // A pinned total takes one of the 100 places of its region: one grand total, and a group
+    // total for each distinct `group` of the rows.
+    type Totals = { grand?: string; group?: string } | null;
+    let totalsOptions: Totals = null;
+    const totals = (options: Totals, data = rows): Record<string, number> => {
+        const counts: Record<string, number> = {};
+        if (options?.grand) counts[options.grand] = 1;
+        if (options?.group)
+            counts[options.group] =
+                (counts[options.group] ?? 0) + new Set(data.map((row) => row.group)).size;
+        return counts;
+    };
+    const fits = (area: string, rows: number, total = totals(totalsOptions)[area] ?? 0): void => {
         if (rows + total > 100) throw new Error('Pinned rows exceed 100 per region');
     };
+    const pinnedCount = (area: string): number =>
+        ((pinned[area] as unknown[] | undefined) ?? []).length;
     const record =
         (name: string, run?: (...args: unknown[]) => void) =>
         (...args: unknown[]): void => {
@@ -74,6 +86,8 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             if (pivotOptions && width(pivotOptions, data) > limit)
                 throw new Error(`Pivot generated column limit ${limit} exceeded`);
             paths(data);
+            for (const [area, total] of Object.entries(totals(totalsOptions, data)))
+                fits(area, pinnedCount(area), total);
             rows = data;
         }),
         setRowSource: record('setRowSource'),
@@ -95,11 +109,10 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             pinned[area as string] = rows;
         }),
         setPinnedTotals: record('setPinnedTotals', (options) => {
-            const region = (options as { grand?: string } | false) || null;
-            const next = region?.grand ? { [region.grand]: 1 } : {};
-            for (const [area, total] of Object.entries(next))
-                fits(area, ((pinned[area] as unknown[] | undefined) ?? []).length, total);
-            totals = next;
+            const next = (options as Totals | false) || null;
+            for (const [area, total] of Object.entries(totals(next)))
+                fits(area, pinnedCount(area), total);
+            totalsOptions = next;
         }),
         setPivotColumnLimit: record('setPivotColumnLimit', (next) => {
             limit = next as number;
@@ -593,4 +606,48 @@ test('99 pinned rows and a moved total: the total lets go, the rows, the total a
         'setPinnedRows',
         'setPinnedTotals',
     ]);
+});
+
+test('new rows that add a group total, with the totals turned off or fewer pinned rows', () => {
+    const group = { group: 'bottom', placement: 'move' } as const;
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const start = {
+        rowData: [{ group: 1 }],
+        pinnedTotals: group,
+        pinnedRows: { bottom: bottom(99) },
+    };
+    const grown = [{ group: 1 }, { group: 2 }];
+    const setup = (): FakeGrid => {
+        const fake = fakeGrid();
+        applyProps(fake.grid, {}, start, noWarn);
+        fake.calls.length = 0;
+        return fake;
+    };
+
+    const off = setup();
+    const offResult = applyProps(
+        off.grid,
+        start,
+        { rowData: grown, pinnedRows: start.pinnedRows },
+        noWarn,
+    );
+    assert.equal(offResult.failed, false, String(offResult.error));
+    assert.deepEqual(off.names(), ['setPinnedTotals', 'setRowData']);
+
+    const fewer = setup();
+    const fewerRows = { bottom: bottom(98) };
+    const fewerResult = applyProps(
+        fewer.grid,
+        start,
+        { rowData: grown, pinnedTotals: group, pinnedRows: fewerRows },
+        noWarn,
+    );
+    assert.equal(fewerResult.failed, false, String(fewerResult.error));
+    assert.deepEqual(fewer.names(), [
+        'setPinnedTotals',
+        'setRowData',
+        'setPinnedRows',
+        'setPinnedTotals',
+    ]);
+    assert.equal((fewer.pinned().bottom as unknown[]).length, 98);
 });
