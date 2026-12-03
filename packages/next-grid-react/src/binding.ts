@@ -306,14 +306,17 @@ export function applyProps<T extends object>(
         dataMode(previous) === dataMode(next) &&
         DATA_PROPS.some((key) => previous[key] !== next[key]);
 
-    // A pinned total takes a place of its region's 100, and new rows can add group totals. When
-    // the totals, the pinned rows or the rows change together, the totals let go of their places
-    // before the data: turned off there, or set again after the pinned rows.
+    const hierarchyChanged = changed(previous, next, HIERARCHY_PROPS, true);
+
+    // A pinned total takes a place of its region's 100, and new rows or a new grouping can add
+    // group totals. When two of the totals, the pinned rows, the rows and the hierarchy change
+    // together, the totals let go of their places before the data and the hierarchy: turned off
+    // there, or set again after the pinned rows.
     const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
     const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
     const totalsReleasedFirst =
         Boolean(previous.pinnedTotals) &&
-        [totalsChanged, rowsChanged, dataChanged].filter(Boolean).length >= 2;
+        [totalsChanged, rowsChanged, dataChanged, hierarchyChanged].filter(Boolean).length >= 2;
     if (totalsReleasedFirst)
         updates.unshift({
             props: ['pinnedTotals'],
@@ -336,7 +339,6 @@ export function applyProps<T extends object>(
     // Configuration that names columns (hierarchy, pivot, spans). Functions in the hierarchy
     // options call the latest prop, so an inline `getDataPath` or `keyGetter` is no change.
     const configuration: Update[] = [];
-    const hierarchyChanged = changed(previous, next, HIERARCHY_PROPS, true);
     const hierarchyHeld = previous.rowGrouping !== undefined || previous.treeData !== undefined;
     const hierarchyOff = next.rowGrouping === undefined && next.treeData === undefined;
     // The hierarchy the grid holds reads new rows (a tree reads their paths). When it changes

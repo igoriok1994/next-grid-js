@@ -57,15 +57,19 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
     let limit = 256;
     const pinned: Record<string, unknown> = {};
     // A pinned total takes one of the 100 places of its region: one grand total, and a group
-    // total for each distinct `group` of the rows.
+    // total for each distinct value of the grouped column (`group` when none is grouped).
     type Totals = { grand?: string; group?: string } | null;
     let totalsOptions: Totals = null;
-    const totals = (options: Totals, data = rows): Record<string, number> => {
+    const totals = (
+        options: Totals,
+        data = rows,
+        key = grouped[0] ?? 'group',
+    ): Record<string, number> => {
         const counts: Record<string, number> = {};
         if (options?.grand) counts[options.grand] = 1;
         if (options?.group)
             counts[options.group] =
-                (counts[options.group] ?? 0) + new Set(data.map((row) => row.group)).size;
+                (counts[options.group] ?? 0) + new Set(data.map((row) => row[key])).size;
         return counts;
     };
     const fits = (area: string, rows: number, total = totals(totalsOptions)[area] ?? 0): void => {
@@ -152,6 +156,8 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
                     : ((options as { treeData?: { getDataPath: typeof tree } }).treeData
                           ?.getDataPath ?? null);
             paths(rows, getDataPath);
+            for (const [area, total] of Object.entries(totals(totalsOptions, rows, ids[0])))
+                fits(area, pinnedCount(area), total);
             grouped = ids;
             tree = getDataPath;
         }),
@@ -650,4 +656,46 @@ test('new rows that add a group total, with the totals turned off or fewer pinne
         'setPinnedTotals',
     ]);
     assert.equal((fewer.pinned().bottom as unknown[]).length, 98);
+});
+
+test('a grouping change that adds a group total, with fewer pinned rows or totals off', () => {
+    const group = { group: 'bottom', placement: 'move' } as const;
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const rowData = [
+        { a: 1, b: 1 },
+        { a: 1, b: 2 },
+    ];
+    const start = {
+        rowData,
+        rowGrouping: { columns: ['a'] },
+        pinnedTotals: group,
+        pinnedRows: { bottom: bottom(99) },
+    };
+    const setup = (): FakeGrid => {
+        const fake = fakeGrid(['a', 'b']);
+        applyProps(fake.grid, {}, start, noWarn);
+        fake.calls.length = 0;
+        return fake;
+    };
+
+    const fewer = setup();
+    const fewerResult = applyProps(
+        fewer.grid,
+        start,
+        { ...start, rowGrouping: { columns: ['b'] }, pinnedRows: { bottom: bottom(98) } },
+        noWarn,
+    );
+    assert.equal(fewerResult.failed, false, String(fewerResult.error));
+    assert.deepEqual(fewer.grouped(), ['b']);
+    assert.equal((fewer.pinned().bottom as unknown[]).length, 98);
+
+    const off = setup();
+    const offResult = applyProps(
+        off.grid,
+        start,
+        { rowData, rowGrouping: { columns: ['b'] }, pinnedRows: start.pinnedRows },
+        noWarn,
+    );
+    assert.equal(offResult.failed, false, String(offResult.error));
+    assert.deepEqual(off.grouped(), ['b']);
 });
