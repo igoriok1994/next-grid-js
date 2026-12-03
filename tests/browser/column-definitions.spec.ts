@@ -681,6 +681,38 @@ test('editing turned on for a grid created read-only opens an editor', async ({ 
     await expect(cell(page, 0, 'a')).toHaveText('edited');
 });
 
+test('editing turned on stays available when a listener throws after the change', async ({
+    page,
+}) => {
+    await mount(page, { grid: { columnDefs: [{ colId: 'a', key: 'a', name: 'A' }] } });
+    await expect(cell(page, 0, 'a')).toHaveText('a0');
+    const thrown = await page.evaluate(() => {
+        const grid = window.defsGrid;
+        const fail = (): never => {
+            throw new Error('listener failed');
+        };
+        grid.addEventListener('columnStateChanged', fail);
+        try {
+            grid.setColumnDefs([
+                { colId: 'a', key: 'a', name: 'A' },
+                { colId: 'e', key: 'c', name: 'E', isEditable: true },
+            ]);
+            return null;
+        } catch (error) {
+            return (error as Error).name;
+        } finally {
+            grid.removeEventListener('columnStateChanged', fail);
+        }
+    });
+    expect(thrown).toBe('AggregateError');
+    await expect(cell(page, 0, 'e')).toHaveText('c0');
+    await cell(page, 0, 'e').dblclick();
+    await expect(page.locator('#grid .grid-editor input')).toBeVisible();
+    await page.locator('#grid .grid-editor input').fill('edited');
+    await page.keyboard.press('Enter');
+    await expect(cell(page, 0, 'e')).toHaveText('edited');
+});
+
 test('a full-width row counts the header rows of column groups added later', async ({ page }) => {
     await mount(page, { fullWidth: true });
     const fullWidth = page.locator('#grid .grid-row[data-row-index="0"]');

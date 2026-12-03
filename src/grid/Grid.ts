@@ -1516,8 +1516,13 @@ export class Grid<T extends object> implements GridApi<T> {
         columnDefs: readonly ColumnDef<T>[],
         options: Readonly<ColumnDefinitionsUpdate<T>> = {},
     ): void {
-        this.commandPipeline.setColumnDefs(columnDefs, options, 'api');
-        this.ensureEditController();
+        try {
+            this.commandPipeline.setColumnDefs(columnDefs, options, 'api');
+        } finally {
+            // An event listener can throw after the definitions are committed; their editable
+            // columns still need the controller.
+            if (!this.destroyed) this.ensureEditController();
+        }
     }
 
     /** The edit controller exists once a column is editable; a read-only grid has none. */

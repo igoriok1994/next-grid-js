@@ -198,8 +198,11 @@ class ExportInstance<T extends object> implements GridModuleInstance<T> {
             downloadExport: async (
                 request: Readonly<DataExportRequest>,
             ): Promise<Readonly<DataExportResult>> => {
+                // Read before the wait: a grid destroyed after the export finished still
+                // downloads its result.
+                const document = this.services?.document;
                 const result = await this.exportData(request);
-                downloadExportResult(this.services!.document, result);
+                downloadExportResult(document!, result);
                 return result;
             },
         });
