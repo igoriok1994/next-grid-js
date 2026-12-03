@@ -1,6 +1,7 @@
 import {
     createElement,
     useLayoutEffect,
+    useMemo,
     useSyncExternalStore,
     type ComponentType,
     type ReactElement,
@@ -27,17 +28,16 @@ interface PortalEntry {
     readonly onCommit?: () => void;
 }
 
-const EMPTY: readonly PortalEntry[] = Object.freeze([]);
-
 /**
  * The portals of one `NextGrid`. Renderer and editor factories add entries while the grid renders
  * synchronously; `PortalOutlet` renders them on React's next commit, inside the application's
- * tree, so they keep its context (theme, router, store).
+ * tree, so they keep its context (theme, router, store). A change only bumps a version: the list
+ * is built once per outlet render, so adding or removing many cells stays linear.
  */
 export class PortalHost {
     private readonly entries = new Map<number, PortalEntry>();
     private readonly listeners = new Set<() => void>();
-    private snapshot: readonly PortalEntry[] = EMPTY;
+    private version = 0;
     private next = 0;
 
     readonly subscribe = (listener: () => void): (() => void) => {
@@ -45,10 +45,15 @@ export class PortalHost {
         return () => this.listeners.delete(listener);
     };
 
-    readonly getSnapshot = (): readonly PortalEntry[] => this.snapshot;
+    readonly getVersion = (): number => this.version;
 
     get size(): number {
         return this.entries.size;
+    }
+
+    /** The current entries, in the order they were added. */
+    list(): readonly PortalEntry[] {
+        return [...this.entries.values()];
     }
 
     add(
@@ -80,7 +85,7 @@ export class PortalHost {
     }
 
     private publish(): void {
-        this.snapshot = Object.freeze([...this.entries.values()]);
+        this.version++;
         for (const listener of this.listeners) listener();
     }
 }
@@ -98,11 +103,13 @@ function PortalItem({ entry }: { entry: PortalEntry }): ReactElement {
     return createElement(entry.component, props);
 }
 
-const serverSnapshot = (): readonly PortalEntry[] => EMPTY;
+const serverVersion = (): number => 0;
 
 /** Renders every portal of a host. Nothing renders on the server. */
 export function PortalOutlet({ host }: { host: PortalHost }): ReactElement {
-    const entries = useSyncExternalStore(host.subscribe, host.getSnapshot, serverSnapshot);
+    const version = useSyncExternalStore(host.subscribe, host.getVersion, serverVersion);
+    // The version stands for the entries: the list is rebuilt only when it changes.
+    const entries = useMemo(() => host.list(), [host, version]);
     return createElement(
         'div',
         { hidden: true, 'data-next-grid-portals': '' },

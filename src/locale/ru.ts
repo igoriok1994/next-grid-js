@@ -15,6 +15,15 @@ function cells(count: number, one: string, other: string): string {
     }
 }
 
+/** The value types of the built-in parsers and checks, as `reasonExpectedValue` names them. */
+const TYPE_NAMES: Readonly<Record<string, string>> = Object.freeze({
+    text: 'текст',
+    number: 'число',
+    boolean: 'логическое значение',
+    date: 'дата',
+    dateTime: 'дата и время',
+});
+
 /** The Russian texts. */
 export const ru: GridLocaleText = Object.freeze({
     overlayError: 'Не удалось отобразить строки',
@@ -91,7 +100,8 @@ export const ru: GridLocaleText = Object.freeze({
     reasonRowUnavailable: 'Строка ячейки недоступна',
     reasonIdentityUnavailable: 'Идентификатор ячейки недоступен',
     reasonReadOnly: 'Ячейка доступна только для чтения',
-    reasonExpectedValue: 'Ожидается значение типа {type} или пустое значение',
+    reasonExpectedValue: ({ type }) =>
+        `Ожидается значение типа «${TYPE_NAMES[type] ?? type}» или пустое значение`,
     reasonPinnedReadOnly: 'Закреплённые строки доступны только для чтения',
     reasonPivotReadOnly: 'Результаты сводной таблицы доступны только для чтения',
     reasonHierarchyUtilityReadOnly: 'Служебные ячейки иерархии доступны только для чтения',

@@ -33,6 +33,12 @@ describe('GridText', () => {
         assert.equal(text.get('overlayEmpty'), 'No rows to display');
     });
 
+    test('a key set to undefined stays English, like a missing one', () => {
+        const text = new GridText({ ...ru, overlayEmpty: undefined });
+        assert.equal(text.get('overlayEmpty'), 'No rows to display');
+        assert.equal(text.get('overlayLoading'), ru.overlayLoading);
+    });
+
     test('a resolver answers each key, and undefined falls back to English', () => {
         const calls: string[] = [];
         const resolver: GridLocaleResolver = (key, params) => {
@@ -131,24 +137,27 @@ describe('GridText', () => {
             ['Cell is read-only (setter)', ru.reasonReadOnly as string],
             [
                 'Expected a number value or blank',
-                'Ожидается значение типа number или пустое значение',
+                'Ожидается значение типа «число» или пустое значение',
             ],
             ['Pinned rows are read-only', ru.reasonPinnedReadOnly as string],
             ['Pivot results are read-only', ru.reasonPivotReadOnly as string],
             ['Hierarchy utility cells are read-only', ru.reasonHierarchyUtilityReadOnly as string],
             ['Fill source row data unavailable', ru.reasonFillSourceUnavailable as string],
             // The built-in parsers of edited and pasted values.
-            ['Expected text', 'Ожидается значение типа text или пустое значение'],
-            ['Expected a finite number', 'Ожидается значение типа number или пустое значение'],
-            ['Expected true or false', 'Ожидается значение типа boolean или пустое значение'],
-            ['Expected a valid Date', 'Ожидается значение типа date или пустое значение'],
+            ['Expected text', 'Ожидается значение типа «текст» или пустое значение'],
+            ['Expected a finite number', 'Ожидается значение типа «число» или пустое значение'],
+            [
+                'Expected true or false',
+                'Ожидается значение типа «логическое значение» или пустое значение',
+            ],
+            ['Expected a valid Date', 'Ожидается значение типа «дата» или пустое значение'],
             [
                 'Expected a valid date filter operand',
-                'Ожидается значение типа date или пустое значение',
+                'Ожидается значение типа «дата» или пустое значение',
             ],
             [
                 'Expected a valid dateTime filter operand',
-                'Ожидается значение типа dateTime или пустое значение',
+                'Ожидается значение типа «дата и время» или пустое значение',
             ],
             ['Must be positive', 'Must be positive'],
         ];

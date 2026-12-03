@@ -26,7 +26,9 @@ new Grid({
 // A complete custom dictionary, checked by TypeScript.
 const de = { ...en, overlayLoading: 'Laden' } satisfies GridLocaleText;
 
-// A resolver for the application's i18n library; `undefined` falls back to English.
+// A resolver for the application's i18n library; `undefined` falls back to English. The grid
+// calls it whenever it needs a text, so it must return the same text for the same key and
+// parameters for the life of the grid.
 new Grid({
     container,
     columnDefs,
@@ -43,7 +45,11 @@ new Grid({
   that is not a string or a function fails when the grid is created.
 - Parameters such as counts are numbers. Plural forms are the dictionary's business: the core has
   no plural engine. The Russian dictionary uses `Intl.PluralRules('ru')`.
-- The language is set at construction. To change it, create the grid again.
+- A key set to `undefined` in a dictionary stays English, like a missing key.
+- The language is set at construction. To change it, create the grid again. A resolver that
+  switches language later leaves the grid in two languages: texts read once (footer, overlays,
+  value labels) keep the first, and texts read on each render (accessible names, menus,
+  clipboard messages) take the new one.
 - `next-grid-js/locale/ru` is a separate entry of about 2 KB gzip; it is not in the base bundle.
 
 ## What changes with the language

@@ -37,16 +37,19 @@ function compileAll(
     dictionary: Readonly<Record<string, unknown>>,
 ): Readonly<Record<GridLocaleKey, Compiled>> {
     const result: Partial<Record<GridLocaleKey, Compiled>> = {};
+    // A key set to `undefined` stays English, like a missing one (`{ ...ru, key: undefined }`).
     for (const key of Object.keys(dictionary) as GridLocaleKey[])
-        result[key] = compile(key, dictionary[key]);
+        if (dictionary[key] !== undefined) result[key] = compile(key, dictionary[key]);
     return result as Record<GridLocaleKey, Compiled>;
 }
 
 const EN = compileAll(en as unknown as Readonly<Record<string, unknown>>);
 
 /**
- * The texts of one grid, resolved once from `localeText` at construction: a dictionary over the
- * English defaults, or a resolver with English for `undefined`.
+ * The texts of one grid from `localeText`: a dictionary over the English defaults, compiled at
+ * construction, or a resolver with English for `undefined`. A resolver is called for each text
+ * the grid needs; some texts are read once at construction, so it must keep returning the same
+ * text for a key and its parameters.
  */
 export class GridText {
     private readonly texts: Readonly<Record<GridLocaleKey, Compiled>>;

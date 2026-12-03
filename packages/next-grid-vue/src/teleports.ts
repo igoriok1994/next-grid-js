@@ -33,13 +33,21 @@ interface TeleportEntry {
 /**
  * The teleports of one `NextGrid`. Renderer and editor factories add entries while the grid
  * renders synchronously; `TeleportOutlet` renders them on Vue's next flush, inside the
- * application's tree, so they keep its `provide`/`inject` context, plugins and app config.
+ * application's tree, so they keep its `provide`/`inject` context, plugins and app config. A
+ * change only bumps a version: the list is built once per outlet render, so adding or removing
+ * many cells stays linear.
  */
 export class TeleportHost {
     // Annotated so the declarations name only types Vue 3.4 has (its `ShallowRef` takes one
     // type argument, and `DefineComponent` fewer than 3.5's).
-    readonly entries: ShallowRef<readonly TeleportEntry[]> = shallowRef([]);
+    readonly version: ShallowRef<number> = shallowRef(0);
+    private readonly entries = new Map<number, TeleportEntry>();
     private next = 0;
+
+    /** The current entries, in the order they were added. */
+    list(): readonly TeleportEntry[] {
+        return [...this.entries.values()];
+    }
 
     add(
         container: HTMLElement,
@@ -54,7 +62,8 @@ export class TeleportHost {
             params: shallowRef(params),
             onCommit,
         });
-        this.entries.value = [...this.entries.value, entry];
+        this.entries.set(entry.key, entry);
+        this.version.value++;
         return entry;
     }
 
@@ -63,8 +72,7 @@ export class TeleportHost {
     }
 
     remove(entry: TeleportEntry): void {
-        const entries = this.entries.value.filter((item) => item !== entry);
-        if (entries.length !== this.entries.value.length) this.entries.value = entries;
+        if (this.entries.delete(entry.key)) this.version.value++;
     }
 }
 
@@ -83,10 +91,17 @@ export const TeleportOutlet: Component = defineComponent({
     name: 'NextGridTeleports',
     props: { host: { type: Object as PropType<TeleportHost>, required: true } },
     setup(props) {
-        return (): VNode[] =>
-            props.host.entries.value.map((entry) =>
-                h(Teleport, { to: entry.container, key: entry.key }, [h(TeleportItem, { entry })]),
-            );
+        return (): VNode[] => {
+            // Reading the version subscribes the outlet to every change of the entries.
+            void props.host.version.value;
+            return props.host
+                .list()
+                .map((entry) =>
+                    h(Teleport, { to: entry.container, key: entry.key }, [
+                        h(TeleportItem, { entry }),
+                    ]),
+                );
+        };
     },
 });
 

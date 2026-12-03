@@ -68,8 +68,18 @@ export function missingApiError(method: ModuleApiMethod): Error {
     return new Error(`${method} requires ${API_REQUIREMENTS[method]}`);
 }
 
-/** The module a reserved body menu id needs, or undefined for ids that are not reserved. */
+const EXPORT_MENU_IDS: ReadonlySet<string> = new Set([
+    'export-csv',
+    'export-xlsx',
+    'export-json',
+    'export-markdown',
+]);
+
+/**
+ * The module a reserved body menu id needs, or undefined for ids that are not reserved. Other
+ * `export-*` ids are unknown built-ins, not a missing module.
+ */
 export function requiredMenuModule(id: string): GridModuleExportName | undefined {
     if (CLIPBOARD_MENU_IDS.has(id)) return 'ClipboardModule';
-    return id.startsWith('export-') ? 'ExportModule' : undefined;
+    return EXPORT_MENU_IDS.has(id) ? 'ExportModule' : undefined;
 }

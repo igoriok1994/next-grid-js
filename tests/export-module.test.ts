@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { installGridModules, type GridModuleServices } from '../src/grid/modules/GridModules.ts';
 import { ExportModule } from '../src/modules/export/ExportModule.ts';
+import { requiredMenuModule } from '../src/grid/modules/ModuleRequirements.ts';
 import { DEFAULT_GRID_TEXT } from '../src/locale/GridText.ts';
 import type { DataExportResult, GridOptions } from '../src/types.ts';
 
@@ -56,4 +57,11 @@ test('downloadExport saves a finished export when the grid is destroyed before t
     instance.destroy!();
     assert.equal(await download, result);
     assert.deepEqual(saved, ['members.csv']);
+});
+
+test('only the reserved export ids name ExportModule as missing', () => {
+    for (const format of ['csv', 'xlsx', 'json', 'markdown'])
+        assert.equal(requiredMenuModule(`export-${format}`), 'ExportModule');
+    assert.equal(requiredMenuModule('export-pdf'), undefined);
+    assert.equal(requiredMenuModule('copy'), 'ClipboardModule');
 });
