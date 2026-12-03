@@ -445,6 +445,31 @@ export function svelteActionWithReplacedOnGrid(): { first: string[]; second: str
     return { first, second };
 }
 
+/**
+ * Mounts and destroys the Svelte action with an `onGrid` getter that returns a new callback on
+ * each read. Returns how often it was read and what each callback received.
+ */
+export function svelteActionWithOnGridGetter(): { reads: number; received: string[][] } {
+    const node = document.createElement('div');
+    Object.assign(node.style, style);
+    app().append(node);
+    const received: string[][] = [];
+    const options = {
+        columnDefs: [{ colId: 'name', key: 'name' }],
+        rowData: rows(3),
+        get onGrid(): (grid: unknown) => void {
+            const log: string[] = [];
+            received.push(log);
+            return (grid): void => {
+                log.push(grid ? 'grid' : 'null');
+            };
+        },
+    } as NextGridActionOptions<Row>;
+    nextGrid<Row>(node, options).destroy();
+    node.remove();
+    return { reads: received.length, received };
+}
+
 /** Waits for the frameworks' pending renders. */
 export async function settle(): Promise<void> {
     await nextTick();

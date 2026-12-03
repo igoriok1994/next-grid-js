@@ -96,10 +96,19 @@ export type Props = Readonly<Record<string, unknown>>;
 type Listener = (event: unknown) => void;
 type Callback = (...args: unknown[]) => unknown;
 
-declare const process: { readonly env: Readonly<Record<string, string | undefined>> } | undefined;
+declare const process: { readonly env: Readonly<Record<string, string | undefined>> };
 
-const isDevelopment = (): boolean =>
-    typeof process === 'undefined' || process.env.NODE_ENV !== 'production';
+/**
+ * Bundlers replace `process.env.NODE_ENV` with its value. Without them a browser has no
+ * `process`, and the reference throws: that is development.
+ */
+const isDevelopment = (): boolean => {
+    try {
+        return process.env.NODE_ENV !== 'production';
+    } catch {
+        return true;
+    }
+};
 
 /** Props of the element the grid mounts in, not of the grid. */
 export const ELEMENT_PROPS: ReadonlySet<string> = new Set(['className', 'class', 'style', 'id']);
@@ -307,19 +316,34 @@ export function applyProps<T extends object>(
     const pivotOff = pivotChanged && !next.pivot;
     if (pivotOff) updates.unshift({ props: ['pivot'], run: () => api.setPivot(false) });
 
+    const dataChanged =
+        dataMode(previous) === dataMode(next) &&
+        DATA_PROPS.some((key) => previous[key] !== next[key]);
+
     // Configuration that names columns (hierarchy, pivot, spans). Functions in the hierarchy
     // options call the latest prop, so an inline `getDataPath` or `keyGetter` is no change.
     const configuration: Update[] = [];
-    if (changed(previous, next, HIERARCHY_PROPS, true))
+    const hierarchyChanged = changed(previous, next, HIERARCHY_PROPS, true);
+    const hierarchyHeld = previous.rowGrouping !== undefined || previous.treeData !== undefined;
+    const hierarchyOff = next.rowGrouping === undefined && next.treeData === undefined;
+    // The hierarchy the grid holds reads new rows (a tree reads their paths). When it changes
+    // too, it lets go before the data: turned off there, or set again after the data.
+    const hierarchyReleasedFirst = hierarchyChanged && hierarchyHeld && dataChanged;
+    if (hierarchyReleasedFirst)
+        updates.unshift({
+            props: HIERARCHY_PROPS,
+            run: () => api.setHierarchyOptions(false),
+            releasing: !hierarchyOff,
+        });
+    if (hierarchyChanged && !(hierarchyReleasedFirst && hierarchyOff))
         configuration.push({
             props: HIERARCHY_PROPS,
             release:
-                previous.rowGrouping !== undefined || previous.treeData !== undefined
+                hierarchyHeld && !hierarchyReleasedFirst
                     ? (): unknown => api.setHierarchyOptions(false)
                     : undefined,
             run: () => {
-                if (next.rowGrouping === undefined && next.treeData === undefined)
-                    api.setHierarchyOptions(false);
+                if (hierarchyOff) api.setHierarchyOptions(false);
                 else
                     api.setHierarchyOptions(
                         Object.fromEntries(
@@ -335,9 +359,6 @@ export function applyProps<T extends object>(
     const pivotRelease = pivotChanged && !pivotOff && Boolean(previous.pivot);
     // New rows are checked against the pivot limit under the axis the grid holds. When the axis
     // changes too, the pivot is released before the data and set again after it.
-    const dataChanged =
-        dataMode(previous) === dataMode(next) &&
-        DATA_PROPS.some((key) => previous[key] !== next[key]);
     const pivotReleasedFirst = pivotRelease && dataChanged;
     if (pivotReleasedFirst)
         updates.unshift({ props: ['pivot'], run: () => api.setPivot(false), releasing: true });

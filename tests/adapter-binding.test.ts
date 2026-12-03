@@ -39,6 +39,16 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
     let present = new Set(columns);
     let rows: Record<string, unknown>[] = [];
     let pivotOptions: { resultColumns?: number; axis?: string } | null = null;
+    let tree: ((row: Record<string, unknown>) => unknown) | null = null;
+    // A tree reads the path of every row.
+    const paths = (data: Record<string, unknown>[], getDataPath = tree): void => {
+        for (const row of data)
+            if (getDataPath) {
+                const path = getDataPath(row);
+                if (!Array.isArray(path) || !path.length)
+                    throw new Error('Tree data path must be a nonempty array');
+            }
+    };
     // A pivot over `axis` has a result column per distinct value of the rows.
     const width = (options: { resultColumns?: number; axis?: string }, data = rows): number =>
         options.resultColumns ?? new Set(data.map((row) => row[options.axis!])).size;
@@ -58,6 +68,7 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             const data = next as Record<string, unknown>[];
             if (pivotOptions && width(pivotOptions, data) > limit)
                 throw new Error(`Pivot generated column limit ${limit} exceeded`);
+            paths(data);
             rows = data;
         }),
         setRowSource: record('setRowSource'),
@@ -109,7 +120,14 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
                     : ((options as { rowGrouping?: { columns: string[] } }).rowGrouping?.columns ??
                       []);
             for (const id of ids) if (!present.has(id)) throw new Error(`Unknown column "${id}"`);
+            const getDataPath =
+                options === false
+                    ? null
+                    : ((options as { treeData?: { getDataPath: typeof tree } }).treeData
+                          ?.getDataPath ?? null);
+            paths(rows, getDataPath);
             grouped = ids;
+            tree = getDataPath;
         }),
         addEventListener: (): void => {},
         destroy: (): void => {},
@@ -432,4 +450,59 @@ test('new rows with a changed pivot axis release the pivot before the data', () 
     assert.equal(result.failed, false, String(result.error));
     assert.deepEqual(fake.names(), ['setPivot', 'setRowData', 'setPivot']);
     assert.deepEqual(fake.calls.at(-1), ['setPivot', { axis: 'group' }]);
+});
+
+test('new flat rows with treeData turned off leave the tree before the data', () => {
+    const fake = fakeGrid();
+    const treeData = { getDataPath: (row: { path: string[] }): string[] => row.path };
+    const tree = [{ path: ['a'] }, { path: ['a', 'b'] }];
+    applyProps(fake.grid, {}, { rowData: tree, treeData }, noWarn);
+    fake.calls.length = 0;
+    const flat = [{ name: 'x' }];
+    const result = applyProps(fake.grid, { rowData: tree, treeData }, { rowData: flat }, noWarn);
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.calls, [
+        ['setHierarchyOptions', false],
+        ['setRowData', flat],
+    ]);
+});
+
+test('new rows with a changed tree path release the tree before the data', () => {
+    const fake = fakeGrid();
+    const byPath = { getDataPath: (row: { path?: string[] }): string[] | undefined => row.path };
+    const tree = [{ path: ['a'] }];
+    applyProps(fake.grid, {}, { rowData: tree, treeData: byPath }, noWarn);
+    fake.calls.length = 0;
+    const byFolder = {
+        getDataPath: (row: { folder?: string[] }): string[] | undefined => row.folder,
+        extra: true,
+    };
+    const rows = [{ folder: ['f'] }];
+    const result = applyProps(
+        fake.grid,
+        { rowData: tree, treeData: byPath },
+        { rowData: rows, treeData: byFolder },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.names(), ['setHierarchyOptions', 'setRowData', 'setHierarchyOptions']);
+    assert.deepEqual(result.applied.treeData, byFolder);
+});
+
+test('development warnings follow the NODE_ENV a bundler puts in', async () => {
+    const { transform } = await import('esbuild');
+    const source = readFileSync(
+        new URL('../packages/next-grid-react/src/binding.ts', import.meta.url),
+        'utf8',
+    );
+    const check = async (define: Record<string, string>, process?: unknown): Promise<boolean> => {
+        const { code } = await transform(source, { loader: 'ts', define });
+        const body = /^const isDevelopment = (.*\{\n[\s\S]*?\n\}|.*);$/m.exec(code)![1];
+        // A browser has no `process`: the check runs with none in scope.
+        return new Function('process', `return (${body})();`)(process) as boolean;
+    };
+    assert.equal(await check({ 'process.env.NODE_ENV': '"production"' }), false);
+    assert.equal(await check({ 'process.env.NODE_ENV': '"development"' }), true);
+    assert.equal(await check({}), true, 'no bundler and no process');
+    assert.equal(await check({}, { env: { NODE_ENV: 'production' } }), false);
 });

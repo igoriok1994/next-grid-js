@@ -337,6 +337,11 @@ test('svelte: the onGrid that received the grid gets null when it is destroyed',
     expect(result).toEqual({ first: ['grid', 'null'], second: [] });
 });
 
+test('svelte: onGrid is read once', async ({ page }) => {
+    const result = await page.evaluate(() => window.adapters.svelteActionWithOnGridGetter());
+    expect(result).toEqual({ reads: 1, received: [['grid', 'null']] });
+});
+
 test('vue: server markup has no grid and hydrates without warnings', async ({ page }) => {
     const messages: string[] = [];
     page.on('console', (message) => {

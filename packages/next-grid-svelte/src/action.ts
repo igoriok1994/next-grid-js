@@ -49,7 +49,7 @@ export function nextGrid<T extends object>(
     );
     const grid = binding.create(node, host);
     try {
-        options.onGrid?.(grid);
+        onGrid?.(grid);
     } catch (error) {
         // Svelte gets no `destroy` from an action that throws, so the grid goes now.
         binding.destroy();
