@@ -7,7 +7,8 @@
 // archives into a fresh consumer directory under agent_sandbox/package-check/<time>/, together
 // with webpack and the adapters' frameworks, so nothing resolves through workspace links. Then,
 // with the consumer files from tests/package-consumer:
-// - the adapter archives hold their build, README and manifest, not their sources;
+// - the adapter archives hold their build, README and manifest, not their sources; the Angular
+//   adapter is packed from the Angular Package Format output that ng-packagr writes to its dist/;
 // - every relative link in the packed README.md and docs/ points to a file in the archive;
 // - strict TypeScript (`skipLibCheck: false`) under the `bundler`, `node10`, `node16` (ES) and
 //   `nodenext` (ES and CommonJS) module resolutions;
@@ -20,7 +21,7 @@
 //   names through the installed `exports`. Tests tagged @internal build or patch `src` classes
 //   directly, so they would test `src` again (or nothing) and are left out.
 // --peers=lowest installs the lowest framework versions the adapters' peer ranges allow (React
-// 18, Vue 3.4, Svelte 5.46) instead of the versions the workspaces develop against.
+// 18, Vue 3.4, Svelte 5.46, Angular 21.0) instead of the versions the workspaces develop against.
 // Other arguments go to scripts/test-browser.mjs, for example --engines=all.
 import { spawnSync } from 'node:child_process';
 import {
@@ -71,13 +72,31 @@ const FRAMEWORKS = lowestPeers
           '@types/react-dom@18',
           'vue@~3.4.0',
           'svelte@~5.46.4',
+          '@angular/core@~21.0.0',
       ]
-    : ['react@19', 'react-dom@19', '@types/react@19', '@types/react-dom@19', 'vue@3', 'svelte@5'];
+    : [
+          'react@19',
+          'react-dom@19',
+          '@types/react@19',
+          '@types/react-dom@19',
+          'vue@3',
+          'svelte@5',
+          '@angular/core@22',
+      ];
 /** The examples' build tooling besides Vite. */
 const EXAMPLE_TOOLS = ['@sveltejs/vite-plugin-svelte@7'];
 /** The adapter examples in `examples/`, built from the installed archives. */
 const EXAMPLES = ['vue', 'svelte'];
-const ADAPTERS = ['next-grid-react', 'next-grid-vue', 'next-grid-svelte'];
+/** Adapters packed from their workspace folder by `npm pack`. */
+const WORKSPACE_ADAPTERS = ['next-grid-react', 'next-grid-vue', 'next-grid-svelte'];
+/** ng-packagr writes a complete package, manifest included, to dist/: it is packed from there. */
+const ANGULAR = 'next-grid-angular';
+const ADAPTERS = [...WORKSPACE_ADAPTERS, ANGULAR];
+/** What each adapter archive holds at its top level. */
+const ARCHIVE_FILES = {
+    [ANGULAR]: ['LICENSE.txt', 'README.md', 'fesm2022', 'package.json', 'types'],
+};
+const WORKSPACE_ARCHIVE_FILES = ['LICENSE.txt', 'README.md', 'dist', 'package.json'];
 /** TypeScript modes: [name, module, moduleResolution, file]. */
 const TYPESCRIPT_MODES = [
     ['bundler', 'ESNext', 'Bundler', 'check.ts'],
@@ -113,7 +132,18 @@ run(npm, ['run', 'build'], repo);
 // The adapters type-check against the built core, so they build after it.
 run(npm, ['run', 'build:packages'], repo);
 run(npm, ['pack', '--ignore-scripts', '--pack-destination', consumer], repo);
-run(npm, ['pack', '--workspaces', '--ignore-scripts', '--pack-destination', consumer], repo);
+run(
+    npm,
+    [
+        'pack',
+        ...WORKSPACE_ADAPTERS.flatMap((name) => ['-w', name]),
+        '--ignore-scripts',
+        '--pack-destination',
+        consumer,
+    ],
+    repo,
+);
+run(npm, ['pack', '--pack-destination', consumer], join(repo, 'packages', ANGULAR, 'dist'));
 const archives = readdirSync(consumer).filter((name) => name.endsWith('.tgz'));
 const archive = archives.find((name) => /^next-grid-js-\d/.test(name));
 if (!archive) throw new Error('npm pack wrote no core archive');
@@ -147,7 +177,7 @@ for (const name of ADAPTERS) {
     const folder = join(consumer, 'node_modules', name);
     if (lstatSync(folder).isSymbolicLink()) throw new Error(`${name} is a link`);
     const files = readdirSync(folder).sort();
-    const expected = ['LICENSE.txt', 'README.md', 'dist', 'package.json'];
+    const expected = ARCHIVE_FILES[name] ?? WORKSPACE_ARCHIVE_FILES;
     if (files.join() !== expected.join())
         throw new Error(
             `${name} archive holds ${files.join(', ')}, expected ${expected.join(', ')}`,

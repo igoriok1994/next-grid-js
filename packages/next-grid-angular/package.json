@@ -1,0 +1,25 @@
+{
+    "name": "next-grid-angular",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Angular adapter for next-grid-js",
+    "license": "MIT",
+    "sideEffects": false,
+    "scripts": {
+        "build": "ng-packagr -p ng-package.json -c tsconfig.lib.json",
+        "typecheck": "ngc --noEmit -p tsconfig.lib.json"
+    },
+    "peerDependencies": {
+        "@angular/core": "^21.0.0 || ^22.0.0",
+        "next-grid-js": "^0.1.0"
+    },
+    "devDependencies": {
+        "@angular/compiler": "~21.2.0",
+        "@angular/compiler-cli": "~21.2.0",
+        "@angular/core": "~21.2.0",
+        "next-grid-js": "file:../..",
+        "ng-packagr": "~21.2.0",
+        "rxjs": "^7.8.0",
+        "tslib": "^2.3.0"
+    }
+}

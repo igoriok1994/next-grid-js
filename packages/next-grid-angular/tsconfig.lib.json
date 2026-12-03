@@ -1,0 +1,21 @@
+{
+    // ng-packagr builds the package in the Angular Package Format with partial Ivy output, which
+    // applications link with the Angular linker, so one archive serves every supported Angular.
+    "extends": "../tsconfig.base.json",
+    "compilerOptions": {
+        "rootDir": "src",
+        "outDir": "dist",
+        "target": "ES2022",
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "useDefineForClassFields": false,
+        "declarationMap": false,
+        "inlineSources": true
+    },
+    "angularCompilerOptions": {
+        "compilationMode": "partial",
+        "strictTemplates": true,
+        "strictInjectionParameters": true,
+        "strictInputAccessModifiers": true
+    },
+    "include": ["src"]
+}
