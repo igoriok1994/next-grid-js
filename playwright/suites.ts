@@ -185,6 +185,7 @@ const definitions = {
             'theme.spec.ts',
             'column-definitions.spec.ts',
             'react-adapter.spec.ts',
+            'angular-adapter.spec.ts',
             'adapters.spec.ts',
             'examples.spec.ts',
         ],

@@ -1,5 +1,5 @@
-// Framework-neutral binding of a grid to component props. The React, Vue and Svelte adapters
-// keep identical copies of this file (tests/adapter-binding.test.ts checks it).
+// Framework-neutral binding of a grid to component props. The React, Vue, Svelte and Angular
+// adapters keep identical copies of this file (tests/adapter-binding.test.ts checks it).
 import { Grid, type GridEventMap, type GridOptions } from 'next-grid-js/core';
 
 /** `Omit` per member: `GridOptions` is a union of mutually exclusive option sets. */

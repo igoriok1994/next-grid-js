@@ -8,13 +8,16 @@
         // Specs import fixture modules inside page.evaluate() relative to the fixture page,
         // which the fixture server serves from harness/. rootDirs resolves those imports.
         "rootDirs": [".", "./harness"],
+        // Angular fixtures and the Angular adapter use TypeScript's legacy decorators.
+        "experimentalDecorators": true,
         // Public-API fixtures import the package by name; see harness/vite.config.ts.
         "paths": {
             "next-grid-js": ["../../src/index.ts"],
             "next-grid-js/core": ["../../src/core.ts"],
             "next-grid-js/clipboard": ["../../src/clipboard.ts"],
             "next-grid-js/export": ["../../src/export.ts"],
-            "next-grid-js/locale/ru": ["../../src/locale/ru.ts"]
+            "next-grid-js/locale/ru": ["../../src/locale/ru.ts"],
+            "next-grid-angular": ["../../packages/next-grid-angular/src/index.ts"]
         }
     },
     "include": ["../../src", "../../playwright", "../fixtures", "."],

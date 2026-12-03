@@ -55,6 +55,7 @@ const SCENARIOS = [
     'theme',
     'column-definitions',
     'react-adapter',
+    'angular-adapter',
     'adapters',
     'examples',
     'advanced-layout',
@@ -73,6 +74,9 @@ const FRAMEWORKS = lowestPeers
           'vue@~3.4.0',
           'svelte@~5.46.4',
           '@angular/core@~21.0.0',
+          '@angular/common@~21.0.0',
+          '@angular/compiler@~21.0.0',
+          '@angular/platform-browser@~21.0.0',
       ]
     : [
           'react@19',
@@ -82,6 +86,9 @@ const FRAMEWORKS = lowestPeers
           'vue@3',
           'svelte@5',
           '@angular/core@22',
+          '@angular/common@22',
+          '@angular/compiler@22',
+          '@angular/platform-browser@22',
       ];
 /** The examples' build tooling besides Vite. */
 const EXAMPLE_TOOLS = ['@sveltejs/vite-plugin-svelte@7'];

@@ -5,7 +5,7 @@ import type { Grid } from 'next-grid-js/core';
 import { applyProps, GridBinding, type Props } from '../packages/next-grid-react/src/binding.ts';
 
 /**
- * The React, Vue and Svelte adapters share one framework-neutral binding of a grid to props.
+ * The React, Vue, Svelte and Angular adapters share one framework-neutral binding of a grid to props.
  * Each package keeps its own copy so it builds alone; the copies must stay identical.
  */
 test('the adapters keep identical copies of the shared binding', () => {
@@ -17,6 +17,11 @@ test('the adapters keep identical copies of the shared binding', () => {
     const react = read('next-grid-react');
     assert.equal(read('next-grid-vue'), react, 'next-grid-vue differs from next-grid-react');
     assert.equal(read('next-grid-svelte'), react, 'next-grid-svelte differs from next-grid-react');
+    assert.equal(
+        read('next-grid-angular'),
+        react,
+        'next-grid-angular differs from next-grid-react',
+    );
 });
 
 type Call = [string, ...unknown[]];
