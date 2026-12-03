@@ -56,6 +56,11 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
     let pivot = false;
     let limit = 256;
     const pinned: Record<string, unknown> = {};
+    // A pinned total takes one of the 100 places of its region.
+    let totals: Record<string, number> = {};
+    const fits = (area: string, rows: number, total = totals[area] ?? 0): void => {
+        if (rows + total > 100) throw new Error('Pinned rows exceed 100 per region');
+    };
     const record =
         (name: string, run?: (...args: unknown[]) => void) =>
         (...args: unknown[]): void => {
@@ -86,9 +91,16 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         setPinnedRows: record('setPinnedRows', (area, rows) => {
             if (failing.has(`setPinnedRows:${String(area)}`))
                 throw new Error(`setPinnedRows ${String(area)} failed`);
+            fits(area as string, (rows as unknown[]).length);
             pinned[area as string] = rows;
         }),
-        setPinnedTotals: record('setPinnedTotals'),
+        setPinnedTotals: record('setPinnedTotals', (options) => {
+            const region = (options as { grand?: string } | false) || null;
+            const next = region?.grand ? { [region.grand]: 1 } : {};
+            for (const [area, total] of Object.entries(next))
+                fits(area, ((pinned[area] as unknown[] | undefined) ?? []).length, total);
+            totals = next;
+        }),
         setPivotColumnLimit: record('setPivotColumnLimit', (next) => {
             limit = next as number;
         }),
@@ -114,6 +126,7 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             present = ids;
         }),
         setHierarchyOptions: record('setHierarchyOptions', (options) => {
+            if (pivot) throw new Error('Source hierarchy cannot change while pivot is active');
             const ids =
                 options === false
                     ? []
@@ -505,4 +518,79 @@ test('development warnings follow the NODE_ENV a bundler puts in', async () => {
     assert.equal(await check({ 'process.env.NODE_ENV': '"development"' }), true);
     assert.equal(await check({}), true, 'no bundler and no process');
     assert.equal(await check({}, { env: { NODE_ENV: 'production' } }), false);
+});
+
+test('pivot and grouping off with new rows: pivot, then grouping, then the data', () => {
+    const fake = fakeGrid(['a']);
+    const rows = [{ a: 1 }];
+    applyProps(fake.grid, {}, { rowGrouping: { columns: ['a'] } }, noWarn);
+    applyProps(fake.grid, {}, { pivot: { resultColumns: 2 } }, noWarn);
+    fake.calls.length = 0;
+    const next = [{ a: 2 }];
+    const result = applyProps(
+        fake.grid,
+        { rowData: rows, rowGrouping: { columns: ['a'] }, pivot: { resultColumns: 2 } },
+        { rowData: next },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.calls, [
+        ['setPivot', false],
+        ['setHierarchyOptions', false],
+        ['setRowData', next],
+    ]);
+    assert.deepEqual(fake.grouped(), []);
+});
+
+test('a changed pivot with changed grouping releases the pivot before the grouping', () => {
+    const fake = fakeGrid(['a', 'b']);
+    applyProps(fake.grid, {}, { rowGrouping: { columns: ['a'] } }, noWarn);
+    applyProps(fake.grid, {}, { pivot: { resultColumns: 2 } }, noWarn);
+    fake.calls.length = 0;
+    const result = applyProps(
+        fake.grid,
+        { rowGrouping: { columns: ['a'] }, pivot: { resultColumns: 2 } },
+        { rowGrouping: { columns: ['b'] }, pivot: { resultColumns: 3 } },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.names(), ['setPivot', 'setHierarchyOptions', 'setPivot']);
+    assert.deepEqual(fake.grouped(), ['b']);
+});
+
+test('a pinned total that goes with 100 new pinned rows leaves its place first', () => {
+    const fake = fakeGrid();
+    applyProps(fake.grid, {}, { pinnedTotals: { grand: 'bottom', placement: 'move' } }, noWarn);
+    fake.calls.length = 0;
+    const bottom = Array.from({ length: 100 }, (_, index) => ({ index }));
+    const result = applyProps(
+        fake.grid,
+        { pinnedTotals: { grand: 'bottom', placement: 'move' } },
+        { pinnedTotals: false, pinnedRows: { bottom } },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.names(), ['setPinnedTotals', 'setPinnedRows']);
+    assert.equal((fake.pinned().bottom as unknown[]).length, 100);
+});
+
+test('99 pinned rows and a moved total: the total lets go, the rows, the total again', () => {
+    const fake = fakeGrid();
+    applyProps(fake.grid, {}, { pinnedTotals: { grand: 'bottom', placement: 'move' } }, noWarn);
+    fake.calls.length = 0;
+    const top = Array.from({ length: 100 }, (_, index) => ({ index }));
+    const bottom = Array.from({ length: 99 }, (_, index) => ({ index }));
+    const result = applyProps(
+        fake.grid,
+        { pinnedTotals: { grand: 'bottom', placement: 'move' }, pinnedRows: { top } },
+        { pinnedTotals: { grand: 'bottom', placement: 'copy' }, pinnedRows: { bottom } },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(fake.names(), [
+        'setPinnedTotals',
+        'setPinnedRows',
+        'setPinnedRows',
+        'setPinnedTotals',
+    ]);
 });

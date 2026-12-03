@@ -314,7 +314,6 @@ export function applyProps<T extends object>(
     if (limit && nextLimit >= previousLimit) updates.unshift(limit);
     const pivotChanged = !sameValue(previous.pivot, next.pivot);
     const pivotOff = pivotChanged && !next.pivot;
-    if (pivotOff) updates.unshift({ props: ['pivot'], run: () => api.setPivot(false) });
 
     const dataChanged =
         dataMode(previous) === dataMode(next) &&
@@ -355,11 +354,13 @@ export function applyProps<T extends object>(
                     );
             },
         });
-    // An active pivot refuses column changes until it is released.
+    // An active pivot refuses column and hierarchy changes until it is released, so it goes first,
+    // before the hierarchy lets go of new rows. Turned off, it goes there and stays off.
+    if (pivotOff) updates.unshift({ props: ['pivot'], run: () => api.setPivot(false) });
     const pivotRelease = pivotChanged && !pivotOff && Boolean(previous.pivot);
     // New rows are checked against the pivot limit under the axis the grid holds. When the axis
-    // changes too, the pivot is released before the data and set again after it.
-    const pivotReleasedFirst = pivotRelease && dataChanged;
+    // changes with the rows or the hierarchy, the pivot is released first and set again after.
+    const pivotReleasedFirst = pivotRelease && (dataChanged || hierarchyChanged);
     if (pivotReleasedFirst)
         updates.unshift({ props: ['pivot'], run: () => api.setPivot(false), releasing: true });
     if (pivotChanged && !pivotOff)
@@ -418,9 +419,20 @@ export function applyProps<T extends object>(
         }
     } else updates.push(...configuration);
 
+    // A pinned total takes a place of its region's 100. When the pinned rows change too, it lets
+    // go of its place first: turned off there, or set again after the rows.
+    const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
+    const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
+    const totalsReleasedFirst = totalsChanged && rowsChanged && Boolean(previous.pinnedTotals);
+    if (totalsReleasedFirst)
+        updates.push({
+            props: ['pinnedTotals'],
+            run: () => api.setPinnedTotals(false),
+            releasing: Boolean(next.pinnedTotals),
+        });
     // Each area is its own call: an area that was applied before the other failed is recorded.
     let pinnedRows: Record<string, unknown> | null = null;
-    if (!sameValue(previous.pinnedRows, next.pinnedRows))
+    if (rowsChanged)
         updates.push({
             props: ['pinnedRows'],
             run: () => {
@@ -435,7 +447,7 @@ export function applyProps<T extends object>(
                     }
             },
         });
-    if (!sameValue(previous.pinnedTotals, next.pinnedTotals))
+    if (totalsChanged && !(totalsReleasedFirst && !next.pinnedTotals))
         updates.push({
             props: ['pinnedTotals'],
             run: () => api.setPinnedTotals(next.pinnedTotals ?? false),
