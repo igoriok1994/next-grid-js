@@ -1115,3 +1115,24 @@ test('client pivot height reset moves focus off a clipped pinned total', async (
     expect(result.copied).toBe('550');
     await expect(page.locator('.grid-body-viewport .grid-focus-active')).toHaveCount(1);
 });
+
+test('pinned rows replaced in pivot are the rows after the exit', async ({ page }) => {
+    await page.goto('/pivot.html?pins');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const events: string[] = [];
+        f.grid.addEventListener('pinnedRowsChanged', () => events.push('pinnedRowsChanged'));
+        f.enter();
+        const row = { id: 'new', data: { id: 'new', group: 'New', key: 'Q2', amount: 1 } };
+        f.grid.setPinnedRows('top', [row]);
+        const inPivot = f.grid.getPinnedRows('top').map((pin) => pin.id);
+        f.grid.setPivot(false);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        return {
+            inPivot,
+            after: f.grid.getPinnedRows('top').map((pin) => pin.id),
+            shown: document.querySelectorAll('.grid-pinned-rows-top [role=row]').length,
+        };
+    });
+    expect(result).toEqual({ inPivot: ['new'], after: ['new'], shown: 1 });
+});

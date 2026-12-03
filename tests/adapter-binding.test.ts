@@ -37,6 +37,8 @@ interface FakeGrid {
 function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set()): FakeGrid {
     const calls: Call[] = [];
     let present = new Set(columns);
+    // A column reads the row key its `source` names, like a `valueGetter`; by default its colId.
+    let sources = new Map<string, string>();
     let rows: Record<string, unknown>[] = [];
     let pivotOptions: { resultColumns?: number; axis?: string } | null = null;
     let tree: ((row: Record<string, unknown>) => unknown) | null = null;
@@ -63,7 +65,7 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
     const totals = (
         options: Totals,
         data = rows,
-        key = grouped[0] ?? 'group',
+        key = sources.get(grouped[0]) ?? grouped[0] ?? 'group',
     ): Record<string, number> => {
         const counts: Record<string, number> = {};
         if (options?.grand) counts[options.grand] = 1;
@@ -140,7 +142,19 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
                 );
             for (const id of grouped)
                 if (!ids.has(id)) throw new Error(`Column "${id}" is used by row grouping`);
+            const next = new Map(
+                (defs as { colId: string; source?: string }[]).map((def) => [
+                    def.colId,
+                    def.source ?? def.colId,
+                ]),
+            );
+            if (grouped.length)
+                for (const [area, total] of Object.entries(
+                    totals(totalsOptions, rows, next.get(grouped[0])),
+                ))
+                    fits(area, pinnedCount(area), total);
             present = ids;
+            sources = next;
         }),
         setHierarchyOptions: record('setHierarchyOptions', (options) => {
             if (pivot) throw new Error('Source hierarchy cannot change while pivot is active');
@@ -698,4 +712,41 @@ test('a grouping change that adds a group total, with fewer pinned rows or total
     );
     assert.equal(offResult.failed, false, String(offResult.error));
     assert.deepEqual(off.grouped(), ['b']);
+});
+
+test('a new value source of the grouped column that adds a group total', () => {
+    const group = { group: 'bottom', placement: 'move' } as const;
+    const bottom = (count: number): object[] => Array.from({ length: count }, (_, i) => ({ i }));
+    const start = {
+        rowData: [
+            { a: 1, b: 1 },
+            { a: 1, b: 2 },
+        ],
+        columnDefs: [{ colId: 'g', source: 'a' }],
+        rowGrouping: { columns: ['g'] },
+        pinnedTotals: group,
+        pinnedRows: { bottom: bottom(99) },
+    };
+    const setup = (): FakeGrid => {
+        const fake = fakeGrid(['g']);
+        applyProps(fake.grid, {}, start, noWarn);
+        fake.calls.length = 0;
+        return fake;
+    };
+    const columnDefs = [{ colId: 'g', source: 'b' }];
+
+    const fewer = setup();
+    const fewerResult = applyProps(
+        fewer.grid,
+        start,
+        { ...start, columnDefs, pinnedRows: { bottom: bottom(98) } },
+        noWarn,
+    );
+    assert.equal(fewerResult.failed, false, String(fewerResult.error));
+    assert.equal((fewer.pinned().bottom as unknown[]).length, 98);
+
+    const off = setup();
+    const withoutTotals = { ...start, pinnedTotals: undefined };
+    const offResult = applyProps(off.grid, start, { ...withoutTotals, columnDefs }, noWarn);
+    assert.equal(offResult.failed, false, String(offResult.error));
 });

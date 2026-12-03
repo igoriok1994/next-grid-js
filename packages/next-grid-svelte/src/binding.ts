@@ -308,15 +308,21 @@ export function applyProps<T extends object>(
 
     const hierarchyChanged = changed(previous, next, HIERARCHY_PROPS, true);
 
-    // A pinned total takes a place of its region's 100, and new rows or a new grouping can add
-    // group totals. When two of the totals, the pinned rows, the rows and the hierarchy change
-    // together, the totals let go of their places before the data and the hierarchy: turned off
-    // there, or set again after the pinned rows.
+    // A pinned total takes a place of its region's 100, and new rows, a new grouping or new
+    // column values (a grouped column's `valueGetter`) can add group totals. When two of the
+    // totals, the pinned rows, the rows, the hierarchy and the grouped columns change together,
+    // the totals let go of their places before the data, the hierarchy and the columns: turned
+    // off there, or set again after the pinned rows.
     const totalsChanged = !sameValue(previous.pinnedTotals, next.pinnedTotals);
     const rowsChanged = !sameValue(previous.pinnedRows, next.pinnedRows);
+    const groupedColumnsChanged =
+        next.columnDefs !== previous.columnDefs &&
+        (previous.rowGrouping !== undefined || next.rowGrouping !== undefined);
     const totalsReleasedFirst =
         Boolean(previous.pinnedTotals) &&
-        [totalsChanged, rowsChanged, dataChanged, hierarchyChanged].filter(Boolean).length >= 2;
+        [totalsChanged, rowsChanged, dataChanged, hierarchyChanged, groupedColumnsChanged].filter(
+            Boolean,
+        ).length >= 2;
     if (totalsReleasedFirst)
         updates.unshift({
             props: ['pinnedTotals'],

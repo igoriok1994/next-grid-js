@@ -871,6 +871,8 @@ export class PivotCommands<T extends object> {
                 !hierarchyCommand &&
                 restore?.hierarchy === undefined &&
                 !presentation.pinnedRows?.dataChanged &&
+                // Supplied pins hidden by the pivot still change: the exit shows them.
+                presentation.pinnedRows?.snapshot === presentation.pinnedRows?.previous &&
                 JSON.stringify(previousState.pivot) === JSON.stringify(transition.nextState) &&
                 JSON.stringify(previousState.suspended) === JSON.stringify(transition.suspended) &&
                 JSON.stringify(previousState.dormantColumns) ===
