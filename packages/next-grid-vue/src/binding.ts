@@ -214,6 +214,30 @@ export function sameValue(a: unknown, b: unknown, depth = 0, functions = false):
     );
 }
 
+/** Props compared by reference: the column definitions and the data. */
+export const REFERENCE_PROPS: ReadonlySet<string> = new Set(['columnDefs', ...DATA_PROPS]);
+
+/**
+ * A copy of the plain objects and arrays in a prop value, down to the depth `sameValue`
+ * compares, so a change the application later makes in place (`state.pinned.top.push(row)`) is a
+ * change against this copy. Frozen values, functions and class instances stay as they are.
+ * `unwrap` removes a framework proxy from each value first.
+ */
+export function copyPlain(
+    value: unknown,
+    unwrap: (value: unknown) => unknown = (item) => item,
+    depth = 0,
+): unknown {
+    const plain = unwrap(value);
+    if (depth > 8 || typeof plain !== 'object' || plain === null || Object.isFrozen(plain))
+        return plain;
+    if (Array.isArray(plain)) return plain.map((item) => copyPlain(item, unwrap, depth + 1));
+    if (!isPlainObject(plain)) return plain;
+    return Object.fromEntries(
+        Object.entries(plain).map(([key, item]) => [key, copyPlain(item, unwrap, depth + 1)]),
+    );
+}
+
 function dataMode(props: Props): string {
     if (typeof props.rowModelType === 'string') return props.rowModelType;
     return props.rowSource !== undefined ? 'source' : 'client';

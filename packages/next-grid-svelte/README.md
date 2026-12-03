@@ -66,6 +66,10 @@ example `ExportModule` from `next-grid-js/export`.
 Keep rows in `$state.raw` (or plain props) rather than deep `$state`: the grid needs plain
 objects, not reactive proxies.
 
+Options compared by value (`pinnedRows`, `pivot`, `cellSpans`, `columnGroups`, …) may be kept in
+deep `$state` and changed in place: `pinned.top.push(row)` reaches the grid like a new value.
+Changes inside `columnDefs` and the data props do not: give a new array, or use the grid API.
+
 ## Updating options
 
 When the action's argument changes, options with a grid setter update the live grid:

@@ -33,6 +33,7 @@ import { counts } from './adapter-counts.ts';
 import SvelteBadge from './SvelteBadge.svelte';
 import SvelteEditor from './SvelteEditor.svelte';
 import SvelteHost from './SvelteHost.svelte';
+import SveltePinnedState from './SveltePinnedState.svelte';
 import * as fixture from './adapters.ts';
 
 /**
@@ -428,6 +429,77 @@ export async function vueNestedReactive(): Promise<boolean> {
     const proxied = pins.length !== 1 || isProxy(pins[0]) || isProxy(pins[0]!.data);
     vueNested.unmount();
     return proxied;
+}
+
+/**
+ * Pinned rows changed in place in reactive state: a push into the array, and a new array set on
+ * the object passed as the prop. Returns the pinned row counts the grid holds after each.
+ */
+export async function vueMutatedReactive(): Promise<number[]> {
+    const pinned = reactive({ top: [] as { id: string; data: Row }[] });
+    let exposed: { grid: Grid<Row> | null } | null = null;
+    const vueMutated = createApp({
+        setup() {
+            return (): VNode =>
+                h(VueGrid as never, {
+                    columnDefs: [{ colId: 'name', key: 'name' }],
+                    rowData: rows(2),
+                    getRowId: (row: Row) => row.id,
+                    pinnedRows: pinned,
+                    style,
+                    ref: (value: unknown) => {
+                        exposed = value as typeof exposed;
+                    },
+                });
+        },
+    });
+    vueMutated.mount(app());
+    await nextTick();
+    const grid = (): Grid<Row> | null | undefined =>
+        (exposed as { grid: Grid<Row> | null } | null)?.grid;
+    const counts: number[] = [];
+    pinned.top.push({ id: 'p1', data: { id: 'p1', name: 'One', score: 1 } });
+    await nextTick();
+    counts.push(grid()?.getPinnedRows('top').length ?? -1);
+    pinned.top = [
+        { id: 'p1', data: { id: 'p1', name: 'One', score: 1 } },
+        { id: 'p2', data: { id: 'p2', name: 'Two', score: 2 } },
+    ];
+    await nextTick();
+    counts.push(grid()?.getPinnedRows('top').length ?? -1);
+    vueMutated.unmount();
+    return counts;
+}
+
+/** `vueMutatedReactive` for Svelte: pinned rows in deep `$state`, changed in place. */
+export function svelteMutatedState(): number[] {
+    let grid: Grid<Row> | null = null;
+    let controls: { push(row: unknown): void; replace(rows: unknown[]): void } | null = null;
+    const host = mountSvelte(SveltePinnedState, {
+        target: app(),
+        props: {
+            grid: {
+                columnDefs: [{ colId: 'name', key: 'name' }],
+                rowData: rows(2),
+                getRowId: (row: Row) => row.id,
+                onGrid: (value: unknown) => (grid = value as Grid<Row> | null),
+            },
+            onReady: (value: typeof controls) => (controls = value),
+        },
+    });
+    flushSvelte();
+    const counts: number[] = [];
+    controls!.push({ id: 'p1', data: { id: 'p1', name: 'One', score: 1 } });
+    flushSvelte();
+    counts.push((grid as Grid<Row> | null)?.getPinnedRows('top').length ?? -1);
+    controls!.replace([
+        { id: 'p1', data: { id: 'p1', name: 'One', score: 1 } },
+        { id: 'p2', data: { id: 'p2', name: 'Two', score: 2 } },
+    ]);
+    flushSvelte();
+    counts.push((grid as Grid<Row> | null)?.getPinnedRows('top').length ?? -1);
+    unmountSvelte(host);
+    return counts;
 }
 
 /** The calls of a callback ref over three renders and the unmount: the grid stays the same. */

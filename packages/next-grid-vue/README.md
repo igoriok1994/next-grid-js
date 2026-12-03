@@ -58,6 +58,10 @@ reference, so only their outer proxy is removed. Rows the application keeps in `
 `reactive` stay deeply reactive in the application. Prefer `shallowRef` for row arrays: the grid
 does not need Vue to track every field.
 
+Options compared by value (`pinnedRows`, `pivot`, `cellSpans`, `columnGroups`, …) may be changed
+in place in `reactive` state: `state.pinned.top.push(row)` reaches the grid like a new value.
+Changes inside `columnDefs` and the data props do not: give a new array, or use the grid API.
+
 ## Updating props
 
 Props with a grid setter update the live grid:

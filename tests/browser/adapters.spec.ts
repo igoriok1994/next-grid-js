@@ -375,3 +375,11 @@ test('vue: server markup has no grid and hydrates without warnings', async ({ pa
     await expect(page.locator('#app .grid-container')).toHaveCount(0);
     expect(messages).toEqual([]);
 });
+
+test('vue: pinned rows changed in place in reactive state reach the grid', async ({ page }) => {
+    expect(await page.evaluate(() => window.adapters.vueMutatedReactive())).toEqual([1, 2]);
+});
+
+test('svelte: pinned rows changed in place in deep state reach the grid', async ({ page }) => {
+    expect(await page.evaluate(() => window.adapters.svelteMutatedState())).toEqual([1, 2]);
+});

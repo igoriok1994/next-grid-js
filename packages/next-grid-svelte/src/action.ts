@@ -1,5 +1,12 @@
 import type { Grid } from 'next-grid-js/core';
-import { GRID_PROPS, GridBinding, type NextGridOptions, type Props } from './binding.js';
+import {
+    copyPlain,
+    GRID_PROPS,
+    GridBinding,
+    REFERENCE_PROPS,
+    type NextGridOptions,
+    type Props,
+} from './binding.js';
 import { MountHost } from './renderers.js';
 
 export type { NextGridOptions } from './binding.js';
@@ -24,7 +31,9 @@ const read = (options: object): Props => {
     const values: Record<string, unknown> = {};
     for (const key of GRID_PROPS) {
         const value = (options as Record<string, unknown>)[key];
-        if (value !== undefined) values[key] = value;
+        // Props compared by value are copied: Svelte passes the same state object after a change
+        // made in place (`pinned.top.push(row)`), and a copy keeps the previous contents to compare.
+        if (value !== undefined) values[key] = REFERENCE_PROPS.has(key) ? value : copyPlain(value);
     }
     return values;
 };
