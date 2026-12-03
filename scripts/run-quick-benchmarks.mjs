@@ -1,4 +1,4 @@
-// Quick before/after benchmarks for Phase 9 (see planning/phase-9-wp0-baseline.md).
+// Quick before/after benchmarks for Phase 9 (see planning/archive/phase-9/phase-9-wp0-baseline.md).
 //
 //   node scripts/run-quick-benchmarks.mjs [--only processing,hierarchy,phase8] [--case <id>]
 //   node scripts/run-quick-benchmarks.mjs --compare <before.json> <after.json>
