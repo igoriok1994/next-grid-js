@@ -387,15 +387,18 @@ export function applyProps<T extends object>(
     const pivotReleasedFirst = pivotRelease && (dataChanged || hierarchyChanged);
     if (pivotReleasedFirst)
         updates.unshift({ props: ['pivot'], run: () => api.setPivot(false), releasing: true });
-    if (pivotChanged && !pivotOff)
-        configuration.push({
-            props: ['pivot'],
-            release:
-                previous.pivot && !pivotReleasedFirst
-                    ? (): unknown => api.setPivot(false)
-                    : undefined,
-            run: () => api.setPivot(next.pivot),
-        });
+    const pivotOn: Update | null =
+        pivotChanged && !pivotOff
+            ? {
+                  props: ['pivot'],
+                  release:
+                      previous.pivot && !pivotReleasedFirst
+                          ? (): unknown => api.setPivot(false)
+                          : undefined,
+                  run: () => api.setPivot(next.pivot),
+              }
+            : null;
+    if (pivotOn) configuration.push(pivotOn);
     if (!sameValue(previous.cellSpans, next.cellSpans))
         configuration.push({
             props: ['cellSpans'],
@@ -433,8 +436,10 @@ export function applyProps<T extends object>(
             // New columns exist before the configuration names them.
             updates.push(columns, ...configuration);
         } else if (!adds || !configuration.length) {
-            // The configuration lets go of columns before they are removed.
-            updates.push(...configuration, columns);
+            // The configuration lets go of columns before they are removed. A pivot turned on
+            // refuses the removal, so it comes after the columns.
+            const first = configuration.filter((update) => update !== pivotOn);
+            updates.push(...first, columns, ...(pivotOn ? [pivotOn] : []));
         } else {
             // Both: the earlier configuration lets go of the removed columns, the columns change
             // once, and the new configuration names the new ones. So one render can move

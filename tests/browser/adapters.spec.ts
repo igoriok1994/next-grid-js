@@ -337,6 +337,15 @@ test('svelte: the onGrid that received the grid gets null when it is destroyed',
     expect(result).toEqual({ first: ['grid', 'null'], second: [] });
 });
 
+test('vue: reactive values nested in a prop reach the grid unwrapped', async ({ page }) => {
+    expect(await page.evaluate(() => window.adapters.vueNestedReactive())).toBe(false);
+});
+
+test('react: a callback ref gets the grid once and null at the unmount', async ({ page }) => {
+    const result = await page.evaluate(() => window.adapters.reactCallbackRef());
+    expect(result).toEqual(['grid', 'null']);
+});
+
 test('svelte: onGrid is read once', async ({ page }) => {
     const result = await page.evaluate(() => window.adapters.svelteActionWithOnGridGetter());
     expect(result).toEqual({ reads: 1, received: [['grid', 'null']] });

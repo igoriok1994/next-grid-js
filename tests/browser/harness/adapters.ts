@@ -7,9 +7,11 @@ import {
     defineComponent as defineVue,
     h,
     inject,
+    isProxy,
     nextTick,
     onMounted,
     onUnmounted,
+    reactive,
     shallowRef,
     type App,
     type VNode,
@@ -400,6 +402,55 @@ export async function hydrateVue(props: Props): Promise<string> {
  * Runs the Svelte action with an `onGrid` that throws, as Svelte would: it gets no `destroy`
  * back. Returns the error and the grid markup left in the element.
  */
+/** Whether a reactive array inside a plain `pinnedRows` literal reaches the grid as a proxy. */
+export async function vueNestedReactive(): Promise<boolean> {
+    const state = reactive({ top: [{ id: 'p', data: { id: 'p', name: 'Pin', score: 1 } }] });
+    let exposed: { grid: Grid<Row> | null } | null = null;
+    const vueNested = createApp({
+        setup() {
+            return (): VNode =>
+                h(VueGrid as never, {
+                    columnDefs: [{ colId: 'name', key: 'name' }],
+                    rowData: rows(2),
+                    getRowId: (row: Row) => row.id,
+                    pinnedRows: { top: state.top },
+                    style,
+                    ref: (value: unknown) => {
+                        exposed = value as typeof exposed;
+                    },
+                });
+        },
+    });
+    vueNested.mount(app());
+    await nextTick();
+    const grid = (exposed as { grid: Grid<Row> | null } | null)?.grid;
+    const pins = grid?.getPinnedRows('top') ?? [];
+    const proxied = pins.length !== 1 || isProxy(pins[0]) || isProxy(pins[0]!.data);
+    vueNested.unmount();
+    return proxied;
+}
+
+/** The calls of a callback ref over three renders and the unmount: the grid stays the same. */
+export function reactCallbackRef(): string[] {
+    const calls: string[] = [];
+    const root = createRoot(app());
+    const ref = (grid: Grid<Row> | null): void => void calls.push(grid ? 'grid' : 'null');
+    for (const count of [1, 2, 3])
+        flushReact(() =>
+            root.render(
+                createElement(ReactGrid as never, {
+                    columnDefs: [{ colId: 'name', key: 'name' }],
+                    rowData: rows(count),
+                    getRowId: (row: Row) => row.id,
+                    style,
+                    ref,
+                }),
+            ),
+        );
+    flushReact(() => root.unmount());
+    return calls;
+}
+
 export function svelteActionWithThrowingOnGrid(): { error: string; gridsLeft: number } {
     const node = document.createElement('div');
     Object.assign(node.style, style);

@@ -52,7 +52,9 @@ to that element. Events are the `on*` options, written `@sort-changed` in templa
 modules go in `modules`, as with the core entry: for example `ExportModule` from
 `next-grid-js/export`.
 
-The adapter passes the grid plain values (`toRaw`), but rows the application keeps in `ref` or
+The adapter passes the grid plain values (`toRaw`), also inside plain objects and arrays of
+options such as `pinnedRows` or `pivot`. `columnDefs` and the data props are compared by
+reference, so only their outer proxy is removed. Rows the application keeps in `ref` or
 `reactive` stay deeply reactive in the application. Prefer `shallowRef` for row arrays: the grid
 does not need Vue to track every field.
 

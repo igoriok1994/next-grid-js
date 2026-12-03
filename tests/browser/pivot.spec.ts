@@ -1161,3 +1161,19 @@ test('pinned totals changed in pivot are the totals after the exit', async ({ pa
     });
     expect(result).toEqual({ before: 1, inPivot: false, after: false, shown: 0 });
 });
+
+test('pinned rows replaced in pivot are no row change', async ({ page }) => {
+    await page.goto('/pivot.html?pins');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.enter();
+        const events: string[] = [];
+        f.grid.addEventListener('modelUpdated', () => events.push('modelUpdated'));
+        f.grid.addEventListener('pinnedRowsChanged', () => events.push('pinnedRowsChanged'));
+        const row = { id: 'new', data: { id: 'new', group: 'New', key: 'Q2', amount: 1 } };
+        f.grid.setPinnedRows('top', [row]);
+        return events;
+    });
+    // The rows on screen and the pinned rows the events describe are the pivot's.
+    expect(result).toEqual([]);
+});

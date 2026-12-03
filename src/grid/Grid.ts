@@ -516,17 +516,15 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.columnOverscan,
         );
 
+        // Cells get a content element up front when a column has a renderer; one added later
+        // through `setColumnDefs` creates it in its cell.
         const hasCellRenderers = this.columnModel
             .getColumns()
             .some((column) => Boolean(column.cellRenderer));
-        if (
-            hasCellRenderers ||
-            this.columnModel.getColumns().some((column) => column.pinnedCellRenderer)
-        )
-            this.rendererOwnership = {
-                instances: new WeakSet<object>(),
-                roots: new WeakSet<HTMLElement>(),
-            };
+        this.rendererOwnership = {
+            instances: new WeakSet<object>(),
+            roots: new WeakSet<HTMLElement>(),
+        };
         this.rowPool = new RowPool(
             normalized.rowSelection !== false || this.cellSelectionEnabled,
             showCheckbox,
@@ -541,14 +539,11 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.rowHeight,
             this.headerRowCount,
             this.dom.bodyViewport,
-            hasCellRenderers
-                ? {
-                      api: this,
-                      ownership: this.rendererOwnership,
-                      getIdentity: (): RowIdentityModel<T> =>
-                          this.commandPipeline.getIdentityModel(),
-                  }
-                : undefined,
+            {
+                api: this,
+                ownership: this.rendererOwnership,
+                getIdentity: (): RowIdentityModel<T> => this.commandPipeline.getIdentityModel(),
+            },
             normalized.fullWidthRenderer
                 ? new RowContentLifecycle(normalized.fullWidthRenderer, {
                       api: this,
@@ -779,14 +774,7 @@ export class Grid<T extends object> implements GridApi<T> {
             normalized.bodyMenu === false
                 ? null
                 : new BodyMenuController(createBodyMenuOptions(this.moduleHost));
-        if (
-            this.columnModel
-                .getColumns()
-                .some((column) => column.kind !== 'selection' && column.isEditable !== false)
-        )
-            this.editController = new GridEditController(
-                createEditControllerOptions(this.moduleHost),
-            );
+        this.ensureEditController();
         // Modules connect where the clipboard controller was created before WP2, so native
         // listeners keep their registration order relative to the edit controller.
         const moduleServices = Object.freeze({
@@ -1529,6 +1517,20 @@ export class Grid<T extends object> implements GridApi<T> {
         options: Readonly<ColumnDefinitionsUpdate<T>> = {},
     ): void {
         this.commandPipeline.setColumnDefs(columnDefs, options, 'api');
+        this.ensureEditController();
+    }
+
+    /** The edit controller exists once a column is editable; a read-only grid has none. */
+    private ensureEditController(): void {
+        if (
+            this.editController ||
+            !this.columnModel
+                .getColumns()
+                .some((column) => column.kind !== 'selection' && column.isEditable !== false)
+        )
+            return;
+        this.editController = new GridEditController(createEditControllerOptions(this.moduleHost));
+        this.renderPipeline?.setEditController(this.editController);
     }
 
     /** Validates header groups for new source columns and installs them until discarded. */

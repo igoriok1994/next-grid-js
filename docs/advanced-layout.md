@@ -91,7 +91,7 @@ Grid focus and editing resolve covered cells to the anchor. Copy emits the ancho
 | Infinite, viewport or nonpivot server-side | Sparse loaded overrides                      | Loaded real rows with stable IDs, including server-grouped leaves | Horizontal on loaded real rows                     |
 | Client or server pivot results             | Result heights                               | Source content suspended                                          | Rejected on results                                |
 
-Supplied pins work across nonpivot sources. Pivot suspends them and can project complete result totals. See [Pivot](./pivot.md) for the source and result state contracts.
+Supplied pins work across nonpivot sources. Pivot suspends them and can project complete result totals. While pivot is active, `setPinnedRows` replaces the suspended rows without changing the result rows, and the 100-entry limit counts them only when pivot turns off: an exit whose supplied rows and source totals exceed it rejects, and pivot stays active until fewer rows or totals fit. See [Pivot](./pivot.md) for the source and result state contracts.
 
 ## Save and restore
 

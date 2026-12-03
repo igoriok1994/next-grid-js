@@ -12,6 +12,19 @@ import type { RowIdentityModel, RowIdentityError } from '../model/RowIdentityMod
 import { GridValueError, type ValueService } from '../model/ValueService.ts';
 import type { CellSlot } from './RowPool';
 
+/**
+ * The element a renderer mounts in. Cells of a grid created without renderers have none until a
+ * column gets a `cellRenderer` through `setColumnDefs`.
+ */
+function contentOf(cell: CellSlot): HTMLElement {
+    if (cell.content) return cell.content;
+    const content = cell.element.ownerDocument.createElement('span');
+    content.className = 'grid-cell-content';
+    cell.element.replaceChildren(content);
+    cell.content = content;
+    return content;
+}
+
 export interface CellRendererContext<T extends object> {
     readonly api: GridApi<T>;
     readonly getIdentity: () => RowIdentityModel<T>;
@@ -224,7 +237,7 @@ export class CellRendererLifecycle<T extends object> {
             };
             this.renderers!.set(cell, entry);
             ownsCandidate = false;
-            cell.content!.replaceChildren(root);
+            contentOf(cell).replaceChildren(root);
             invoke('rendererMount', () => mount?.call(instance));
             if (root.parentElement !== cell.content)
                 invoke('rendererMount', (): never => {

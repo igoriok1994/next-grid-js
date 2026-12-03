@@ -56,7 +56,8 @@ function NextGridInner<T extends object>(
 
     useIsomorphicLayoutEffect(() => binding.update());
 
-    useImperativeHandle(ref, () => binding.grid as Grid<T>);
+    // The grid stays the same for the component's life: a callback ref is called once.
+    useImperativeHandle(ref, () => binding.grid as Grid<T>, []);
 
     const element = props as NextGridElementProps;
     return createElement(

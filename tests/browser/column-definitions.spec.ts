@@ -121,6 +121,18 @@ async function mount(page: Page, options: Record<string, unknown> = {}): Promise
                       },
                   }
                 : { rowData: rows }),
+            ...(options.fullWidth
+                ? {
+                      // The first row is a full-width row.
+                      getFullWidth: (params: { sourceIndex?: number }): boolean =>
+                          params.sourceIndex === 0,
+                      fullWidthRenderer: (): { element: HTMLElement; destroy(): void } => {
+                          const element = document.createElement('div');
+                          element.textContent = 'Full width';
+                          return { element, destroy: (): void => {} };
+                      },
+                  }
+                : {}),
             ...(options.grid as object),
         } as never);
         for (const type of [
@@ -633,4 +645,55 @@ test('definitions refuse pinned widths that leave the center below minCenterWidt
     }, attemptScript);
     const refused = 'Column pin budget leaves less than minCenterWidth for center';
     expect(result).toEqual({ raised: refused, added: refused, unchanged: true });
+});
+
+test('a cell renderer added to a grid created without one renders', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.evaluate(() => {
+        window.addEventListener('error', (event) => {
+            (window as unknown as { gridErrors?: string[] }).gridErrors ??= [];
+            (window as unknown as { gridErrors: string[] }).gridErrors.push(event.message);
+        });
+    });
+    await mount(page, { grid: { columnDefs: [{ colId: 'a', key: 'a', name: 'A' }] } });
+    await expect(cell(page, 0, 'a')).toHaveText('a0');
+    await page.evaluate(() => {
+        const { a, c } = window.defsColumns;
+        window.defsGrid.setColumnDefs([{ ...a, isEditable: false }, c]);
+    });
+    await expect(cell(page, 0, 'c')).toHaveText('[c0]');
+    await expect(cell(page, 0, 'a')).toHaveText('a0');
+    expect(await page.evaluate(() => window.defsFixture.created)).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+});
+
+test('editing turned on for a grid created read-only opens an editor', async ({ page }) => {
+    await mount(page, { grid: { columnDefs: [{ colId: 'a', key: 'a', name: 'A' }] } });
+    await expect(cell(page, 0, 'a')).toHaveText('a0');
+    await page.evaluate(() => {
+        window.defsGrid.setColumnDefs([{ colId: 'a', key: 'a', name: 'A', isEditable: true }]);
+    });
+    await cell(page, 0, 'a').dblclick();
+    await expect(page.locator('#grid .grid-editor input')).toBeVisible();
+    await page.locator('#grid .grid-editor input').fill('edited');
+    await page.keyboard.press('Enter');
+    await expect(cell(page, 0, 'a')).toHaveText('edited');
+});
+
+test('a full-width row counts the header rows of column groups added later', async ({ page }) => {
+    await mount(page, { fullWidth: true });
+    const fullWidth = page.locator('#grid .grid-row[data-row-index="0"]');
+    await expect(fullWidth).toHaveAttribute('aria-rowindex', '2');
+    await page.evaluate(() => {
+        const { a, b, c } = window.defsColumns;
+        window.defsGrid.setColumnDefs([a, b, c], {
+            columnGroups: [{ groupId: 'g', name: 'Group', children: ['a', 'b'] }],
+        });
+    });
+    await expect(page.locator('#grid .grid-row[data-row-index="1"]')).toHaveAttribute(
+        'aria-rowindex',
+        '4',
+    );
+    await expect(fullWidth).toHaveAttribute('aria-rowindex', '3');
 });

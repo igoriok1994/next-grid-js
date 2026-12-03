@@ -81,6 +81,11 @@ export class GridRenderPipeline<T extends object> {
 
     constructor(private services: Readonly<RenderServices<T>> | null) {}
 
+    setEditController(edit: GridEditController<T>): void {
+        const services = this.assertActive();
+        this.services = { ...services, edit };
+    }
+
     setHeaderRowCount(count: number): void {
         const services = this.assertActive();
         this.services = { ...services, headerRowCount: count };

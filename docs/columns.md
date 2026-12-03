@@ -25,7 +25,7 @@ Pass the same definition objects again to change nothing. A definition object id
 ## What a change does
 
 - A changed `key`, `valueGetter`, `cellDataType`, `formatter`, `comparator`, `filterPredicate`, `quickFilterTextGetter` or `isFilterable` reruns client processing (sort, filter, quick filter, grouping and aggregates) in the same call. Like `refreshRows()`, this clears the undo history. Remote row models own their processing and do not refetch for these changes.
-- Any other change (a name, a renderer, editing functions) rebuilds the affected headers and cells and keeps the undo history. A changed `cellRenderer` function destroys and recreates its renderers. An unchanged function keeps the instances and calls their `update()`.
+- Any other change (a name, a renderer, editing functions) rebuilds the affected headers and cells and keeps the undo history. A changed `cellRenderer` function destroys and recreates its renderers. An unchanged function keeps the instances and calls their `update()`. A grid created without renderers or editable columns accepts both later.
 - An active edit ends when its column is removed or its editing functions change.
 
 ## Pruning removed columns
@@ -54,4 +54,4 @@ A call whose new definitions are invalid for the current state also throws with 
 
 ## Events
 
-`setColumnDefs` emits the existing events with source `api`: `columnStateChanged` when columns are added, removed or reordered, the pruning events above, `selectionChanged`, `focusChanged` and one `stateChanged`. There is no dedicated event.
+`setColumnDefs` emits the existing events with source `api`: `columnStateChanged` when columns are added, removed or reordered, or when new `minWidth` or `maxWidth` move a kept width, the pruning events above, `selectionChanged`, `focusChanged` and one `stateChanged`. There is no dedicated event.

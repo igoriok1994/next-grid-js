@@ -861,7 +861,7 @@ export class PivotCommands<T extends object> {
                           ),
                       )
                     : undefined;
-            if (
+            const rowsUnchanged =
                 !initializing &&
                 !mutation &&
                 !change &&
@@ -871,12 +871,15 @@ export class PivotCommands<T extends object> {
                 !hierarchyCommand &&
                 restore?.hierarchy === undefined &&
                 !presentation.pinnedRows?.dataChanged &&
-                // Supplied pins hidden by the pivot still change: the exit shows them.
-                presentation.pinnedRows?.snapshot === presentation.pinnedRows?.previous &&
                 JSON.stringify(previousState.pivot) === JSON.stringify(transition.nextState) &&
                 JSON.stringify(previousState.suspended) === JSON.stringify(transition.suspended) &&
                 JSON.stringify(previousState.dormantColumns) ===
-                    JSON.stringify(transition.dormantColumns)
+                    JSON.stringify(transition.dormantColumns);
+            // Supplied pins hidden by the pivot still change, because the exit shows them, but
+            // as a pin change alone: no row changes, and the selection anchor stays.
+            if (
+                rowsUnchanged &&
+                presentation.pinnedRows?.snapshot === presentation.pinnedRows?.previous
             )
                 return false;
             transition.assertCanCommit();
@@ -907,7 +910,7 @@ export class PivotCommands<T extends object> {
             this.host.hierarchyRuntime = sourceRuntime;
             if (sourceView)
                 rows.commitDisplayView(sourceView.view, ++this.host.processingVersion, 'owned');
-            else if (view) this.host.processingVersion++;
+            else if (view && !rowsUnchanged) this.host.processingVersion++;
             if (mutation) {
                 this.host.replaceRowModel(rows);
                 this.host.commitIdentity(identity);
@@ -915,7 +918,7 @@ export class PivotCommands<T extends object> {
             if (resultSelection) this.host.selectionModel!.commitResultSelection(resultSelection);
             else if (selection) this.host.selectionModel!.commitPrepared(selection);
             this.host.navigationCommands.commitReconciledFocus(focus);
-            this.host.cellAnchor = null;
+            if (!rowsUnchanged) this.host.cellAnchor = null;
             renderer?.();
             let historyReason: HistoryChangedEvent['reason'] | undefined;
             if (mutation?.replay) {
@@ -939,7 +942,7 @@ export class PivotCommands<T extends object> {
                     change,
                     columns,
                     previousState,
-                    rowMutation: true,
+                    rowMutation: !rowsUnchanged,
                     presentation,
                     selection,
                     resultSelection,

@@ -882,3 +882,29 @@ test('a pinned area that grows fails alone after an area that shrank', () => {
     assert.equal(result.failed, true);
     assert.deepEqual(result.applied, { pinnedRows: { bottom: next.pinnedRows.bottom } });
 });
+
+test('a removed column with pivot turned on: the columns change before the pivot', () => {
+    const a = { colId: 'a' };
+    const b = { colId: 'b' };
+    const plain = fakeGrid(['a', 'b']);
+    const result = applyProps(
+        plain.grid,
+        { columnDefs: [a, b] },
+        { columnDefs: [b], pivot: { resultColumns: 2 } },
+        noWarn,
+    );
+    assert.equal(result.failed, false, String(result.error));
+    assert.deepEqual(plain.names(), ['setColumnDefs', 'setPivot']);
+
+    const grouped = fakeGrid(['a', 'b']);
+    applyProps(grouped.grid, {}, { rowGrouping: { columns: ['a'] } }, noWarn);
+    grouped.calls.length = 0;
+    const regrouped = applyProps(
+        grouped.grid,
+        { columnDefs: [a, b], rowGrouping: { columns: ['a'] } },
+        { columnDefs: [b], pivot: { resultColumns: 2 } },
+        noWarn,
+    );
+    assert.equal(regrouped.failed, false, String(regrouped.error));
+    assert.deepEqual(grouped.names(), ['setHierarchyOptions', 'setColumnDefs', 'setPivot']);
+});

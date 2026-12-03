@@ -72,7 +72,9 @@ export class RowRenderer<T extends object> {
     private readonly idPrefix = `next-grid-rows-${++rendererSequence}`;
     private ownershipRange: Readonly<IndexRange> | null = null;
     private hasBodyFocus = false;
-    private rendererLifecycle: CellRendererLifecycle<T> | null;
+    // Created by the first cell renderer: plain grids keep a text-only pool.
+    private rendererLifecycle: CellRendererLifecycle<T> | null = null;
+    private rendererContext: CellRendererContext<T> | undefined;
     private selectionColumns: ReadonlySet<string>[] | null = null;
     private rowGeometry: RowGeometry | null = null;
     private uniformHeight: number | null;
@@ -88,7 +90,7 @@ export class RowRenderer<T extends object> {
         private readonly valueService: ValueService<T>,
         private readonly bodyContent: HTMLElement,
         private rowHeight: number,
-        private readonly headerRowCount = 1,
+        headerRowCount = 1,
         private readonly rowOwner?: HTMLElement,
         rendererContext?: CellRendererContext<T>,
         private readonly rowContent?: RowContentLifecycle<T>,
@@ -100,9 +102,7 @@ export class RowRenderer<T extends object> {
         this.loadErrorText = text.get('cellLoadError');
         this.uniformHeight = rowHeight;
         this.ariaRowOffset = headerRowCount;
-        this.rendererLifecycle = rendererContext
-            ? new CellRendererLifecycle(rendererContext, this.valueService)
-            : null;
+        this.rendererContext = rendererContext;
     }
 
     setRowHeight(height: number): void {
@@ -120,6 +120,15 @@ export class RowRenderer<T extends object> {
         if (offset === this.ariaRowOffset) return;
         this.ariaRowOffset = offset;
         for (const row of this.activeRows.values()) row.ariaDisplayIndex = -1;
+    }
+
+    private lifecycle(): CellRendererLifecycle<T> {
+        if (this.rendererLifecycle) return this.rendererLifecycle;
+        if (!this.rendererContext) throw new Error('Cell renderer lifecycle is unavailable');
+        return (this.rendererLifecycle = new CellRendererLifecycle(
+            this.rendererContext,
+            this.valueService,
+        ));
     }
 
     getActiveRows(): ReadonlyMap<number, RowSlot> {
@@ -524,7 +533,7 @@ export class RowRenderer<T extends object> {
                         slot.element.setAttribute('role', 'row');
                         slot.element.setAttribute(
                             'aria-rowindex',
-                            String(displayIndex + this.headerRowCount + 1),
+                            String(displayIndex + this.ariaRowOffset + 1),
                         );
                         slot.element.setAttribute('aria-owns', id);
                         slot.ariaDisplayIndex = displayIndex;
@@ -788,6 +797,7 @@ export class RowRenderer<T extends object> {
         this.ownershipRange = null;
         this.hasBodyFocus = false;
         this.rendererLifecycle = null;
+        this.rendererContext = undefined;
         this.selectionColumns = null;
         this.pinnedRows = undefined;
         return errors;
@@ -1201,15 +1211,7 @@ export class RowRenderer<T extends object> {
                 (cell.content ?? cell.element).textContent = '';
             } else if (pinned.kind === 'supplied' && column.kind === undefined) {
                 if (column.pinnedCellRenderer) {
-                    if (!this.rendererLifecycle)
-                        throw new Error('Pinned renderer lifecycle is unavailable');
-                    this.rendererLifecycle.bindPinned(
-                        cell,
-                        column,
-                        pinned.data,
-                        pinned.address,
-                        errors,
-                    );
+                    this.lifecycle().bindPinned(cell, column, pinned.data, pinned.address, errors);
                 } else {
                     this.rendererLifecycle?.dispose(cell, errors);
                     writeCellText(
@@ -1252,7 +1254,7 @@ export class RowRenderer<T extends object> {
                 this.text,
             );
         } else if (rowData !== undefined && column.kind === undefined && column.cellRenderer) {
-            this.rendererLifecycle!.bind(cell, column, rowData, sourceIndex, displayIndex, errors);
+            this.lifecycle().bind(cell, column, rowData, sourceIndex, displayIndex, errors);
         } else {
             if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
             if (column.kind === 'hierarchy') {
