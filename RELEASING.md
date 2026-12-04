@@ -10,8 +10,8 @@ Phase 9 delivers three release candidates, each built on the previous accepted o
 
 1. Modules and packaging (`next-grid-js`, `./core`, `./clipboard`, `./export`).
 2. Localization and themes.
-3. Framework adapters (`next-grid-react`, `next-grid-vue`, `next-grid-svelte`), released after
-   the core version they declare as a peer.
+3. Framework adapters (`next-grid-react`, `next-grid-vue`, `next-grid-svelte`,
+   `next-grid-angular`), released after the core version they declare as a peer.
 
 ## Checklist
 
@@ -38,8 +38,12 @@ Phase 9 delivers three release candidates, each built on the previous accepted o
    in the opposite order.
 9. Inspect the archives: `npm pack --dry-run` lists `dist/`, `docs/`, `README.md`, `LICENSE.txt`
    and `package.json` only, and every relative link in `README.md` and `docs/` points into the
-   archive. Each adapter archive (`npm pack --dry-run --workspaces`) holds `dist/`, `README.md`,
-   `LICENSE.txt` and `package.json`.
+   archive. Each React, Vue and Svelte archive (`npm pack --dry-run -w <package>`) holds `dist/`,
+   `README.md`, `LICENSE.txt` and `package.json`. The Angular adapter is packed from the
+   Angular Package Format output of `ng-packagr`, not from its workspace (whose archive would
+   hold the sources): `npm pack --dry-run` in `packages/next-grid-angular/dist` lists
+   `fesm2022/`, `types/`, `README.md`, `LICENSE.txt` and `package.json`. `test:package` packs it
+   the same way.
 10. Record the results with the release notes, commit, and tag the release commit
     (`v<version>`). Push and publish only after the maintainer's decision.
 
@@ -47,5 +51,9 @@ Release tooling is this manual checklist while the repository publishes only `ne
 adapter workspaces under `packages/` are `private` with version `0.0.0` until their first
 candidate. For that candidate (`0.4.0-rc.N`): set each adapter's version, drop `private`, and set
 its `next-grid-js` peer range and README to the core minor it was tested with (for example
-`^0.4.0`; today it is `^0.1.0`, the core version in this repository). Tooling for several packages
+`^0.4.0`; today it is `^0.1.0`, the core version in this repository). `ng-packagr` copies the
+Angular adapter's `package.json` into `dist/`, so its version and peers are set in the workspace
+and the package is built again. It is built with the lowest Angular compiler of its peer range
+(today 21): when the supported Angular majors change, move its dev dependencies and the
+`--peers=lowest` versions in `scripts/test-package.mjs` together. Tooling for several packages
 (for example changesets) is decided before that candidate.

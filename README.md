@@ -86,15 +86,16 @@ releases may change and the supported bundlers, TypeScript settings and browsers
 
 ## Framework adapters
 
-Separate packages wrap the same grid for React, Vue and Svelte. They pass changed props to the
-live grid, render cell renderers and editors as framework components, and destroy the grid on
-unmount. They are not released yet.
+Separate packages wrap the same grid for React, Vue, Svelte and Angular. They pass changed props
+to the live grid, render cell renderers and editors as framework components, and destroy the grid
+on unmount. They are not released yet.
 
-| Package            | Framework             | Gives                                              |
-| ------------------ | --------------------- | -------------------------------------------------- |
-| `next-grid-react`  | React 18 and 19       | `NextGrid` component, component cells and editors  |
-| `next-grid-vue`    | Vue 3.4 and later     | `NextGrid` component, component cells and editors  |
-| `next-grid-svelte` | Svelte 5.46 and later | `use:nextGrid` action, component cells and editors |
+| Package             | Framework             | Gives                                                |
+| ------------------- | --------------------- | ---------------------------------------------------- |
+| `next-grid-react`   | React 18 and 19       | `NextGrid` component, component cells and editors    |
+| `next-grid-vue`     | Vue 3.4 and later     | `NextGrid` component, component cells and editors    |
+| `next-grid-svelte`  | Svelte 5.46 and later | `use:nextGrid` action, component cells and editors   |
+| `next-grid-angular` | Angular 21 and 22     | `<next-grid>` component, component cells and editors |
 
 Each package documents its props, update rules and renderer lifecycles in its own README.
 

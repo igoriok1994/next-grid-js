@@ -220,3 +220,9 @@ detection; make frequent calls inside `NgZone.runOutsideAngular` where that matt
 
 Nothing is created on the server: the component renders an empty `<next-grid>` element and the grid
 is created in the browser after the first render.
+
+## Example
+
+`examples/angular` in the next-grid-js repository is a small Angular CLI application: zoneless,
+with a component renderer and a component editor that use a service of the application, a column
+added and removed, new rows, and the `(sortChanged)` output.
