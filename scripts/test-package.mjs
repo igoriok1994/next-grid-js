@@ -77,6 +77,7 @@ const FRAMEWORKS = lowestPeers
           '@angular/common@~21.0.0',
           '@angular/compiler@~21.0.0',
           '@angular/platform-browser@~21.0.0',
+          'zone.js@~0.16.0',
       ]
     : [
           'react@19',
@@ -89,6 +90,7 @@ const FRAMEWORKS = lowestPeers
           '@angular/common@22',
           '@angular/compiler@22',
           '@angular/platform-browser@22',
+          'zone.js@~0.16.0',
       ];
 /** The examples' build tooling besides Vite. */
 const EXAMPLE_TOOLS = ['@sveltejs/vite-plugin-svelte@7'];

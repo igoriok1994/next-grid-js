@@ -6,9 +6,19 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
  * (D3, D3a), updates and the host height.
  */
 
+/**
+ * Waits for the fixture through `evaluate`: in Firefox, `waitForFunction` on a page with zone.js
+ * (which replaces `Promise`) can resolve before the predicate holds.
+ */
+async function ready(page: Page): Promise<void> {
+    await expect
+        .poll(() => page.evaluate(() => Boolean(window.angularAdapter)), { timeout: 20_000 })
+        .toBe(true);
+}
+
 test.beforeEach(async ({ page }) => {
     await page.goto('/angular-adapter.html');
-    await page.waitForFunction(() => Boolean(window.angularAdapter));
+    await ready(page);
 });
 
 const cell = (page: Page, row: number, colId: string): Locator =>
@@ -194,3 +204,125 @@ test('outputs emit grid events in the zone-free application', async ({ page }) =
     expect(emitted).toContain('sortChanged');
     await expect(cell(page, 0, 'score')).toHaveText('40');
 });
+
+for (const zone of [false, true])
+    test.describe(`component renderers and editors (${zone ? 'zone.js' : 'zoneless'})`, () => {
+        test.beforeEach(async ({ page }) => {
+            await page.goto(`/angular-adapter.html${zone ? '?zone=1' : ''}`);
+            await ready(page);
+            expect(await page.evaluate(() => window.angularAdapter.zoneMode)).toBe(zone);
+            await page.evaluate(() => window.angularAdapter.mountRenderers());
+            await expect(cell(page, 0, 'score').locator('.badge')).toHaveText('P:0');
+        });
+
+        test('renderer content is in the frame that mounts it', async ({ page }) => {
+            const frames = await page.evaluate(async () => {
+                const f = window.angularAdapter;
+                f.frames.length = 0;
+                const viewport = document.querySelector<HTMLElement>('#app .grid-body-viewport')!;
+                for (let step = 0; step < 5; step++) {
+                    viewport.scrollTop += 600;
+                    await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+                }
+                return f.frames;
+            });
+            expect(frames.length).toBeGreaterThan(0);
+            for (const frame of frames) expect(frame.filled).toBe(frame.cells);
+            // Recycling keeps the components bounded by the visible cells.
+            const live = await page.evaluate(() => window.angularAdapter.counts.renderers);
+            const cells = await page.locator('#app .next-grid-angular-cell').count();
+            expect(live).toBe(cells);
+        });
+
+        test('a renderer resolves the parent provider and updates the parent', async ({ page }) => {
+            await cell(page, 0, 'score').locator('.badge-button').click();
+            // The signal shows in both applications; the plain field needs zone.js.
+            await expect(page.locator('#count')).toHaveText('1');
+            if (zone) await expect(page.locator('#plain')).toHaveText('1');
+        });
+
+        test('AsyncPipe in a renderer updates without a grid frame', async ({ page }) => {
+            const result = await page.evaluate(async () => {
+                const f = window.angularAdapter;
+                const next = (): Promise<void> =>
+                    new Promise((done) => requestAnimationFrame(() => setTimeout(done, 20)));
+                await next();
+                const before = f.frames.length;
+                f.app.injector.get(f.Clicks).values.next('live');
+                await next();
+                await next();
+                return {
+                    frames: f.frames.length - before,
+                    text: document.querySelector('#app .async')?.textContent,
+                };
+            });
+            expect(result).toEqual({ frames: 0, text: 'live' });
+        });
+
+        test('scrolling without new rows starts no change detection', async ({ page }) => {
+            const ticks = await page.evaluate(async () => {
+                const f = window.angularAdapter;
+                const viewport = document.querySelector<HTMLElement>('#app .grid-body-viewport')!;
+                const next = (): Promise<void> =>
+                    new Promise((done) => requestAnimationFrame(() => setTimeout(done, 20)));
+                await next();
+                f.ticks.count = 0;
+                const mounted = f.counts.renderers;
+                for (let step = 0; step < 5; step++) {
+                    viewport.scrollTop += 1;
+                    await next();
+                }
+                return { ticks: f.ticks.count, mounted: f.counts.renderers - mounted };
+            });
+            expect(ticks).toEqual({ ticks: 0, mounted: 0 });
+        });
+
+        test('a component editor gets focus, resolves the provider and commits', async ({
+            page,
+        }) => {
+            const input = page.locator('#app .score-editor');
+            const start = (row: number): Promise<unknown> =>
+                page.evaluate(
+                    (row) =>
+                        window.angularAdapter.rendererGrid()!.startEditing({
+                            row: { displayIndex: row },
+                            colId: 'score',
+                        }),
+                    row,
+                );
+            await start(1);
+            await expect(input).toBeFocused();
+            await expect(page.locator('#app .editor-prefix')).toHaveText('P:');
+            await input.fill('77');
+            await input.press('Enter');
+            await expect(input).toHaveCount(0);
+            await expect(cell(page, 1, 'score').locator('.badge')).toHaveText('P:77');
+            // The component commits by itself.
+            await start(2);
+            await expect(input).toBeFocused();
+            await input.fill('5');
+            await input.press('F2');
+            await expect(input).toHaveCount(0);
+            await expect(cell(page, 2, 'score').locator('.badge')).toHaveText('P:5');
+            const counts = await page.evaluate(() => ({ ...window.angularAdapter.counts }));
+            expect(counts.editors).toBe(0);
+            // Editors are created inside the Angular zone of a zone.js application.
+            expect(counts.editorsInZone).toBe(zone ? 2 : 0);
+        });
+
+        test('destroying the parent destroys every component', async ({ page }) => {
+            await page.evaluate(() =>
+                window.angularAdapter.rendererGrid()!.startEditing({
+                    row: { displayIndex: 0 },
+                    colId: 'score',
+                }),
+            );
+            await expect(page.locator('#app .score-editor')).toBeFocused();
+            const counts = await page.evaluate(() => {
+                const f = window.angularAdapter;
+                f.unmountRenderers();
+                return { ...f.counts, grid: f.rendererGrid() };
+            });
+            expect(counts).toMatchObject({ renderers: 0, editors: 0, grid: null });
+        });
+    });

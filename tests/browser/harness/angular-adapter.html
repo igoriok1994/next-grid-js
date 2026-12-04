@@ -6,6 +6,10 @@
     </head>
     <body style="margin: 20px">
         <div id="app"></div>
-        <script type="module" src="./angular-adapter.ts"></script>
+        <script type="module">
+            // `?zone=1` loads zone.js before Angular.
+            const zone = new URLSearchParams(location.search).get('zone') === '1';
+            await import(zone ? './angular-adapter-zone.ts' : './angular-adapter.ts');
+        </script>
     </body>
 </html>

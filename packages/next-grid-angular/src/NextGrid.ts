@@ -1,10 +1,13 @@
 import {
     afterNextRender,
+    ApplicationRef,
     ChangeDetectionStrategy,
     Component,
     ElementRef,
+    EnvironmentInjector,
     EventEmitter,
     inject,
+    Injector,
     Input,
     NgZone,
     Output,
@@ -21,6 +24,7 @@ import {
     type NextGridOptions,
     type Props,
 } from './binding.js';
+import { ComponentHost } from './renderers.js';
 
 export type { NextGridOptions } from './binding.js';
 
@@ -172,6 +176,13 @@ export class NextGrid<T extends object = Record<string, unknown>> implements OnC
     private readonly element: HTMLElement =
         inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
     private readonly zone = inject(NgZone);
+    /** Creates the components of cell renderers and editors under this element's injector. */
+    private readonly host = new ComponentHost(
+        inject(Injector),
+        inject(EnvironmentInjector),
+        inject(ApplicationRef),
+        this.zone,
+    );
     private snapshot: Props = {};
     private destroyed = false;
     private readonly binding = new GridBinding<T>(
@@ -208,7 +219,12 @@ export class NextGrid<T extends object = Record<string, unknown>> implements OnC
 
     ngOnDestroy(): void {
         this.destroyed = true;
-        this.binding.destroy();
+        try {
+            this.binding.destroy();
+        } finally {
+            // Components the grid did not destroy go with it.
+            this.host.destroyAll();
+        }
     }
 
     private readonly events: Readonly<Record<string, (event: unknown) => void>>;
@@ -216,7 +232,9 @@ export class NextGrid<T extends object = Record<string, unknown>> implements OnC
     private create(): void {
         if (this.destroyed || this.binding.grid) return;
         this.snapshot = this.read();
-        const grid = this.zone.runOutsideAngular(() => this.binding.create(this.element, this));
+        const grid = this.zone.runOutsideAngular(() =>
+            this.binding.create(this.element, this.host),
+        );
         if (this.gridReady.observed) this.zone.run(() => this.gridReady.emit(grid));
     }
 

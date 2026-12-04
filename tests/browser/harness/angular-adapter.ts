@@ -1,29 +1,47 @@
 // Angular compiles the adapter and the fixture components in the page (JIT): see vite.config.ts.
 import '@angular/compiler';
+import { AsyncPipe } from '@angular/common';
 import {
     afterNextRender,
     ApplicationRef,
+    ChangeDetectionStrategy,
     Component,
     createComponent,
+    inject,
+    Injectable,
+    Input,
+    NgZone,
+    provideZoneChangeDetection,
     provideZonelessChangeDetection,
     signal,
     ViewChild,
     type AfterViewInit,
     type ComponentRef,
+    type OnDestroy,
 } from '@angular/core';
 import { createApplication } from '@angular/platform-browser';
 import type { Grid } from 'next-grid-js/core';
-import { NextGrid, OUTPUT_PROPS } from 'next-grid-angular';
+import { Subject } from 'rxjs';
+import {
+    angularCellEditor,
+    angularCellRenderer,
+    NextGrid,
+    OUTPUT_PROPS,
+    type AngularCellEditorParams,
+} from 'next-grid-angular';
 import 'next-grid-js/styles.css';
 // The prop list the adapter is checked against, from the sources also under `test:package`.
 import { EVENT_PROPS, GRID_PROPS } from '../../../packages/next-grid-angular/src/binding.ts';
 import * as fixture from './angular-adapter.ts';
 
 /**
- * The Angular adapter (Angular plan A1) on the public entries: `src` by default, the installed
- * archives under `npm run test:package`. A zoneless application; `render` sets inputs the way a
- * parent template would and renders synchronously.
+ * The Angular adapter (Angular plan A1, A2) on the public entries: `src` by default, the
+ * installed archives under `npm run test:package`. A zoneless application, or with `?zone=1` a
+ * zone.js one (the page loads zone.js first); `render` sets inputs the way a parent template
+ * would and renders synchronously.
  */
+
+export const zoneMode = new URLSearchParams(location.search).get('zone') === '1';
 
 export interface Row {
     id: string;
@@ -41,7 +59,11 @@ export const rows = (count = 5, offset = 0): Row[] =>
 export type Props = Record<string, unknown>;
 
 export const app: ApplicationRef = await createApplication({
-    providers: [provideZonelessChangeDetection()],
+    providers: [
+        zoneMode
+            ? provideZoneChangeDetection({ eventCoalescing: true })
+            : provideZonelessChangeDetection(),
+    ],
 });
 
 const container = (): HTMLElement => document.querySelector<HTMLElement>('#app')!;
@@ -108,6 +130,152 @@ export function mountStyled(style: string, props: Props): HTMLElement {
     render(props);
     return ref.location.nativeElement as HTMLElement;
 }
+
+/** Live renderer and editor components, and where editors were created. */
+export const counts = { renderers: 0, editors: 0, editorsInZone: 0 };
+
+/** Provided by the parent of a grid: renderers and editors must resolve it. */
+@Injectable()
+class Prefix {
+    readonly text = 'P:';
+}
+
+/** State a renderer changes and the parent shows. */
+@Injectable({ providedIn: 'root' })
+export class Clicks {
+    /** A plain field: only change detection shows it. */
+    plain = 0;
+    readonly count = signal(0);
+    /** Values a renderer shows through `AsyncPipe`. */
+    readonly values = new Subject<string>();
+}
+
+@Component({
+    selector: 'score-badge',
+    imports: [AsyncPipe],
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `<b class="badge">{{ prefix.text }}{{ params.value }}</b
+        ><button type="button" class="badge-button" (click)="click()">+</button
+        ><i class="async">{{ clicks.values | async }}</i>`,
+})
+class Badge implements OnDestroy {
+    @Input() params!: { value: unknown };
+    readonly prefix = inject(Prefix);
+    readonly clicks = inject(Clicks);
+
+    constructor() {
+        counts.renderers++;
+    }
+
+    click(): void {
+        this.clicks.plain++;
+        this.clicks.count.update((count) => count + 1);
+    }
+
+    ngOnDestroy(): void {
+        counts.renderers--;
+    }
+}
+
+@Component({
+    selector: 'score-editor',
+    template: `<input
+            class="score-editor"
+            [value]="params.value"
+            (input)="params.setValue(+$any($event.target).value)"
+            (keydown.F2)="$event.stopPropagation(); params.commit()"
+        /><span class="editor-prefix">{{ prefix.text }}</span>`,
+})
+class ScoreEditor implements OnDestroy {
+    @Input() params!: AngularCellEditorParams<Row>;
+    readonly prefix = inject(Prefix);
+
+    constructor() {
+        counts.editors++;
+        if (NgZone.isInAngularZone()) counts.editorsInZone++;
+    }
+
+    ngOnDestroy(): void {
+        counts.editors--;
+    }
+}
+
+/** Frames the grid of the renderer parent has rendered. */
+export const frames: { cells: number; filled: number }[] = [];
+
+@Component({
+    selector: 'renderer-parent',
+    imports: [NextGrid],
+    providers: [Prefix],
+    template: `<p id="plain">{{ clicks.plain }}</p>
+        <p id="count">{{ clicks.count() }}</p>
+        <next-grid
+            style="height: 300px; width: 500px"
+            [columnDefs]="columns"
+            [rowData]="data"
+            [getRowId]="rowId"
+            [diagnostics]="diagnostics"
+        />`,
+})
+class RendererParent {
+    @ViewChild(NextGrid) child?: NextGrid<Row>;
+    readonly clicks = inject(Clicks);
+    readonly columns = [
+        { colId: 'name', key: 'name' as const, name: 'Name' },
+        {
+            colId: 'score',
+            key: 'score' as const,
+            name: 'Score',
+            isEditable: true,
+            cellRenderer: angularCellRenderer<Row>(Badge),
+            cellEditor: angularCellEditor<Row>(ScoreEditor),
+        },
+    ];
+    data = rows(2000);
+    readonly rowId = (row: Row): string => row.id;
+    readonly diagnostics = {
+        // At the end of every grid frame: how many renderer cells have content.
+        onFrame: (): void => {
+            const cells = [...document.querySelectorAll('#app .next-grid-angular-cell')];
+            frames.push({
+                cells: cells.length,
+                filled: cells.filter((cell) => cell.querySelector('.badge')?.textContent).length,
+            });
+        },
+    };
+}
+
+let rendererParent: ComponentRef<RendererParent> | null = null;
+
+/** A parent with component renderers and an editor on `score`, over 2000 rows. */
+export function mountRenderers(): void {
+    const host = document.createElement('renderer-parent');
+    container().append(host);
+    rendererParent = createComponent(RendererParent, {
+        environmentInjector: app.injector,
+        hostElement: host,
+    });
+    app.attachView(rendererParent.hostView);
+    app.tick();
+}
+
+export const rendererGrid = (): Grid<Row> | null => rendererParent?.instance.child?.grid ?? null;
+
+export function unmountRenderers(): void {
+    rendererParent?.destroy();
+    rendererParent = null;
+    container().replaceChildren();
+}
+
+/** Counts application ticks from now on (`_tick` is what Angular's schedulers call). */
+export const ticks = { count: 0 };
+const ticking = app as unknown as Record<string, () => void>;
+const tickMethod = typeof ticking._tick === 'function' ? '_tick' : 'tick';
+const tick = ticking[tickMethod]!.bind(app);
+ticking[tickMethod] = (): void => {
+    ticks.count++;
+    tick();
+};
 
 /** What a parent component saw of the grid, in its order. */
 export const parentLog: string[] = [];

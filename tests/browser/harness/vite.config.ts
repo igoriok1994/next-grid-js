@@ -77,8 +77,9 @@ export default defineConfig({
             'next-grid-svelte',
             'next-grid-angular',
         ],
-        // Found only when a spec imports it; listed so its first use does not reload the page.
-        include: ['vue/server-renderer'],
+        // Found only when a spec or a page variant imports them; listed so their first use does not
+        // reload the page.
+        include: ['vue/server-renderer', 'zone.js'],
     },
     server: { fs: { allow: consumer ? [repo, consumer] : [repo] } },
 });

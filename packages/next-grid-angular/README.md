@@ -1,7 +1,6 @@
 # next-grid-angular
 
 Angular adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js). Not released yet.
-Component cell renderers and editors are not part of it yet.
 
 ## Installation
 
@@ -136,14 +135,86 @@ The grid is created after the component's first render in the browser, never on 
 
 `grid` is the `Grid` instance with the whole API (`getState`, `applyState`, `exportData`, …).
 
+## Cell renderers and editors
+
+```ts
+import { ChangeDetectionStrategy, Component, Input } from '@angular/core';
+import type { CellRendererParams, ColumnDef } from 'next-grid-js/core';
+import {
+    angularCellEditor,
+    angularCellRenderer,
+    type AngularCellEditorParams,
+} from 'next-grid-angular';
+
+@Component({
+    selector: 'order-total',
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `<b>{{ params.value }}</b>`,
+})
+export class TotalComponent {
+    @Input({ required: true }) params!: CellRendererParams<Order>;
+}
+
+@Component({
+    selector: 'order-total-editor',
+    template: `<input
+        [value]="params.value"
+        (input)="params.setValue(+$any($event.target).value)"
+        (blur)="params.commit()"
+    />`,
+})
+export class TotalEditorComponent {
+    @Input({ required: true }) params!: AngularCellEditorParams<Order>;
+}
+
+const columnDefs: ColumnDef<Order>[] = [
+    {
+        colId: 'total',
+        key: 'total',
+        isEditable: true,
+        cellRenderer: angularCellRenderer<Order>(TotalComponent),
+        cellEditor: angularCellEditor<Order>(TotalEditorComponent),
+    },
+];
+```
+
+`angularCellRenderer`, `angularPinnedCellRenderer` and `angularCellEditor` take a standalone
+component with a `params` input (a decorator input or a signal input, `params = input.required()`)
+and return the same function for the same component.
+
+- Components are created with the `<next-grid>` element's injector, so they get the providers of
+  the components around the grid, and the application's environment injector (services, router,
+  i18n).
+- A renderer is created when the grid renders its cell and rendered at once: its content is in
+  the cell in the same frame. When the cell updates, `params` gets the new renderer parameters.
+  The component is destroyed when the grid recycles or releases the cell, and when the grid is
+  destroyed.
+- An editor's `params` holds the editor parameters and `setValue`, `commit` and `cancel`. The grid
+  reads the last `setValue` when the edit commits (for example on Enter, or when the component
+  calls `commit()`). Focus moves to the editor's first focusable element. The editor is destroyed
+  when the edit ends.
+- The views are attached to the application, so `AsyncPipe`, signals and `markForCheck` inside a
+  component update it.
+
+Menu items are text and an action; they do not render components. Full-width and detail rows use
+DOM renderers.
+
 ## Zones and change detection
 
 The grid is created and runs outside the Angular zone, so scrolling, resizing and the grid's frames
 start no change detection. An output re-enters the zone only when something subscribes to it, and
-its handler runs inside the zone like any template event handler. The grid renders itself and
-needs no change detection. In a zone.js application, a grid API call made inside the zone schedules
-the grid's next frame there too, which can start one change detection; make frequent calls inside
-`NgZone.runOutsideAngular` where that matters.
+its handler runs inside the zone like any template event handler.
+
+Scrolling that shows no new rows starts no change detection. A frame that creates or updates
+renderer components starts one, for all of them. Renderers are created outside the zone. Their
+template event handlers still update the view in a zone.js application, because Angular reacts to
+views marked dirty outside the zone, but asynchronous callbacks they start (timers, HTTP) run
+outside the zone: update state there through signals, `AsyncPipe` or `markForCheck`. Editors are
+created inside the zone, so their asynchronous work runs there.
+
+The grid renders itself and needs no change detection. In a zone.js application, a grid API call
+made inside the zone schedules the grid's next frame there too, which can start one change
+detection; make frequent calls inside `NgZone.runOutsideAngular` where that matters.
 
 ## Server rendering
 
