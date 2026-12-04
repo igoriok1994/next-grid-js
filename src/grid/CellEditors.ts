@@ -8,8 +8,11 @@ interface Context {
     readonly colId: string;
     readonly sourceIndex: number;
 }
+/** Elements an editor's focus goes to first; the adapters' `focusFirst` uses the same order. */
 const FOCUSABLE =
-    'input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled), [tabindex], [contenteditable="true"]';
+    'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+/** Then elements only a script can focus, such as a listbox root. */
+const SCRIPT_FOCUSABLE = '[tabindex="-1"]';
 const activeInstances = new WeakSet<CellEditorInstance>();
 const activeElements = new WeakSet<HTMLElement>();
 export interface EditorGuard {
@@ -64,12 +67,13 @@ export class ManagedCellEditor {
         if (!this.root) throw new Error('Editor has been destroyed');
         return this.root;
     }
-    /** Focusable candidates in order; hidden inputs and disabled controls never qualify. */
+    /** Focus candidates in order; `focus` skips those that do not take focus (hidden, disabled). */
     private get focusCandidates(): HTMLElement[] {
         const element = this.element;
-        return element.matches(FOCUSABLE)
-            ? [element]
-            : [...element.querySelectorAll<HTMLElement>(FOCUSABLE)];
+        if (element.matches(FOCUSABLE)) return [element];
+        return [FOCUSABLE, SCRIPT_FOCUSABLE].flatMap((selector) => [
+            ...element.querySelectorAll<HTMLElement>(selector),
+        ]);
     }
     mount(): void {
         this.call('editorMount', () => this.instance!.mount?.());

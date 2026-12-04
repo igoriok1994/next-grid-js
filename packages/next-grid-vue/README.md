@@ -151,11 +151,12 @@ same component.
 - A renderer receives the core's renderer parameters as its `params` prop and rerenders with new
   ones when its cell updates. It unmounts when the grid recycles or releases the cell.
 - An editor's `params` prop holds the editor parameters and `setValue`, `commit` and `cancel`. The
-  grid reads the last `setValue` when the edit commits (for example on Enter, or when the
-  component calls `commit()`). Focus moves to the editor's first element that takes focus once
-  Vue has rendered it, skipping hidden inputs, disabled controls and elements that are not
-  rendered. The editor unmounts when the edit ends. `commit` and `cancel` act only on the
-  editor's own edit: called after it ended, for example when asynchronous validation finishes
+  grid reads the last `setValue` when the edit commits (for example on Enter, or when the component
+  calls `commit()`). Focus moves to the editor's first element that takes focus once Vue has
+  rendered it, skipping hidden inputs, disabled controls and elements that are not rendered;
+  elements with `tabindex="-1"` come last. Enter commits, except in a `<textarea>`, where
+  Control+Enter commits. The editor unmounts when the edit ends. `commit` and `cancel` act only on
+  the editor's own edit: called after it ended, for example when asynchronous validation finishes
   after the user moved to another cell, they do nothing.
 - Components appear on Vue's next flush, just after the grid renders the cell. Column autosize
   measures formatted text, not renderer content, so it is not affected.

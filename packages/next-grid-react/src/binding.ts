@@ -596,20 +596,23 @@ export function hostOf<H extends object>(api: object, adapter: string): H {
     return host as H;
 }
 
-/** Elements an editor's focus may go to. */
+/** Elements an editor's focus goes to first, the same list as the core's. */
 const FOCUSABLE =
     'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+/** Then elements only a script can focus, such as a listbox root. */
+const SCRIPT_FOCUSABLE = '[tabindex="-1"]';
 
 /**
  * Focuses the first element inside `element` that takes focus, and reports whether one did.
  * Hidden inputs, disabled controls and elements that are not rendered match the selector but do
- * not take focus, so they are skipped.
+ * not take focus, so they are skipped. Elements with `tabindex="-1"` come last.
  */
 export function focusFirst(element: HTMLElement): boolean {
-    for (const target of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-        target.focus({ preventScroll: true });
-        if (target.ownerDocument.activeElement === target) return true;
-    }
+    for (const selector of [FOCUSABLE, SCRIPT_FOCUSABLE])
+        for (const target of element.querySelectorAll<HTMLElement>(selector)) {
+            target.focus({ preventScroll: true });
+            if (target.ownerDocument.activeElement === target) return true;
+        }
     return false;
 }
 

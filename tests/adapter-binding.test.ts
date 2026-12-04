@@ -941,3 +941,18 @@ test('focusFirst skips controls that refuse focus and never scrolls the grid', (
     assert.equal(document.activeElement, visible);
     assert.deepEqual(calls, [{ preventScroll: true }, { preventScroll: true }]);
 });
+
+test('focusFirst falls back to an element focusable only from script', () => {
+    const document = { activeElement: null as unknown };
+    const root = {
+        ownerDocument: document,
+        focus(): void {
+            document.activeElement = root;
+        },
+    };
+    const element = {
+        querySelectorAll: (selector: string) => (selector === '[tabindex="-1"]' ? [root] : []),
+    } as unknown as HTMLElement;
+    assert.equal(focusFirst(element), true);
+    assert.equal(document.activeElement, root);
+});

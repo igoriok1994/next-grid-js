@@ -24,6 +24,7 @@ import {
     type NextGridOptions,
     type Props,
 } from './binding.js';
+import { OUTPUT_PROPS } from './outputs.js';
 import { ComponentHost } from './renderers.js';
 
 export type { NextGridOptions } from './binding.js';
@@ -40,29 +41,6 @@ export type NextGridOption<T extends object, K extends string> =
 
 type GridProp = (typeof GRID_PROPS)[number];
 type EventProp = Extract<GridProp, `on${string}`>;
-
-/**
- * Outputs and the event props they stand for. Angular outputs drop the `on` prefix; the grid's
- * `error` event is `gridError`, because an output named like a DOM event would also receive that
- * DOM event from the host element.
- */
-export const OUTPUT_PROPS = {
-    sortChanged: 'onSortChanged',
-    columnStateChanged: 'onColumnStateChanged',
-    filterChanged: 'onFilterChanged',
-    paginationChanged: 'onPaginationChanged',
-    stateChanged: 'onStateChanged',
-    modelUpdated: 'onModelUpdated',
-    processingChanged: 'onProcessingChanged',
-    focusChanged: 'onFocusChanged',
-    selectionChanged: 'onSelectionChanged',
-    gridError: 'onError',
-    datasourceChanged: 'onDatasourceChanged',
-    hierarchyChanged: 'onHierarchyChanged',
-    pivotChanged: 'onPivotChanged',
-    pinnedRowsChanged: 'onPinnedRowsChanged',
-    cellSpansChanged: 'onCellSpansChanged',
-} as const satisfies Readonly<Record<string, EventProp>>;
 
 type OutputName = keyof typeof OUTPUT_PROPS;
 /** The grid event an output emits: `onSortChanged` emits `sortChanged`. */

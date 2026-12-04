@@ -196,7 +196,11 @@ export class GridEditController<T extends object> {
             return true;
         }
         if (event.key === 'Enter') {
-            if (entry.target?.tagName === 'TEXTAREA' && !event.ctrlKey && !event.metaKey)
+            if (
+                (event.target as Element).tagName === 'TEXTAREA' &&
+                !event.ctrlKey &&
+                !event.metaKey
+            )
                 return false;
             this.commit();
             return true;

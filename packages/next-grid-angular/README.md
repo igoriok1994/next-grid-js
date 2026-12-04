@@ -180,7 +180,9 @@ const columnDefs: ColumnDef<Order>[] = [
 
 `angularCellRenderer`, `angularPinnedCellRenderer` and `angularCellEditor` take a standalone
 component with a `params` input (a decorator input or a signal input, `params = input.required()`)
-and return the same function for the same component.
+and return the same function for the same component. TypeScript rejects a component without a
+`params` input; it does not check the input's type, because Angular gives no type for what an
+input accepts, so declare it as the parameters of the factory you pass it to.
 
 - Components are created with the `<next-grid>` element's injector, so they get the providers of
   the components around the grid, and the application's environment injector (services, router,
@@ -190,10 +192,11 @@ and return the same function for the same component.
   The component is destroyed when the grid recycles or releases the cell, and when the grid is
   destroyed.
 - An editor's `params` holds the editor parameters and `setValue`, `commit` and `cancel`. The grid
-  reads the last `setValue` when the edit commits (for example on Enter, or when the component
-  calls `commit()`). Focus moves to the editor's first element that takes focus, skipping hidden
-  inputs, disabled controls and elements that are not rendered. The editor is destroyed when the
-  edit ends. `commit` and `cancel` act only on the editor's own edit: called after it ended, for
+  reads the last `setValue` when the edit commits (for example on Enter, or when the component calls
+  `commit()`). Focus moves to the editor's first element that takes focus, skipping hidden inputs,
+  disabled controls and elements that are not rendered; elements with `tabindex="-1"` come last.
+  Enter commits, except in a `<textarea>`, where Control+Enter commits. The editor is destroyed when
+  the edit ends. `commit` and `cancel` act only on the editor's own edit: called after it ended, for
   example when asynchronous validation finishes after the user moved to another cell, they do
   nothing.
 - The views are attached to the application, so `AsyncPipe`, signals and `markForCheck` inside a

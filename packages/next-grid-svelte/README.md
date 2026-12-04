@@ -160,10 +160,11 @@ Components are mounted with Svelte's `mount` and the `context` given to the acti
   cell.
 - An editor's `params` prop is a plain object with the editor parameters and `setValue`, `commit`
   and `cancel`. The grid reads the last `setValue` when the edit commits (for example on Enter, or
-  when the component calls `commit()`). Focus moves to the editor's first element that takes
-  focus, skipping hidden inputs, disabled controls and elements that are not rendered. The editor
-  unmounts when the edit ends. `commit` and `cancel` act only on the editor's own edit: called
-  after it ended, for example when asynchronous validation finishes after the user moved to
+  when the component calls `commit()`). Focus moves to the editor's first element that takes focus,
+  skipping hidden inputs, disabled controls and elements that are not rendered; elements with
+  `tabindex="-1"` come last. Enter commits, except in a `<textarea>`, where Control+Enter commits.
+  The editor unmounts when the edit ends. `commit` and `cancel` act only on the editor's own edit:
+  called after it ended, for example when asynchronous validation finishes after the user moved to
   another cell, they do nothing.
 - Components render synchronously with the cell. Column autosize measures formatted text, not
   renderer content.

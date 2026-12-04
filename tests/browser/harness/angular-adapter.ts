@@ -26,9 +26,10 @@ import {
     angularCellEditor,
     angularCellRenderer,
     NextGrid,
-    OUTPUT_PROPS,
     type AngularCellEditorParams,
 } from 'next-grid-angular';
+// The output table is internal to the adapter; tests read it from the sources.
+import { OUTPUT_PROPS } from '../../../packages/next-grid-angular/src/outputs.ts';
 import 'next-grid-js/styles.css';
 // The prop list the adapter is checked against, from the sources also under `test:package`.
 import { EVENT_PROPS, GRID_PROPS } from '../../../packages/next-grid-angular/src/binding.ts';
@@ -292,6 +293,46 @@ export function requestTick(): void {
     }
     const value = probe.instance.value;
     app.injector.get(NgZone).run(() => setTimeout(() => value.update((count) => count + 1)));
+}
+
+@Component({ selector: 'failing-destroy', standalone: true, template: '' })
+class FailingDestroy implements OnDestroy {
+    @Input() params!: unknown;
+    ngOnDestroy(): void {
+        throw new Error('destroy failed');
+    }
+}
+const alive = { count: 0 };
+@Component({ selector: 'counted-destroy', standalone: true, template: '' })
+class CountedDestroy implements OnDestroy {
+    @Input() params!: unknown;
+    constructor() {
+        alive.count++;
+    }
+    ngOnDestroy(): void {
+        alive.count--;
+    }
+}
+/**
+ * `ComponentHost.destroyAll` with a component that throws first. The host is internal, so this
+ * loads it from the sources: only for source runs.
+ */
+export async function destroyAllAfterFailure(): Promise<{
+    error: string;
+    size: number;
+    alive: number;
+}> {
+    const { ComponentHost } = await import('../../../packages/next-grid-angular/src/renderers.ts');
+    const host = new ComponentHost(app.injector, app.injector, app, app.injector.get(NgZone));
+    for (const component of [FailingDestroy, CountedDestroy, CountedDestroy])
+        host.mount(component, document.createElement('div'), {});
+    let error = '';
+    try {
+        host.destroyAll();
+    } catch (cause) {
+        error = (cause as Error).message;
+    }
+    return { error, size: host.size, alive: alive.count };
 }
 
 /** What a parent component saw of the grid, in its order. */

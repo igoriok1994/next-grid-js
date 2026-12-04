@@ -31,6 +31,7 @@ async function setup(
         | 'processingFailure'
         | 'legacy'
         | 'hiddenFirst'
+        | 'editable'
         | 'destroyError'
         | 'checkbox'
         | 'direct'
@@ -162,6 +163,25 @@ async function setup(
                                   },
                               }
                             : {}),
+                        ...(mode === 'editable'
+                            ? {
+                                  cellEditor: (params): CellEditorInstance => {
+                                      const doc = params.document;
+                                      const root = doc.createElement('div');
+                                      const label = doc.createElement('span');
+                                      label.textContent = 'Value';
+                                      const field = doc.createElement('div');
+                                      field.setAttribute('contenteditable', '');
+                                      field.textContent = String(params.value);
+                                      root.append(label, field);
+                                      return {
+                                          element: root,
+                                          getValue: (): string => field.textContent ?? '',
+                                          destroy: (): void => {},
+                                      };
+                                  },
+                              }
+                            : {}),
                         ...(mode === 'hiddenFirst'
                             ? {
                                   cellEditor: (params): CellEditorInstance => {
@@ -173,7 +193,9 @@ async function setup(
                                       disabled.disabled = true;
                                       const textarea = doc.createElement('textarea');
                                       textarea.value = String(params.value);
-                                      root.append(hidden, disabled, textarea);
+                                      const note = doc.createElement('input');
+                                      note.className = 'note';
+                                      root.append(hidden, disabled, textarea, note);
                                       return {
                                           element: root,
                                           getValue: (): string => textarea.value,
@@ -485,6 +507,28 @@ test('editor focus, label, error and multiline skip hidden and disabled fields',
     await expect(page.locator('.grid-editor input[aria-invalid]')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.locator('.grid-editor')).toHaveCount(0);
+});
+
+test('Enter follows the control that has focus inside a composite editor', async ({ page }) => {
+    await setup(page, 'hiddenFirst');
+    await page.keyboard.press('F2');
+    const textarea = page.locator('.grid-editor textarea');
+    await expect(textarea).toBeFocused();
+    await textarea.fill('5');
+    await page.locator('.grid-editor .note').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.grid-editor')).toHaveCount(0);
+    await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="value"]')).toHaveText(
+        '#5',
+    );
+});
+
+test('an editor focuses a contenteditable written without a value', async ({ page }) => {
+    await setup(page, 'editable');
+    await page.keyboard.press('F2');
+    const field = page.locator('.grid-editor [contenteditable]');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute('aria-label', /.+/);
 });
 
 for (const direction of ['ltr', 'rtl'] as const) {

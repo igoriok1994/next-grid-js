@@ -56,9 +56,10 @@ import {
     angularCellEditor,
     angularCellRenderer,
     NextGrid as AngularGrid,
-    OUTPUT_PROPS,
     type AngularCellEditorParams,
 } from 'next-grid-angular';
+// The output table is internal to the adapter; tests read it from the sources.
+import { OUTPUT_PROPS } from '../../../packages/next-grid-angular/src/outputs.ts';
 import 'next-grid-js/styles.css';
 import { counts, editorControls } from './adapter-counts.ts';
 import SvelteBadge from './SvelteBadge.svelte';

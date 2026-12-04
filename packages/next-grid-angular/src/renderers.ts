@@ -65,9 +65,17 @@ export class ComponentHost {
         if (this.live.delete(ref)) ref.destroy();
     }
 
-    /** Destroys the components the grid did not. */
+    /** Destroys the components the grid did not; one that fails does not keep the rest alive. */
     destroyAll(): void {
-        for (const ref of [...this.live]) this.destroy(ref);
+        const errors: unknown[] = [];
+        for (const ref of [...this.live])
+            try {
+                this.destroy(ref);
+            } catch (error) {
+                errors.push(error);
+            }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length) throw new AggregateError(errors, 'Destroying components failed');
     }
 
     /** How many components are alive. */
@@ -93,6 +101,12 @@ function createContainer(document: Document, className: string): HTMLElement {
     element.className = className;
     return element;
 }
+
+/**
+ * A component with a `params` input, a decorator input or a signal input. Which parameters the
+ * input accepts is not checked: Angular gives no type for what an input can be set to.
+ */
+type ParamsComponent = Type<{ params: unknown }>;
 
 type RendererFactory<P> = (params: P) => CellRendererInstance<never, P>;
 
@@ -132,14 +146,14 @@ function rendererFactory<P extends { readonly api: object; readonly document: Do
  * input with the renderer parameters, set again when the cell updates.
  */
 export function angularCellRenderer<T extends object>(
-    component: Type<unknown>,
+    component: ParamsComponent,
 ): (params: Readonly<CellRendererParams<T>>) => CellRendererInstance<T> {
     return rendererFactory(rendererFactories, component) as never;
 }
 
 /** A `pinnedCellRenderer` that creates an Angular component in pinned rows and totals. */
 export function angularPinnedCellRenderer<T extends object>(
-    component: Type<unknown>,
+    component: ParamsComponent,
 ): (
     params: Readonly<PinnedCellRendererParams<T>>,
 ) => CellRendererInstance<T, PinnedCellRendererParams<T>> {
@@ -152,7 +166,7 @@ export function angularPinnedCellRenderer<T extends object>(
  * Focus moves to the first element that takes focus. The component is created inside the Angular zone.
  */
 export function angularCellEditor<T extends object>(
-    component: Type<unknown>,
+    component: ParamsComponent,
 ): (params: Readonly<CellEditorParams<T>>) => CellEditorInstance {
     const cached = editorFactories.get(component);
     if (cached) return cached as (params: Readonly<CellEditorParams<T>>) => CellEditorInstance;

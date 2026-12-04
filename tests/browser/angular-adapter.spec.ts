@@ -235,6 +235,14 @@ test('the installed adapter linked by webpack renders its grid', async ({ page }
     expect(errors).toEqual([]);
 });
 
+test('a component that fails to destroy does not keep the others alive', async ({ page }) => {
+    test.skip(Boolean(process.env.NEXTGRID_PACKAGE_DIR), 'the host is internal: source runs only');
+    await page.goto('/angular-adapter.html');
+    await ready(page);
+    const result = await page.evaluate(() => window.angularAdapter.destroyAllAfterFailure());
+    expect(result).toEqual({ error: 'destroy failed', size: 0, alive: 0 });
+});
+
 test('server markup has no grid and hydrates without warnings', async ({ page }) => {
     // `/angular-ssr` is rendered by Angular's server renderer in the fixture server.
     const html = await (await page.request.get('/angular-ssr')).text();
