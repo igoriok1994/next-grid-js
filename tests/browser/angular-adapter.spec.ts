@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * The Angular adapter's component (Angular plan A1) on the public entries: `src` by default, the
@@ -203,6 +205,34 @@ test('outputs emit grid events in the zone-free application', async ({ page }) =
     });
     expect(emitted).toContain('sortChanged');
     await expect(cell(page, 0, 'score')).toHaveText('40');
+});
+
+// `npm run test:package` builds tests/package-consumer/app/angular.js with webpack and the Angular
+// linker on the installed archive.
+const webpackBundle = process.env.NEXTGRID_PACKAGE_DIR
+    ? join(process.env.NEXTGRID_PACKAGE_DIR, 'webpack-dist', 'angular.js')
+    : null;
+
+test('the installed adapter linked by webpack renders its grid', async ({ page }) => {
+    test.skip(!webpackBundle || !existsSync(webpackBundle), 'only on a webpack package build');
+    const errors: string[] = [];
+    page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text());
+    });
+    page.on('pageerror', (error) => errors.push(error.message));
+    // A page without fixtures: the bundle brings its own Angular.
+    await page.goto('/angular-webpack.html');
+    // A classic script from the fixture server, which may serve the consumer directory.
+    await page.addScriptTag({
+        url: `/@fs/${webpackBundle!.replaceAll('\\', '/')}`,
+    });
+    await expect
+        .poll(() =>
+            page.evaluate(() => Boolean((window as { angularWebpack?: unknown }).angularWebpack)),
+        )
+        .toBe(true);
+    await expect(page.locator('#app .grid-row[data-row-index]')).toHaveCount(2);
+    expect(errors).toEqual([]);
 });
 
 test('server markup has no grid and hydrates without warnings', async ({ page }) => {

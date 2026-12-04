@@ -1,6 +1,11 @@
 // Framework-neutral binding of a grid to component props. The React, Vue, Svelte and Angular
 // adapters keep identical copies of this file (tests/adapter-binding.test.ts checks it).
-import { Grid, type GridEventMap, type GridOptions } from 'next-grid-js/core';
+import {
+    Grid,
+    type CellEditorParams,
+    type GridEventMap,
+    type GridOptions,
+} from 'next-grid-js/core';
 
 /** `Omit` per member: `GridOptions` is a union of mutually exclusive option sets. */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -589,6 +594,66 @@ export function hostOf<H extends object>(api: object, adapter: string): H {
         );
     hosts.set(api, host);
     return host as H;
+}
+
+/** Elements an editor's focus may go to. */
+const FOCUSABLE =
+    'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Focuses the first element inside `element` that takes focus, and reports whether one did.
+ * Hidden inputs, disabled controls and elements that are not rendered match the selector but do
+ * not take focus, so they are skipped.
+ */
+export function focusFirst(element: HTMLElement): boolean {
+    for (const target of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+        target.focus();
+        if (target.ownerDocument.activeElement === target) return true;
+    }
+    return false;
+}
+
+/**
+ * The value and controls of one component editor. `commit` and `cancel` act only on the edit
+ * session the editor was started for: called later, for example when asynchronous validation
+ * ends after the user moved to another cell, they do nothing instead of ending another session.
+ */
+export class EditorControls<T extends object> {
+    /** The value the grid reads when the edit commits. */
+    value: unknown;
+    private token: number | null = null;
+    private readonly params: Readonly<CellEditorParams<T>>;
+
+    constructor(params: Readonly<CellEditorParams<T>>) {
+        this.params = params;
+        this.value = params.value;
+    }
+
+    /** The grid started the editor's session: called from the editor's `start`. */
+    start(): void {
+        this.token = this.params.api.getEditSession()?.token ?? null;
+    }
+
+    /** The editor is destroyed: its controls do nothing from now on. */
+    end(): void {
+        this.token = null;
+    }
+
+    readonly setValue = (value: unknown): void => {
+        this.value = value;
+    };
+
+    readonly commit = (): void => {
+        if (this.current()) this.params.api.commitEditing(this.value);
+    };
+
+    readonly cancel = (): void => {
+        if (this.current()) this.params.api.cancelEditing();
+    };
+
+    private current(): boolean {
+        return this.token !== null && this.params.api.getEditSession()?.token === this.token;
+    }
 }
 
 /**

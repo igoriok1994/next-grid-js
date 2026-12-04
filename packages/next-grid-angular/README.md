@@ -191,8 +191,11 @@ and return the same function for the same component.
   destroyed.
 - An editor's `params` holds the editor parameters and `setValue`, `commit` and `cancel`. The grid
   reads the last `setValue` when the edit commits (for example on Enter, or when the component
-  calls `commit()`). Focus moves to the editor's first focusable element. The editor is destroyed
-  when the edit ends.
+  calls `commit()`). Focus moves to the editor's first element that takes focus, skipping hidden
+  inputs, disabled controls and elements that are not rendered. The editor is destroyed when the
+  edit ends. `commit` and `cancel` act only on the editor's own edit: called after it ended, for
+  example when asynchronous validation finishes after the user moved to another cell, they do
+  nothing.
 - The views are attached to the application, so `AsyncPipe`, signals and `markForCheck` inside a
   component update it.
 

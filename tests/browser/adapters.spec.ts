@@ -187,6 +187,49 @@ for (const framework of FRAMEWORKS) {
 }
 
 for (const framework of ADAPTERS) {
+    test.describe(`${framework} editors`, () => {
+        test('controls of an ended edit do not touch the next one', async ({ page }) => {
+            await mountBase(page, framework);
+            const start = (row: number): Promise<unknown> =>
+                page.evaluate(
+                    ({ framework, row }) =>
+                        window.adapters.drivers[framework]!.grid()!.startEditing({
+                            row: { displayIndex: row },
+                            colId: 'score',
+                        }),
+                    { framework, row },
+                );
+            const input = page.locator('#app .score-editor');
+            await start(1);
+            await expect(input).toBeFocused();
+            const session = await page.evaluate((framework) => {
+                const f = window.adapters;
+                const w = window as unknown as Record<string, unknown>;
+                // Kept as asynchronous validation would keep them.
+                w.stale = f.editorControls.latest;
+                f.editorControls.latest!.setValue(77);
+                f.drivers[framework]!.grid()!.cancelEditing();
+                return f.drivers[framework]!.grid()!.getEditSession();
+            }, framework);
+            expect(session).toBeNull();
+            await start(2);
+            await expect(input).toBeFocused();
+            const after = await page.evaluate((framework) => {
+                const stale = (window as unknown as { stale: { commit(): void; cancel(): void } })
+                    .stale;
+                stale.commit();
+                stale.cancel();
+                return window.adapters.drivers[framework]!.grid()!.getEditSession()?.rowId;
+            }, framework);
+            // The second edit is still open, and neither row changed.
+            expect(after).toBe('r2');
+            await expect(cell(page, 1, 'score').locator('.badge')).toHaveText('10');
+            await expect(cell(page, 2, 'score').locator('.badge')).toHaveText('20');
+            await input.press('Escape');
+            await expect(input).toHaveCount(0);
+        });
+    });
+
     test.describe(`${framework} props`, () => {
         test('prop changes reach the live grid without a remount', async ({ page }) => {
             await mountBase(page, framework);

@@ -14,7 +14,7 @@ import type {
     CellRendererParams,
     PinnedCellRendererParams,
 } from 'next-grid-js/core';
-import { hostOf as findHost } from './binding.js';
+import { EditorControls, focusFirst, hostOf as findHost } from './binding.js';
 
 /**
  * What the components of one grid share: the injectors they are created with, the application
@@ -146,13 +146,10 @@ export function angularPinnedCellRenderer<T extends object>(
     return rendererFactory(pinnedFactories, component) as never;
 }
 
-const FOCUSABLE =
-    'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
-
 /**
  * A `cellEditor` that creates an Angular component. Its `params` input holds the editor
  * parameters and `setValue`, `commit` and `cancel`; the grid reads the last `setValue` on commit.
- * Focus moves to the first focusable element. The component is created inside the Angular zone.
+ * Focus moves to the first element that takes focus. The component is created inside the Angular zone.
  */
 export function angularCellEditor<T extends object>(
     component: Type<unknown>,
@@ -162,24 +159,28 @@ export function angularCellEditor<T extends object>(
     const factory = (params: Readonly<CellEditorParams<T>>): CellEditorInstance => {
         const host = hostOf(params.api);
         const element = createContainer(params.document, 'next-grid-angular-editor');
-        let value = params.value;
+        const controls = new EditorControls(params);
         // The grid's own work after a commit or cancel runs outside the zone again.
         const outside = (run: () => void) => (): void => host.zone.runOutsideAngular(run);
         const editorParams: AngularCellEditorParams<T> = {
             ...params,
-            setValue: (next) => void (value = next),
-            commit: outside(() => void params.api.commitEditing(value)),
-            cancel: outside(() => void params.api.cancelEditing()),
+            setValue: controls.setValue,
+            commit: outside(controls.commit),
+            cancel: outside(controls.cancel),
         };
         // Inside the zone: an editor's listeners and asynchronous work (validation, lookups) run
         // there in a zone.js application.
         const ref = host.zone.run(() => host.mount(component, element, editorParams));
         return {
             element,
-            getValue: () => value,
+            getValue: () => controls.value,
+            start: (): void => controls.start(),
             // `mount` rendered the template.
-            focus: (): void => element.querySelector<HTMLElement>(FOCUSABLE)?.focus(),
-            destroy: (): void => host.destroy(ref),
+            focus: (): void => void focusFirst(element),
+            destroy: (): void => {
+                controls.end();
+                host.destroy(ref);
+            },
         };
     };
     editorFactories.set(component, factory);

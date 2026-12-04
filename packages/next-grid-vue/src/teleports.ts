@@ -18,7 +18,7 @@ import type {
     CellRendererParams,
     PinnedCellRendererParams,
 } from 'next-grid-js/core';
-import { hostOf as findHost } from './binding.js';
+import { EditorControls, focusFirst, hostOf as findHost } from './binding.js';
 
 /** One component teleported into an element the grid owns. */
 interface TeleportEntry {
@@ -173,13 +173,10 @@ export function vuePinnedCellRenderer<T extends object>(
     return rendererFactory(pinnedFactories, component) as never;
 }
 
-const FOCUSABLE =
-    'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
-
 /**
  * A `cellEditor` that renders a Vue component. Its `params` prop holds the editor parameters and
  * `setValue`, `commit` and `cancel`; the grid reads the last `setValue` on commit. Focus moves to
- * the first focusable element once Vue has rendered the editor.
+ * the first element that takes focus once Vue has rendered the editor.
  */
 export function vueCellEditor<T extends object>(
     component: Component,
@@ -189,21 +186,17 @@ export function vueCellEditor<T extends object>(
     const factory = (params: Readonly<CellEditorParams<T>>): CellEditorInstance => {
         const host = hostOf(params.api);
         const element = createContainer(params.document, 'next-grid-vue-editor');
-        let value = params.value;
+        const controls = new EditorControls(params);
         let rendered = false;
         let focusPending = false;
         const focusContent = (): void => {
-            const target = element.querySelector<HTMLElement>(FOCUSABLE);
-            if (target) {
-                focusPending = false;
-                target.focus();
-            }
+            if (focusFirst(element)) focusPending = false;
         };
         const editorParams: VueCellEditorParams<T> = {
             ...params,
-            setValue: (next) => void (value = next),
-            commit: () => void params.api.commitEditing(value),
-            cancel: () => void params.api.cancelEditing(),
+            setValue: controls.setValue,
+            commit: controls.commit,
+            cancel: controls.cancel,
         };
         const entry = host.add(element, component, editorParams, () => {
             rendered = true;
@@ -211,12 +204,16 @@ export function vueCellEditor<T extends object>(
         });
         return {
             element,
-            getValue: () => value,
+            getValue: () => controls.value,
+            start: (): void => controls.start(),
             focus: (): void => {
                 focusPending = true;
                 if (rendered) focusContent();
             },
-            destroy: () => host.remove(entry),
+            destroy: (): void => {
+                controls.end();
+                host.remove(entry);
+            },
         };
     };
     editorFactories.set(component, factory);

@@ -15,7 +15,14 @@ import {
     type OnInit,
 } from '@angular/core';
 import { createApplication } from '@angular/platform-browser';
-import { createContext, createElement, useContext, useEffect, type ReactElement } from 'react';
+import {
+    createContext,
+    createElement,
+    Fragment,
+    useContext,
+    useEffect,
+    type ReactElement,
+} from 'react';
 import { flushSync as flushReact } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import {
@@ -53,7 +60,7 @@ import {
     type AngularCellEditorParams,
 } from 'next-grid-angular';
 import 'next-grid-js/styles.css';
-import { counts } from './adapter-counts.ts';
+import { counts, editorControls } from './adapter-counts.ts';
 import SvelteBadge from './SvelteBadge.svelte';
 import SvelteEditor from './SvelteEditor.svelte';
 import SvelteHost from './SvelteHost.svelte';
@@ -66,7 +73,7 @@ import * as fixture from './adapters.ts';
  * same markup, so the specs expect the same DOM, state and events from all of them.
  */
 
-export { counts };
+export { counts, editorControls };
 
 export interface Row {
     id: string;
@@ -243,26 +250,36 @@ function ReactEditor({
     value,
     setValue,
     commit,
+    cancel,
 }: {
     value: unknown;
     setValue(value: unknown): void;
     commit(): void;
+    cancel(): void;
 }): ReactElement {
+    editorControls.latest = { setValue, commit, cancel };
     useEffect(() => {
         counts.editors++;
         return (): void => void counts.editors--;
     }, []);
-    return createElement('input', {
-        className: 'score-editor',
-        defaultValue: String(value),
-        onChange: (event: { target: { value: string } }) => setValue(Number(event.target.value)),
-        onKeyDown: (event: { key: string; stopPropagation(): void }) => {
-            if (event.key === 'F2') {
-                event.stopPropagation();
-                commit();
-            }
-        },
-    });
+    // A hidden input first: focus must skip it.
+    return createElement(
+        Fragment,
+        null,
+        createElement('input', { type: 'hidden', name: 'score' }),
+        createElement('input', {
+            className: 'score-editor',
+            defaultValue: String(value),
+            onChange: (event: { target: { value: string } }) =>
+                setValue(Number(event.target.value)),
+            onKeyDown: (event: { key: string; stopPropagation(): void }) => {
+                if (event.key === 'F2') {
+                    event.stopPropagation();
+                    commit();
+                }
+            },
+        }),
+    );
 }
 let reactRoot: Root | null = null;
 let reactTheme = 'none';
@@ -311,9 +328,11 @@ const VueBadge = defineVue({
 const VueEditor = defineVue({
     props: ['params'],
     setup(props) {
+        editorControls.latest = props.params;
         onMounted(() => void counts.editors++);
         onUnmounted(() => void counts.editors--);
-        return (): VNode =>
+        return (): VNode[] => [
+            h('input', { type: 'hidden', name: 'score' }),
             h('input', {
                 class: 'score-editor',
                 value: String(props.params.value),
@@ -325,7 +344,8 @@ const VueEditor = defineVue({
                         props.params.commit();
                     }
                 },
-            });
+            }),
+        ];
     },
 });
 let vueApp: App | null = null;
@@ -421,7 +441,7 @@ class AngularBadge implements OnInit, OnDestroy {
 
 @NgComponent({
     selector: 'adapter-editor',
-    template: `<input
+    template: `<input type="hidden" name="score" /><input
         class="score-editor"
         [value]="'' + params.value"
         (input)="params.setValue(+$any($event.target).value)"
@@ -432,6 +452,7 @@ class AngularEditor implements OnInit, OnDestroy {
     @NgInput() params!: AngularCellEditorParams<Row>;
 
     ngOnInit(): void {
+        editorControls.latest = this.params;
         counts.editors++;
     }
 

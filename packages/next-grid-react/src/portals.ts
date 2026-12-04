@@ -7,7 +7,7 @@ import {
     type ReactElement,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { hostOf as findHost } from './binding.js';
+import { EditorControls, focusFirst, hostOf as findHost } from './binding.js';
 import type {
     CellEditorInstance,
     CellEditorParams,
@@ -190,12 +190,9 @@ export function reactPinnedCellRenderer<T extends object>(
     return rendererFactory(pinnedFactories, component) as never;
 }
 
-const FOCUSABLE =
-    'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
-
 /**
  * A `cellEditor` that renders a React component. The component reports its value with
- * `setValue`; the grid reads it on commit. Focus moves to the first focusable element once React
+ * `setValue`; the grid reads it on commit. Focus moves to the first element that takes focus once React
  * has rendered the editor.
  */
 export function reactCellEditor<T extends object>(
@@ -206,21 +203,17 @@ export function reactCellEditor<T extends object>(
     const factory = (params: Readonly<CellEditorParams<T>>): CellEditorInstance => {
         const host = hostOf(params.api);
         const element = createContainer(params.document, 'next-grid-react-editor');
-        let value = params.value;
+        const controls = new EditorControls(params);
         let committed = false;
         let focusPending = false;
         const focusContent = (): void => {
-            const target = element.querySelector<HTMLElement>(FOCUSABLE);
-            if (target) {
-                focusPending = false;
-                target.focus();
-            }
+            if (focusFirst(element)) focusPending = false;
         };
         const props: CellEditorProps<T> = {
             ...params,
-            setValue: (next) => void (value = next),
-            commit: () => void params.api.commitEditing(value),
-            cancel: () => void params.api.cancelEditing(),
+            setValue: controls.setValue,
+            commit: controls.commit,
+            cancel: controls.cancel,
         };
         const entry = host.add(element, component as ComponentType<object>, props, () => {
             committed = true;
@@ -228,12 +221,16 @@ export function reactCellEditor<T extends object>(
         });
         return {
             element,
-            getValue: () => value,
+            getValue: () => controls.value,
+            start: (): void => controls.start(),
             focus: (): void => {
                 focusPending = true;
                 if (committed) focusContent();
             },
-            destroy: () => host.remove(entry),
+            destroy: (): void => {
+                controls.end();
+                host.remove(entry);
+            },
         };
     };
     editorFactories.set(component as ComponentType<never>, factory);

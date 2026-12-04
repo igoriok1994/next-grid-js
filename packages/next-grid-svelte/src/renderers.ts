@@ -7,7 +7,7 @@ import type {
     CellRendererParams,
     PinnedCellRendererParams,
 } from 'next-grid-js/core';
-import { hostOf as findHost } from './binding.js';
+import { EditorControls, focusFirst, hostOf as findHost } from './binding.js';
 
 /** What the components of one grid share: the application context they mount with. */
 export class MountHost {
@@ -109,13 +109,10 @@ export function sveltePinnedCellRenderer<T extends object>(
     return rendererFactory(pinnedFactories, component as AnyComponent) as never;
 }
 
-const FOCUSABLE =
-    'input, select, textarea, button, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
-
 /**
  * A `cellEditor` that mounts a Svelte component. Its `params` prop holds the editor parameters
  * and `setValue`, `commit` and `cancel`; the grid reads the last `setValue` on commit. Focus
- * moves to the first focusable element.
+ * moves to the first element that takes focus.
  */
 export function svelteCellEditor<T extends object>(
     component: Component<SvelteCellEditorProps<T>>,
@@ -125,12 +122,12 @@ export function svelteCellEditor<T extends object>(
     const factory = (params: Readonly<CellEditorParams<T>>): CellEditorInstance => {
         const host = hostOf(params.api);
         const element = createContainer(params.document, 'next-grid-svelte-editor');
-        let value = params.value;
+        const controls = new EditorControls(params);
         const editorParams: SvelteCellEditorParams<T> = {
             ...params,
-            setValue: (next) => void (value = next),
-            commit: () => void params.api.commitEditing(value),
-            cancel: () => void params.api.cancelEditing(),
+            setValue: controls.setValue,
+            commit: controls.commit,
+            cancel: controls.cancel,
         };
         const instance = mount(component, {
             target: element,
@@ -139,10 +136,14 @@ export function svelteCellEditor<T extends object>(
         });
         return {
             element,
-            getValue: () => value,
+            getValue: () => controls.value,
+            start: (): void => controls.start(),
             // `mount` renders the markup synchronously.
-            focus: (): void => element.querySelector<HTMLElement>(FOCUSABLE)?.focus(),
-            destroy: (): void => void unmount(instance),
+            focus: (): void => void focusFirst(element),
+            destroy: (): void => {
+                controls.end();
+                void unmount(instance);
+            },
         };
     };
     editorFactories.set(component as AnyComponent, factory);

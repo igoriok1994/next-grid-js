@@ -14,7 +14,8 @@
 //   `nodenext` (ES and CommonJS) module resolutions;
 // - strict TypeScript of the adapters' types against the installed core (`bundler`, `nodenext`);
 // - loading every entry in Node as ES modules and with require();
-// - Vite and webpack builds of an application that imports every entry and the stylesheet;
+// - Vite and webpack builds of an application that imports every entry and the stylesheet, and a
+//   webpack build of the Angular adapter with the Angular linker, which the `package` suite runs;
 // - Vite builds of the Vue and Svelte examples in examples/ and an Angular CLI build of the
 //   Angular example, against the installed adapters;
 // - unless --skip-browser, the `package` suite plus the public layout scenarios with
