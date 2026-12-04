@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 for (const direction of ['ltr', 'rtl']) {
     for (const mode of ['fixed', 'fractional', 'scaled']) {
@@ -1176,4 +1176,59 @@ test('pinned rows replaced in pivot are no row change', async ({ page }) => {
     });
     // The rows on screen and the pinned rows the events describe are the pivot's.
     expect(result).toEqual([]);
+});
+
+async function staleHierarchyCells(page: Page, pins: boolean): Promise<Record<string, number>> {
+    await page.goto(pins ? '/pivot.html?pins' : '/pivot.html');
+    return page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        const frame = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        const stale = (): number =>
+            [...document.querySelectorAll<HTMLElement>('#grid .grid-cell')].filter(
+                (cell) =>
+                    cell.classList.contains('grid-hierarchy-cell') ||
+                    cell.style.getPropertyValue('--next-grid-hierarchy-level') !== '',
+            ).length;
+        f.enter();
+        f.grid.expandAllGroups();
+        await frame();
+        const pivoted = stale();
+        f.grid.setPivot(false);
+        await frame();
+        const unpivoted = stale();
+        f.grid.setRowGrouping({ columns: ['group'] });
+        f.grid.expandAllGroups();
+        await frame();
+        const grouped = stale();
+        f.grid.setRowGrouping(false);
+        await frame();
+        return { pivoted, unpivoted, grouped, ungrouped: stale() };
+    });
+}
+
+for (const pins of [false, true])
+    test(`leaving pivot and grouping clears the hierarchy indent from reused cells${pins ? ' with pinned rows' : ''}`, async ({
+        page,
+    }) => {
+        const result = await staleHierarchyCells(page, pins);
+        expect(result.pivoted).toBeGreaterThan(0);
+        expect(result.grouped).toBeGreaterThan(0);
+        expect(result).toMatchObject({ unpivoted: 0, ungrouped: 0 });
+    });
+
+test('pivot enters after source grouping was turned off', async ({ page }) => {
+    await page.goto('/pivot.html');
+    const result = await page.evaluate(async () => {
+        const f = await import('./pivot.ts');
+        f.grid.setRowGrouping({ columns: ['group'] });
+        f.grid.setRowGrouping(false);
+        f.enter();
+        const enabled = f.grid.getPivotState().enabled;
+        f.grid.setPivot(false);
+        return { enabled, mode: f.grid.getState().hierarchy?.mode ?? 'flat' };
+    });
+    expect(result).toEqual({ enabled: true, mode: 'flat' });
 });

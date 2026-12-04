@@ -560,18 +560,22 @@ export class PivotCommands<T extends object> {
             );
             const view = transition.nextView;
             let sourceView: Readonly<ClientDataResult> | undefined;
+            // Turning grouping off keeps its runtime for the next `setRowGrouping`; flat state has
+            // no source hierarchy to rebuild.
+            const sourceGrouped =
+                sourceRuntime !== undefined && sourceHierarchyState?.getSnapshot().mode !== 'flat';
             if (
                 !view ||
                 mutation ||
                 change?.filterChanged ||
                 restore?.hierarchy !== undefined ||
-                (sourceRuntime && !this.host.hierarchy)
+                (sourceGrouped && !this.host.hierarchy)
             ) {
                 const processing = {
                     ...(change?.state ?? requested),
                     sort: view ? (suspended?.sort ?? []) : requested.sort,
                 };
-                if (sourceRuntime && sourceHierarchyState) {
+                if (sourceGrouped && sourceHierarchyState) {
                     const previous =
                         this.host.hierarchy instanceof ClientHierarchy
                             ? this.host.hierarchy

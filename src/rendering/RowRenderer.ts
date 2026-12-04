@@ -7,7 +7,7 @@ import { ClientSideRowModel, DirectRowModel, type RenderableRowModel } from '../
 import { GridValueError, type ValueService } from '../model/ValueService';
 import type { RowIdentityError } from '../model/RowIdentityModel.ts';
 import type { HierarchyView, HierarchyRow } from '../data/hierarchy/HierarchyView';
-import { bindHierarchyCellContent } from './HierarchyCellContent';
+import { bindHierarchyCellContent, clearHierarchyIndent } from './HierarchyCellContent';
 import { CellRendererLifecycle, type CellRendererContext } from './CellRendererLifecycle.ts';
 import {
     paintRowSelection,
@@ -1201,11 +1201,11 @@ export class RowRenderer<T extends object> {
                 cell.element.style.setProperty('--next-grid-hierarchy-level', String(node.level));
             } else {
                 writeCellText(target, text);
-                cell.element.classList.remove('grid-hierarchy-cell');
-                cell.element.style.removeProperty('--next-grid-hierarchy-level');
+                clearHierarchyIndent(cell.element);
             }
             cell.element.setAttribute('aria-readonly', 'true');
         } else if (pinned) {
+            clearHierarchyIndent(cell.element);
             if (column.kind === 'selection') {
                 this.rendererLifecycle?.dispose(cell, errors);
                 (cell.content ?? cell.element).textContent = '';
@@ -1254,13 +1254,11 @@ export class RowRenderer<T extends object> {
                 this.text,
             );
         } else if (rowData !== undefined && column.kind === undefined && column.cellRenderer) {
+            clearHierarchyIndent(cell.element);
             this.lifecycle().bind(cell, column, rowData, sourceIndex, displayIndex, errors);
         } else {
             if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
-            if (column.kind === 'hierarchy') {
-                cell.element.classList.remove('grid-hierarchy-cell');
-                cell.element.style.removeProperty('--next-grid-hierarchy-level');
-            }
+            clearHierarchyIndent(cell.element);
             const content =
                 rowData === undefined || column.kind === 'selection'
                     ? rowData === undefined &&

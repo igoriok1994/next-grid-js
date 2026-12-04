@@ -16,6 +16,7 @@ export function bindHierarchyCellContent<T extends object>(
     const target = cell.content ?? cell.element;
     const autoColumn = hierarchy.getAutoColumnId();
     if (colId !== autoColumn) {
+        clearHierarchyIndent(cell.element);
         target.textContent = text;
         return;
     }
@@ -42,6 +43,12 @@ export function bindHierarchyCellContent<T extends object>(
         '--next-grid-hierarchy-level',
         String(Math.max(0, row.level - 1)),
     );
+}
+
+/** A pooled cell keeps its element across columns and modes: only a hierarchy cell is indented. */
+export function clearHierarchyIndent(element: HTMLElement): void {
+    element.classList.remove('grid-hierarchy-cell');
+    element.style.removeProperty('--next-grid-hierarchy-level');
 }
 
 export function resolveHierarchyCellText<T extends object>(
