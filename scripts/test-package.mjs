@@ -15,7 +15,8 @@
 // - strict TypeScript of the adapters' types against the installed core (`bundler`, `nodenext`);
 // - loading every entry in Node as ES modules and with require();
 // - Vite and webpack builds of an application that imports every entry and the stylesheet;
-// - Vite builds of the Vue and Svelte examples in examples/ against the installed adapters;
+// - Vite builds of the Vue and Svelte examples in examples/ and an Angular CLI build of the
+//   Angular example, against the installed adapters;
 // - unless --skip-browser, the `package` suite plus the public layout scenarios with
 //   NEXTGRID_PACKAGE_DIR pointing at the consumer, so the fixture server resolves the package
 //   names through the installed `exports`. Tests tagged @internal build or patch `src` classes
@@ -77,6 +78,7 @@ const FRAMEWORKS = lowestPeers
           '@angular/common@~21.0.0',
           '@angular/compiler@~21.0.0',
           '@angular/platform-browser@~21.0.0',
+          '@angular/platform-server@~21.0.0',
           'zone.js@~0.16.0',
       ]
     : [
@@ -90,12 +92,28 @@ const FRAMEWORKS = lowestPeers
           '@angular/common@22',
           '@angular/compiler@22',
           '@angular/platform-browser@22',
+          '@angular/platform-server@22',
           'zone.js@~0.16.0',
       ];
-/** The examples' build tooling besides Vite. */
-const EXAMPLE_TOOLS = ['@sveltejs/vite-plugin-svelte@7'];
+/** The examples' build tooling besides Vite: the Angular CLI with its compiler and TypeScript. */
+const EXAMPLE_TOOLS = [
+    '@sveltejs/vite-plugin-svelte@7',
+    ...(lowestPeers
+        ? [
+              '@angular/cli@~21.0.0',
+              '@angular/build@~21.0.0',
+              '@angular/compiler-cli@~21.0.0',
+              'typescript@~5.9.0',
+          ]
+        : [
+              '@angular/cli@22',
+              '@angular/build@22',
+              '@angular/compiler-cli@22',
+              'typescript@~6.0.0',
+          ]),
+];
 /** The adapter examples in `examples/`, built from the installed archives. */
-const EXAMPLES = ['vue', 'svelte'];
+const EXAMPLES = ['vue', 'svelte', 'angular'];
 /** Adapters packed from their workspace folder by `npm pack`. */
 const WORKSPACE_ADAPTERS = ['next-grid-react', 'next-grid-vue', 'next-grid-svelte'];
 /** ng-packagr writes a complete package, manifest included, to dist/: it is packed from there. */
@@ -258,6 +276,17 @@ for (const example of EXAMPLES) {
         recursive: true,
         filter: (source) => !/[\\/](node_modules|dist)([\\/]|$)/.test(source),
     });
+    if (example === 'angular') {
+        // The Angular CLI compiles the example ahead of time and links the installed archive.
+        console.log('Angular CLI build of the angular example');
+        run(
+            process.execPath,
+            [join(consumer, 'node_modules', '@angular', 'cli', 'bin', 'ng.js'), 'build'],
+            target,
+            { ...process.env, NG_CLI_ANALYTICS: 'false' },
+        );
+        continue;
+    }
     console.log(`Vite build of the ${example} example`);
     run(
         process.execPath,

@@ -71,7 +71,7 @@ const container = (): HTMLElement => document.querySelector<HTMLElement>('#app')
 let ref: ComponentRef<NextGrid<Row>> | null = null;
 let inputs: Props = {};
 /** Every emission of every output, in order. */
-export const events: { output: string; event: unknown }[] = [];
+export const events: { output: string; event: unknown; inZone: boolean }[] = [];
 
 /** A new `<next-grid>` in `#app`, attached to the application but not rendered yet. */
 function mount(style: string): ComponentRef<NextGrid<Row>> {
@@ -88,7 +88,9 @@ function mount(style: string): ComponentRef<NextGrid<Row>> {
                 string,
                 { subscribe(f: (e: unknown) => void): void }
             >
-        )[output].subscribe((event) => events.push({ output, event }));
+        )[output].subscribe((event) =>
+            events.push({ output, event, inZone: NgZone.isInAngularZone() }),
+        );
     app.attachView(created.hostView);
     return created;
 }

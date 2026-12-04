@@ -1,5 +1,6 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig, type Plugin } from 'vite';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 // The fixture server. Public-API fixtures import `next-grid-js`, `next-grid-js/core`,
@@ -18,6 +19,9 @@ const repo = resolve(__dirname, '../../..');
 const consumer = process.env.NEXTGRID_PACKAGE_DIR;
 const PACKAGE = /^next-grid-(js|react|vue|svelte|angular)(\/.*)?$/;
 // Adapters and fixtures must share one copy of each framework: from the consumer when testing it.
+// Names resolve as from a file in the consumer directory. The importer must exist: Vite resolves
+// from its own root, here the repository, for an importer that does not.
+const importer = consumer && resolve(consumer, 'package.json');
 const FRAMEWORK = /^(react|react-dom|vue|svelte|@angular\/[a-z-]+|rxjs)(\/.*)?$/;
 
 const sourceEntries: Readonly<Record<string, string>> = {
@@ -39,7 +43,7 @@ function packageEntries(): Plugin {
         enforce: 'pre',
         async resolveId(source): Promise<string | null> {
             if (consumer && FRAMEWORK.test(source)) {
-                const resolved = await this.resolve(source, resolve(consumer, 'index.js'), {
+                const resolved = await this.resolve(source, importer, {
                     skipSelf: true,
                 });
                 return resolved?.id ?? null;
@@ -50,7 +54,7 @@ function packageEntries(): Plugin {
                 if (!file) throw new Error(`${source} is not a package entry`);
                 return file;
             }
-            const resolved = await this.resolve(source, resolve(consumer, 'index.js'), {
+            const resolved = await this.resolve(source, importer, {
                 skipSelf: true,
             });
             if (!resolved) throw new Error(`${source} is not exported by the installed package`);
@@ -59,8 +63,33 @@ function packageEntries(): Plugin {
     };
 }
 
+/**
+ * `/angular-ssr`: `angular-ssr.html` with the application of `angular-ssr-app.ts` rendered by
+ * Angular's server renderer in this process, for the page to hydrate.
+ */
+function angularServerRendering(): Plugin {
+    return {
+        name: 'next-grid-js-angular-server-rendering',
+        configureServer(server): void {
+            server.middlewares.use('/angular-ssr', (request, response, next) => {
+                if (request.url !== '/' && request.url !== '') return next();
+                void (async (): Promise<void> => {
+                    const { render } = (await server.ssrLoadModule(
+                        resolve(__dirname, 'angular-ssr-server.ts'),
+                    )) as typeof import('./angular-ssr-server.ts');
+                    const html = await render(
+                        await readFile(resolve(__dirname, 'angular-ssr.html'), 'utf8'),
+                    );
+                    response.setHeader('Content-Type', 'text/html');
+                    response.end(html);
+                })().catch(next);
+            });
+        },
+    };
+}
+
 export default defineConfig({
-    plugins: [packageEntries(), svelte()],
+    plugins: [packageEntries(), svelte(), angularServerRendering()],
     oxc: { decorator: { legacy: true } },
     // Vue's compile-time flags, which `@vitejs/plugin-vue` would set.
     define: {
@@ -82,4 +111,8 @@ export default defineConfig({
         include: ['vue/server-renderer', 'zone.js'],
     },
     server: { fs: { allow: consumer ? [repo, consumer] : [repo] } },
+    // `/angular-ssr` renders in this process. Node would resolve an external module's imports
+    // from the importing file, so the fixtures would get the repository's Angular and the
+    // installed adapter the consumer's: the server bundles them, through the resolution above.
+    ssr: { noExternal: consumer ? [/^@angular\//, PACKAGE] : [] },
 });

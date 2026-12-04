@@ -6,7 +6,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
  * Every framework must give the same DOM, state and events.
  */
 
-const FRAMEWORKS = ['vanilla', 'react', 'vue', 'svelte'] as const;
+const FRAMEWORKS = ['vanilla', 'react', 'vue', 'svelte', 'angular'] as const;
 const ADAPTERS = FRAMEWORKS.filter((name) => name !== 'vanilla');
 
 test.beforeEach(async ({ page }) => {

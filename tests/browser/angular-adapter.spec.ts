@@ -205,6 +205,39 @@ test('outputs emit grid events in the zone-free application', async ({ page }) =
     await expect(cell(page, 0, 'score')).toHaveText('40');
 });
 
+test('server markup has no grid and hydrates without warnings', async ({ page }) => {
+    // `/angular-ssr` is rendered by Angular's server renderer in the fixture server.
+    const html = await (await page.request.get('/angular-ssr')).text();
+    expect(html).toContain('<next-grid');
+    expect(html).toContain('ng-state');
+    expect(html).not.toContain('grid-container');
+
+    const messages: string[] = [];
+    page.on('console', (message) => {
+        if (message.type() === 'error' || message.type() === 'warning')
+            messages.push(message.text());
+        else if (message.text().startsWith('Angular hydrated')) messages.push(message.text());
+    });
+    await page.goto('/angular-ssr');
+    await expect
+        .poll(() => page.evaluate(() => window.angularSsr?.hasGrid() ?? false), {
+            timeout: 20_000,
+        })
+        .toBe(true);
+    await expect(page.locator('.grid-container')).toHaveCount(1);
+    await expect(page.locator('.badge')).toHaveCount(3);
+    // The server's static content is kept, not rendered again.
+    await expect(page.locator('#title')).toHaveCount(1);
+    await page.evaluate(() => window.angularSsr.destroy());
+    await expect(page.locator('.grid-container')).toHaveCount(0);
+    // Hydrated, not rendered again; the link in the message names the Angular version.
+    expect(messages).toEqual([
+        expect.stringMatching(
+            /^Angular hydrated 2 component\(s\) and 5 node\(s\), 0 component\(s\) were skipped\./,
+        ),
+    ]);
+});
+
 for (const zone of [false, true])
     test.describe(`component renderers and editors (${zone ? 'zone.js' : 'zoneless'})`, () => {
         test.beforeEach(async ({ page }) => {
@@ -324,5 +357,45 @@ for (const zone of [false, true])
                 return { ...f.counts, grid: f.rendererGrid() };
             });
             expect(counts).toMatchObject({ renderers: 0, editors: 0, grid: null });
+        });
+    });
+
+for (const zone of [false, true])
+    test.describe(`zones (${zone ? 'zone.js' : 'zoneless'})`, () => {
+        test.beforeEach(async ({ page }) => {
+            await page.goto(`/angular-adapter.html${zone ? '?zone=1' : ''}`);
+            await ready(page);
+            expect(await page.evaluate(() => window.angularAdapter.zoneMode)).toBe(zone);
+        });
+
+        test('scrolling a grid without component renderers starts no tick', async ({ page }) => {
+            await renderBase(page, 500);
+            const result = await page.evaluate(async () => {
+                const f = window.angularAdapter;
+                const viewport = document.querySelector<HTMLElement>('#app .grid-body-viewport')!;
+                const next = (): Promise<void> =>
+                    new Promise((done) => requestAnimationFrame(() => setTimeout(done, 20)));
+                await next();
+                f.ticks.count = 0;
+                const top = viewport.scrollTop;
+                for (let step = 0; step < 5; step++) {
+                    viewport.scrollTop += 400;
+                    await next();
+                }
+                return { ticks: f.ticks.count, scrolled: viewport.scrollTop > top };
+            });
+            expect(result).toEqual({ ticks: 0, scrolled: true });
+        });
+
+        test('an output subscriber runs inside the Angular zone', async ({ page }) => {
+            await renderBase(page);
+            const emitted = await page.evaluate(() => {
+                const f = window.angularAdapter;
+                f.events.length = 0;
+                f.grid()!.setSortModel([{ colId: 'score', direction: 'desc' }]);
+                return f.events.find((item) => item.output === 'sortChanged')?.inZone;
+            });
+            // A zoneless application has no Angular zone to enter.
+            expect(emitted).toBe(zone);
         });
     });

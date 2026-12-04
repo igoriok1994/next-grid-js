@@ -1,12 +1,12 @@
 import { expect, test, type Locator } from '@playwright/test';
 
 /**
- * The Vue and Svelte examples (`examples/`) as browser fixtures, on the sources by default and on
+ * The Vue, Svelte and Angular examples (`examples/`) as browser fixtures, on the sources by default and on
  * the installed archives under `npm run test:package`, which also builds them as an application
  * would.
  */
 
-for (const framework of ['vue', 'svelte'] as const) {
+for (const framework of ['vue', 'svelte', 'angular'] as const) {
     test(`the ${framework} example renders components and follows its state`, async ({ page }) => {
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));

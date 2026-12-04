@@ -1,3 +1,20 @@
+// Angular compiles its fixture components in the page (JIT): see vite.config.ts.
+import '@angular/compiler';
+import {
+    ChangeDetectionStrategy as NgChangeDetection,
+    Component as NgComponent,
+    createComponent as createNgComponent,
+    inject as injectNg,
+    InjectionToken,
+    Injector,
+    Input as NgInput,
+    provideZonelessChangeDetection,
+    type ApplicationRef,
+    type ComponentRef,
+    type OnDestroy,
+    type OnInit,
+} from '@angular/core';
+import { createApplication } from '@angular/platform-browser';
 import { createContext, createElement, useContext, useEffect, type ReactElement } from 'react';
 import { flushSync as flushReact } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
@@ -28,6 +45,13 @@ import {
     svelteCellRenderer,
     type NextGridActionOptions,
 } from 'next-grid-svelte';
+import {
+    angularCellEditor,
+    angularCellRenderer,
+    NextGrid as AngularGrid,
+    OUTPUT_PROPS,
+    type AngularCellEditorParams,
+} from 'next-grid-angular';
 import 'next-grid-js/styles.css';
 import { counts } from './adapter-counts.ts';
 import SvelteBadge from './SvelteBadge.svelte';
@@ -373,7 +397,106 @@ const svelte: Driver = {
     grid: () => svelteGrid,
 };
 
-export const drivers: Readonly<Record<string, Driver>> = { vanilla, react, vue, svelte };
+// Angular: a zoneless application; inputs are set as a parent template would, and outputs call
+// the `on*` props of the latest update.
+const NG_THEME = new InjectionToken<string>('theme');
+
+@NgComponent({
+    selector: 'adapter-badge',
+    changeDetection: NgChangeDetection.OnPush,
+    template: '<b class="badge" [attr.data-theme]="theme">{{ params.value }}</b>',
+})
+class AngularBadge implements OnInit, OnDestroy {
+    @NgInput() params!: { value: unknown };
+    readonly theme = injectNg(NG_THEME, { optional: true }) ?? 'none';
+
+    ngOnInit(): void {
+        counts.mounted++;
+    }
+
+    ngOnDestroy(): void {
+        counts.unmounted++;
+    }
+}
+
+@NgComponent({
+    selector: 'adapter-editor',
+    template: `<input
+        class="score-editor"
+        [value]="'' + params.value"
+        (input)="params.setValue(+$any($event.target).value)"
+        (keydown.F2)="$event.stopPropagation(); params.commit()"
+    />`,
+})
+class AngularEditor implements OnInit, OnDestroy {
+    @NgInput() params!: AngularCellEditorParams<Row>;
+
+    ngOnInit(): void {
+        counts.editors++;
+    }
+
+    ngOnDestroy(): void {
+        counts.editors--;
+    }
+}
+
+let ngApp: ApplicationRef | null = null;
+let ngRef: ComponentRef<AngularGrid<Row>> | null = null;
+let ngProps: Props = {};
+const ngInputs = (props: Props): Props =>
+    Object.fromEntries(Object.entries(props).filter(([key]) => !/^on[A-Z]/.test(key)));
+function setNgInputs(previous: Props, next: Props): void {
+    const [before, after] = [ngInputs(previous), ngInputs(next)];
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)]))
+        if (before[key] !== after[key]) ngRef!.setInput(key, after[key]);
+}
+const angular: Driver = {
+    name: 'angular',
+    badge: angularCellRenderer(AngularBadge) as Factory,
+    editor: angularCellEditor(AngularEditor) as Factory,
+    async mount(props, theme = 'none') {
+        ngApp ??= await createApplication({ providers: [provideZonelessChangeDetection()] });
+        const host = document.createElement('next-grid');
+        Object.assign(host.style, style);
+        app().append(host);
+        ngRef = createNgComponent(AngularGrid<Row>, {
+            environmentInjector: ngApp.injector,
+            elementInjector: Injector.create({
+                providers: [{ provide: NG_THEME, useValue: theme }],
+            }),
+            hostElement: host,
+        });
+        const instance = ngRef.instance as unknown as Record<
+            string,
+            { subscribe(next: (event: unknown) => void): void }
+        >;
+        for (const [output, prop] of Object.entries(OUTPUT_PROPS))
+            instance[output]!.subscribe((event) => {
+                const callback = ngProps[prop];
+                if (typeof callback === 'function') callback(event);
+            });
+        ngProps = {};
+        setNgInputs({}, props);
+        ngProps = props;
+        ngApp.attachView(ngRef.hostView);
+        // The first render creates the grid (`afterNextRender`).
+        ngApp.tick();
+    },
+    async update(props) {
+        setNgInputs(ngProps, props);
+        ngProps = props;
+        ngApp!.tick();
+    },
+    async unmount() {
+        ngRef?.destroy();
+        ngRef = null;
+        ngProps = {};
+        app().replaceChildren();
+    },
+    grid: () => ngRef?.instance.grid ?? null,
+};
+
+export const drivers: Readonly<Record<string, Driver>> = { vanilla, react, vue, svelte, angular };
 
 /**
  * Renders a Vue `NextGrid` to a string as a server would, puts the markup in `#app` and hydrates

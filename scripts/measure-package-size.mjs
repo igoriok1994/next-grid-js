@@ -52,6 +52,11 @@ const VUE_BASE = "import { createApp, h } from 'vue';";
 const SVELTE_BASE =
     "import { mount, unmount } from 'svelte';\nimport { writable } from 'svelte/store';";
 const CORE_GRID = "import { Grid } from 'next-grid-js/core';";
+// An application with no component of its own: an Angular one would need the Angular compiler.
+const ANGULAR_BASE =
+    "import { createComponent, provideZonelessChangeDetection } from '@angular/core';\nimport { createApplication } from '@angular/platform-browser';";
+const ANGULAR_APP =
+    'const app = await createApplication({ providers: [provideZonelessChangeDetection()] });';
 Object.assign(SCENARIOS, {
     'core+ru': [
         `${CORE_GRID}\nimport { ru } from 'next-grid-js/locale/ru';`,
@@ -81,6 +86,15 @@ Object.assign(SCENARIOS, {
         `${SVELTE_BASE}\nimport { nextGrid, svelteCellEditor, svelteCellRenderer } from 'next-grid-svelte';`,
         "console.log(mount, unmount, writable);\nnextGrid(document.getElementById('app'), { columnDefs: [{ colId: 'a', cellRenderer: svelteCellRenderer(() => ({})), cellEditor: svelteCellEditor(() => ({})) }], rowData: [] });",
     ],
+    'angular-base': [
+        `${ANGULAR_BASE}\n${CORE_GRID}`,
+        `${ANGULAR_APP}\nconsole.log(createComponent, app);\nnew Grid({ ${BASE} });`,
+    ],
+    // `NextGrid` stands in for the renderer and editor components: the factories only keep them.
+    angular: [
+        `${ANGULAR_BASE}\nimport { angularCellEditor, angularCellRenderer, NextGrid } from 'next-grid-angular';`,
+        `${ANGULAR_APP}\nconst ref = createComponent(NextGrid, { environmentInjector: app.injector, hostElement: document.getElementById('app') });\nref.setInput('columnDefs', [{ colId: 'a', cellRenderer: angularCellRenderer(NextGrid), cellEditor: angularCellEditor(NextGrid) }]);\nref.setInput('rowData', []);\napp.attachView(ref.hostView);`,
+    ],
 });
 /** Costs: the entry chunk of a scenario minus that of its baseline. */
 const COSTS = {
@@ -90,6 +104,7 @@ const COSTS = {
     'next-grid-react': ['react', 'react-base'],
     'next-grid-vue': ['vue', 'vue-base'],
     'next-grid-svelte': ['svelte', 'svelte-base'],
+    'next-grid-angular': ['angular', 'angular-base'],
 };
 /** Budgets in KB gzip: scenarios by their entry chunk, costs by their difference. */
 const BUDGETS = {
@@ -99,8 +114,18 @@ const BUDGETS = {
     'export module': 6,
     'clipboard module': 8,
 };
-const ADAPTERS = ['next-grid-react', 'next-grid-vue', 'next-grid-svelte'];
+const WORKSPACE_ADAPTERS = ['next-grid-react', 'next-grid-vue', 'next-grid-svelte'];
+/** ng-packagr writes a complete package to dist/: it is packed from there. */
+const ANGULAR = 'next-grid-angular';
+const ADAPTERS = [...WORKSPACE_ADAPTERS, ANGULAR];
 const FRAMEWORKS = ['react@19', 'react-dom@19', 'vue@3', 'svelte@5'];
+// The compiler CLI holds the linker, and brings Babel.
+const ANGULAR_PACKAGES = [
+    '@angular/core@22',
+    '@angular/common@22',
+    '@angular/platform-browser@22',
+    '@angular/compiler-cli@22',
+];
 
 /** Strings that only the named module's code contains. */
 const MARKERS = {
@@ -127,6 +152,7 @@ const gzip = (text) => gzipSync(text, { level: 9 }).length;
 
 // Checkouts from before the adapters have no workspaces; their adapter scenarios are skipped.
 const hasAdapters = existsSync(join(source, 'packages', 'next-grid-react'));
+const hasAngular = existsSync(join(source, 'packages', ANGULAR));
 if (!process.argv.includes('--no-build')) {
     run(npm, ['run', 'build'], source);
     if (hasAdapters) run(npm, ['run', 'build:packages'], source);
@@ -142,7 +168,24 @@ const archive = run(npm, ['pack', '--silent', '--pack-destination', root], sourc
     .trim()
     .split(/\r?\n/)
     .pop();
-if (hasAdapters) run(npm, ['pack', '--workspaces', '--silent', '--pack-destination', root], source);
+if (hasAdapters)
+    run(
+        npm,
+        [
+            'pack',
+            '--silent',
+            '--pack-destination',
+            root,
+            ...WORKSPACE_ADAPTERS.flatMap((name) => ['-w', name]),
+        ],
+        source,
+    );
+if (hasAngular)
+    run(
+        npm,
+        ['pack', '--silent', '--pack-destination', root],
+        join(source, 'packages', ANGULAR, 'dist'),
+    );
 const adapterArchives = readdirSync(root).filter((file) =>
     ADAPTERS.some((name) => file.startsWith(`${name}-`)),
 );
@@ -156,6 +199,7 @@ run(
         `./${archive}`,
         ...adapterArchives.map((file) => `./${file}`),
         ...(hasAdapters ? FRAMEWORKS : []),
+        ...(hasAngular ? ANGULAR_PACKAGES : []),
     ],
     root,
 );
@@ -164,6 +208,40 @@ const exported = Object.keys(
         .exports,
 );
 
+// Vue's compile-time flags and Angular's production flag, as an application defines them, and
+// the Angular linker over the partial declarations of Angular's packages and the adapter, as an
+// application built without the Angular CLI runs it.
+const LINKER = `import { transformAsync } from '@babel/core';
+import linker from '@angular/compiler-cli/linker/babel';
+
+const angularLinker = {
+    name: 'angular-linker',
+    async transform(code, id) {
+        if (!code.includes('ngDeclare')) return null;
+        const result = await transformAsync(code, {
+            filename: id,
+            plugins: [linker],
+            babelrc: false,
+            configFile: false,
+            compact: false,
+            sourceMaps: true,
+        });
+        return { code: result.code, map: result.map };
+    },
+};
+`;
+const VITE_CONFIG = `${hasAngular ? LINKER : ''}
+export default {
+    define: {
+        __VUE_OPTIONS_API__: 'true',
+        __VUE_PROD_DEVTOOLS__: 'false',
+        __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
+        ngDevMode: 'false',
+    },
+    plugins: [${hasAngular ? 'angularLinker' : ''}],
+};
+`;
+
 const results = [];
 for (const [name, [imports, body]] of Object.entries(SCENARIOS)) {
     const entries = [...imports.matchAll(/'next-grid-js(\/[a-z/]+)?'/g)].map(
@@ -171,6 +249,7 @@ for (const [name, [imports, body]] of Object.entries(SCENARIOS)) {
     );
     if (!entries.every((entry) => exported.includes(entry))) continue;
     if (!hasAdapters && /'(react|vue|svelte)'/.test(imports)) continue;
+    if (!hasAngular && imports.includes("'@angular/")) continue;
     const dir = join(root, name.replace('+', '-'));
     mkdirSync(join(dir, 'src'), { recursive: true });
     writeFileSync(
@@ -181,11 +260,7 @@ for (const [name, [imports, body]] of Object.entries(SCENARIOS)) {
         join(dir, 'src', 'main.js'),
         `${imports}\nimport 'next-grid-js/styles.css';\n${body}\n`,
     );
-    // Vue's compile-time flags, as an application defines them.
-    writeFileSync(
-        join(dir, 'vite.config.mjs'),
-        "export default { define: { __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' } };\n",
-    );
+    writeFileSync(join(dir, 'vite.config.mjs'), VITE_CONFIG);
     run(process.execPath, [vite, 'build', '--logLevel', 'warn'], dir);
     const assets = join(dir, 'dist', 'assets');
     const scripts = readdirSync(assets).filter((file) => file.endsWith('.js'));
