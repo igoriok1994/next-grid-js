@@ -113,6 +113,8 @@ const BUDGETS = {
     full: 285,
     'export module': 6,
     'clipboard module': 8,
+    // Confirmed by the user on 2026-12-04 (Angular plan A3, measured 4.7 KB).
+    'next-grid-angular': 6,
 };
 const WORKSPACE_ADAPTERS = ['next-grid-react', 'next-grid-vue', 'next-grid-svelte'];
 /** ng-packagr writes a complete package to dist/: it is packed from there. */
