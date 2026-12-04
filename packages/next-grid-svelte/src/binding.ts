@@ -607,7 +607,7 @@ const FOCUSABLE =
  */
 export function focusFirst(element: HTMLElement): boolean {
     for (const target of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-        target.focus();
+        target.focus({ preventScroll: true });
         if (target.ownerDocument.activeElement === target) return true;
     }
     return false;

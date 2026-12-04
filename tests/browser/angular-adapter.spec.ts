@@ -335,9 +335,13 @@ for (const zone of [false, true])
                     viewport.scrollTop += 1;
                     await next();
                 }
-                return { ticks: f.ticks.count, mounted: f.counts.renderers - mounted };
+                const result = { ticks: f.ticks.count, mounted: f.counts.renderers - mounted };
+                // The control: real work still ticks, so zero above is not a dead counter.
+                f.requestTick();
+                await next();
+                return { ...result, control: f.ticks.count > result.ticks };
             });
-            expect(ticks).toEqual({ ticks: 0, mounted: 0 });
+            expect(ticks).toEqual({ ticks: 0, mounted: 0, control: true });
         });
 
         test('a component editor gets focus, resolves the provider and commits', async ({
@@ -412,9 +416,13 @@ for (const zone of [false, true])
                     viewport.scrollTop += 400;
                     await next();
                 }
-                return { ticks: f.ticks.count, scrolled: viewport.scrollTop > top };
+                const result = { ticks: f.ticks.count, scrolled: viewport.scrollTop > top };
+                // The control: real work still ticks, so zero above is not a dead counter.
+                f.requestTick();
+                await next();
+                return { ...result, control: f.ticks.count > result.ticks };
             });
-            expect(result).toEqual({ ticks: 0, scrolled: true });
+            expect(result).toEqual({ ticks: 0, scrolled: true, control: true });
         });
 
         test('an output subscriber runs inside the Angular zone', async ({ page }) => {

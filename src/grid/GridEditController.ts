@@ -142,30 +142,31 @@ export class GridEditController<T extends object> {
         cell.classList.add('grid-cell-editing');
         cell.appendChild(wrapper);
         this.updateSpanClip(entry);
-        const focus = entry.editor.focusTarget;
-        entry.target = focus;
-        entry.originalDescription = focus.getAttribute('aria-describedby');
-        entry.originalInvalid = focus.getAttribute('aria-invalid');
-        if (!focus.hasAttribute('aria-label') && !focus.hasAttribute('aria-labelledby')) {
-            focus.setAttribute(
-                'aria-label',
-                options.getColumn(entry.session.colId)?.name ?? entry.session.colId,
-            );
-            entry.addedLabel = true;
-        }
         this.suppressBlur = true;
         try {
             entry.editor.mount();
             entry.editor.start();
             entry.editor.focus();
-            this.paintError(entry, options.commands.getEditSession()?.validationMessage ?? null);
-            if (!wrapper.contains(doc.activeElement))
+            const focus = doc.activeElement as HTMLElement | null;
+            if (!focus || !wrapper.contains(focus))
                 throw new GridValueError(
                     'editorFocus',
                     entry.session.colId,
                     [entry.session.sourceIndex],
                     'Editor focus must remain inside its element',
                 );
+            // Name, error link and multiline follow the control that took focus, not a hidden one.
+            entry.target = focus;
+            entry.originalDescription = focus.getAttribute('aria-describedby');
+            entry.originalInvalid = focus.getAttribute('aria-invalid');
+            if (!focus.hasAttribute('aria-label') && !focus.hasAttribute('aria-labelledby')) {
+                focus.setAttribute(
+                    'aria-label',
+                    options.getColumn(entry.session.colId)?.name ?? entry.session.colId,
+                );
+                entry.addedLabel = true;
+            }
+            this.paintError(entry, options.commands.getEditSession()?.validationMessage ?? null);
         } catch (error) {
             options.commands.cancelEditing('error', 'ui');
             this.report([error]);
@@ -195,7 +196,8 @@ export class GridEditController<T extends object> {
             return true;
         }
         if (event.key === 'Enter') {
-            if (entry.editor.multiline && !event.ctrlKey && !event.metaKey) return false;
+            if (entry.target?.tagName === 'TEXTAREA' && !event.ctrlKey && !event.metaKey)
+                return false;
             this.commit();
             return true;
         }
@@ -325,9 +327,9 @@ export class GridEditController<T extends object> {
     };
 
     private paintError(entry: Entry, message: string | null): void {
-        if (!entry.wrapper || entry.message === message) return;
+        const target = entry.target;
+        if (!entry.wrapper || !target || entry.message === message) return;
         entry.message = message;
-        const target = entry.editor.focusTarget;
         const shown =
             message === null
                 ? ''

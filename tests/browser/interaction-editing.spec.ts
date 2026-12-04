@@ -30,6 +30,7 @@ async function setup(
         | 'custom'
         | 'processingFailure'
         | 'legacy'
+        | 'hiddenFirst'
         | 'destroyError'
         | 'checkbox'
         | 'direct'
@@ -158,6 +159,26 @@ async function setup(
                                       const input = host.ownerDocument.createElement('textarea');
                                       input.value = String(value);
                                       return input;
+                                  },
+                              }
+                            : {}),
+                        ...(mode === 'hiddenFirst'
+                            ? {
+                                  cellEditor: (params): CellEditorInstance => {
+                                      const doc = params.document;
+                                      const root = doc.createElement('div');
+                                      const hidden = doc.createElement('input');
+                                      hidden.type = 'hidden';
+                                      const disabled = doc.createElement('input');
+                                      disabled.disabled = true;
+                                      const textarea = doc.createElement('textarea');
+                                      textarea.value = String(params.value);
+                                      root.append(hidden, disabled, textarea);
+                                      return {
+                                          element: root,
+                                          getValue: (): string => textarea.value,
+                                          destroy: (): void => {},
+                                      };
                                   },
                               }
                             : {}),
@@ -444,6 +465,26 @@ test('legacy textarea keeps native Enter and commits with Control+Enter', async 
     await expect(page.locator('.grid-row[data-row-index="0"] [data-column-id="value"]')).toHaveText(
         '#9',
     );
+});
+
+test('editor focus, label, error and multiline skip hidden and disabled fields', async ({
+    page,
+}) => {
+    await setup(page, 'hiddenFirst');
+    await page.keyboard.press('F2');
+    const textarea = page.locator('.grid-editor textarea');
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveAttribute('aria-label', /.+/);
+    await expect(page.locator('.grid-editor input[aria-label]')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.grid-editor')).toHaveCount(1);
+    await textarea.fill('-1');
+    await page.keyboard.press('Control+Enter');
+    await expect(textarea).toHaveAttribute('aria-invalid', 'true');
+    await expect(textarea).toHaveAttribute('aria-describedby', /error/);
+    await expect(page.locator('.grid-editor input[aria-invalid]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.grid-editor')).toHaveCount(0);
 });
 
 for (const direction of ['ltr', 'rtl'] as const) {

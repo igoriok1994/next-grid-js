@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Grid } from 'next-grid-js/core';
-import { applyProps, GridBinding, type Props } from '../packages/next-grid-react/src/binding.ts';
+import {
+    applyProps,
+    focusFirst,
+    GridBinding,
+    type Props,
+} from '../packages/next-grid-react/src/binding.ts';
 
 /**
  * The React, Vue, Svelte and Angular adapters share one framework-neutral binding of a grid to props.
@@ -912,4 +917,27 @@ test('a removed column with pivot turned on: the columns change before the pivot
     );
     assert.equal(regrouped.failed, false, String(regrouped.error));
     assert.deepEqual(grouped.names(), ['setHierarchyOptions', 'setColumnDefs', 'setPivot']);
+});
+
+test('focusFirst skips controls that refuse focus and never scrolls the grid', () => {
+    const document = { activeElement: null as unknown };
+    const calls: unknown[] = [];
+    const control = (
+        takes: boolean,
+    ): { ownerDocument: unknown; focus(options?: FocusOptions): void } => {
+        const target = {
+            ownerDocument: document,
+            focus(options?: FocusOptions): void {
+                calls.push(options);
+                if (takes) document.activeElement = target;
+            },
+        };
+        return target;
+    };
+    const refused = control(false);
+    const visible = control(true);
+    const element = { querySelectorAll: () => [refused, visible] } as unknown as HTMLElement;
+    assert.equal(focusFirst(element), true);
+    assert.equal(document.activeElement, visible);
+    assert.deepEqual(calls, [{ preventScroll: true }, { preventScroll: true }]);
 });

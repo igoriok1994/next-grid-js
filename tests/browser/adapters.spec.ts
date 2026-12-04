@@ -106,6 +106,11 @@ for (const framework of FRAMEWORKS) {
                 );
             await start(1);
             await expect(input).toBeFocused();
+            // The hidden field before it gets neither focus nor the column name.
+            await expect(input).toHaveAttribute('aria-label', /.+/);
+            await expect(
+                page.locator('#app .grid-editor input[type="hidden"][aria-label]'),
+            ).toHaveCount(0);
             await input.fill('77');
             await input.press('Enter');
             await expect(input).toHaveCount(0);

@@ -8,6 +8,8 @@ interface Context {
     readonly colId: string;
     readonly sourceIndex: number;
 }
+const FOCUSABLE =
+    'input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled), [tabindex], [contenteditable="true"]';
 const activeInstances = new WeakSet<CellEditorInstance>();
 const activeElements = new WeakSet<HTMLElement>();
 export interface EditorGuard {
@@ -62,18 +64,12 @@ export class ManagedCellEditor {
         if (!this.root) throw new Error('Editor has been destroyed');
         return this.root;
     }
-    get focusTarget(): HTMLElement {
+    /** Focusable candidates in order; hidden inputs and disabled controls never qualify. */
+    private get focusCandidates(): HTMLElement[] {
         const element = this.element;
-        return element.matches(
-            'input, textarea, select, button, [tabindex], [contenteditable="true"]',
-        )
-            ? element
-            : (element.querySelector<HTMLElement>(
-                  'input, textarea, select, button, [tabindex], [contenteditable="true"]',
-              ) ?? element);
-    }
-    get multiline(): boolean {
-        return this.focusTarget.tagName === 'TEXTAREA';
+        return element.matches(FOCUSABLE)
+            ? [element]
+            : [...element.querySelectorAll<HTMLElement>(FOCUSABLE)];
     }
     mount(): void {
         this.call('editorMount', () => this.instance!.mount?.());
@@ -81,14 +77,20 @@ export class ManagedCellEditor {
     start(): void {
         this.call('editorStart', () => this.instance!.start?.());
     }
+    /** Focuses the first candidate that takes focus, else the editor element itself. */
     focus(): void {
         this.call('editorFocus', () => {
-            if (this.instance!.focus) this.instance!.focus();
-            else {
-                const target = this.focusTarget;
-                if (target.tabIndex < 0) target.tabIndex = -1;
-                target.focus({ preventScroll: true });
+            if (this.instance!.focus) {
+                this.instance!.focus();
+                return;
             }
+            const element = this.element;
+            for (const target of this.focusCandidates) {
+                target.focus({ preventScroll: true });
+                if (target.ownerDocument.activeElement === target) return;
+            }
+            if (element.tabIndex < 0) element.tabIndex = -1;
+            element.focus({ preventScroll: true });
         });
     }
     getValue(): unknown {

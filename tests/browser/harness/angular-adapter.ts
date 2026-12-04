@@ -279,6 +279,21 @@ ticking[tickMethod] = (): void => {
     tick();
 };
 
+@Component({ selector: 'tick-probe', standalone: true, template: `{{ value() }}` })
+class TickProbe {
+    readonly value = signal(0);
+}
+let probe: ComponentRef<TickProbe> | null = null;
+/** Work Angular must answer with a tick: the control that shows the counter still counts. */
+export function requestTick(): void {
+    if (!probe) {
+        probe = createComponent(TickProbe, { environmentInjector: app.injector });
+        app.attachView(probe.hostView);
+    }
+    const value = probe.instance.value;
+    app.injector.get(NgZone).run(() => setTimeout(() => value.update((count) => count + 1)));
+}
+
 /** What a parent component saw of the grid, in its order. */
 export const parentLog: string[] = [];
 
