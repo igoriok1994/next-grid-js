@@ -233,6 +233,16 @@ test('showcase Release Control toggles native flags, edits rollout and dates wit
     await undo(page);
     await expect(lastFlag).toBeChecked();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
+    // Reset retires the old renderer in the next grid frame, not synchronously. Until then a
+    // click is rejected as stale; once it is retired, the old control must do nothing.
+    await expect
+        .poll(() =>
+            page.evaluate(() => {
+                const old = Reflect.get(window, 'retiredShowcaseFlag');
+                return old instanceof HTMLInputElement && old.isConnected;
+            }),
+        )
+        .toBe(false);
     await page.evaluate(() => {
         const old = Reflect.get(window, 'retiredShowcaseFlag');
         if (old instanceof HTMLInputElement) old.click();
