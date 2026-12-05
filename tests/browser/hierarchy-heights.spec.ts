@@ -39,21 +39,32 @@ for (const noId of [false, true])
                 cell.locator('..').evaluate((element) => element.getBoundingClientRect().height),
             )
             .toBe(70.5);
-        await page.evaluate(async () =>
-            (await import('./hierarchy-heights.ts')).grid.setDatasourceContext({ version: 2 }),
-        );
-        await expect(cell).toHaveText('r0');
-        const result = await page.evaluate(async (key) => {
+        const requestsBefore = await page.evaluate(async () => {
             const app = await import('./hierarchy-heights.ts');
-            try {
-                app.grid.resetRowHeights([{ kind: 'node', key }]);
-                return '';
-            } catch (cause) {
-                return String(cause);
-            }
-        }, saved.key);
-        if (noId) expect(result).toMatch(/epoch/i);
-        else expect(result).toBe('');
+            const count = app.requests;
+            app.grid.setDatasourceContext({ version: 2 });
+            return count;
+        });
+        await expect
+            .poll(async () =>
+                page.evaluate(async () => (await import('./hierarchy-heights.ts')).requests),
+            )
+            .toBeGreaterThan(requestsBefore);
+        await expect(cell).toHaveText('r0');
+        // The old row stays on screen while the new context reloads, so the reset is retried
+        // until the reloaded hierarchy knows the node.
+        const reset = (): Promise<string> =>
+            page.evaluate(async (key) => {
+                const app = await import('./hierarchy-heights.ts');
+                try {
+                    app.grid.resetRowHeights([{ kind: 'node', key }]);
+                    return '';
+                } catch (cause) {
+                    return String(cause);
+                }
+            }, saved.key);
+        if (noId) await expect.poll(reset).toMatch(/epoch/i);
+        else await expect.poll(reset).toBe('');
     });
 
 test('server hierarchy height changes preserve the fractional anchor and bounded end reachability', async ({
