@@ -1,0 +1,60 @@
+name: CI
+
+on:
+    push:
+        branches: [master]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    checks:
+        name: Lint, types, build and unit tests
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+            # Install scripts stay off: the build needs none of them (esbuild and
+            # @parcel/watcher work from their prebuilt optional packages).
+            - run: npm ci --ignore-scripts --no-audit --no-fund
+            - run: npm run lint
+            - run: npm run typecheck
+            - run: npm run build
+            - run: npm run build:packages
+            - run: npm run typecheck:test
+            - run: npm run typecheck:browser
+            - run: npm run typecheck:stories
+            - run: npm run typecheck:packages
+            - run: npm run test:unit
+
+    browser:
+        name: Browser suites (Chromium)
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+            - run: npm ci --ignore-scripts --no-audit --no-fund
+            - run: npm run build
+            - run: npm run build:packages
+            - run: npx playwright install --with-deps chromium
+            - run: npm run test:browser
+            - if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: browser-test-results
+                  path: test-results/
+                  retention-days: 7
