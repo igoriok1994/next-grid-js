@@ -4,6 +4,26 @@
     "private": true,
     "description": "Svelte 5 adapter for next-grid-js",
     "license": "MIT",
+    "keywords": [
+        "data-grid",
+        "datagrid",
+        "grid",
+        "table",
+        "virtualization",
+        "virtual-scroll",
+        "svelte",
+        "svelte5"
+    ],
+    "homepage": "https://github.com/igoriok1994/next-grid-js/tree/master/packages/next-grid-svelte#readme",
+    "bugs": {
+        "url": "https://github.com/igoriok1994/next-grid-js/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/igoriok1994/next-grid-js.git",
+        "directory": "packages/next-grid-svelte"
+    },
+    "author": "Igor Vilghelm",
     "type": "module",
     "types": "./dist/index.d.ts",
     "files": [

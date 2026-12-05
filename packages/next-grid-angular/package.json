@@ -4,6 +4,25 @@
     "private": true,
     "description": "Angular adapter for next-grid-js",
     "license": "MIT",
+    "keywords": [
+        "data-grid",
+        "datagrid",
+        "grid",
+        "table",
+        "virtualization",
+        "virtual-scroll",
+        "angular"
+    ],
+    "homepage": "https://github.com/igoriok1994/next-grid-js/tree/master/packages/next-grid-angular#readme",
+    "bugs": {
+        "url": "https://github.com/igoriok1994/next-grid-js/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/igoriok1994/next-grid-js.git",
+        "directory": "packages/next-grid-angular"
+    },
+    "author": "Igor Vilghelm",
     "sideEffects": false,
     "scripts": {
         "build": "ng-packagr -p ng-package.json -c tsconfig.lib.json",

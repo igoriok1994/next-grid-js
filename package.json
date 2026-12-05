@@ -1,8 +1,29 @@
 {
     "name": "next-grid-js",
     "version": "0.1.0",
-    "description": "High-performance TypeScript data grid with DOM recycling virtualization",
+    "description": "A framework-agnostic TypeScript data grid with DOM recycling virtualization and no runtime dependencies",
     "license": "MIT",
+    "keywords": [
+        "data-grid",
+        "datagrid",
+        "grid",
+        "table",
+        "virtualization",
+        "virtual-scroll",
+        "typescript",
+        "tree-grid",
+        "pivot",
+        "spreadsheet"
+    ],
+    "homepage": "https://github.com/igoriok1994/next-grid-js#readme",
+    "bugs": {
+        "url": "https://github.com/igoriok1994/next-grid-js/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/igoriok1994/next-grid-js.git"
+    },
+    "author": "Igor Vilghelm",
     "type": "module",
     "main": "dist/next-grid-js.umd.cjs",
     "module": "dist/next-grid-js.js",

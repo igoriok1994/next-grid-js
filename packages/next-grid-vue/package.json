@@ -4,6 +4,26 @@
     "private": true,
     "description": "Vue 3 adapter for next-grid-js",
     "license": "MIT",
+    "keywords": [
+        "data-grid",
+        "datagrid",
+        "grid",
+        "table",
+        "virtualization",
+        "virtual-scroll",
+        "vue",
+        "vue3"
+    ],
+    "homepage": "https://github.com/igoriok1994/next-grid-js/tree/master/packages/next-grid-vue#readme",
+    "bugs": {
+        "url": "https://github.com/igoriok1994/next-grid-js/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/igoriok1994/next-grid-js.git",
+        "directory": "packages/next-grid-vue"
+    },
+    "author": "Igor Vilghelm",
     "type": "module",
     "types": "./dist/index.d.ts",
     "files": [
