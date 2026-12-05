@@ -26,4 +26,7 @@ releases may change. Breaking changes list what to change in the application.
   modules), the `next-grid-js/clipboard` and `next-grid-js/export` modules, the
   `next-grid-js/locale/ru` locale and `next-grid-js/styles.css`.
 
-The React, Vue, Svelte and Angular adapters are separate packages and are not released yet.
+- First release of the framework adapters, as separate packages at 0.1.0: `next-grid-react`
+  (React 18 and 19), `next-grid-vue` (Vue 3.4 and later), `next-grid-svelte` (Svelte 5.46 and
+  later) and `next-grid-angular` (Angular 21 and 22). Each declares `next-grid-js@^0.1.0` as a
+  peer.

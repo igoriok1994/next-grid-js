@@ -41,9 +41,10 @@ entries, private fields, undocumented DOM structure and the timing of internal f
 
 ## Framework adapters
 
-The React, Vue and Svelte adapters are separate packages with their own versions. Each declares
-a peer dependency on the core minor it was tested with, for example `next-grid-js@^0.4.0`. In
-0.x a caret range does not cross minor versions, so a new core minor needs an adapter release.
+The React, Vue, Svelte and Angular adapters are separate packages with their own versions. Each
+declares a peer dependency on the core minor it was tested with, for example
+`next-grid-js@^0.4.0`. In 0.x a caret range does not cross minor versions, so a new core minor
+needs an adapter release.
 
 ## Supported environments
 

@@ -1,7 +1,6 @@
 {
     "name": "next-grid-angular",
-    "version": "0.0.0",
-    "private": true,
+    "version": "0.1.0",
     "description": "Angular adapter for next-grid-js",
     "license": "MIT",
     "keywords": [
@@ -26,7 +25,8 @@
     "sideEffects": false,
     "scripts": {
         "build": "ng-packagr -p ng-package.json -c tsconfig.lib.json",
-        "typecheck": "ngc --noEmit -p tsconfig.lib.json"
+        "typecheck": "ngc --noEmit -p tsconfig.lib.json",
+        "prepublishOnly": "node -e \"console.error('Publish the Angular adapter from packages/next-grid-angular/dist (npm publish ./dist).');process.exit(1)\""
     },
     "peerDependencies": {
         "@angular/core": "^21.0.0 || ^22.0.0",

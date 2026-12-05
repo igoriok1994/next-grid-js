@@ -88,7 +88,7 @@ releases may change and the supported bundlers, TypeScript settings and browsers
 
 Separate packages wrap the same grid for React, Vue, Svelte and Angular. They pass changed props
 to the live grid, render cell renderers and editors as framework components, and destroy the grid
-on unmount. They are not released yet.
+on unmount.
 
 | Package             | Framework             | Gives                                                |
 | ------------------- | --------------------- | ---------------------------------------------------- |

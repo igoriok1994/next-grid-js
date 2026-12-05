@@ -47,13 +47,17 @@ Phase 9 delivers three release candidates, each built on the previous accepted o
 10. Record the results with the release notes, commit, and tag the release commit
     (`v<version>`). Push and publish only after the maintainer's decision.
 
-Release tooling is this manual checklist while the repository publishes only `next-grid-js`. The
-adapter workspaces under `packages/` are `private` with version `0.0.0` until their first
-candidate. For that candidate (`0.4.0-rc.N`): set each adapter's version, drop `private`, and set
-its `next-grid-js` peer range and README to the core minor it was tested with (for example
-`^0.4.0`; today it is `^0.1.0`, the core version in this repository). `ng-packagr` copies the
-Angular adapter's `package.json` into `dist/`, so its version and peers are set in the workspace
-and the package is built again. It is built with the lowest Angular compiler of its peer range
-(today 21): when the supported Angular majors change, move its dev dependencies and the
-`--peers=lowest` versions in `scripts/test-package.mjs` together. Tooling for several packages
-(for example changesets) is decided before that candidate.
+Release tooling is this manual checklist. The adapter workspaces under `packages/` have their own
+versions; each sets its `next-grid-js` peer range and README to the core minor it was tested with
+(today `^0.1.0`). A new core minor needs an adapter release, because in 0.x a caret range does
+not cross minors. `ng-packagr` copies the Angular adapter's `package.json` into `dist/`, so its
+version and peers are set in the workspace and the package is built again. It is built with the
+lowest Angular compiler of its peer range (today 21): when the supported Angular majors change,
+move its dev dependencies and the `--peers=lowest` versions in `scripts/test-package.mjs`
+together. Tooling for several packages (for example changesets) is decided when the adapters
+start to need versions apart from the core.
+
+Publishing, after the maintainer's decision, from a fresh `npm run build` and
+`npm run build:packages`: `npm publish` for the core, `npm publish -w <package>` for the React,
+Vue and Svelte adapters, and `npm publish packages/next-grid-angular/dist` for the Angular
+adapter. Its workspace refuses `npm publish`, because that archive would hold the sources.

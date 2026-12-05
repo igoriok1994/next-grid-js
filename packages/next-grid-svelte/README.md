@@ -1,7 +1,6 @@
 # next-grid-svelte
 
-Svelte 5 adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js). Not released
-yet.
+Svelte 5 adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js).
 
 ## Installation
 

@@ -1,6 +1,6 @@
 # next-grid-vue
 
-Vue 3 adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js). Not released yet.
+Vue 3 adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js).
 
 ## Installation
 
