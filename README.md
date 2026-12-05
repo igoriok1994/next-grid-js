@@ -1,7 +1,7 @@
-# next-grid-js
+# NextGrid
 
-A framework-agnostic TypeScript data grid with DOM recycling virtualization and no runtime
-dependencies.
+`next-grid-js` is a framework-agnostic TypeScript data grid with DOM recycling virtualization and
+no runtime dependencies.
 
 Documentation, guides and live examples: **[grid.nextjs.lt](https://grid.nextjs.lt)**.
 
