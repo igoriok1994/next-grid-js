@@ -114,7 +114,7 @@ export function splitGridStateInput(
             normalizeResultSelectionState(input.selection, pivotRestore);
             if (!pivotRestore)
                 throw new Error(
-                    'Selection v3 activation requires the WP7 pivot interaction runtime',
+                    'Selection v3 activation requires the pivot interaction runtime',
                 );
         }
         const legacy = Object.fromEntries(
@@ -194,7 +194,7 @@ export function splitGridStateInput(
     return { processing: { ...processing, version: 1 }, columns, selection, hierarchy };
 }
 
-/** Intermediate checkpoint: client/server hierarchy is activated by WP6/WP8 only. */
+/** Accepts only flat hierarchy state; grouped and tree state are restored elsewhere. */
 export function assertFlatHierarchyState(state: Readonly<HierarchyState> | undefined): void {
     if (state === undefined) return;
     assertRecord(state, 'Grid hierarchy state');

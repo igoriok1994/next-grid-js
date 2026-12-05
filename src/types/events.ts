@@ -95,8 +95,8 @@ export interface DatasourceChangedEvent extends GridEventBase {
 }
 
 /**
- * Reserved for future asynchronous processing, including the deferred Phase 10
- * Worker candidate. The synchronous pipeline does not emit this event.
+ * Reserved for future asynchronous processing, for example in a Web Worker. The synchronous
+ * pipeline does not emit this event.
  */
 export interface ProcessingChangedEvent extends GridEventBase {
     readonly type: 'processingChanged';

@@ -104,7 +104,7 @@ export class GridRowHeightController<T extends object> {
         this.services = services;
     }
 
-    /** Numerical consumer only. WP3/WP4 own intrinsic DOM measurement and causal mount tokens. */
+    /** Numerical consumer only: DOM measurement and mount tokens are owned by the layout code. */
     prepareMeasuredHeight(
         measurements: RowHeightMeasurements,
         mount: HeightMount,

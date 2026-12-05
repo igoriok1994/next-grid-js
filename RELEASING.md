@@ -6,16 +6,13 @@ decision of the maintainer; nothing in this checklist publishes. Version rules a
 
 ## Order
 
-Phase 9 delivers three release candidates, each built on the previous accepted one:
-
-1. Modules and packaging (`next-grid-js`, `./core`, `./clipboard`, `./export`).
-2. Localization and themes.
-3. Framework adapters (`next-grid-react`, `next-grid-vue`, `next-grid-svelte`,
-   `next-grid-angular`), released after the core version they declare as a peer.
+The core (`next-grid-js`) is released first; the framework adapters (`next-grid-react`,
+`next-grid-vue`, `next-grid-svelte`, `next-grid-angular`) follow, after the core version they
+declare as a peer is on npm.
 
 ## Checklist
 
-1. Start from a clean tree on the release branch, with the previous candidate's fixes merged.
+1. Start from a clean tree on `master`, with CI green for the release commit.
 2. Set the version in `package.json` (`npm version <version> --no-git-tag-version`) and add the
    changelog entry: every breaking change with what to change, new options and entries,
    deprecations.

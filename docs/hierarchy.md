@@ -1,10 +1,10 @@
 # Hierarchy API and Protocol
 
-Phase 7 extends existing client/server-side strategies, fixed-height recycled
-rows, the native viewport and one frame scheduler. It does not add a tree renderer,
-Worker, variable heights, pivoting, spanning, detail rows or pinned totals. The
-phase gate and measurements live in the implementation plan. Android, NVDA and
-unobserved presentation environments remain explicitly unverified.
+Grouping and trees run on the client and server-side row models with the same recycled
+rows, native viewport and frame scheduler as flat rows; there is no separate tree renderer.
+Pivot, cell spans, detail rows and pinned totals have their own guides
+([Pivot](./pivot.md), [Advanced layout](./advanced-layout.md)). Android touch and screen-reader
+speech (for example NVDA) are not verified yet.
 
 ## Client Grouping
 
@@ -176,7 +176,7 @@ Keep full serialization out of render loops and do not measure it as a free inde
 
 ## Server-Side Group Protocol
 
-Enable `rowModelType: 'serverSide'` with `rowGrouping` and the Phase 6 datasource.
+Enable `rowModelType: 'serverSide'` with `rowGrouping` and a server-side `datasource`.
 Infinite, viewport and synchronous direct/lazy sources do not run this hierarchy;
 tree mode is client-only. Server grouping does not locally execute application
 key/aggregate callbacks as a fallback.
@@ -252,9 +252,9 @@ can still pay for selection reconciliation. Explicit expand-all, serialization,
 initial build, filters and touched-group mutations also have nonconstant cost.
 `npm run bench:hierarchy` measures complete commands separately from
 settled/render windows and actual long tasks on fixed10k/100k, deep10k and sparse1m
-inputs. Disabled-flat comparison uses the identical helper on archived Phase 6.
-Five samples give empirical p95 (the maximum), not a statistical-tail/FPS promise,
-native input latency or exact heap/object bytes.
+inputs. The flat baseline runs the same helper on an archived build from before
+hierarchy support. Five samples give empirical p95 (the maximum), not a statistical-tail/FPS
+promise, native input latency or exact heap/object bytes.
 
 Three-engine DOM/keyboard/geometry evidence does not prove actual speech, native
 touch inertia/handoff or every hardware compositor/overlay configuration. Screen

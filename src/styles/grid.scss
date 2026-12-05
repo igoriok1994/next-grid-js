@@ -674,7 +674,7 @@
     .grid-body-viewport {
         position: absolute;
         inset: 0;
-        // Match WP4's fixed gutter before native scroll writes on first layout.
+        // Keep the scrollbar gutter fixed before native scroll writes on first layout.
         overflow-y: scroll;
     }
     .grid-body-content {

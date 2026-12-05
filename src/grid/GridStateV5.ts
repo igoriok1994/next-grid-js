@@ -112,7 +112,7 @@ export function assertInstalledPhase8State(
             }
             const pivot = record(value, ['enabled']);
             if (pivot.enabled !== false)
-                throw new Error('Pivot state activation requires the WP7/WP8 runtime');
+                throw new Error('Pivot state activation requires the pivot runtime');
         } else if (key === 'details') {
             if (detailRestore) {
                 normalizeDetailState(value as DetailState);
@@ -130,7 +130,7 @@ export function assertInstalledPhase8State(
                 })
             )
                 throw new Error(
-                    'Detail state restore requires the WP4 prepared restore participant',
+                    'Detail state restore requires the detail restore participant',
                 );
         } else if (key === 'pinnedTotals' && pinnedTotalsRestore) {
             normalizePinnedTotals(value);
@@ -156,9 +156,9 @@ export function assertInstalledPhase8State(
                 continue;
             }
             if (!Array.isArray(value) || value.length !== 0)
-                throw new Error('Dormant pivot columns require the WP7 runtime');
+                throw new Error('Dormant pivot columns require the pivot runtime');
         } else if (value !== DISABLED_PHASE8_STATE[key]) {
-            throw new Error(`Grid ${key} restore requires its Phase 8 runtime participant`);
+            throw new Error(`Grid ${key} restore requires its runtime participant`);
         }
     }
 }

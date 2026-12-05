@@ -20,7 +20,7 @@ test('WP4 state split preserves normalized detail restore intent only for instal
             expanded: [{ kind: 'source' as const, sourceIndex: 0, dataEpoch: 'one' }],
         },
     };
-    assert.throws(() => splitGridStateInput(input), /WP4/);
+    assert.throws(() => splitGridStateInput(input), /detail restore participant/);
     const split = splitGridStateInput(input, undefined, false, true);
     input.details.expanded[0].dataEpoch = 'changed';
     assert.deepEqual(split.details, {

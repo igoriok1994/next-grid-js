@@ -211,7 +211,7 @@ export function snapshotColumnSpans(
 ): readonly Readonly<CellSpan>[] {
     const spans = snapshotCellSpans(input);
     if (spans.some(({ rows }) => rows.length !== 1))
-        throw new Error('WP9 cell spans must contain exactly one row');
+        throw new Error('Cell spans must contain exactly one row');
     return spans;
 }
 

@@ -775,8 +775,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 ? null
                 : new BodyMenuController(createBodyMenuOptions(this.moduleHost));
         this.ensureEditController();
-        // Modules connect where the clipboard controller was created before WP2, so native
-        // listeners keep their registration order relative to the edit controller.
+        // Modules connect where the clipboard controller was created before it became a module,
+        // so native listeners keep their registration order relative to the edit controller.
         const moduleServices = Object.freeze({
             commands: this.commandPipeline,
             columns: this.columnModel,

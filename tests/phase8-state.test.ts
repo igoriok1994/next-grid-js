@@ -260,7 +260,7 @@ test('legacy and v5 omitted groups retain actual detail expansion; changed resto
                     { version: 5, details: { version: 1, expanded: [] } },
                     'stateRestore',
                 ),
-            /WP4/,
+            /detail restore participant/,
         );
         assert.deepEqual(pipeline.getState().details, details);
     } finally {
@@ -299,7 +299,10 @@ test('selection v3 pure normalization copies result ranges but runtime rejects a
     assert.deepEqual(normalized, input);
     assert.notEqual(normalized, input);
     assert.ok(Object.isFrozen(normalized.ranges[0].anchor.row.key.groupPath));
-    assert.throws(() => splitGridStateInput({ version: 5, selection: normalized }), /WP7/);
+    assert.throws(
+        () => splitGridStateInput({ version: 5, selection: normalized }),
+        /pivot interaction runtime/,
+    );
     for (const version of [3, 4] as const)
         assert.throws(() =>
             splitGridStateInput({ version, selection: normalized } as unknown as GridStatePatch),

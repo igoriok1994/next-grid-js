@@ -11,7 +11,7 @@ import { assertModuleOptions } from './ModuleRequirements.ts';
 import type { GridText } from '../../locale/GridText.ts';
 
 /**
- * The internal module mechanism (Phase 9 WP1). A module validates its options and returns its
+ * The internal module mechanism. A module validates its options and returns its
  * contributions once, while the grid is constructed; the grid stores them in fixed fields and
  * never looks a module up by name afterwards.
  */
