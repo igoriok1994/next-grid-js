@@ -1,6 +1,7 @@
 # next-grid-react
 
 React adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js).
+Guide: [React on grid.nextjs.lt](https://grid.nextjs.lt/frameworks/react/).
 
 ## Installation
 

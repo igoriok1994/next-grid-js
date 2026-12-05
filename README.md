@@ -3,6 +3,8 @@
 A framework-agnostic TypeScript data grid with DOM recycling virtualization and no runtime
 dependencies.
 
+Documentation, guides and live examples: **[grid.nextjs.lt](https://grid.nextjs.lt)**.
+
 > **Alpha.** The API can change in any 0.x release. Desktop Chromium, Firefox and WebKit are
 > tested; screen-reader, touch and mobile support are not verified yet.
 

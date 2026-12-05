@@ -1,6 +1,7 @@
 # next-grid-angular
 
 Angular adapter for [next-grid-js](https://www.npmjs.com/package/next-grid-js).
+Guide: [Angular on grid.nextjs.lt](https://grid.nextjs.lt/frameworks/angular/).
 
 ## Installation
 
