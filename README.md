@@ -109,8 +109,7 @@ Each package documents its props, update rules and renderer lifecycles in its ow
 - [Pivot](./docs/pivot.md)
 - [Advanced layout](./docs/advanced-layout.md)
 - [Updating columns](./docs/columns.md)
-- In the source repository: the capabilities and public contracts in
-  `planning/capabilities.md`, and Storybook examples (`npm run dev`).
+- In the source repository: Storybook examples (`npm run dev`).
 
 ## Development
 
@@ -124,8 +123,8 @@ npm test
 
 Install Chromium once with `npm run test:browser:install`. `npm test` runs the unit tests and the
 browser suites in Chromium a few spec files at a time; `npm run test:cross-engine` adds Firefox
-and WebKit. Project rules for contributors and coding agents are in `INSTRUCTIONS.md`, the
-roadmap is in `planning/roadmap.md`, and the release checklist is in `RELEASING.md`.
+and WebKit. How to contribute is in [CONTRIBUTING.md](./CONTRIBUTING.md), and the release checklist
+is in `RELEASING.md`.
 
 ## License
 
