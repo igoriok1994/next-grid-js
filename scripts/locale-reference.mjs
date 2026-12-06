@@ -21,7 +21,8 @@ function englishText(value, parameters) {
     return EXAMPLES[name].map((example) => value({ [name]: example })).join('; ');
 }
 
-const cell = (text) => text.replace(/\|/g, '\\|');
+// Backslashes first, so the escape added before `|` is not escaped again.
+const cell = (text) => text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 
 /** The reference as Markdown. */
 export async function renderLocaleReference() {
