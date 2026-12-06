@@ -231,6 +231,8 @@ test('keyboard F2 cycles only active header controls and delegates resize and re
             ),
         )
         .toBe(width + 10);
+    // The width change rebinds the header in the next frame; focus returns to the handle then.
+    await expect(header.locator('[data-header-control="resize"]')).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(header.locator('[data-header-control="menu"]')).toBeFocused();
     await page.keyboard.press('Tab');

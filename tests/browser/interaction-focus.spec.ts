@@ -329,6 +329,18 @@ for (const direction of ['ltr', 'rtl'] as const) {
         );
         const root = page.locator('#grid [role="grid"]');
         await expect(root).toHaveAttribute('aria-activedescendant', /cell-999999-/);
+        // The descendant is set with the focus command; the cell is painted in the next frame.
+        await expect
+            .poll(() =>
+                page.evaluate(() => {
+                    const root = document.querySelector('#grid [role="grid"]')!;
+                    const id = root.getAttribute('aria-activedescendant');
+                    return id
+                        ? document.getElementById(id)?.classList.contains('grid-focus-active')
+                        : false;
+                }),
+            )
+            .toBe(true);
         const result = await page.evaluate(() => {
             const root = document.querySelector('#grid [role="grid"]')!;
             const cell = document.getElementById(root.getAttribute('aria-activedescendant')!)!;
