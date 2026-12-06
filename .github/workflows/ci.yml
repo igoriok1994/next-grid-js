@@ -1,9 +1,18 @@
 name: CI
 
+# Pushes that change only Markdown or images skip CI. The locale reference stays included: the
+# unit tests check it against the English dictionary.
 on:
     push:
         branches: [master]
+        paths: &code
+            - '**'
+            - '!**/*.md'
+            - '!**/*.png'
+            - '!**/*.svg'
+            - 'docs/locale-keys.md'
     pull_request:
+        paths: *code
     workflow_dispatch:
 
 permissions:
