@@ -1,4 +1,9 @@
-# NextGrid
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/igoriok1994/next-grid-js/master/docs/assets/logo/logo-dark.svg">
+    <img alt="NextGrid" src="https://raw.githubusercontent.com/igoriok1994/next-grid-js/master/docs/assets/logo/logo-light.svg" height="64">
+  </picture>
+</h1>
 
 [![CI][ci-badge]][ci]
 [![npm][npm-badge]][npm]
