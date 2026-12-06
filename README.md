@@ -1,5 +1,17 @@
 # NextGrid
 
+[![CI][ci-badge]][ci]
+[![npm][npm-badge]][npm]
+[![types][types-badge]][npm]
+[![license][license-badge]](./LICENSE.txt)
+
+[ci-badge]: https://github.com/igoriok1994/next-grid-js/actions/workflows/ci.yml/badge.svg
+[ci]: https://github.com/igoriok1994/next-grid-js/actions/workflows/ci.yml
+[npm-badge]: https://img.shields.io/npm/v/next-grid-js
+[types-badge]: https://img.shields.io/npm/types/next-grid-js
+[npm]: https://www.npmjs.com/package/next-grid-js
+[license-badge]: https://img.shields.io/npm/l/next-grid-js
+
 `next-grid-js` is a framework-agnostic TypeScript data grid with DOM recycling virtualization and
 no runtime dependencies.
 
