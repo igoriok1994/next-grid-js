@@ -9,6 +9,7 @@ import type { GridCommandPipeline } from '../GridCommandPipeline.ts';
 import type { MenuEntryItem } from '../MenuItems.ts';
 import { assertModuleOptions } from './ModuleRequirements.ts';
 import type { GridText } from '../../locale/GridText.ts';
+import type { GridFeatures } from './GridFeatures.ts';
 
 /**
  * The internal module mechanism. A module validates its options and returns its
@@ -73,6 +74,8 @@ export interface GridModuleInstance<T extends object> {
     readonly footer?: GridFooterPartFactory;
     readonly bodyMenu?: GridBodyMenuContribution;
     readonly api?: GridModuleApi;
+    /** Row pipeline features the module provides; read once while the grid is constructed. */
+    readonly features?: Readonly<GridFeatures>;
     /** The clipboard API once connected; null while the feature is off. */
     readonly clipboard?: GridClipboardApi | null;
     connect?(services: GridModuleServices<T>): void;

@@ -2,7 +2,7 @@ import type { DetailState, GridState, GridStatePatch, SelectionStateV3 } from '.
 import { materializeOwnedHierarchyExpansion } from '../data/hierarchy/HierarchyStateModel.ts';
 import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusModel.ts';
 import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
-import { normalizeDetailState } from './GridDetailController.ts';
+import { normalizeDetailState } from './DetailState.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 import {
     normalizePivotState,

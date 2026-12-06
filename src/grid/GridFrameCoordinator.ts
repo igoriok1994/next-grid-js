@@ -31,8 +31,7 @@ import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
 import { LayoutCapacityError } from '../rendering/LayoutCapacity.ts';
 import { RowHeightPreparationError } from './GridSourceHeightController.ts';
-import { DETAIL_DEMAND_CAPACITY } from './GridDetailRowsController';
-import { createDetailProjection } from './GridDetailProjection';
+import { DETAIL_DEMAND_CAPACITY } from './DetailState.ts';
 import { type SelectionFrame } from './GridSelectionController';
 import { GridValueError } from '../model/ValueService';
 import { createPivotColumnGroups } from '../model/PivotColumnState';
@@ -52,11 +51,11 @@ export interface GridFrameCoordinatorHost<T extends object> {
     readonly committedMetrics: GridOwner<T>['committedMetrics'];
     readonly container: GridOwner<T>['container'];
     readonly createDetailProjection: DetailCommands<T>['createDetailProjection'];
+    readonly createSourceDetailProjection: DetailCommands<T>['createSourceDetailProjection'];
     readonly destroyed: GridOwner<T>['destroyed'];
     readonly detailContentController: GridOwner<T>['detailContentController'];
     detailContentProjection: GridOwner<T>['detailContentProjection'];
     readonly detailController: GridOwner<T>['detailController'];
-    readonly detailRowKey: GridOwner<T>['detailRowKey'];
     readonly detailRows: GridOwner<T>['detailRows'];
     readonly diagnostics: GridOwner<T>['diagnostics'];
     displayedRowCount: GridOwner<T>['displayedRowCount'];
@@ -68,7 +67,6 @@ export interface GridFrameCoordinatorHost<T extends object> {
     framePresentationActive: GridOwner<T>['framePresentationActive'];
     fullWidthBinding: GridOwner<T>['fullWidthBinding'];
     readonly getDetailFingerprint: DetailCommands<T>['getDetailFingerprint'];
-    readonly getDetailOwner: DetailCommands<T>['getDetailOwner'];
     readonly getPresentationInvalidationKey: GridOwner<T>['getPresentationInvalidationKey'];
     readonly groupHeaderRenderer: GridOwner<T>['groupHeaderRenderer'];
     readonly headerRenderer: GridOwner<T>['headerRenderer'];
@@ -1266,18 +1264,7 @@ export class GridFrameCoordinator<T extends object> {
                 rowCount:
                     candidate.heightHierarchy?.getCounts().pageNodes ?? rows.getDisplayedRowCount(),
             };
-            const projection = createDetailProjection({
-                candidate: source,
-                rows,
-                acceptedRows: this.host.commandPipeline.getRowModel(),
-                owner: this.host.getDetailOwner(rows, candidate.state),
-                viewport: this.host.viewportModel,
-                identity: () =>
-                    candidate.heightIdentity ?? this.host.commandPipeline.getIdentityModel(),
-                key: this.host.detailRowKey!,
-                context: () => this.host.commandPipeline.getRowProjectionStamp(),
-                fingerprint: () => this.host.getDetailFingerprint(),
-            });
+            const projection = this.host.createSourceDetailProjection(source, rows);
             const detail = candidate.detailState
                 ? this.host.detailController.prepareRestore(
                       candidate.detailState,

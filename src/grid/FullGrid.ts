@@ -3,6 +3,8 @@ import { DEFAULT_GRID_MODULES } from './modules/GridModules.ts';
 import type { GridModule } from '../types/modules.ts';
 import { ClipboardModule } from '../modules/clipboard/ClipboardModule.ts';
 import { ExportModule } from '../modules/export/ExportModule.ts';
+import { DetailModule } from '../modules/detail/DetailModule.ts';
+import { FullWidthModule } from '../modules/full-width/FullWidthModule.ts';
 
 /**
  * The grid of `next-grid-js`: the core grid with every module. It adds modules only; behavior,
@@ -10,6 +12,8 @@ import { ExportModule } from '../modules/export/ExportModule.ts';
  */
 export class Grid<T extends object> extends CoreGrid<T> {
     static readonly [DEFAULT_GRID_MODULES]: readonly GridModule[] = Object.freeze([
+        DetailModule,
+        FullWidthModule,
         ClipboardModule,
         ExportModule,
     ]);

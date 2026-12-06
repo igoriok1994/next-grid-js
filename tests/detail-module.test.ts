@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { installGridModules } from '../src/grid/modules/GridModules.ts';
+import { DEFAULT_GRID_TEXT } from '../src/locale/GridText.ts';
+import type { GridOptions } from '../src/types.ts';
+
+// The modules themselves import the grid's command chain, which only the browser suites load;
+// `interaction-modules.spec.ts` checks which modules each grid class installs.
+
+function install(options: object): readonly string[] {
+    return installGridModules({}, {}, options as GridOptions<object>, {
+        text: DEFAULT_GRID_TEXT,
+    }).map((instance) => instance.moduleName);
+}
+
+test('detail and full-width options name their missing module', () => {
+    assert.throws(() => install({ detail: { isMaster: () => true, renderer: () => null } }), {
+        message: 'Grid option "detail" requires DetailModule',
+    });
+    assert.throws(() => install({ getFullWidth: () => false, fullWidthRenderer: () => null }), {
+        message: 'Grid option "getFullWidth" requires FullWidthModule',
+    });
+    // Omitted options need no module.
+    assert.deepEqual(install({ detail: undefined, getFullWidth: undefined }), []);
+});

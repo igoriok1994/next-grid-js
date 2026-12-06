@@ -3,7 +3,8 @@ import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
 import type { RowIdentityModel } from '../model/RowIdentityModel';
 import type { RealRowAddress, RealRowParams, DataRowHeightParams } from '../types/layout';
 import type { GridPresentationCandidate } from './GridCommandContext';
-import { DETAIL_DEMAND_CAPACITY, type DetailProjection } from './GridDetailRowsController.ts';
+import { DETAIL_DEMAND_CAPACITY } from './DetailState.ts';
+import type { DetailProjection } from './GridDetailRowsController';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import { snapshotRealRowAddress } from '../model/RealRowAddress.ts';
 

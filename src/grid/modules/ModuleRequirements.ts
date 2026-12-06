@@ -4,7 +4,11 @@
  */
 
 /** The public names of the modules, as users import them. */
-export type GridModuleExportName = 'ClipboardModule' | 'ExportModule';
+export type GridModuleExportName =
+    | 'ClipboardModule'
+    | 'DetailModule'
+    | 'ExportModule'
+    | 'FullWidthModule';
 
 interface OptionRequirement {
     readonly module: GridModuleExportName;
@@ -22,6 +26,8 @@ const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
         moduleName: 'export',
         isActive,
     },
+    detail: { module: 'DetailModule', moduleName: 'detail', isActive },
+    getFullWidth: { module: 'FullWidthModule', moduleName: 'full-width', isActive },
 };
 
 /** API methods that a module implements; the core class keeps the public method. */

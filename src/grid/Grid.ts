@@ -22,7 +22,7 @@ import {
     RowHeightResetCommands,
     type RowHeightResetCommandsHost,
 } from './commands/RowHeightResetCommands.ts';
-import { DetailCommands, type DetailCommandsHost } from './commands/DetailCommands.ts';
+import type { DetailCommands, DetailCommandsHost } from './commands/DetailCommands.ts';
 import { ColumnMenuCommands, type ColumnMenuCommandsHost } from './commands/ColumnMenuCommands.ts';
 import { GridFrameCoordinator, type GridFrameCoordinatorHost } from './GridFrameCoordinator.ts';
 import type {
@@ -128,6 +128,8 @@ import type { PinnedRegionAddress } from '../model/PinnedRegionAddress';
 import { PinnedInputController } from './PinnedInputController';
 import { normalizeGridOptions, normalizeTheme } from './GridOptionsModel';
 import { GridStateModel } from './GridStateModel';
+import { EMPTY_DETAIL_STATE } from './GridStateV5.ts';
+import type { GridModule } from '../types/modules.ts';
 import { prepareTreeInput } from '../data/hierarchy/TreeIngestion';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
@@ -146,18 +148,19 @@ import {
     GridRowContentController,
     type FullWidthRowDescriptor,
 } from './GridRowContentController.ts';
-import { RowContentLifecycle } from '../rendering/RowContentLifecycle';
-import { GridDetailController } from './GridDetailController';
-import { GridDetailRowsController, type DetailProjection } from './GridDetailRowsController';
-import { GridDetailGeometryController } from './GridDetailGeometryController';
+import type { GridDetailController } from './GridDetailController';
+import type { GridDetailRowsController, DetailProjection } from './GridDetailRowsController';
 import type { DataRowHeightParams } from '../types/layout';
-import { DetailContentLifecycle } from '../rendering/DetailContentLifecycle';
+import type { GridFeatures } from './modules/GridFeatures.ts';
+import { DetailModule } from '../modules/detail/DetailModule.ts';
+import { FullWidthModule } from '../modules/full-width/FullWidthModule.ts';
 import { GridFocusController } from './GridFocusController';
 import { RowHoverController } from './RowHoverController';
 import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
 import type { DataExportFormat, DataExportRequest, DataExportResultFor } from '../types/export.ts';
 import {
+    DEFAULT_GRID_MODULES,
     installGridModules,
     type GridBodyMenuContribution,
     type GridClipboardApi,
@@ -192,6 +195,11 @@ type GridModuleHost<T extends object> = GridBootstrapHost<T> &
     GridFocusVisibilityHost<T>;
 
 export class Grid<T extends object> implements GridApi<T> {
+    /** Modules of the core grid itself; a subclass, such as the root `Grid`, lists its own. */
+    static readonly [DEFAULT_GRID_MODULES]: readonly GridModule[] = Object.freeze([
+        DetailModule,
+        FullWidthModule,
+    ]);
     private readonly container: HTMLElement;
     private readonly dom: ReturnType<typeof DomBuilder.build>;
     private readonly columnModel: ColumnModel<T>;
@@ -326,7 +334,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly bodyMenuCommands: BodyMenuCommands<T> = new BodyMenuCommands<T>(
         this.moduleHost,
     );
-    private readonly detailCommands: DetailCommands<T> = new DetailCommands<T>(this.moduleHost);
+    /** Detail commands while the detail feature is on; null without `detail`. */
+    private readonly detailCommands: DetailCommands<T> | null;
     private readonly rowHeightResetCommands: RowHeightResetCommands<T> =
         new RowHeightResetCommands<T>(this.moduleHost);
     private readonly focusVisibility: GridFocusVisibility<T> = new GridFocusVisibility<T>(
@@ -348,6 +357,17 @@ export class Grid<T extends object> implements GridApi<T> {
         const footerParts = Object.freeze(
             this.modules.flatMap((module) => (module.footer ? [module.footer] : [])),
         );
+        const features: Readonly<GridFeatures> = Object.assign(
+            {},
+            ...this.modules.map((module) => module.features ?? {}),
+        );
+        // Module validation has already rejected an active option whose module is missing.
+        const detailFeature = normalized.detail !== undefined ? features.detail : undefined;
+        const fullWidthFeature =
+            normalized.fullWidthRenderer !== undefined ? features.fullWidth : undefined;
+        this.detailCommands = detailFeature
+            ? new detailFeature.DetailCommands<T>(this.moduleHost)
+            : null;
         // Long-lived input closures must not capture options containing the original dataset.
         const {
             rowHeight,
@@ -544,8 +564,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 ownership: this.rendererOwnership,
                 getIdentity: (): RowIdentityModel<T> => this.commandPipeline.getIdentityModel(),
             },
-            normalized.fullWidthRenderer
-                ? new RowContentLifecycle(normalized.fullWidthRenderer, {
+            normalized.fullWidthRenderer && fullWidthFeature
+                ? new fullWidthFeature.RowContentLifecycle(normalized.fullWidthRenderer, {
                       api: this,
                       text: this.text,
                       attach: (slot, params, inner): void =>
@@ -560,8 +580,8 @@ export class Grid<T extends object> implements GridApi<T> {
                       },
                   })
                 : undefined,
-            normalized.detail
-                ? new DetailContentLifecycle(
+            normalized.detail && detailFeature
+                ? new detailFeature.DetailContentLifecycle(
                       normalized.detail,
                       (): void => this.scheduleRender(),
                       this,
@@ -660,8 +680,10 @@ export class Grid<T extends object> implements GridApi<T> {
             createPinnedInputOptions(this.moduleHost, normalized),
         );
 
-        if (normalized.detail) {
-            this.detailController = new GridDetailController(normalized.detail.isMaster);
+        if (normalized.detail && detailFeature) {
+            this.detailController = new detailFeature.GridDetailController(
+                normalized.detail.isMaster,
+            );
             this.detailOwners = new WeakMap();
             const getter = normalized.getRowId;
             const config = normalized.rowIdentity;
@@ -673,9 +695,9 @@ export class Grid<T extends object> implements GridApi<T> {
                         rows instanceof ClientSideRowModel
                             ? undefined
                             : rows.getProvidedRowId(params.data, params.sourceIndex);
-            this.detailRows = new GridDetailRowsController(
+            this.detailRows = new detailFeature.GridDetailRowsController(
                 this.detailController,
-                new GridDetailGeometryController({
+                new detailFeature.GridDetailGeometryController({
                     viewport: this.viewportModel,
                     estimate: normalized.detail.estimatedHeight ?? 200,
                     min: heightBounds.minHeight,
@@ -884,7 +906,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const index = Number(button.dataset.rowIndex);
         if (this.rowRenderer.getBoundDetailToggle(index) !== button) return;
         event.preventDefault();
-        this.detailCommands.changeDetailExpanded(
+        this.detailCommands?.changeDetailExpanded(
             { displayIndex: index },
             button.getAttribute('aria-expanded') !== 'true',
             'ui',
@@ -907,7 +929,7 @@ export class Grid<T extends object> implements GridApi<T> {
             if (!slot.detailContent?.contentHost?.contains(target)) continue;
             event.preventDefault();
             event.stopPropagation();
-            this.detailCommands.returnDetailFocus(index);
+            this.detailCommands?.returnDetailFocus(index);
             return;
         }
     };
@@ -1022,11 +1044,15 @@ export class Grid<T extends object> implements GridApi<T> {
         row: Readonly<import('../types/layout').DisplayNodeOrRowAddress>,
         expanded: boolean,
     ): boolean {
-        return this.detailCommands.setDetailExpanded(row, expanded);
+        if (this.detailCommands) return this.detailCommands.setDetailExpanded(row, expanded);
+        this.commandPipeline.assertCanMutate();
+        return false;
     }
 
     getDetailState(): Readonly<import('../types/layout').DetailState> {
-        return this.detailCommands.getDetailState();
+        if (this.detailCommands) return this.detailCommands.getDetailState();
+        this.assertActive();
+        return EMPTY_DETAIL_STATE;
     }
 
     setPinnedRows(region: PinnedRowRegion, rows: readonly Readonly<PinnedRow<T>>[]): void {
@@ -1894,7 +1920,13 @@ export class Grid<T extends object> implements GridApi<T> {
                 candidate: Readonly<GridPresentationCandidate<T>>,
                 rows: OwnedRowModel<T>,
             ): DetailProjection<T> {
-                return grid.detailCommands.createDetailProjection(candidate, rows);
+                return grid.detailCommands!.createDetailProjection(candidate, rows);
+            },
+            createSourceDetailProjection(
+                candidate: Readonly<GridPresentationCandidate<T>>,
+                rows: OwnedRowModel<T>,
+            ): DetailProjection<T> {
+                return grid.detailCommands!.createSourceDetailProjection(candidate, rows);
             },
             get destroyed(): Grid<T>['destroyed'] {
                 return grid.destroyed;
@@ -1972,10 +2004,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 grid.fullWidthBinding = value;
             },
             getDetailFingerprint(): string {
-                return grid.detailCommands.getDetailFingerprint();
-            },
-            getDetailOwner(rows: OwnedRowModel<T>, state: Readonly<LegacyGridState>): string {
-                return grid.detailCommands.getDetailOwner(rows, state);
+                return grid.detailCommands!.getDetailFingerprint();
             },
             get getPresentationInvalidationKey(): Grid<T>['getPresentationInvalidationKey'] {
                 return grid.getPresentationInvalidationKey;

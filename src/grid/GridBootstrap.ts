@@ -31,7 +31,7 @@ import { type FullWidthRowDescriptor } from './GridRowContentController.ts';
 import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { cellPoolCapacity, assertAdvancedPoolTotals } from '../rendering/LayoutCapacity.ts';
 import { pinnedRowsWindow } from '../rendering/PinnedRowsWindow';
-import { GridDetailRowsController } from './GridDetailRowsController';
+import type { GridDetailRowsController } from './GridDetailRowsController';
 import { spanRowBounds } from '../rendering/RowGeometry';
 import {
     getReachableLeafIds,
@@ -1307,7 +1307,7 @@ export function createRenderPipelineOptions<T extends object>(
             ? (): ReturnType<GridDetailRowsController<T>['getMasterRows']> | undefined =>
                   grid.detailRows?.getMasterRows()
             : undefined,
-        onDetailFocusRetiring: (index): void => grid.detailCommands.returnDetailFocus(index),
+        onDetailFocusRetiring: (index): void => grid.detailCommands?.returnDetailFocus(index),
     };
 }
 

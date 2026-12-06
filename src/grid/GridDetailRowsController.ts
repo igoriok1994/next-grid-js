@@ -3,7 +3,7 @@ import type { DetailState, RealRowAddress, RealRowParams } from '../types/layout
 import type { RowGeometry } from '../rendering/RowGeometry';
 import type { PreparedRowHeights } from './GridRowHeightController';
 import type { GridDetailController, PreparedDetailChange } from './GridDetailController';
-import { normalizeDetailState } from './GridDetailController.ts';
+import { DETAIL_DEMAND_CAPACITY, normalizeDetailState } from './DetailState.ts';
 import type {
     GridDetailGeometryController,
     DetailGeometryOptions,
@@ -18,9 +18,6 @@ export interface DetailWitness {
     readonly sourceIndex: number;
     readonly rank?: number;
 }
-
-/** Most rows one detail demand pass may cover; also bounds the detail descriptors it publishes. */
-export const DETAIL_DEMAND_CAPACITY = 4096;
 
 export interface DetailProjection<T extends object> {
     readonly owner: string;

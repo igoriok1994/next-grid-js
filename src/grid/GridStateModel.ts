@@ -41,7 +41,7 @@ import {
 } from './GridPivotState.ts';
 import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
 import { normalizeFullWidthFocus, normalizeRegionFocus } from '../model/FocusModel.ts';
-import { normalizeDetailState } from './GridDetailController.ts';
+import { normalizeDetailState } from './DetailState.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
 import {
     normalizeDateFilterOperand,

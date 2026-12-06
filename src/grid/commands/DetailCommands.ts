@@ -78,6 +78,25 @@ export class DetailCommands<T extends object> {
         return `${this.host.commandPipeline.getRowProjectionStamp()}:${this.host.commandPipeline.getRowModel().getDataVersion()}:${this.host.columnModel.getLayoutSnapshot().layoutVersion}`;
     }
 
+    /** The projection of the source rows behind a pivot result: no scroll anchor. */
+    createSourceDetailProjection(
+        candidate: Readonly<GridPresentationCandidate<T>>,
+        rows: OwnedRowModel<T>,
+    ): DetailProjection<T> {
+        return createDetailProjection({
+            candidate,
+            rows,
+            acceptedRows: this.host.commandPipeline.getRowModel(),
+            owner: this.getDetailOwner(rows, candidate.state),
+            viewport: this.host.viewportModel,
+            identity: () =>
+                candidate.heightIdentity ?? this.host.commandPipeline.getIdentityModel(),
+            key: this.host.detailRowKey!,
+            context: () => this.host.commandPipeline.getRowProjectionStamp(),
+            fingerprint: () => this.getDetailFingerprint(),
+        });
+    }
+
     createDetailProjection(
         candidate: Readonly<GridPresentationCandidate<T>>,
         rows: OwnedRowModel<T>,

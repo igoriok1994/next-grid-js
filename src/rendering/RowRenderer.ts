@@ -20,7 +20,6 @@ import { UniformRowGeometry, type RowGeometry } from './RowGeometry.ts';
 import type { RealRowParams } from '../types/layout';
 import type { RowContentLifecycle } from './RowContentLifecycle';
 import type { DetailContentLifecycle } from './DetailContentLifecycle';
-import { DetailRowGeometry } from './DetailRowGeometry.ts';
 import type { FullWidthRowDescriptor } from '../grid/GridRowContentController';
 import { realRowAddressKey, snapshotRealRowAddress } from '../model/RealRowAddress';
 import type { PinnedRowsRenderContext } from './PinnedRowsRenderContext';
@@ -458,10 +457,7 @@ export class RowRenderer<T extends object> {
             let detailSlot: number | undefined;
             if (contentEnabled || slot.contentHost || slot.detailContent) {
                 const detail = surfaces?.detailRows?.get(displayIndex);
-                detailSlot =
-                    this.rowGeometry instanceof DetailRowGeometry
-                        ? this.rowGeometry.detailSlotOfDataRank(displayIndex)
-                        : undefined;
+                detailSlot = this.rowGeometry?.detailSlotOfDataRank?.(displayIndex);
                 const detailHost = slot.detailContent?.contentHost;
                 if (
                     detail &&
