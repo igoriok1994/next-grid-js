@@ -7,8 +7,10 @@ this page states what 0.x releases may change.
 
 The public API is:
 
-- what the package entries export: `next-grid-js`, `next-grid-js/core`,
-  `next-grid-js/clipboard`, `next-grid-js/export`, `next-grid-js/locale/ru` and
+- what the package entries export: `next-grid-js`, `next-grid-js/core`, the module entries
+  (`next-grid-js/clipboard`, `next-grid-js/export`, `next-grid-js/detail`,
+  `next-grid-js/full-width`, `next-grid-js/grouping`, `next-grid-js/pivot`,
+  `next-grid-js/remote` and `next-grid-js/spans`), `next-grid-js/locale/ru` and
   `next-grid-js/styles.css`;
 - the `localeText` keys and their parameters ([Locale keys](./locale-keys.md));
 - grid options, API methods, events and their payloads, and persisted state;
@@ -33,9 +35,10 @@ entries, private fields, undocumented DOM structure and the timing of internal f
 - `next-grid-js/core` is the grid without optional modules. Until 1.0 its composition may
   change in a minor release: a feature that is in the core today can become a module. The
   release then names the module to add to `modules`, and the core reports a missing module
-  with an error that names it, as it does for `ExportModule` and `ClipboardModule` (see
-  [Modules](./modules.md)). From 1.0 the composition of `./core` follows the rules above.
-- Module entries (`next-grid-js/clipboard`, `next-grid-js/export`) follow the rules above.
+  with an error that names it (see [Modules](./modules.md)). 0.2 moved detail and full-width
+  rows, grouping, pivot, remote rows and cell spans out of the core this way. From 1.0 the composition of `./core` follows the rules above.
+- Module entries (`next-grid-js/clipboard`, `next-grid-js/export` and the others) follow the
+  rules above.
 - Both entries share one implementation, so an application that imports both loads the core
   once.
 

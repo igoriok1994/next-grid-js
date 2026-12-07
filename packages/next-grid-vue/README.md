@@ -51,7 +51,7 @@ const columnDefs: ColumnDef<Order>[] = [
 options without `container`. Attributes that are not grid options (`class`, `style`, `id`, …) go
 to that element. Events are the `on*` options, written `@sort-changed` in templates. Optional
 modules go in `modules`, as with the core entry: for example `ExportModule` from
-`next-grid-js/export`.
+`next-grid-js/export`. Grouping and trees, pivot, remote row models, detail and full-width rows and cell spans are modules too; see [Entries and modules](https://github.com/igoriok1994/next-grid-js/blob/master/docs/modules.md).
 
 The adapter passes the grid plain values (`toRaw`), also inside plain objects and arrays of
 options such as `pinnedRows` or `pivot`. `columnDefs` and the data props are compared by

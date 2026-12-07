@@ -61,7 +61,7 @@ options without `container`, plus two of its own:
   argument changes nothing.
 
 Events are the `on*` options. Optional modules go in `modules`, as with the core entry: for
-example `ExportModule` from `next-grid-js/export`.
+example `ExportModule` from `next-grid-js/export`. Grouping and trees, pivot, remote row models, detail and full-width rows and cell spans are modules too; see [Entries and modules](https://github.com/igoriok1994/next-grid-js/blob/master/docs/modules.md).
 
 Keep rows in `$state.raw` (or plain props) rather than deep `$state`: the grid needs plain
 objects, not reactive proxies.
