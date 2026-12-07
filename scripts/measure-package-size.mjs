@@ -123,6 +123,9 @@ const BUDGETS = {
     full: 285,
     'export module': 6,
     'clipboard module': 8,
+    // Confirmed by the user on 2026-12-07 (measured 8.3 and 1.3 KB).
+    'detail module': 10,
+    'full-width module': 2,
     // Confirmed by the user on 2026-12-04 (Angular plan A3, measured 4.7 KB).
     'next-grid-angular': 6,
 };
