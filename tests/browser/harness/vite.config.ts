@@ -35,6 +35,7 @@ const sourceEntries: Readonly<Record<string, string>> = {
     'next-grid-js/pivot': resolve(repo, 'src/pivot.ts'),
     'next-grid-js/grouping': resolve(repo, 'src/grouping.ts'),
     'next-grid-js/remote': resolve(repo, 'src/remote.ts'),
+    'next-grid-js/spans': resolve(repo, 'src/spans.ts'),
     'next-grid-js/locale/ru': resolve(repo, 'src/locale/ru.ts'),
     'next-grid-js/styles.css': resolve(repo, 'src/styles/grid.scss'),
     'next-grid-react': resolve(repo, 'packages/next-grid-react/src/index.ts'),

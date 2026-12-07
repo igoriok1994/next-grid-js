@@ -34,6 +34,8 @@ import type { TreeDataOptions } from '../src/data/hierarchy/HierarchyTypes.ts';
 import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
 import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
 import { GROUPING_FEATURE } from './fixtures/groupingFeature.ts';
+import { SPANS_FEATURE } from './fixtures/spansFeature.ts';
+import { EMPTY_CELL_SPAN_STATE } from '../src/model/SpanIndex.ts';
 
 const row = Object.freeze({ rowId: 'original' });
 const alias = Object.freeze({ kind: 'source', sourceIndex: 4, dataEpoch: 'epoch-1' } as const);
@@ -321,6 +323,7 @@ function commandHarness(
     options?: Pick<GridCommandPipelineOptions<CommandRow>, 'rowSelection' | 'cellSelection'> & {
         readonly assertCellSource?: GridCommandPipelineOptions<CommandRow>['hooks']['assertCellSource'];
         readonly source?: RowSource<CommandRow>;
+        readonly withoutSpans?: boolean;
     },
 ): {
     pipeline: GridCommandPipeline<CommandRow>;
@@ -363,6 +366,7 @@ function commandHarness(
         },
     };
     const pipeline = new GridCommandPipeline({
+        spans: options?.withoutSpans ? undefined : SPANS_FEATURE,
         grouping: GROUPING_FEATURE,
         remote: REMOTE_FEATURE,
         pivot: PIVOT_FEATURE,
@@ -385,6 +389,24 @@ function commandHarness(
     pipeline.initialize();
     return { pipeline, events, failure };
 }
+
+test('without the spans module declarations fail and empty declarations stay a no-op', () => {
+    const { pipeline, events } = commandHarness(undefined, false, { withoutSpans: true });
+    try {
+        const state = pipeline.getState();
+        pipeline.setCellSpans([]);
+        assert.throws(() => pipeline.setCellSpans([span('merged')]), {
+            message: 'Cell spans require SpansModule',
+        });
+        assert.deepEqual(pipeline.getState(), state);
+        assert.equal(pipeline.hasCellSpanDeclarations(), false);
+        assert.deepEqual(pipeline.getCellSpanState(), EMPTY_CELL_SPAN_STATE);
+        assert.equal(pipeline.getSpanProjection().spans.length, 0);
+        assert.deepEqual(events, []);
+    } finally {
+        pipeline.destroy();
+    }
+});
 
 test('multi-row ranges include complete spans without widening adjacent rows or partial clears', () => {
     const { pipeline } = commandHarness([span('merged')], false, {
@@ -948,6 +970,7 @@ for (const mode of ['path', 'nested'] as const) {
         assert.ok(hierarchy.mode === 'tree');
         const tree = prepareTreeInput(rows, { treeData });
         const pipeline = new GridCommandPipeline({
+            spans: SPANS_FEATURE,
             grouping: GROUPING_FEATURE,
             remote: REMOTE_FEATURE,
             pivot: PIVOT_FEATURE,
@@ -1039,6 +1062,7 @@ test('datasource frame eviction and same-epoch reload keep stable spans on their
     });
     const columnModel = new ColumnModel<RemoteRow>([{ key: 'a', isSortable: true }, { key: 'b' }]);
     const pipeline = new GridCommandPipeline({
+        spans: SPANS_FEATURE,
         grouping: GROUPING_FEATURE,
         remote: REMOTE_FEATURE,
         pivot: PIVOT_FEATURE,

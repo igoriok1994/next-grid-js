@@ -8,6 +8,7 @@ import { FullWidthModule } from 'next-grid-js/full-width';
 import { GroupingModule } from 'next-grid-js/grouping';
 import { PivotModule } from 'next-grid-js/pivot';
 import { RemoteModule } from 'next-grid-js/remote';
+import { SpansModule } from 'next-grid-js/spans';
 import 'next-grid-js/styles.css';
 
 const container = document.getElementById('app');
@@ -23,6 +24,7 @@ const core = new CoreGrid({
         GroupingModule,
         PivotModule,
         RemoteModule,
+        SpansModule,
     ],
 });
 console.log(new Grid({ container: document.createElement('div'), rowData: [], columnDefs: [] }));

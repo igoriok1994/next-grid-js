@@ -78,6 +78,10 @@
             "types": "./dist/remote.d.ts",
             "default": "./dist/remote.js"
         },
+        "./spans": {
+            "types": "./dist/spans.d.ts",
+            "default": "./dist/spans.js"
+        },
         "./locale/ru": {
             "types": "./dist/locale/ru.d.ts",
             "default": "./dist/locale/ru.js"
@@ -110,6 +114,9 @@
             ],
             "remote": [
                 "./dist/remote.d.ts"
+            ],
+            "spans": [
+                "./dist/spans.d.ts"
             ],
             "locale/ru": [
                 "./dist/locale/ru.d.ts"

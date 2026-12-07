@@ -15,6 +15,8 @@ import type { ServerPivotCommands } from '../commands/ServerPivotCommands';
 import type { DatasourceCommands } from '../commands/DatasourceCommands';
 import type { createRemoteRowModel } from '../GridRemoteRowModels';
 import type { GridRemoteHierarchyHeightController } from '../GridRemoteHierarchyHeightController';
+import type { GridSpanCommands, resolveSpanRow } from '../commands/GridSpanCommands';
+import type { SpanCellBinding } from '../../rendering/SpanCellBinding';
 import type {
     prepareGridHierarchy,
     prepareGridHierarchyExpansion,
@@ -70,7 +72,15 @@ export interface GridGroupingFeature {
     readonly prepareTreeTransactions: typeof prepareTreeTransactions;
 }
 
+/** Cell spans: the span owner, its row resolver and the renderer binding of spanned cells. */
+export interface GridSpansFeature {
+    readonly GridSpanCommands: typeof GridSpanCommands;
+    readonly resolveSpanRow: typeof resolveSpanRow;
+    readonly SpanCellBinding: typeof SpanCellBinding;
+}
+
 export interface GridFeatures {
+    readonly spans?: GridSpansFeature;
     readonly grouping?: GridGroupingFeature;
     readonly detail?: GridDetailFeature;
     readonly fullWidth?: GridFullWidthFeature;

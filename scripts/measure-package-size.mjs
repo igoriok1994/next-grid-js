@@ -60,6 +60,10 @@ const SCENARIOS = {
         "import { Grid } from 'next-grid-js/core';\nimport { RemoteModule } from 'next-grid-js/remote';",
         "new Grid({ container: document.getElementById('app'), columnDefs: [], modules: [RemoteModule], rowModelType: 'infinite', datasource: { getRows() {} } });",
     ],
+    'core+spans': [
+        "import { Grid } from 'next-grid-js/core';\nimport { SpansModule } from 'next-grid-js/spans';",
+        `new Grid({ ${BASE}, modules: [SpansModule], cellSpans: [] });`,
+    ],
     full: ["import { Grid } from 'next-grid-js';", `new Grid({ ${BASE} });`],
     'full+core': [
         "import { Grid } from 'next-grid-js';\nimport { Grid as CoreGrid } from 'next-grid-js/core';",
@@ -124,6 +128,7 @@ const COSTS = {
     'grouping module': ['core+grouping', 'core'],
     'pivot module': ['core+pivot', 'core'],
     'remote module': ['core+remote', 'core'],
+    'spans module': ['core+spans', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
     'ru locale': ['core+ru', 'core'],
     'next-grid-react': ['react', 'react-base'],
@@ -189,6 +194,7 @@ const MARKERS = {
         'Reentrant pivot preparation',
         'Remote pivot matching count exceeds source count',
     ],
+    spans: ['Stale or disposed span preparation', 'Unresolved span anchor', 'Missing span anchor'],
     remote: [
         'Cannot use a destroyed/transitioning remote row model',
         'Cannot use a destroyed viewport row model',

@@ -49,3 +49,13 @@ test('remote row models name the remote module', () => {
         });
     assert.deepEqual(install({ rowModelType: undefined }), []);
 });
+
+test('declared cell spans name the spans module', () => {
+    const span = { spanId: 's', anchor: { kind: 'row', rowId: 'a' }, colId: 'a', colSpan: 2 };
+    assert.throws(() => install({ cellSpans: [span] }), {
+        message: 'Grid option "cellSpans" requires SpansModule',
+    });
+    // No declarations need no module.
+    assert.deepEqual(install({ cellSpans: [] }), []);
+    assert.deepEqual(install({ cellSpans: undefined }), []);
+});

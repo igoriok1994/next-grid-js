@@ -27,7 +27,7 @@ import { pinnedRegionAddressKey } from '../model/PinnedRegionAddress.ts';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
 import type { SelectionModel } from '../model/SelectionModel';
 import type { SpanProjection } from '../model/SpanIndex';
-import { SpanCellBinding, type RowBinding } from './SpanCellBinding';
+import type { RowBinding, SpanCellBinding } from './SpanCellBinding';
 import { writeCellText } from './CellText';
 
 export interface RowRenderStats {
@@ -96,6 +96,8 @@ export class RowRenderer<T extends object> {
         private readonly detailContent?: DetailContentLifecycle<T>,
         private readonly promoteCenterRows = true,
         private readonly text: GridText = DEFAULT_GRID_TEXT,
+        /** The spans module's binding; a projection has spans only when it is installed. */
+        private readonly SpanBinding?: typeof SpanCellBinding,
     ) {
         this.loadingText = text.get('cellLoading');
         this.loadErrorText = text.get('cellLoadError');
@@ -585,8 +587,8 @@ export class RowRenderer<T extends object> {
                 } else data = rowModel.getRow(displayIndex);
             }
             const spanBinding =
-                spans && data !== undefined
-                    ? (this.spanBinding ??= new SpanCellBinding(this.columnModel))
+                spans && data !== undefined && this.SpanBinding
+                    ? (this.spanBinding ??= new this.SpanBinding(this.columnModel))
                     : undefined;
             if (spanBinding)
                 spanBinding.prepare(

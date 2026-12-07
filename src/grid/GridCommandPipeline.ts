@@ -35,8 +35,8 @@ import { type ClientRowTransactionCandidate } from '../data/client/ClientRowTran
 import { ColumnModel, type PreparedColumnTransaction } from '../model/ColumnModel.ts';
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from '../model/ColumnLayout.ts';
 import {
-    GridSpanCommands,
     readSpanRowAddress,
+    type GridSpanCommands,
     type PreparedSpanChange,
     type StagedSpanRows,
 } from './commands/GridSpanCommands.ts';
@@ -106,6 +106,7 @@ import type { GridPivotCommands } from './commands/GridPivotCommands';
 import { GridRemotePivotController } from './GridRemotePivotController.ts';
 import type { PivotRuntime } from './GridPivotState';
 import type {
+    GridSpansFeature,
     GridGroupingFeature,
     GridPivotFeature,
     GridRemoteFeature,
@@ -301,6 +302,8 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly remote?: GridRemoteFeature;
     /** Client grouping and tree commands of the grouping module. */
     readonly grouping?: GridGroupingFeature;
+    /** Span owner and resolver of the spans module. */
+    readonly spans?: GridSpansFeature;
     readonly rowHeight?: number;
     readonly rowHeightBounds?: Readonly<import('../types/layout').RowHeightBounds>;
     readonly pinnedRows?: Readonly<{
@@ -505,6 +508,7 @@ export class GridCommandPipeline<T extends object> {
     /** Null without the remote module: then no row model is asynchronous. */
     private readonly datasourceCommands: DatasourceCommands<T> | null;
     private readonly grouping: GridGroupingFeature | null;
+    private readonly spans: GridSpansFeature | null;
     private readonly serverPivotCommands: ServerPivotCommands<T> | null;
     private readonly pivotViewCommands: PivotCommands<T> | null;
     private readonly hierarchyCommands: HierarchyCommands<T> = new HierarchyCommands<T>(
@@ -539,6 +543,7 @@ export class GridCommandPipeline<T extends object> {
             ? new options.remote.DatasourceCommands<T>(this.commandHost)
             : null;
         this.grouping = options.grouping ?? null;
+        this.spans = options.spans ?? null;
         this.fillOptions = normalizeFillOptions(options.fill);
         this.historyOptions = normalizeHistoryOptions(options.history);
         this.rowModel = options.rowModel;
@@ -2620,6 +2625,9 @@ export class GridCommandPipeline<T extends object> {
             },
             get pivotInstalled(): boolean {
                 return pipeline.pivotViewCommands !== null;
+            },
+            get spans(): GridSpansFeature | null {
+                return pipeline.spans;
             },
             requireGrouping: (): GridGroupingFeature => {
                 if (!pipeline.grouping) throw missingGroupingModule();

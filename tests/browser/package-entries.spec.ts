@@ -19,7 +19,8 @@ type Kind =
     | 'fullRemote'
     | 'coreRemote'
     | 'fullGrouping'
-    | 'coreGrouping';
+    | 'coreGrouping'
+    | 'coreSpans';
 
 async function mount(page: Page, kind: Kind): Promise<void> {
     await page.evaluate((kind) => {
@@ -33,6 +34,7 @@ async function mount(page: Page, kind: Kind): Promise<void> {
             GroupingModule,
             PivotModule,
             RemoteModule,
+            SpansModule,
         } = window.nextGridPackage;
         const state = window as unknown as { packageGrid?: { destroy(): void } };
         state.packageGrid?.destroy();
@@ -70,6 +72,10 @@ async function mount(page: Page, kind: Kind): Promise<void> {
                 estimatedHeight: 40,
             },
         };
+        if (kind === 'coreSpans') {
+            state.packageGrid = new CoreGrid<Row>({ ...options, modules: [SpansModule] });
+            return;
+        }
         if (kind === 'fullGrouping' || kind === 'coreGrouping') {
             const groupingOptions = {
                 ...options,
@@ -411,6 +417,33 @@ test('the core entry has no client grouping without GroupingModule', async ({ pa
     });
     expect(message).toBe('Client grouping and tree require GroupingModule');
 });
+
+const SPAN = `{ spanId: 'wide', anchor: { row: grid.getRowAddress(0), colId: 'name' }, rows: [grid.getRowAddress(0)], colIds: ['name', 'amount'] }`;
+
+test('the core entry has no cell spans without SpansModule', async ({ page }) => {
+    await mount(page, 'core');
+    expect(await call(page, 'grid.setCellSpans([])')).toEqual({ ok: true });
+    expect(await call(page, `grid.setCellSpans([${SPAN}])`)).toEqual({
+        ok: false,
+        message: 'Cell spans require SpansModule',
+    });
+    expect(await call(page, 'grid.getCellSpanState().active.length')).toEqual({
+        ok: true,
+        value: 0,
+    });
+});
+
+for (const kind of ['full', 'coreSpans'] as const)
+    test(`${kind === 'full' ? 'the root entry' : 'the core entry with SpansModule'} spans cells`, async ({
+        page,
+    }) => {
+        await mount(page, kind);
+        expect(await call(page, `grid.setCellSpans([${SPAN}])`)).toEqual({ ok: true });
+        expect(await call(page, 'grid.getCellSpanState().active.length')).toEqual({
+            ok: true,
+            value: 1,
+        });
+    });
 
 for (const kind of ['fullGrouping', 'coreGrouping'] as const)
     test(`${kind === 'fullGrouping' ? 'the root entry' : 'the core entry with GroupingModule'} groups client rows`, async ({

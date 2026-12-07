@@ -13,6 +13,7 @@ import { getPivotColumnId, getPivotSchemaKey } from '../src/data/pivot/PivotKey.
 import type { GridState, PivotOptions, RemoteRowsRequest, RemoteRowsResult } from '../src/types';
 import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
 import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
+import { SPANS_FEATURE } from './fixtures/spansFeature.ts';
 
 test('pending intents keep failure metadata, supersede retired generations and retry the same intent', () => {
     const controller = new GridRemotePivotController<string>(() => {});
@@ -119,6 +120,7 @@ function harness(
     const pivotEvents: GridState['pivot'][] = [];
     events.addEventListener('pivotChanged', ({ state }) => pivotEvents.push(state.pivot));
     const pipeline = new GridCommandPipeline<Row>({
+        spans: SPANS_FEATURE,
         remote: REMOTE_FEATURE,
         pivot: PIVOT_FEATURE,
         rowModel: rows,

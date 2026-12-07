@@ -591,6 +591,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 : undefined,
             promoteCenterRows,
             this.text,
+            features.spans?.SpanCellBinding,
         );
         this.rowHover = new RowHoverController(this.dom.gridRoot, this.rowRenderer.getActiveRows());
         this.footerRenderer = new FooterRenderer(
@@ -636,6 +637,7 @@ export class Grid<T extends object> implements GridApi<T> {
             pivot: features.pivot,
             remote: features.remote,
             grouping: features.grouping,
+            spans: features.spans,
         });
         this.columnMenuController =
             normalized.columnMenu === false

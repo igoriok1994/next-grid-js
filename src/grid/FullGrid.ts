@@ -8,6 +8,7 @@ import { FullWidthModule } from '../modules/full-width/FullWidthModule.ts';
 import { GroupingModule } from '../modules/grouping/GroupingModule.ts';
 import { PivotModule } from '../modules/pivot/PivotModule.ts';
 import { RemoteModule } from '../modules/remote/RemoteModule.ts';
+import { SpansModule } from '../modules/spans/SpansModule.ts';
 
 /**
  * The grid of `next-grid-js`: the core grid with every module. It adds modules only; behavior,
@@ -20,6 +21,7 @@ export class Grid<T extends object> extends CoreGrid<T> {
         GroupingModule,
         PivotModule,
         RemoteModule,
+        SpansModule,
         ClipboardModule,
         ExportModule,
     ]);

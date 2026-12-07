@@ -9,6 +9,7 @@ import { FullWidthModule } from 'next-grid-js/full-width';
 import { GroupingModule } from 'next-grid-js/grouping';
 import { PivotModule } from 'next-grid-js/pivot';
 import { RemoteModule } from 'next-grid-js/remote';
+import { SpansModule } from 'next-grid-js/spans';
 import { ru } from 'next-grid-js/locale/ru';
 import { en, type GridLocaleText } from 'next-grid-js';
 
@@ -30,6 +31,7 @@ export const core: CoreGrid<Row> = new CoreGrid<Row>({
         GroupingModule,
         PivotModule,
         RemoteModule,
+        SpansModule,
     ],
     clipboard: {},
     dataExport: { formats: 'csv' },

@@ -12,6 +12,7 @@ if (process.features.require_module) {
     const { GroupingModule } = require('next-grid-js/grouping');
     const { PivotModule } = require('next-grid-js/pivot');
     const { RemoteModule } = require('next-grid-js/remote');
+    const { SpansModule } = require('next-grid-js/spans');
     assert.equal(typeof require('next-grid-js/core').Grid, 'function');
     assert.equal(ExportModule.moduleName, 'export');
     assert.equal(ClipboardModule.moduleName, 'clipboard');
@@ -20,6 +21,7 @@ if (process.features.require_module) {
     assert.equal(GroupingModule.moduleName, 'grouping');
     assert.equal(PivotModule.moduleName, 'pivot');
     assert.equal(RemoteModule.moduleName, 'remote');
+    assert.equal(SpansModule.moduleName, 'spans');
     console.log('CommonJS load: ok (UMD root, subpaths through require(esm))');
 } else {
     console.log('CommonJS load: ok (UMD root; this Node cannot require ES subpaths)');

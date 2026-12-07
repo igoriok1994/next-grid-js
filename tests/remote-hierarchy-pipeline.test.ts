@@ -15,6 +15,7 @@ import type { GridEventType, GridEventMap } from '../src/types';
 import { resolveOverlayState } from '../src/rendering/OverlayModel.ts';
 import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
 import { GROUPING_FEATURE } from './fixtures/groupingFeature.ts';
+import { SPANS_FEATURE } from './fixtures/spansFeature.ts';
 interface Row {
     id: string;
     region: string;
@@ -120,6 +121,7 @@ function harness(
             events.push(event);
         });
     const pipeline = new GridCommandPipeline<Row>({
+        spans: SPANS_FEATURE,
         grouping: options.withoutGrouping ? undefined : GROUPING_FEATURE,
         remote: REMOTE_FEATURE,
         rowModel: rows,
