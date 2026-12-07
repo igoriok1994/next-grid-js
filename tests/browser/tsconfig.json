@@ -16,6 +16,8 @@
             "next-grid-js/core": ["../../src/core.ts"],
             "next-grid-js/clipboard": ["../../src/clipboard.ts"],
             "next-grid-js/export": ["../../src/export.ts"],
+            "next-grid-js/detail": ["../../src/detail.ts"],
+            "next-grid-js/full-width": ["../../src/full-width.ts"],
             "next-grid-js/locale/ru": ["../../src/locale/ru.ts"],
             "next-grid-angular": ["../../packages/next-grid-angular/src/index.ts"]
         }

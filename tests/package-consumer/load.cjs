@@ -7,9 +7,13 @@ assert.equal(typeof root.Grid, 'function');
 if (process.features.require_module) {
     const { ExportModule } = require('next-grid-js/export');
     const { ClipboardModule } = require('next-grid-js/clipboard');
+    const { DetailModule } = require('next-grid-js/detail');
+    const { FullWidthModule } = require('next-grid-js/full-width');
     assert.equal(typeof require('next-grid-js/core').Grid, 'function');
     assert.equal(ExportModule.moduleName, 'export');
     assert.equal(ClipboardModule.moduleName, 'clipboard');
+    assert.equal(DetailModule.moduleName, 'detail');
+    assert.equal(FullWidthModule.moduleName, 'full-width');
     console.log('CommonJS load: ok (UMD root, subpaths through require(esm))');
 } else {
     console.log('CommonJS load: ok (UMD root; this Node cannot require ES subpaths)');

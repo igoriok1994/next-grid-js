@@ -40,6 +40,14 @@ const SCENARIOS = {
         "import { Grid } from 'next-grid-js/core';\nimport { ExportModule } from 'next-grid-js/export';",
         `new Grid({ ${BASE}, modules: [ExportModule], dataExport: { formats: 'xlsx' } });`,
     ],
+    'core+detail': [
+        "import { Grid } from 'next-grid-js/core';\nimport { DetailModule } from 'next-grid-js/detail';",
+        `new Grid({ ${BASE}, modules: [DetailModule], detail: { isMaster: () => true, renderer: () => ({ element: document.createElement('div'), destroy() {} }) } });`,
+    ],
+    'core+full-width': [
+        "import { Grid } from 'next-grid-js/core';\nimport { FullWidthModule } from 'next-grid-js/full-width';",
+        `new Grid({ ${BASE}, modules: [FullWidthModule], getFullWidth: () => false, fullWidthRenderer: () => ({ element: document.createElement('div'), destroy() {} }) });`,
+    ],
     full: ["import { Grid } from 'next-grid-js';", `new Grid({ ${BASE} });`],
     'full+core': [
         "import { Grid } from 'next-grid-js';\nimport { Grid as CoreGrid } from 'next-grid-js/core';",
@@ -99,6 +107,8 @@ Object.assign(SCENARIOS, {
 /** Costs: the entry chunk of a scenario minus that of its baseline. */
 const COSTS = {
     'export module': ['core+export', 'core'],
+    'detail module': ['core+detail', 'core'],
+    'full-width module': ['core+full-width', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
     'ru locale': ['core+ru', 'core'],
     'next-grid-react': ['react', 'react-base'],
@@ -134,6 +144,16 @@ const MARKERS = {
     // Code of the module only: since Phase 9 WP4 its English texts live in the core dictionary.
     clipboard: ['grid-clipboard-status', 'grid-cell-pasted', 'Native clipboard data unavailable'],
     export: ['grid-export-button', 'Grid dataExport formats', 'The rows changed during the export'],
+    detail: [
+        'Detail isMaster must return a boolean',
+        'Detail update must be synchronous',
+        'Unknown or unavailable detail master',
+    ],
+    'full-width': [
+        'Full-width update must be synchronous',
+        'Full-width factories must return synchronous content',
+        'Full-width factory must return a fresh owned instance',
+    ],
 };
 
 function run(command, args, cwd) {

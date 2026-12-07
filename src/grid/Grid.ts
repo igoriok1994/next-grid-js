@@ -129,7 +129,6 @@ import { PinnedInputController } from './PinnedInputController';
 import { normalizeGridOptions, normalizeTheme } from './GridOptionsModel';
 import { GridStateModel } from './GridStateModel';
 import { EMPTY_DETAIL_STATE } from './GridStateV5.ts';
-import type { GridModule } from '../types/modules.ts';
 import { prepareTreeInput } from '../data/hierarchy/TreeIngestion';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
@@ -152,15 +151,12 @@ import type { GridDetailController } from './GridDetailController';
 import type { GridDetailRowsController, DetailProjection } from './GridDetailRowsController';
 import type { DataRowHeightParams } from '../types/layout';
 import type { GridFeatures } from './modules/GridFeatures.ts';
-import { DetailModule } from '../modules/detail/DetailModule.ts';
-import { FullWidthModule } from '../modules/full-width/FullWidthModule.ts';
 import { GridFocusController } from './GridFocusController';
 import { RowHoverController } from './RowHoverController';
 import { GridEditController } from './GridEditController.ts';
 import { GridTransactionQueue } from './GridTransactionQueue.ts';
 import type { DataExportFormat, DataExportRequest, DataExportResultFor } from '../types/export.ts';
 import {
-    DEFAULT_GRID_MODULES,
     installGridModules,
     type GridBodyMenuContribution,
     type GridClipboardApi,
@@ -195,11 +191,6 @@ type GridModuleHost<T extends object> = GridBootstrapHost<T> &
     GridFocusVisibilityHost<T>;
 
 export class Grid<T extends object> implements GridApi<T> {
-    /** Modules of the core grid itself; a subclass, such as the root `Grid`, lists its own. */
-    static readonly [DEFAULT_GRID_MODULES]: readonly GridModule[] = Object.freeze([
-        DetailModule,
-        FullWidthModule,
-    ]);
     private readonly container: HTMLElement;
     private readonly dom: ReturnType<typeof DomBuilder.build>;
     private readonly columnModel: ColumnModel<T>;

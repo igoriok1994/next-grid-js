@@ -7,9 +7,6 @@ import { expect, test, type Page } from '@playwright/test';
 
 type Row = { id: string; name: string; amount: number };
 
-/** Modules the core class installs by itself while detail and full-width are still in `./core`. */
-const CORE_DEFAULT_MODULES = ['detail', 'full-width'];
-
 async function setup(page: Page): Promise<void> {
     await page.goto('/interaction-grid.html');
     await page.waitForFunction(() => window.nextGridInteractionFixture?.stats.frames.length > 1);
@@ -189,7 +186,7 @@ test('without ExportModule no export module instance is created', async ({ page 
                 (window as unknown as { moduleGrid: object }).moduleGrid,
             ),
         ),
-    ).toEqual(CORE_DEFAULT_MODULES);
+    ).toEqual([]);
     await mount(page, 'core', 'exportModuleOnly');
     expect(
         await page.evaluate(() =>
@@ -197,7 +194,7 @@ test('without ExportModule no export module instance is created', async ({ page 
                 (window as unknown as { moduleGrid: object }).moduleGrid,
             ),
         ),
-    ).toEqual([...CORE_DEFAULT_MODULES, 'export']);
+    ).toEqual(['export']);
     // Without an active `dataExport` the module adds no footer control or default menu items.
     await expect(page.locator('#grid .grid-export')).toHaveCount(0);
 });
@@ -212,7 +209,7 @@ test('the core class with ExportModule exports, shows the footer control, and de
                 (window as unknown as { moduleGrid: object }).moduleGrid,
             ),
         ),
-    ).toEqual([...CORE_DEFAULT_MODULES, 'export']);
+    ).toEqual(['export']);
     await expect(page.locator('#grid .grid-export-format option')).toHaveText(['CSV', 'JSON']);
     const result = await gridCall<{ ok: boolean; value: { text: string; rowCount: number } }>(
         page,
@@ -248,7 +245,7 @@ test('instances follow the constructor identity contract', async ({ page }) => {
         fullIsCore: true,
         fullIsFull: true,
         coreIsFull: false,
-        fullModules: [...CORE_DEFAULT_MODULES, 'clipboard', 'export'],
+        fullModules: ['detail', 'full-width', 'clipboard', 'export'],
     });
 });
 
@@ -350,7 +347,7 @@ test('the core class with ClipboardModule copies through the API, keys and body 
                 (window as unknown as { moduleGrid: object }).moduleGrid,
             ),
         ),
-    ).toEqual([...CORE_DEFAULT_MODULES, 'clipboard']);
+    ).toEqual(['clipboard']);
     const cell = page.locator(
         '#grid .grid-row[data-row-index="0"] .grid-cell[data-column-id="name"]',
     );

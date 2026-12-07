@@ -5,9 +5,19 @@ import { Grid } from 'next-grid-js';
 import { Grid as CoreGrid } from 'next-grid-js/core';
 import { ClipboardModule } from 'next-grid-js/clipboard';
 import { ExportModule } from 'next-grid-js/export';
+import { DetailModule } from 'next-grid-js/detail';
+import { FullWidthModule } from 'next-grid-js/full-width';
 import { ru } from 'next-grid-js/locale/ru';
 
-const entries = { Grid, CoreGrid, ClipboardModule, ExportModule, ru };
+const entries = {
+    Grid,
+    CoreGrid,
+    ClipboardModule,
+    ExportModule,
+    DetailModule,
+    FullWidthModule,
+    ru,
+};
 declare global {
     interface Window {
         nextGridPackage: typeof entries;
