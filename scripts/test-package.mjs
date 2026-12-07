@@ -216,7 +216,9 @@ for (const name of ADAPTERS) {
 const installed = join(consumer, 'node_modules', 'next-grid-js');
 const documents = [
     'README.md',
-    ...readdirSync(join(installed, 'docs')).map((name) => join('docs', name)),
+    ...readdirSync(join(installed, 'docs'))
+        .filter((name) => name.endsWith('.md'))
+        .map((name) => join('docs', name)),
 ];
 const broken = [];
 for (const document of documents) {
