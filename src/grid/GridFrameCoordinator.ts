@@ -26,7 +26,7 @@ import {
     type FullWidthRowDescriptor,
     type ContentMetricSnapshot,
 } from './GridRowContentController.ts';
-import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
+import { isClientHierarchy } from '../data/hierarchy/ClientHierarchyKind.ts';
 import { LayoutCapacityError } from '../rendering/LayoutCapacity.ts';
 import { RowHeightPreparationError } from './GridSourceHeightController.ts';
 import { DETAIL_DEMAND_CAPACITY } from './DetailState.ts';
@@ -975,9 +975,7 @@ export class GridFrameCoordinator<T extends object> {
             const view = candidate.heightHierarchy ?? this.host.commandPipeline.getHierarchyView();
             const pinnedRows = this.host.commandPipeline.runDatasourceCallback(() =>
                 this.host.commandPipeline.preparePinnedRowsPresentation(
-                    view instanceof ClientHierarchy || isRemoteHierarchyView(view)
-                        ? view
-                        : undefined,
+                    isClientHierarchy(view) || isRemoteHierarchyView(view) ? view : undefined,
                     candidate.retainPinnedHeights,
                 ),
             );

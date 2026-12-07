@@ -1,6 +1,6 @@
 import type { GridCommandPipeline } from '../GridCommandPipeline';
 import type { GridEventSource } from '../../types.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import type { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy';
 import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import type { PreparedPresentation } from '../GridCommandContext';
 

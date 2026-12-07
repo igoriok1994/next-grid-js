@@ -105,7 +105,12 @@ import { phase8StateSnapshot } from './GridStateV5.ts';
 import type { GridPivotCommands } from './commands/GridPivotCommands';
 import { GridRemotePivotController } from './GridRemotePivotController.ts';
 import type { PivotRuntime } from './GridPivotState';
-import type { GridPivotFeature, GridRemoteFeature } from './modules/GridFeatures';
+import type {
+    GridGroupingFeature,
+    GridPivotFeature,
+    GridRemoteFeature,
+} from './modules/GridFeatures';
+import { missingGroupingModule } from './GroupingAbsence.ts';
 import { NO_PIVOT, missingPivotModule } from './PivotAbsence.ts';
 import { missingRemoteModule } from './RemoteAbsence.ts';
 import type {
@@ -151,7 +156,8 @@ import type { FillOptions, FillRange } from '../types.ts';
 import { normalizeFillOptions, type FillSelection } from '../data/client/CellFill.ts';
 import type { ClipboardTargetContext } from '../data/clipboard/ClipboardTargets.ts';
 import { HierarchyStateModel } from '../data/hierarchy/HierarchyStateModel.ts';
-import { ClientHierarchy, type ClientHierarchyInput } from '../data/hierarchy/ClientHierarchy.ts';
+import type { ClientHierarchy, ClientHierarchyInput } from '../data/hierarchy/ClientHierarchy';
+import { isClientHierarchy } from '../data/hierarchy/ClientHierarchyKind.ts';
 import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
 import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
 import type { RemoteRowModel } from '../model/RemoteRowModel';
@@ -293,6 +299,8 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly pivot?: GridPivotFeature;
     /** Remote row model classes of the remote module. */
     readonly remote?: GridRemoteFeature;
+    /** Client grouping and tree commands of the grouping module. */
+    readonly grouping?: GridGroupingFeature;
     readonly rowHeight?: number;
     readonly rowHeightBounds?: Readonly<import('../types/layout').RowHeightBounds>;
     readonly pinnedRows?: Readonly<{
@@ -496,6 +504,7 @@ export class GridCommandPipeline<T extends object> {
     private readonly dataCommands: DataCommands<T> = new DataCommands<T>(this.commandHost);
     /** Null without the remote module: then no row model is asynchronous. */
     private readonly datasourceCommands: DatasourceCommands<T> | null;
+    private readonly grouping: GridGroupingFeature | null;
     private readonly serverPivotCommands: ServerPivotCommands<T> | null;
     private readonly pivotViewCommands: PivotCommands<T> | null;
     private readonly hierarchyCommands: HierarchyCommands<T> = new HierarchyCommands<T>(
@@ -529,6 +538,7 @@ export class GridCommandPipeline<T extends object> {
         this.datasourceCommands = options.remote
             ? new options.remote.DatasourceCommands<T>(this.commandHost)
             : null;
+        this.grouping = options.grouping ?? null;
         this.fillOptions = normalizeFillOptions(options.fill);
         this.historyOptions = normalizeHistoryOptions(options.history);
         this.rowModel = options.rowModel;
@@ -1781,7 +1791,7 @@ export class GridCommandPipeline<T extends object> {
         this.hierarchyCommands.clearRemoteReadView();
         this.historyModel?.destroy();
         this.historyModel = null;
-        if (this.hierarchy instanceof ClientHierarchy) this.hierarchy.destroy();
+        if (isClientHierarchy(this.hierarchy)) this.hierarchy.destroy();
         this.hierarchy = null;
         this.navigationCommands.focusHierarchy = null;
         this.navigationCommands.focusAddress = null;
@@ -2610,6 +2620,10 @@ export class GridCommandPipeline<T extends object> {
             },
             get pivotInstalled(): boolean {
                 return pipeline.pivotViewCommands !== null;
+            },
+            requireGrouping: (): GridGroupingFeature => {
+                if (!pipeline.grouping) throw missingGroupingModule();
+                return pipeline.grouping;
             },
             get remotePivotStatusDirty(): GridCommandPipeline<T>['remotePivotStatusDirty'] {
                 return pipeline.remotePivotStatusDirty;

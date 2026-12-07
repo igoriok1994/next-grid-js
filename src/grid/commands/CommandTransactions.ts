@@ -16,7 +16,7 @@ import type {
 } from '../../types.ts';
 import type { PivotResultView } from '../../data/pivot/PivotResultView';
 import { hierarchyStatesEqual } from '../../data/hierarchy/HierarchyStateModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import type { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
 import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import type {

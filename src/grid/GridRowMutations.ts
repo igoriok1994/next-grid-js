@@ -17,12 +17,11 @@ import {
     prepareClientRowTransactions,
     type ClientRowTransactionCandidate,
 } from '../data/client/ClientRowTransactions.ts';
-import {
-    prepareTreeTransaction,
-    prepareTreeReplay,
-    type PreparedTreeInventory,
-    type PreparedTreeTransaction,
-} from '../data/hierarchy/TreeIngestion.ts';
+import type {
+    PreparedTreeInventory,
+    PreparedTreeTransaction,
+} from '../data/hierarchy/TreeIngestion';
+import type { GridGroupingFeature } from './modules/GridFeatures';
 import { prepareFillPlan, type FillSelection } from '../data/client/CellFill.ts';
 import {
     prepareClipboardTargets,
@@ -39,6 +38,8 @@ export interface HistoryMutationInput<T extends object> extends MutationGuards {
     readonly identity: RowIdentityModel<T>;
     readonly replay: Readonly<HistoryReplay<RowHistoryEntry<T>>>;
     readonly inventory: Readonly<PreparedTreeInventory<T>> | undefined;
+    /** Tree ingestion of the grouping module; called only with an inventory. */
+    readonly requireGrouping: () => GridGroupingFeature;
     readonly runValue: <R>(work: () => R) => R;
 }
 
@@ -54,6 +55,8 @@ export interface OwnedCellMutationInput<T extends object> extends MutationGuards
     readonly updates: readonly Readonly<RowDataUpdate<T>>[];
     readonly changes: readonly Readonly<CellValueChangeRecord>[];
     readonly inventory: Readonly<PreparedTreeInventory<T>> | undefined;
+    /** Tree ingestion of the grouping module; called only with an inventory. */
+    readonly requireGrouping: () => GridGroupingFeature;
 }
 
 export interface PreparedOwnedCellMutation<T extends object> {
@@ -109,7 +112,9 @@ export function prepareHistoryMutation<T extends object>(
             const inverseEdges =
                 direction === 'undo' ? metadata.forwardEdges : metadata.inverseEdges;
             const inventory = input.runValue(() =>
-                prepareTreeReplay(input.inventory!, candidate, forwardEdges),
+                input
+                    .requireGrouping()
+                    .prepareTreeReplay(input.inventory!, candidate, forwardEdges),
             );
             tree = Object.freeze({
                 kind: 'changed',
@@ -153,7 +158,9 @@ export function prepareOwnedCellMutation<T extends object>(
     let tree: Readonly<PreparedTreeTransaction<T>> | undefined;
     const candidate = input.runIdentity(() => {
         if (input.inventory) {
-            tree = prepareTreeTransaction(input.inventory, { update: input.updates }, identity);
+            tree = input
+                .requireGrouping()
+                .prepareTreeTransaction(input.inventory, { update: input.updates }, identity);
             return tree.source;
         }
         return prepareClientRowTransaction(previous, identity, { update: input.updates });

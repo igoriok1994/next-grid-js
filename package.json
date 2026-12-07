@@ -66,6 +66,10 @@
             "types": "./dist/full-width.d.ts",
             "default": "./dist/full-width.js"
         },
+        "./grouping": {
+            "types": "./dist/grouping.d.ts",
+            "default": "./dist/grouping.js"
+        },
         "./pivot": {
             "types": "./dist/pivot.d.ts",
             "default": "./dist/pivot.js"
@@ -97,6 +101,9 @@
             ],
             "full-width": [
                 "./dist/full-width.d.ts"
+            ],
+            "grouping": [
+                "./dist/grouping.d.ts"
             ],
             "pivot": [
                 "./dist/pivot.d.ts"

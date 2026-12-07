@@ -1,4 +1,5 @@
 import type { RowGeometryCommands } from './RowGeometryCommands';
+import type { GridGroupingFeature } from '../modules/GridFeatures';
 import type { CommandTransactions } from './CommandTransactions';
 import type { PinnedRowCommands } from './PinnedRowCommands';
 import type { CellSpanCommands } from './CellSpanCommands';
@@ -31,14 +32,11 @@ import {
     HierarchyStateModel,
     hierarchyStatesEqual,
 } from '../../data/hierarchy/HierarchyStateModel.ts';
-import {
-    ClientHierarchy,
-    prepareClientHierarchyHeightReset,
-} from '../../data/hierarchy/ClientHierarchy.ts';
+import { type ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
 import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import { hierarchyFullWidthKinds } from '../GridHierarchyHeightController.ts';
-import { prepareTreeInput, prepareTreeRefresh } from '../../data/hierarchy/TreeIngestion.ts';
 import {
     FLAT_HIERARCHY_STATE,
     normalizeHierarchyOptions,
@@ -46,8 +44,6 @@ import {
     type NormalizedHierarchyOptions,
 } from '../../data/hierarchy/HierarchyNormalization.ts';
 import {
-    prepareGridHierarchy,
-    prepareGridHierarchyExpansion,
     prepareRemoteHierarchyExpansion,
     prepareRemoteHierarchyInitialization,
     prepareRemoteHierarchyConfiguration,
@@ -70,6 +66,8 @@ type Pipeline<T extends object> = GridCommandPipeline<T>;
 
 /** Narrow pipeline state and operations used by HierarchyCommands; the pipeline remains their owner. */
 export interface HierarchyCommandsHost<T extends object> {
+    /** The grouping module, or `missingGroupingModule` without it. */
+    requireGrouping(): GridGroupingFeature;
     readonly acceptSpanChange: CellSpanCommands<T>['acceptSpanChange'];
     readonly applyStatePatch: Pipeline<T>['applyStatePatch'];
     readonly assertCanMutate: Pipeline<T>['assertCanMutate'];
@@ -166,7 +164,7 @@ export class HierarchyCommands<T extends object> {
                       },
                       state,
                   )
-                : prepareGridHierarchy(
+                : this.host.requireGrouping().prepareGridHierarchy(
                       {
                           rowModel: this.host.rowModel as ClientSideRowModel<T>,
                           identity,
@@ -209,7 +207,7 @@ export class HierarchyCommands<T extends object> {
                 view.counts.sourceRows,
                 undefined,
                 undefined,
-                view.hierarchy instanceof ClientHierarchy || isRemoteHierarchyView(view.hierarchy)
+                isClientHierarchy(view.hierarchy) || isRemoteHierarchyView(view.hierarchy)
                     ? view.hierarchy
                     : undefined,
             );
@@ -274,7 +272,7 @@ export class HierarchyCommands<T extends object> {
     ): Readonly<PreparedPresentation<T>> | undefined {
         if (
             !this.host.hooks.getFullWidthAddress ||
-            (!(view instanceof ClientHierarchy) && !isRemoteHierarchyView(view))
+            (!isClientHierarchy(view) && !isRemoteHierarchyView(view))
         )
             return undefined;
         const counts = view.getCounts();
@@ -314,7 +312,7 @@ export class HierarchyCommands<T extends object> {
 
     getClientHierarchy(): ClientHierarchy<T> | null {
         if (this.host.getPivotView()) return null;
-        return this.host.hierarchy instanceof ClientHierarchy ? this.host.hierarchy : null;
+        return isClientHierarchy(this.host.hierarchy) ? this.host.hierarchy : null;
     }
 
     prepareHierarchyHeightReset(
@@ -327,11 +325,10 @@ export class HierarchyCommands<T extends object> {
         commit: () => void;
         dispose: () => void;
     } | null {
-        const current =
-            this.host.hierarchy instanceof ClientHierarchy
-                ? this.host.hierarchy
-                : this.getHierarchyView();
-        if (!(current instanceof ClientHierarchy) && !isRemoteHierarchyView(current)) return null;
+        const current = isClientHierarchy(this.host.hierarchy)
+            ? this.host.hierarchy
+            : this.getHierarchyView();
+        if (!isClientHierarchy(current) && !isRemoteHierarchyView(current)) return null;
         const handles =
             addresses === undefined
                 ? undefined
@@ -371,7 +368,9 @@ export class HierarchyCommands<T extends object> {
                 dispose: (): void => {},
             };
         return this.host.runValueProcessing(() => {
-            const change = prepareClientHierarchyHeightReset(current, handles);
+            const change = this.host
+                .requireGrouping()
+                .prepareClientHierarchyHeightReset(current, handles);
             const version = this.host.transactionVersion;
             return {
                 view: change.hierarchy,
@@ -457,13 +456,15 @@ export class HierarchyCommands<T extends object> {
         handle: number | null,
         expanded: boolean,
     ): Readonly<PreparedGridHierarchy<T, HierarchyAddressView<T>>> | null {
-        if (this.host.hierarchy instanceof ClientHierarchy)
-            return prepareGridHierarchyExpansion(
-                this.host.hierarchy,
-                this.host.hierarchyState!,
-                handle,
-                expanded,
-            );
+        if (isClientHierarchy(this.host.hierarchy))
+            return this.host
+                .requireGrouping()
+                .prepareGridHierarchyExpansion(
+                    this.host.hierarchy,
+                    this.host.hierarchyState!,
+                    handle,
+                    expanded,
+                );
         const rows = this.host.rowModel;
         if (!isRemoteRowModel(rows) || !this.host.hierarchyRuntime)
             throw new Error('Expansion requires an indexed row strategy');
@@ -678,6 +679,7 @@ export class HierarchyCommands<T extends object> {
         }
         if (!(previous instanceof ClientSideRowModel))
             throw new Error('Hierarchy requires owned client rows');
+        this.host.requireGrouping();
         let model = previous;
         let identity = this.host.getIdentityModel();
         let tree = this.host.treeInventory;
@@ -708,7 +710,7 @@ export class HierarchyCommands<T extends object> {
                     ) {
                         resetHistory = true;
                         tree = this.host.runValueProcessing(() =>
-                            prepareTreeRefresh(
+                            this.host.requireGrouping().prepareTreeRefresh(
                                 Object.freeze({
                                     ...tree!,
                                     options: Object.freeze({ ...tree!.options, treeData: adapter }),
@@ -720,15 +722,17 @@ export class HierarchyCommands<T extends object> {
                 } else {
                     resetHistory = true;
                     const prepared = this.host.runValueProcessing(() =>
-                        prepareTreeInput(
-                            Object.freeze(
-                                Array.from(
-                                    { length: previous.getSourceRowCount() },
-                                    (_, index) => previous.getSourceRow(index)!,
+                        this.host
+                            .requireGrouping()
+                            .prepareTreeInput(
+                                Object.freeze(
+                                    Array.from(
+                                        { length: previous.getSourceRowCount() },
+                                        (_, index) => previous.getSourceRow(index)!,
+                                    ),
                                 ),
+                                { treeData: adapter, identity: this.host.identityConfig },
                             ),
-                            { treeData: adapter, identity: this.host.identityConfig },
-                        ),
                     );
                     const sameRows =
                         prepared.sourceRows.length === previous.getSourceRowCount() &&
@@ -747,7 +751,7 @@ export class HierarchyCommands<T extends object> {
                 }
             }
             const command = this.host.runValueProcessing(() =>
-                prepareGridHierarchy(
+                this.host.requireGrouping().prepareGridHierarchy(
                     {
                         rowModel: model,
                         identity,
@@ -1029,7 +1033,7 @@ export class HierarchyCommands<T extends object> {
                 !hierarchyRuntimesEqual(this.host.hierarchyRuntime!, runtime) ||
                 view.index !== current.getIndex() ||
                 view.aggregates !==
-                    (current instanceof ClientHierarchy ? current.getAggregates() : undefined) ||
+                    (isClientHierarchy(current) ? current.getAggregates() : undefined) ||
                 !paginationStatesEqual(current.getPagination(), view.pagination);
             const authoredChanged = !hierarchyStatesEqual(
                 view.hierarchy.getState(),
@@ -1057,7 +1061,7 @@ export class HierarchyCommands<T extends object> {
                 view.counts.sourceRows,
                 undefined,
                 undefined,
-                view.hierarchy instanceof ClientHierarchy || isRemoteHierarchyView(view.hierarchy)
+                isClientHierarchy(view.hierarchy) || isRemoteHierarchyView(view.hierarchy)
                     ? view.hierarchy
                     : undefined,
                 undefined,
@@ -1154,7 +1158,7 @@ export class HierarchyCommands<T extends object> {
                 this.host.savedEmptySelection = null;
             }
             settled = true;
-            if (current instanceof ClientHierarchy) current.destroy();
+            if (isClientHierarchy(current)) current.destroy();
             if (mutation) {
                 this.host.replaceRowModel(mutation.candidate.rowModel);
                 this.host.commitIdentity(mutation.candidate.identity);

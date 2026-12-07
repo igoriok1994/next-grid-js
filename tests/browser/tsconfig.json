@@ -19,6 +19,7 @@
             "next-grid-js/detail": ["../../src/detail.ts"],
             "next-grid-js/full-width": ["../../src/full-width.ts"],
             "next-grid-js/pivot": ["../../src/pivot.ts"],
+            "next-grid-js/grouping": ["../../src/grouping.ts"],
             "next-grid-js/remote": ["../../src/remote.ts"],
             "next-grid-js/locale/ru": ["../../src/locale/ru.ts"],
             "next-grid-angular": ["../../packages/next-grid-angular/src/index.ts"]

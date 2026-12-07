@@ -7,6 +7,7 @@ import { ClipboardModule } from 'next-grid-js/clipboard';
 import { ExportModule } from 'next-grid-js/export';
 import { DetailModule } from 'next-grid-js/detail';
 import { FullWidthModule } from 'next-grid-js/full-width';
+import { GroupingModule } from 'next-grid-js/grouping';
 import { PivotModule } from 'next-grid-js/pivot';
 import { RemoteModule } from 'next-grid-js/remote';
 import { ru } from 'next-grid-js/locale/ru';
@@ -18,6 +19,7 @@ const entries = {
     ExportModule,
     DetailModule,
     FullWidthModule,
+    GroupingModule,
     PivotModule,
     RemoteModule,
     ru,

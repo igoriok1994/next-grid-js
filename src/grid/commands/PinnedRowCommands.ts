@@ -1,4 +1,5 @@
 import type { CommandTransactions } from './CommandTransactions';
+import type { GridGroupingFeature } from '../modules/GridFeatures';
 import type { GridCommandPipeline } from '../GridCommandPipeline';
 import type { GridEventSource } from '../../types.ts';
 import {
@@ -14,12 +15,9 @@ import {
 } from '../../model/PinnedRegionAddress.ts';
 import { isPinnedRowReachable } from '../../rendering/PinnedRowsWindow.ts';
 import type { PinnedRowBudget } from '../../model/PinnedRowModel';
-import {
-    ClientHierarchy,
-    type ClientHierarchyInput,
-} from '../../data/hierarchy/ClientHierarchy.ts';
+import type { ClientHierarchy, ClientHierarchyInput } from '../../data/hierarchy/ClientHierarchy';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
 import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
-import { prepareGridHierarchyPinnedTotals } from './GridHierarchyCommands.ts';
 import { EMPTY_PIN_PROJECTION } from './GridCommandSupport.ts';
 import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
@@ -27,6 +25,8 @@ type Pipeline<T extends object> = GridCommandPipeline<T>;
 
 /** Narrow pipeline state and operations used by PinnedRowCommands; the pipeline remains their owner. */
 export interface PinnedRowCommandsHost<T extends object> {
+    /** The grouping module, or `missingGroupingModule` without it. */
+    requireGrouping(): GridGroupingFeature;
     readonly assertCanMutate: Pipeline<T>['assertCanMutate'];
     readonly columnCommands: Pipeline<T>['columnCommands'];
     readonly finishMutation: CommandTransactions<T>['finishMutation'];
@@ -186,14 +186,16 @@ export class PinnedRowCommands<T extends object> {
                 return;
             }
             const current = this.host.getHierarchyView();
-            if (current instanceof ClientHierarchy) {
+            if (isClientHierarchy(current)) {
                 const options = this.pinnedHierarchyOptions()!;
                 const command = this.host.runValueProcessing(() =>
-                    prepareGridHierarchyPinnedTotals(
-                        current,
-                        this.host.pendingPins!.totals,
-                        options.pinnedSuppliedCounts!,
-                    ),
+                    this.host
+                        .requireGrouping()
+                        .prepareGridHierarchyPinnedTotals(
+                            current,
+                            this.host.pendingPins!.totals,
+                            options.pinnedSuppliedCounts!,
+                        ),
                 );
                 this.host.hierarchyCommands.commitHierarchyView(command, source);
             } else if (isRemoteHierarchyView(current)) {

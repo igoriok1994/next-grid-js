@@ -22,7 +22,7 @@ import {
 import type { OwnedRowModel } from '../../model/RowModel.ts';
 import { RowIdentityModel } from '../../model/RowIdentityModel.ts';
 import { CellEligibilityError, type SelectionChange } from '../../model/SelectionModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
 import type { GridPresentationCandidate } from '../GridCommandContext';
 import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
@@ -100,7 +100,7 @@ export class CellSpanCommands<T extends object> {
             undefined,
             undefined,
             undefined,
-            hierarchy instanceof ClientHierarchy || isRemoteHierarchyView(hierarchy)
+            isClientHierarchy(hierarchy) || isRemoteHierarchyView(hierarchy)
                 ? hierarchy
                 : undefined,
             undefined,

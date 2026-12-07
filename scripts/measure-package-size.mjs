@@ -48,6 +48,10 @@ const SCENARIOS = {
         "import { Grid } from 'next-grid-js/core';\nimport { FullWidthModule } from 'next-grid-js/full-width';",
         `new Grid({ ${BASE}, modules: [FullWidthModule], getFullWidth: () => false, fullWidthRenderer: () => ({ element: document.createElement('div'), destroy() {} }) });`,
     ],
+    'core+grouping': [
+        "import { Grid } from 'next-grid-js/core';\nimport { GroupingModule } from 'next-grid-js/grouping';",
+        `new Grid({ ${BASE}, modules: [GroupingModule], rowGrouping: { columns: ['a'] } });`,
+    ],
     'core+pivot': [
         "import { Grid } from 'next-grid-js/core';\nimport { PivotModule } from 'next-grid-js/pivot';",
         `new Grid({ ${BASE}, modules: [PivotModule], pivot: { rowGroupColumns: [], pivotColumns: ['a'], measures: [{ measureId: 'n', colId: 'a', aggFunc: 'count' }] } });`,
@@ -117,6 +121,7 @@ const COSTS = {
     'export module': ['core+export', 'core'],
     'detail module': ['core+detail', 'core'],
     'full-width module': ['core+full-width', 'core'],
+    'grouping module': ['core+grouping', 'core'],
     'pivot module': ['core+pivot', 'core'],
     'remote module': ['core+remote', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
@@ -170,6 +175,11 @@ const MARKERS = {
         'Full-width update must be synchronous',
         'Full-width factories must return synchronous content',
         'Full-width factory must return a fresh owned instance',
+    ],
+    grouping: [
+        'Cannot use a destroyed client hierarchy',
+        'Stale or reentrant client hierarchy preparation',
+        'Tree input contains an object cycle',
     ],
     pivot: [
         'Pivot result view is disposed',

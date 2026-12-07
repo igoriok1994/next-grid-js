@@ -5,6 +5,7 @@ import { ExportModule } from 'next-grid-js/export';
 import { ClipboardModule } from 'next-grid-js/clipboard';
 import { DetailModule } from 'next-grid-js/detail';
 import { FullWidthModule } from 'next-grid-js/full-width';
+import { GroupingModule } from 'next-grid-js/grouping';
 import { PivotModule } from 'next-grid-js/pivot';
 import { RemoteModule } from 'next-grid-js/remote';
 import 'next-grid-js/styles.css';
@@ -19,6 +20,7 @@ const core = new CoreGrid({
         ClipboardModule,
         DetailModule,
         FullWidthModule,
+        GroupingModule,
         PivotModule,
         RemoteModule,
     ],

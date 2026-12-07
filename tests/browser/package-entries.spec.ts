@@ -17,7 +17,9 @@ type Kind =
     | 'fullPivot'
     | 'corePivot'
     | 'fullRemote'
-    | 'coreRemote';
+    | 'coreRemote'
+    | 'fullGrouping'
+    | 'coreGrouping';
 
 async function mount(page: Page, kind: Kind): Promise<void> {
     await page.evaluate((kind) => {
@@ -28,6 +30,7 @@ async function mount(page: Page, kind: Kind): Promise<void> {
             ExportModule,
             DetailModule,
             FullWidthModule,
+            GroupingModule,
             PivotModule,
             RemoteModule,
         } = window.nextGridPackage;
@@ -67,6 +70,18 @@ async function mount(page: Page, kind: Kind): Promise<void> {
                 estimatedHeight: 40,
             },
         };
+        if (kind === 'fullGrouping' || kind === 'coreGrouping') {
+            const groupingOptions = {
+                ...options,
+                rowGrouping: { columns: ['name'] },
+                defaultExpandedDepth: 'all' as const,
+            };
+            state.packageGrid =
+                kind === 'fullGrouping'
+                    ? new Grid<Row>(groupingOptions)
+                    : new CoreGrid<Row>({ ...groupingOptions, modules: [GroupingModule] });
+            return;
+        }
         if (kind === 'fullRemote' || kind === 'coreRemote') {
             const remoteOptions = {
                 container,
@@ -370,6 +385,47 @@ test('the core entry has no remote rows without RemoteModule', async ({ page }) 
     });
     expect(message).toBe('Grid option "rowModelType" requires RemoteModule');
 });
+
+test('the core entry has no client grouping without GroupingModule', async ({ page }) => {
+    await mount(page, 'core');
+    expect(await call(page, "grid.setRowGrouping({ columns: ['name'] })")).toEqual({
+        ok: false,
+        message: 'Client grouping and tree require GroupingModule',
+    });
+    expect(await call(page, 'grid.getGroupingState().mode')).toEqual({ ok: true, value: 'flat' });
+    const message = await page.evaluate(() => {
+        const { CoreGrid } = window.nextGridPackage;
+        const container = document.createElement('div');
+        try {
+            new CoreGrid({
+                container,
+                rowData: [{ id: 'a' }],
+                getRowId: (row: { id: string }): string => row.id,
+                columnDefs: [{ colId: 'id', key: 'id' as const }],
+                rowGrouping: { columns: ['id'] },
+            });
+            return 'created';
+        } catch (error) {
+            return (error as Error).message;
+        }
+    });
+    expect(message).toBe('Client grouping and tree require GroupingModule');
+});
+
+for (const kind of ['fullGrouping', 'coreGrouping'] as const)
+    test(`${kind === 'fullGrouping' ? 'the root entry' : 'the core entry with GroupingModule'} groups client rows`, async ({
+        page,
+    }) => {
+        await mount(page, kind);
+        expect(await call(page, 'grid.getGroupingState().mode')).toEqual({
+            ok: true,
+            value: 'group',
+        });
+        expect(await call(page, 'grid.getDisplayedRowNode(0).kind')).toEqual({
+            ok: true,
+            value: 'group',
+        });
+    });
 
 for (const kind of ['fullRemote', 'coreRemote'] as const)
     test(`${kind === 'fullRemote' ? 'the root entry' : 'the core entry with RemoteModule'} loads infinite rows`, async ({

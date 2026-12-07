@@ -9,6 +9,7 @@ if (process.features.require_module) {
     const { ClipboardModule } = require('next-grid-js/clipboard');
     const { DetailModule } = require('next-grid-js/detail');
     const { FullWidthModule } = require('next-grid-js/full-width');
+    const { GroupingModule } = require('next-grid-js/grouping');
     const { PivotModule } = require('next-grid-js/pivot');
     const { RemoteModule } = require('next-grid-js/remote');
     assert.equal(typeof require('next-grid-js/core').Grid, 'function');
@@ -16,6 +17,7 @@ if (process.features.require_module) {
     assert.equal(ClipboardModule.moduleName, 'clipboard');
     assert.equal(DetailModule.moduleName, 'detail');
     assert.equal(FullWidthModule.moduleName, 'full-width');
+    assert.equal(GroupingModule.moduleName, 'grouping');
     assert.equal(PivotModule.moduleName, 'pivot');
     assert.equal(RemoteModule.moduleName, 'remote');
     console.log('CommonJS load: ok (UMD root, subpaths through require(esm))');

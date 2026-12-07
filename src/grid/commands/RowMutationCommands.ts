@@ -1,4 +1,5 @@
 import type { CommandTransactions } from './CommandTransactions';
+import type { GridGroupingFeature } from '../modules/GridFeatures';
 import type { PinnedRowCommands } from './PinnedRowCommands';
 import type { HierarchyCommands } from './HierarchyCommands';
 import type { PivotCommands } from './PivotCommands';
@@ -18,17 +19,15 @@ import type {
 import { UndoRedoModel, type HistoryReplay } from '../../model/UndoRedoModel.ts';
 import { prepareRowHistory, type RowHistoryEntry } from '../../data/client/RowHistory.ts';
 import type { HistoryOptions, HistoryChangedEvent } from '../../types.ts';
-import {
-    prepareTreeTransactions,
-    type PreparedTreeTransaction,
-} from '../../data/hierarchy/TreeIngestion.ts';
-import { prepareGridHierarchy } from './GridHierarchyCommands.ts';
+import { type PreparedTreeTransaction } from '../../data/hierarchy/TreeIngestion.ts';
 import { describeRowTransaction, paginationStatesEqual } from './GridCommandSupport.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
 /** Narrow pipeline state and operations used by RowMutationCommands; the pipeline remains their owner. */
 export interface RowMutationCommandsHost<T extends object> {
+    /** The grouping module, or `missingGroupingModule` without it. */
+    requireGrouping(): GridGroupingFeature;
     readonly assertCanMutate: Pipeline<T>['assertCanMutate'];
     cellAnchor: Pipeline<T>['cellAnchor'];
     readonly columnCommands: Pipeline<T>['columnCommands'];
@@ -90,7 +89,13 @@ export class RowMutationCommands<T extends object> {
             if (!Array.isArray(transactions))
                 throw new TypeError('Row transaction batch must be an array');
             const tree = this.host.withIdentityErrors('api', () =>
-                prepareTreeTransactions(this.host.treeInventory!, transactions, previousIdentity),
+                this.host
+                    .requireGrouping()
+                    .prepareTreeTransactions(
+                        this.host.treeInventory!,
+                        transactions,
+                        previousIdentity,
+                    ),
             );
             return this.commitRowTransaction(
                 previous,
@@ -165,7 +170,7 @@ export class RowMutationCommands<T extends object> {
                 const current = this.host.getClientHierarchy();
                 if (!current) throw new Error('Row transactions require client hierarchy');
                 const command = this.host.runValueProcessing(() =>
-                    prepareGridHierarchy(
+                    this.host.requireGrouping().prepareGridHierarchy(
                         {
                             ...current.getBuildContext().input,
                             ...this.host.pinnedHierarchyOptions(),

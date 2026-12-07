@@ -1,4 +1,5 @@
 import type { CommandTransactions } from './CommandTransactions';
+import type { GridGroupingFeature } from '../modules/GridFeatures';
 import type { PinnedRowCommands } from './PinnedRowCommands';
 import type { HierarchyCommands } from './HierarchyCommands';
 import type { PivotCommands } from './PivotCommands';
@@ -29,22 +30,19 @@ import {
     type GridStateChange,
 } from '../GridStateModel.ts';
 import { HierarchyStateModel } from '../../data/hierarchy/HierarchyStateModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
-import {
-    prepareTreeInput,
-    prepareTreeRefresh,
-    type PreparedTreeInventory,
-} from '../../data/hierarchy/TreeIngestion.ts';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
+import { type PreparedTreeInventory } from '../../data/hierarchy/TreeIngestion.ts';
 import {
     FLAT_HIERARCHY_STATE,
     prepareHierarchyRestore,
 } from '../../data/hierarchy/HierarchyNormalization.ts';
-import { prepareGridHierarchy } from './GridHierarchyCommands.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
 /** Narrow pipeline state and operations used by DataCommands; the pipeline remains their owner. */
 export interface DataCommandsHost<T extends object> {
+    /** The grouping module, or `missingGroupingModule` without it. */
+    requireGrouping(): GridGroupingFeature;
     readonly assertCanMutate: Pipeline<T>['assertCanMutate'];
     readonly cancelServerPivot: ServerPivotCommands<T>['cancelServerPivot'];
     readonly columnCommands: Pipeline<T>['columnCommands'];
@@ -121,12 +119,14 @@ export class DataCommands<T extends object> {
         const remote = isRemoteRowModel(previous) && previous.kind === 'serverSide';
         if ((!(previous instanceof ClientSideRowModel) && !remote) || !this.host.hierarchy)
             throw new Error('Hierarchy source is not initialized');
+        // Owned rows under a hierarchy, server grouping included, become a client hierarchy.
+        this.host.requireGrouping();
         // A staged owner carries the future data version without invalidating accepted caches.
         const rowModel = new ClientSideRowModel(rows, undefined, previous.getDataVersion() + 1);
         const nextTree = tree
             ? this.host.runValueProcessing(() =>
                   refresh
-                      ? prepareTreeRefresh(tree, rowModel)
+                      ? this.host.requireGrouping().prepareTreeRefresh(tree, rowModel)
                       : Object.freeze({ ...tree, rowModel }),
               )
             : undefined;
@@ -141,7 +141,7 @@ export class DataCommands<T extends object> {
             if (state.mode === 'flat')
                 throw new Error('Source replacement requires active hierarchy');
             const command = this.host.runValueProcessing(() =>
-                prepareGridHierarchy(
+                this.host.requireGrouping().prepareGridHierarchy(
                     {
                         ...(current?.getBuildContext().input ?? {
                             columnModel: this.host.columnModel,
@@ -215,7 +215,7 @@ export class DataCommands<T extends object> {
             const rows: readonly T[] = this.host.runValueProcessing(() => {
                 if (this.host.hierarchyRuntime!.mode !== 'tree')
                     return Object.freeze(Array.from(rowData));
-                tree = prepareTreeInput(
+                tree = this.host.requireGrouping().prepareTreeInput(
                     rowData,
                     {
                         treeData: this.host.hierarchyRuntime!.treeData,
@@ -425,7 +425,9 @@ export class DataCommands<T extends object> {
         const previousTree = this.host.treeInventory;
         const nextTree =
             previousTree && sourceRows instanceof ClientSideRowModel
-                ? this.host.runValueProcessing(() => prepareTreeRefresh(previousTree, sourceRows))
+                ? this.host.runValueProcessing(() =>
+                      this.host.requireGrouping().prepareTreeRefresh(previousTree, sourceRows),
+                  )
                 : previousTree;
         const previousState = this.host.getState();
         const identity = this.host.prepareIdentity(
@@ -1042,7 +1044,7 @@ export class DataCommands<T extends object> {
                     this.host.hierarchy = null;
                     this.host.emptySelection = null;
                     this.host.savedEmptySelection = null;
-                    if (previousHierarchy instanceof ClientHierarchy) previousHierarchy.destroy();
+                    if (isClientHierarchy(previousHierarchy)) previousHierarchy.destroy();
                 }
                 settled = true;
                 if (selection) this.host.selectionModel!.commitPrepared(selection);

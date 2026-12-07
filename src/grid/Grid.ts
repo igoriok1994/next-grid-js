@@ -129,7 +129,7 @@ import { PinnedInputController } from './PinnedInputController';
 import { normalizeGridOptions, normalizeTheme } from './GridOptionsModel';
 import { GridStateModel } from './GridStateModel';
 import { EMPTY_DETAIL_STATE } from './GridStateV5.ts';
-import { prepareTreeInput } from '../data/hierarchy/TreeIngestion';
+import { missingGroupingModule } from './GroupingAbsence.ts';
 import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
 import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel';
@@ -421,6 +421,8 @@ export class Grid<T extends object> implements GridApi<T> {
         });
         const restoredPivot = initialState?.pivot;
         if (restoredPivot?.enabled && !features.pivot) throw missingPivotModule();
+        if (hierarchy.mode !== 'flat' && normalized.rowMode === 'client' && !features.grouping)
+            throw missingGroupingModule();
         const sourceInitialColumns = stagedConstructorRestore
             ? undefined
             : restoredPivot?.enabled
@@ -462,7 +464,7 @@ export class Grid<T extends object> implements GridApi<T> {
         const initialSelection = sourceSelection ? structuredClone(sourceSelection) : undefined;
         const tree =
             hierarchy.mode === 'tree' && normalized.rowMode === 'client'
-                ? prepareTreeInput(normalized.rowData, {
+                ? features.grouping!.prepareTreeInput(normalized.rowData, {
                       treeData: hierarchy.treeData,
                       identity: normalized.rowIdentity,
                   })
@@ -633,6 +635,7 @@ export class Grid<T extends object> implements GridApi<T> {
             ),
             pivot: features.pivot,
             remote: features.remote,
+            grouping: features.grouping,
         });
         this.columnMenuController =
             normalized.columnMenu === false

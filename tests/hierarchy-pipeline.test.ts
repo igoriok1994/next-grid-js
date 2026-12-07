@@ -21,6 +21,7 @@ import type { HierarchyAddressView } from '../src/data/hierarchy/HierarchyView';
 import { hierarchyFullWidthKinds } from '../src/grid/GridHierarchyHeightController.ts';
 import type { RealRowAddress } from '../src/types/layout';
 import type { GridEventMap, GridEventType, ValueChangeParams } from '../src/types.ts';
+import { GROUPING_FEATURE } from './fixtures/groupingFeature.ts';
 
 interface Row {
     id: string;
@@ -171,6 +172,7 @@ function harness(
     };
     const values = new ValueService<Row>();
     const pipeline = new GridCommandPipeline({
+        grouping: GROUPING_FEATURE,
         ...interaction,
         rowModel: source,
         rowIdGetter: (row: Row): string => {

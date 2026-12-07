@@ -15,6 +15,19 @@ import type { ServerPivotCommands } from '../commands/ServerPivotCommands';
 import type { DatasourceCommands } from '../commands/DatasourceCommands';
 import type { createRemoteRowModel } from '../GridRemoteRowModels';
 import type { GridRemoteHierarchyHeightController } from '../GridRemoteHierarchyHeightController';
+import type {
+    prepareGridHierarchy,
+    prepareGridHierarchyExpansion,
+    prepareGridHierarchyPinnedTotals,
+} from '../commands/ClientHierarchyCommands';
+import type { prepareClientHierarchyHeightReset } from '../../data/hierarchy/ClientHierarchy';
+import type {
+    prepareTreeInput,
+    prepareTreeRefresh,
+    prepareTreeReplay,
+    prepareTreeTransaction,
+    prepareTreeTransactions,
+} from '../../data/hierarchy/TreeIngestion';
 
 /** Detail rows: expansion state, geometry, commands and nested content. */
 export interface GridDetailFeature {
@@ -44,7 +57,21 @@ export interface GridRemoteFeature {
     readonly GridRemoteHierarchyHeightController: typeof GridRemoteHierarchyHeightController;
 }
 
+/** Client grouping and tree data: hierarchy builds, expansion, pinned totals and tree ingestion. */
+export interface GridGroupingFeature {
+    readonly prepareGridHierarchy: typeof prepareGridHierarchy;
+    readonly prepareGridHierarchyExpansion: typeof prepareGridHierarchyExpansion;
+    readonly prepareGridHierarchyPinnedTotals: typeof prepareGridHierarchyPinnedTotals;
+    readonly prepareClientHierarchyHeightReset: typeof prepareClientHierarchyHeightReset;
+    readonly prepareTreeInput: typeof prepareTreeInput;
+    readonly prepareTreeRefresh: typeof prepareTreeRefresh;
+    readonly prepareTreeReplay: typeof prepareTreeReplay;
+    readonly prepareTreeTransaction: typeof prepareTreeTransaction;
+    readonly prepareTreeTransactions: typeof prepareTreeTransactions;
+}
+
 export interface GridFeatures {
+    readonly grouping?: GridGroupingFeature;
     readonly detail?: GridDetailFeature;
     readonly fullWidth?: GridFullWidthFeature;
     readonly pivot?: GridPivotFeature;

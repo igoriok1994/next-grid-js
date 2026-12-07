@@ -9,6 +9,7 @@ export type GridModuleExportName =
     | 'DetailModule'
     | 'ExportModule'
     | 'FullWidthModule'
+    | 'GroupingModule'
     | 'PivotModule'
     | 'RemoteModule';
 
