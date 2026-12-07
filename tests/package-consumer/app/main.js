@@ -5,6 +5,7 @@ import { ExportModule } from 'next-grid-js/export';
 import { ClipboardModule } from 'next-grid-js/clipboard';
 import { DetailModule } from 'next-grid-js/detail';
 import { FullWidthModule } from 'next-grid-js/full-width';
+import { PivotModule } from 'next-grid-js/pivot';
 import 'next-grid-js/styles.css';
 
 const container = document.getElementById('app');
@@ -12,7 +13,7 @@ const core = new CoreGrid({
     container,
     rowData: [],
     columnDefs: [],
-    modules: [ExportModule, ClipboardModule, DetailModule, FullWidthModule],
+    modules: [ExportModule, ClipboardModule, DetailModule, FullWidthModule, PivotModule],
 });
 console.log(new Grid({ container: document.createElement('div'), rowData: [], columnDefs: [] }));
 core.destroy();

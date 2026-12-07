@@ -5,6 +5,7 @@ import { ClipboardModule } from '../modules/clipboard/ClipboardModule.ts';
 import { ExportModule } from '../modules/export/ExportModule.ts';
 import { DetailModule } from '../modules/detail/DetailModule.ts';
 import { FullWidthModule } from '../modules/full-width/FullWidthModule.ts';
+import { PivotModule } from '../modules/pivot/PivotModule.ts';
 
 /**
  * The grid of `next-grid-js`: the core grid with every module. It adds modules only; behavior,
@@ -14,6 +15,7 @@ export class Grid<T extends object> extends CoreGrid<T> {
     static readonly [DEFAULT_GRID_MODULES]: readonly GridModule[] = Object.freeze([
         DetailModule,
         FullWidthModule,
+        PivotModule,
         ClipboardModule,
         ExportModule,
     ]);

@@ -40,6 +40,8 @@ export interface ValidatedRemotePivotBlock extends RemotePivotResult, PinnedPivo
 
 export class RemotePivotValidationError extends Error {
     readonly code: 'columnLimit' | 'revisionConflict' | 'invalidResult' | 'cacheBudget';
+    /** Lets the core tell the error apart without importing this module. */
+    readonly isPivotValidation = true as const;
 
     constructor(code: RemotePivotValidationError['code'], message: string) {
         super(message);

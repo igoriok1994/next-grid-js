@@ -8,7 +8,8 @@ export type GridModuleExportName =
     | 'ClipboardModule'
     | 'DetailModule'
     | 'ExportModule'
-    | 'FullWidthModule';
+    | 'FullWidthModule'
+    | 'PivotModule';
 
 interface OptionRequirement {
     readonly module: GridModuleExportName;
@@ -18,6 +19,12 @@ interface OptionRequirement {
 }
 
 const isActive = (value: unknown): boolean => value !== undefined && value !== false;
+const isDefined = (value: unknown): boolean => value !== undefined;
+const pivotOption = (isOn: (value: unknown) => boolean): OptionRequirement => ({
+    module: 'PivotModule',
+    moduleName: 'pivot',
+    isActive: isOn,
+});
 
 const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
     clipboard: { module: 'ClipboardModule', moduleName: 'clipboard', isActive },
@@ -28,6 +35,12 @@ const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
     },
     detail: { module: 'DetailModule', moduleName: 'detail', isActive },
     getFullWidth: { module: 'FullWidthModule', moduleName: 'full-width', isActive },
+    pivot: pivotOption(isActive),
+    pivotColumnLimit: pivotOption(isDefined),
+    pivotAggregateFunctions: pivotOption(isDefined),
+    pivotKeyGetter: pivotOption(isDefined),
+    pivotValueFormatter: pivotOption(isDefined),
+    pivotGroupColumn: pivotOption(isDefined),
 };
 
 /** API methods that a module implements; the core class keeps the public method. */

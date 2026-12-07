@@ -34,7 +34,6 @@ import { RowHeightPreparationError } from './GridSourceHeightController.ts';
 import { DETAIL_DEMAND_CAPACITY } from './DetailState.ts';
 import { type SelectionFrame } from './GridSelectionController';
 import { GridValueError } from '../model/ValueService';
-import { createPivotColumnGroups } from '../model/PivotColumnState';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -962,10 +961,7 @@ export class GridFrameCoordinator<T extends object> {
                 ? null
                 : pivot
                   ? new ColumnGroupModel(
-                        createPivotColumnGroups(
-                            pivot.kernel.schema,
-                            this.host.columnModel.valueLabels,
-                        ),
+                        pivot.createColumnGroups(this.host.columnModel.valueLabels),
                         pivot.kernel.schema.columns.map((column) => column.colId),
                     )
                   : this.host.sourceHeaderGroups;

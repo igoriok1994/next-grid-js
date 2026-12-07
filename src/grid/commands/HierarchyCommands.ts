@@ -100,7 +100,7 @@ export interface HierarchyCommandsHost<T extends object> {
     readonly pendingPins: Pipeline<T>['pendingPins'];
     readonly pinnedHierarchyOptions: PinnedRowCommands<T>['pinnedHierarchyOptions'];
     readonly pivotCommands: Pipeline<T>['pivotCommands'];
-    readonly pivotViewCommands: Pipeline<T>['pivotViewCommands'];
+    readonly pivotViewCommands: NonNullable<Pipeline<T>['pivotViewCommands']>;
     readonly prepareIdentity: Pipeline<T>['prepareIdentity'];
     readonly preparePresentation: CommandTransactions<T>['preparePresentation'];
     processingVersion: Pipeline<T>['processingVersion'];
@@ -115,7 +115,7 @@ export interface HierarchyCommandsHost<T extends object> {
     savedEmptySelection: Pipeline<T>['savedEmptySelection'];
     readonly selectionCommands: Pipeline<T>['selectionCommands'];
     selectionModel: Pipeline<T>['selectionModel'];
-    readonly serverPivotCommands: Pipeline<T>['serverPivotCommands'];
+    readonly serverPivotCommands: NonNullable<Pipeline<T>['serverPivotCommands']>;
     readonly setFocusedDisplayCell: Pipeline<T>['setFocusedDisplayCell'];
     readonly setFocusedPivotCell: Pipeline<T>['setFocusedPivotCell'];
     readonly setPivotGroupExpanded: Pipeline<T>['setPivotGroupExpanded'];

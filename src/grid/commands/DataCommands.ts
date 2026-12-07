@@ -6,6 +6,7 @@ import type { ServerPivotCommands } from './ServerPivotCommands';
 import type { DatasourceCommands } from './DatasourceCommands';
 import type { GridCommandPipeline, GridCommandPipelineHooks } from '../GridCommandPipeline';
 import { paginationStatesEqual } from './GridCommandSupport.ts';
+import { missingPivotModule } from '../PivotAbsence.ts';
 import { type ClientDataResult } from '../../data/client/ClientDataPipeline.ts';
 import {
     DEFAULT_PAGE_SIZE,
@@ -85,6 +86,8 @@ export interface DataCommandsHost<T extends object> {
     processingVersion: Pipeline<T>['processingVersion'];
     publishedRemoteHierarchyState: Pipeline<T>['publishedRemoteHierarchyState'];
     readonly remotePivot: Pipeline<T>['remotePivot'];
+    /** Whether the pivot module is installed. */
+    readonly pivotInstalled: boolean;
     readonly replaceRowModel: Pipeline<T>['replaceRowModel'];
     readonly requestServerPivot: ServerPivotCommands<T>['requestServerPivot'];
     readonly resetDatasource: DatasourceCommands<T>['resetDatasource'];
@@ -533,6 +536,7 @@ export class DataCommands<T extends object> {
                     this.host.rowModel.kind === 'serverSide')) &&
                 this.host.hierarchyRuntime?.mode !== 'tree',
         );
+        if (input.pivot?.enabled && !this.host.pivotInstalled) throw missingPivotModule();
         const currentFocus = this.host.getFocusPosition();
         if (
             input.focus === null &&

@@ -40,7 +40,7 @@ export interface PinnedRowCommandsHost<T extends object> {
     readonly pinBounds: Pipeline<T>['pinBounds'];
     pinnedRowsController: Pipeline<T>['pinnedRowsController'];
     readonly pinRowHeight: Pipeline<T>['pinRowHeight'];
-    readonly pivotViewCommands: Pipeline<T>['pivotViewCommands'];
+    readonly pivotViewCommands: NonNullable<Pipeline<T>['pivotViewCommands']>;
     readonly preparePresentation: CommandTransactions<T>['preparePresentation'];
     readonly rowHeights: Pipeline<T>['rowHeights'];
     readonly runValueProcessing: Pipeline<T>['runValueProcessing'];

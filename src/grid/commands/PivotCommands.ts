@@ -97,7 +97,7 @@ export interface PivotCommandsHost<T extends object> {
     readonly selectCellFromUi: Pipeline<T>['selectCellFromUi'];
     readonly selectionCommands: Pipeline<T>['selectionCommands'];
     readonly selectionModel: Pipeline<T>['selectionModel'];
-    readonly serverPivotCommands: Pipeline<T>['serverPivotCommands'];
+    readonly serverPivotCommands: NonNullable<Pipeline<T>['serverPivotCommands']>;
     readonly setFocusedHeader: Pipeline<T>['setFocusedHeader'];
     readonly setFocusedRegionCell: Pipeline<T>['setFocusedRegionCell'];
     readonly spanCommands: Pipeline<T>['spanCommands'];

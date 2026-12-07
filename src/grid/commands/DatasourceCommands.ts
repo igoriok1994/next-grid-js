@@ -18,7 +18,7 @@ import {
     assertViewportDatasource,
 } from '../../data/remote/RemoteValidation.ts';
 import type { RemotePivotStore } from '../../data/remote/RemotePivotStore';
-import { RemotePivotValidationError } from '../../data/remote/RemotePivotValidation.ts';
+import type { RemotePivotValidationError } from '../../data/remote/RemotePivotValidation';
 import { DatasourceFrameCoordinator } from '../DatasourceFrameCoordinator.ts';
 import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
 import type { PreparedPresentation } from '../GridCommandContext';
@@ -252,10 +252,9 @@ export class DatasourceCommands<T extends object> {
             } catch (cause) {
                 if (this.host.getPivotRequestState().status === 'idle') throw cause;
                 this.host.remotePivot.reject({
-                    code:
-                        cause instanceof RemotePivotValidationError
-                            ? cause.code
-                            : 'preparationFailed',
+                    code: (cause as Partial<RemotePivotValidationError> | null)?.isPivotValidation
+                        ? (cause as RemotePivotValidationError).code
+                        : 'preparationFailed',
                     message: cause instanceof Error ? cause.message : String(cause),
                 });
             }

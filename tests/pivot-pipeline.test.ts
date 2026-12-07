@@ -9,6 +9,7 @@ import { ValueService } from '../src/model/ValueService.ts';
 import type { GridEventType, PivotOptions } from '../src/types';
 import { normalizePivotRuntime } from '../src/grid/GridPivotState.ts';
 import type { GridCommandPipelineOptions } from '../src/grid/GridCommandPipeline';
+import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
 
 interface Row {
     id: string;
@@ -56,6 +57,7 @@ function harness(options: Partial<GridCommandPipelineOptions<Row>> = {}): {
     let fail = false;
     let resets = 0;
     const pipeline = new GridCommandPipeline<Row>({
+        pivot: PIVOT_FEATURE,
         rowModel: new ClientSideRowModel(rows),
         columnModel: columns,
         stateModel: state,

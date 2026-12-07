@@ -12,7 +12,7 @@ import { normalizePivotExpansion } from '../GridPivotState.ts';
 import { normalizeServerPivot } from '../../data/pivot/PivotNormalization.ts';
 import { assertPivotMeasureColumnId, getPivotSchemaKey } from '../../data/pivot/PivotKey.ts';
 import type { PreparedRemotePivotView } from '../../data/pivot/PivotTypes';
-import type { RemotePivotStore } from '../../data/remote/RemotePivotStore';
+import { RemotePivotStore } from '../../data/remote/RemotePivotStore.ts';
 import { assertRemotePivotColumnLimit } from '../../data/remote/RemotePivotValidation.ts';
 import type {
     PivotOptions,
@@ -223,6 +223,7 @@ export class ServerPivotCommands<T extends object> {
         this.host.runDatasourceCallback(() =>
             this.host.remotePivot.start(operation, intent.options, intent, (retryGeneration) =>
                 rows.preparePivotGeneration(
+                    RemotePivotStore,
                     intent.options,
                     intent.processing,
                     intent.expansion,

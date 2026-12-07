@@ -10,11 +10,8 @@ import { PinnedRowCommands, type PinnedRowCommandsHost } from './commands/Pinned
 import { EMPTY_PIN_PROJECTION } from './commands/GridCommandSupport.ts';
 import { CellSpanCommands, type CellSpanCommandsHost } from './commands/CellSpanCommands.ts';
 import { HierarchyCommands, type HierarchyCommandsHost } from './commands/HierarchyCommands.ts';
-import { PivotCommands, type PivotCommandsHost } from './commands/PivotCommands.ts';
-import {
-    ServerPivotCommands,
-    type ServerPivotCommandsHost,
-} from './commands/ServerPivotCommands.ts';
+import type { PivotCommands, PivotCommandsHost } from './commands/PivotCommands';
+import type { ServerPivotCommands, ServerPivotCommandsHost } from './commands/ServerPivotCommands';
 import { DatasourceCommands, type DatasourceCommandsHost } from './commands/DatasourceCommands.ts';
 import { DataCommands, type DataCommandsHost } from './commands/DataCommands.ts';
 import {
@@ -105,9 +102,11 @@ import type {
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { phase8StateSnapshot } from './GridStateV5.ts';
-import { GridPivotCommands } from './commands/GridPivotCommands.ts';
+import type { GridPivotCommands } from './commands/GridPivotCommands';
 import { GridRemotePivotController } from './GridRemotePivotController.ts';
-import { normalizePivotRuntime, type PivotRuntime } from './GridPivotState.ts';
+import type { PivotRuntime } from './GridPivotState';
+import type { GridPivotFeature } from './modules/GridFeatures';
+import { NO_PIVOT, missingPivotModule } from './PivotAbsence.ts';
 import type {
     PivotOptions,
     PivotState,
@@ -288,6 +287,8 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly initialPivot?: false | Readonly<PivotOptions>;
     readonly initialPivotRestore?: ReturnType<typeof splitGridStateInput>;
     readonly pivotRuntime?: Readonly<PivotRuntime<T>>;
+    /** Pivot classes of the pivot module; without them pivot stays disabled. */
+    readonly pivot?: GridPivotFeature;
     readonly rowHeight?: number;
     readonly rowHeightBounds?: Readonly<import('../types/layout').RowHeightBounds>;
     readonly pinnedRows?: Readonly<{
@@ -492,10 +493,8 @@ export class GridCommandPipeline<T extends object> {
     private readonly datasourceCommands: DatasourceCommands<T> = new DatasourceCommands<T>(
         this.commandHost,
     );
-    private readonly serverPivotCommands: ServerPivotCommands<T> = new ServerPivotCommands<T>(
-        this.commandHost,
-    );
-    private readonly pivotViewCommands: PivotCommands<T> = new PivotCommands<T>(this.commandHost);
+    private readonly serverPivotCommands: ServerPivotCommands<T> | null;
+    private readonly pivotViewCommands: PivotCommands<T> | null;
     private readonly hierarchyCommands: HierarchyCommands<T> = new HierarchyCommands<T>(
         this.commandHost,
     );
@@ -515,9 +514,15 @@ export class GridCommandPipeline<T extends object> {
         if (options.cellSpans?.length) this.initialSpans = options.cellSpans;
         this.initialPivot = options.initialPivot ?? false;
         this.initialPivotRestore = options.initialPivotRestore;
-        this.pivotCommands = new GridPivotCommands(
-            options.pivotRuntime ?? normalizePivotRuntime<T>({}),
-        );
+        const pivot = options.pivot;
+        // Without the pivot module the read side answers "disabled"; nothing can enable it.
+        this.pivotCommands = pivot
+            ? new pivot.GridPivotCommands<T>(options.pivotRuntime)
+            : (NO_PIVOT as unknown as GridPivotCommands<T>);
+        this.pivotViewCommands = pivot ? new pivot.PivotCommands<T>(this.commandHost) : null;
+        this.serverPivotCommands = pivot
+            ? new pivot.ServerPivotCommands<T>(this.commandHost)
+            : null;
         this.fillOptions = normalizeFillOptions(options.fill);
         this.historyOptions = normalizeHistoryOptions(options.history);
         this.rowModel = options.rowModel;
@@ -620,7 +625,7 @@ export class GridCommandPipeline<T extends object> {
             if (initial.change) initial.model!.commitPrepared(initial.change);
             const restore = this.initialPivotRestore;
             if (server) {
-                this.serverPivotCommands.requestServerPivot(
+                this.requireServerPivot().requestServerPivot(
                     this.initialPivot,
                     restore ? 'restore' : 'setPivot',
                     'stateRestore',
@@ -633,7 +638,7 @@ export class GridCommandPipeline<T extends object> {
                 this.initialDetails = undefined;
                 return this.getState();
             }
-            this.pivotViewCommands.commitPivotCommand(
+            this.requirePivotView().commitPivotCommand(
                 this.initialPivot,
                 'stateRestore',
                 restore?.processing,
@@ -1207,44 +1212,53 @@ export class GridCommandPipeline<T extends object> {
         return this.rowModel;
     }
 
+    private requirePivotView(): PivotCommands<T> {
+        if (!this.pivotViewCommands) throw missingPivotModule();
+        return this.pivotViewCommands;
+    }
+    private requireServerPivot(): ServerPivotCommands<T> {
+        if (!this.serverPivotCommands) throw missingPivotModule();
+        return this.serverPivotCommands;
+    }
+
     getPivotView(): PivotResultView | null {
-        return this.pivotViewCommands.getPivotView();
+        return this.pivotCommands.getView();
     }
 
     pivotCellAt(
         index: number,
         colId: string,
     ): Readonly<import('../types').PivotResultCellAddress> | undefined {
-        return this.pivotViewCommands.pivotCellAt(index, colId);
+        return this.pivotViewCommands?.pivotCellAt(index, colId);
     }
     completePivotPresentation(): void {
-        return this.pivotViewCommands.completePivotPresentation();
+        this.pivotViewCommands?.completePivotPresentation();
     }
     getPivotState(): Readonly<PivotState> {
-        return this.pivotViewCommands.getPivotState();
+        return this.pivotCommands.getState();
     }
     getDisplayedPivotNode(index: number): Readonly<PivotResultNode> | undefined {
-        return this.pivotViewCommands.getDisplayedPivotNode(index);
+        return this.pivotViewCommands?.getDisplayedPivotNode(index);
     }
     getPivotCounts(): Readonly<PivotCounts> | null {
-        return this.pivotViewCommands.getPivotCounts();
+        return this.pivotViewCommands?.getPivotCounts() ?? null;
     }
 
     preparePivotRowGeometry(
         view: PivotResultView,
         revision?: Parameters<PivotCommands<T>['preparePivotRowGeometry']>[1],
     ): RowHeightIndex | null {
-        return this.pivotViewCommands.preparePivotRowGeometry(view, revision);
+        return this.requirePivotView().preparePivotRowGeometry(view, revision);
     }
 
     getServerPivotCounts(): Readonly<ServerPivotCounts> | null {
-        return this.serverPivotCommands.getServerPivotCounts();
+        return this.serverPivotCommands?.getServerPivotCounts() ?? null;
     }
     getPivotRequestState(): Readonly<PivotRequestState> {
-        return this.serverPivotCommands.getPivotRequestState();
+        return this.remotePivot.getRequestState();
     }
     setPivotColumnLimit(limit: number): boolean {
-        return this.pivotViewCommands.setPivotColumnLimit(limit);
+        return this.requirePivotView().setPivotColumnLimit(limit);
     }
 
     setFocusedPivotCell(
@@ -1252,6 +1266,10 @@ export class GridCommandPipeline<T extends object> {
         options?: Readonly<FocusOptions>,
         source?: GridEventSource,
     ): boolean {
+        if (!this.pivotViewCommands) {
+            this.assertCanMutate();
+            return false;
+        }
         return this.pivotViewCommands.setFocusedPivotCell(cell, options, source);
     }
     ensurePivotCellVisible(cell: Readonly<PivotResultCellAddress>): boolean {
@@ -1263,23 +1281,32 @@ export class GridCommandPipeline<T extends object> {
         add?: Parameters<PivotCommands<T>['setPivotCellRange']>[2],
         source?: GridEventSource,
     ): boolean {
+        if (!this.pivotViewCommands) {
+            this.assertCanMutate();
+            if (this.cellSelection === false) throw new Error('Cell selection is disabled');
+            return false;
+        }
         return this.pivotViewCommands.setPivotCellRange(anchor, focus, add, source);
     }
     applyPivotSelectionState(state: Readonly<SelectionStateV3>): void {
-        return this.pivotViewCommands.applyPivotSelectionState(state);
+        return this.requirePivotView().applyPivotSelectionState(state);
     }
     navigatePivot(
         target: Readonly<NavigationTarget>,
         extend: boolean,
         ensureVisible?: Parameters<PivotCommands<T>['navigatePivot']>[2],
     ): boolean {
-        return this.pivotViewCommands.navigatePivot(target, extend, ensureVisible);
+        return this.requirePivotView().navigatePivot(target, extend, ensureVisible);
     }
     setPivotGroupExpanded(
         row: Readonly<PivotResultRowAddress>,
         expanded: boolean,
         source?: GridEventSource,
     ): boolean {
+        if (!this.pivotViewCommands) {
+            this.assertCanMutate();
+            return false;
+        }
         return this.pivotViewCommands.setPivotGroupExpanded(row, expanded, source);
     }
     getPivotClipboardText(
@@ -1292,7 +1319,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setPivot(options: false | Readonly<PivotOptions>): void {
-        return this.pivotViewCommands.setPivot(options);
+        return this.requirePivotView().setPivot(options);
     }
 
     getClipboardContext(): Readonly<ClipboardTargetContext> {
@@ -1724,7 +1751,7 @@ export class GridCommandPipeline<T extends object> {
     }
 
     destroy(): void {
-        this.serverPivotCommands.cancelServerPivot();
+        this.serverPivotCommands?.cancelServerPivot();
         this.assertCanDestroy();
         if (this.destroyed) return;
         this.spanCommands?.clear();
@@ -1802,7 +1829,7 @@ export class GridCommandPipeline<T extends object> {
         const previous = this.rowModel;
         if (previous !== rowModel) {
             if (this.getPivotRequestState().status !== 'idle')
-                this.serverPivotCommands.cancelServerPivot();
+                this.serverPivotCommands?.cancelServerPivot();
             this.datasourceFrames?.reset();
             this.acceptedDatasourceFrame = null;
         }
@@ -1901,7 +1928,7 @@ export class GridCommandPipeline<T extends object> {
             request.status !== 'idle' &&
             this.remotePivot.getIntent()?.wholeRestore
         )
-            this.serverPivotCommands.cancelServerPivot();
+            this.serverPivotCommands?.cancelServerPivot();
     }
 
     private createClientView(
@@ -1954,7 +1981,7 @@ export class GridCommandPipeline<T extends object> {
                 return pipeline.viewportCommands.assertVisibleColumn(colId);
             },
             cancelServerPivot(): void {
-                return pipeline.serverPivotCommands.cancelServerPivot();
+                return pipeline.serverPivotCommands?.cancelServerPivot();
             },
             canRetainIdentity(identity: RowIdentityModel<T>): boolean {
                 return pipeline.canRetainIdentity(identity);
@@ -1963,7 +1990,7 @@ export class GridCommandPipeline<T extends object> {
                 return pipeline.columnCommands.captureDisplayedRowCount();
             },
             captureSuspendedSource(): Readonly<SuspendedGridViewState> {
-                return pipeline.pivotViewCommands.captureSuspendedSource();
+                return pipeline.requirePivotView().captureSuspendedSource();
             },
             get cellAnchor(): GridCommandPipeline<T>['cellAnchor'] {
                 return pipeline.cellAnchor;
@@ -2033,23 +2060,25 @@ export class GridCommandPipeline<T extends object> {
                 restore?: ReturnType<typeof splitGridStateInput>,
                 initializing?: Parameters<PivotCommands<T>['commitPivotCommand']>[7],
             ): boolean {
-                return pipeline.pivotViewCommands.commitPivotCommand(
-                    options,
-                    source,
-                    processingPatch,
-                    mutation,
-                    restoreColumns,
-                    expansion,
-                    restore,
-                    initializing,
-                );
+                return pipeline
+                    .requirePivotView()
+                    .commitPivotCommand(
+                        options,
+                        source,
+                        processingPatch,
+                        mutation,
+                        restoreColumns,
+                        expansion,
+                        restore,
+                        initializing,
+                    );
             },
             commitPivotInteraction(
                 selection: Readonly<SelectionStateV3>,
                 focus: Readonly<FocusPosition> | undefined,
                 source: GridEventSource,
             ): boolean {
-                return pipeline.pivotViewCommands.commitPivotInteraction(selection, focus, source);
+                return pipeline.requirePivotView().commitPivotInteraction(selection, focus, source);
             },
             commitReconciledFocus(change: Readonly<FocusChange> | null): void {
                 return pipeline.navigationCommands.commitReconciledFocus(change);
@@ -2081,11 +2110,9 @@ export class GridCommandPipeline<T extends object> {
                 generation?: Readonly<RemotePivotGeneration<T>>,
                 dataUpdate?: Parameters<ServerPivotCommands<T>['commitServerPivot']>[2],
             ): boolean {
-                return pipeline.serverPivotCommands.commitServerPivot(
-                    intent,
-                    generation,
-                    dataUpdate,
-                );
+                return pipeline
+                    .requireServerPivot()
+                    .commitServerPivot(intent, generation, dataUpdate);
             },
             get committingEditToken(): GridCommandPipeline<T>['committingEditToken'] {
                 return pipeline.committingEditToken;
@@ -2430,13 +2457,13 @@ export class GridCommandPipeline<T extends object> {
                 index: number,
                 colId: string,
             ): Readonly<PivotResultCellAddress> | undefined {
-                return pipeline.pivotViewCommands.pivotCellAt(index, colId);
+                return pipeline.pivotCellAt(index, colId);
             },
             get pivotCommands(): GridCommandPipeline<T>['pivotCommands'] {
                 return pipeline.pivotCommands;
             },
-            get pivotViewCommands(): GridCommandPipeline<T>['pivotViewCommands'] {
-                return pipeline.pivotViewCommands;
+            get pivotViewCommands(): PivotCommands<T> {
+                return pipeline.requirePivotView();
             },
             prepareIdentity(
                 rows: OwnedRowModel<T>,
@@ -2476,13 +2503,9 @@ export class GridCommandPipeline<T extends object> {
                 }>,
                 preparedSpans?: Readonly<PreparedSpanChange>,
             ): Readonly<PreparedPresentation<T>> {
-                return pipeline.pivotViewCommands.preparePivotPresentation(
-                    view,
-                    state,
-                    columns,
-                    source,
-                    preparedSpans,
-                );
+                return pipeline
+                    .requirePivotView()
+                    .preparePivotPresentation(view, state, columns, source, preparedSpans);
             },
             preparePresentation(
                 state: Readonly<LegacyGridState>,
@@ -2569,6 +2592,9 @@ export class GridCommandPipeline<T extends object> {
             get remotePivot(): GridCommandPipeline<T>['remotePivot'] {
                 return pipeline.remotePivot;
             },
+            get pivotInstalled(): boolean {
+                return pipeline.pivotViewCommands !== null;
+            },
             get remotePivotStatusDirty(): GridCommandPipeline<T>['remotePivotStatusDirty'] {
                 return pipeline.remotePivotStatusDirty;
             },
@@ -2593,15 +2619,17 @@ export class GridCommandPipeline<T extends object> {
                 context?: Readonly<{ value: unknown }>,
                 replacement?: RemoteDatasource<T>,
             ): void {
-                return pipeline.serverPivotCommands.requestServerPivot(
-                    options,
-                    operation,
-                    source,
-                    patch,
-                    restore,
-                    context,
-                    replacement,
-                );
+                return pipeline
+                    .requireServerPivot()
+                    .requestServerPivot(
+                        options,
+                        operation,
+                        source,
+                        patch,
+                        restore,
+                        context,
+                        replacement,
+                    );
             },
             requestVisibility(request: Readonly<VisibilityRequest>): boolean {
                 return pipeline.viewportCommands.requestVisibility(request);
@@ -2693,8 +2721,8 @@ export class GridCommandPipeline<T extends object> {
             set selectionModel(value: GridCommandPipeline<T>['selectionModel']) {
                 pipeline.selectionModel = value;
             },
-            get serverPivotCommands(): GridCommandPipeline<T>['serverPivotCommands'] {
-                return pipeline.serverPivotCommands;
+            get serverPivotCommands(): ServerPivotCommands<T> {
+                return pipeline.requireServerPivot();
             },
             setFocusedDisplayCell(
                 cell: Readonly<DisplayCellAddress> | null,
@@ -2754,7 +2782,9 @@ export class GridCommandPipeline<T extends object> {
                 operation: 'setPivot' | 'refresh' | 'restore',
                 intent: Readonly<ServerPivotIntent<T>>,
             ): void {
-                return pipeline.serverPivotCommands.startServerPivotIntent(rows, operation, intent);
+                return pipeline
+                    .requireServerPivot()
+                    .startServerPivotIntent(rows, operation, intent);
             },
             get stateModel(): GridCommandPipeline<T>['stateModel'] {
                 return pipeline.stateModel;

@@ -9,6 +9,9 @@ import type { GridDetailGeometryController } from '../GridDetailGeometryControll
 import type { GridDetailRowsController } from '../GridDetailRowsController';
 import type { DetailContentLifecycle } from '../../rendering/DetailContentLifecycle';
 import type { RowContentLifecycle } from '../../rendering/RowContentLifecycle';
+import type { GridPivotCommands } from '../commands/GridPivotCommands';
+import type { PivotCommands } from '../commands/PivotCommands';
+import type { ServerPivotCommands } from '../commands/ServerPivotCommands';
 
 /** Detail rows: expansion state, geometry, commands and nested content. */
 export interface GridDetailFeature {
@@ -24,7 +27,15 @@ export interface GridFullWidthFeature {
     readonly RowContentLifecycle: typeof RowContentLifecycle;
 }
 
+/** Client and server pivot: transitions, result interaction and presentation. */
+export interface GridPivotFeature {
+    readonly GridPivotCommands: typeof GridPivotCommands;
+    readonly PivotCommands: typeof PivotCommands;
+    readonly ServerPivotCommands: typeof ServerPivotCommands;
+}
+
 export interface GridFeatures {
     readonly detail?: GridDetailFeature;
     readonly fullWidth?: GridFullWidthFeature;
+    readonly pivot?: GridPivotFeature;
 }

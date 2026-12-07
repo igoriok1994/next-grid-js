@@ -23,3 +23,21 @@ test('detail and full-width options name their missing module', () => {
     // Omitted options need no module.
     assert.deepEqual(install({ detail: undefined, getFullWidth: undefined }), []);
 });
+
+test('pivot options name the pivot module', () => {
+    const pivot = { rowGroupColumns: [], pivotColumns: ['a'], measures: [] };
+    assert.throws(() => install({ pivot }), {
+        message: 'Grid option "pivot" requires PivotModule',
+    });
+    for (const [key, value] of Object.entries({
+        pivotColumnLimit: 10,
+        pivotAggregateFunctions: {},
+        pivotKeyGetter: () => 'a',
+        pivotValueFormatter: () => 'a',
+        pivotGroupColumn: {},
+    }))
+        assert.throws(() => install({ [key]: value }), {
+            message: `Grid option "${key}" requires PivotModule`,
+        });
+    assert.deepEqual(install({ pivot: false, pivotColumnLimit: undefined }), []);
+});

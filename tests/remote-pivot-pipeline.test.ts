@@ -11,6 +11,7 @@ import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import { getPivotColumnId, getPivotSchemaKey } from '../src/data/pivot/PivotKey.ts';
 import type { GridState, PivotOptions, RemoteRowsRequest, RemoteRowsResult } from '../src/types';
+import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
 
 test('pending intents keep failure metadata, supersede retired generations and retry the same intent', () => {
     const controller = new GridRemotePivotController<string>(() => {});
@@ -117,6 +118,7 @@ function harness(
     const pivotEvents: GridState['pivot'][] = [];
     events.addEventListener('pivotChanged', ({ state }) => pivotEvents.push(state.pivot));
     const pipeline = new GridCommandPipeline<Row>({
+        pivot: PIVOT_FEATURE,
         rowModel: rows,
         columnModel: columns,
         stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),

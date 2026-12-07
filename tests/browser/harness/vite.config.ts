@@ -5,8 +5,8 @@ import { resolve } from 'node:path';
 
 // The fixture server. Public-API fixtures import `next-grid-js`, `next-grid-js/core`,
 // `next-grid-js/clipboard`, `next-grid-js/export`, `next-grid-js/detail`, `next-grid-js/full-width`,
-// `next-grid-js/locale/ru` and `next-grid-js/styles.css` and the adapters `next-grid-react`,
-// `next-grid-vue`, `next-grid-svelte` and `next-grid-angular` by package name.
+// `next-grid-js/pivot`, `next-grid-js/locale/ru` and `next-grid-js/styles.css` and the adapters
+// `next-grid-react`, `next-grid-vue`, `next-grid-svelte` and `next-grid-angular` by package name.
 // - By default the names resolve to `src`.
 // - With NEXTGRID_PACKAGE_DIR set to a consumer directory where an `npm pack` archive is
 //   installed, the names resolve as an import from that directory would, through the
@@ -31,6 +31,7 @@ const sourceEntries: Readonly<Record<string, string>> = {
     'next-grid-js/export': resolve(repo, 'src/export.ts'),
     'next-grid-js/detail': resolve(repo, 'src/detail.ts'),
     'next-grid-js/full-width': resolve(repo, 'src/full-width.ts'),
+    'next-grid-js/pivot': resolve(repo, 'src/pivot.ts'),
     'next-grid-js/locale/ru': resolve(repo, 'src/locale/ru.ts'),
     'next-grid-js/styles.css': resolve(repo, 'src/styles/grid.scss'),
     'next-grid-react': resolve(repo, 'packages/next-grid-react/src/index.ts'),

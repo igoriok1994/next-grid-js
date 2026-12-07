@@ -66,6 +66,10 @@
             "types": "./dist/full-width.d.ts",
             "default": "./dist/full-width.js"
         },
+        "./pivot": {
+            "types": "./dist/pivot.d.ts",
+            "default": "./dist/pivot.js"
+        },
         "./locale/ru": {
             "types": "./dist/locale/ru.d.ts",
             "default": "./dist/locale/ru.js"
@@ -89,6 +93,9 @@
             ],
             "full-width": [
                 "./dist/full-width.d.ts"
+            ],
+            "pivot": [
+                "./dist/pivot.d.ts"
             ],
             "locale/ru": [
                 "./dist/locale/ru.d.ts"

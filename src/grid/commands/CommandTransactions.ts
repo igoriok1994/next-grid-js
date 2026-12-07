@@ -56,7 +56,7 @@ export interface CommandTransactionsHost<T extends object> {
     pendingDefinitionChange: Pipeline<T>['pendingDefinitionChange'];
     readonly pendingPins: Pipeline<T>['pendingPins'];
     readonly pinnedRowsController: Pipeline<T>['pinnedRowsController'];
-    readonly pivotViewCommands: Pipeline<T>['pivotViewCommands'];
+    readonly pivotViewCommands: NonNullable<Pipeline<T>['pivotViewCommands']>;
     readonly preparePinnedRowsPresentation: Pipeline<T>['preparePinnedRowsPresentation'];
     readonly rowModel: Pipeline<T>['rowModel'];
     readonly runDatasourceCallback: Pipeline<T>['runDatasourceCallback'];

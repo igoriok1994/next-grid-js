@@ -2,16 +2,32 @@ import { expect, test, type Page } from '@playwright/test';
 
 /**
  * The public package entries `next-grid-js`, `next-grid-js/core`, `next-grid-js/clipboard`,
- * `next-grid-js/export`, `next-grid-js/detail` and `next-grid-js/full-width`, imported by name. They resolve to `src` by default and to an installed `npm pack` archive when
+ * `next-grid-js/export`, `next-grid-js/detail`, `next-grid-js/full-width` and `next-grid-js/pivot`,
+ * imported by name. They resolve to `src` by default and to an installed `npm pack` archive when
  * NEXTGRID_PACKAGE_DIR is set (npm run test:package). Public behavior only.
  */
 
-type Kind = 'full' | 'core' | 'coreExport' | 'coreClipboard' | 'fullRows' | 'coreRows';
+type Kind =
+    | 'full'
+    | 'core'
+    | 'coreExport'
+    | 'coreClipboard'
+    | 'fullRows'
+    | 'coreRows'
+    | 'fullPivot'
+    | 'corePivot';
 
 async function mount(page: Page, kind: Kind): Promise<void> {
     await page.evaluate((kind) => {
-        const { Grid, CoreGrid, ClipboardModule, ExportModule, DetailModule, FullWidthModule } =
-            window.nextGridPackage;
+        const {
+            Grid,
+            CoreGrid,
+            ClipboardModule,
+            ExportModule,
+            DetailModule,
+            FullWidthModule,
+            PivotModule,
+        } = window.nextGridPackage;
         const state = window as unknown as { packageGrid?: { destroy(): void } };
         state.packageGrid?.destroy();
         const container = document.querySelector<HTMLElement>('#grid')!;
@@ -48,6 +64,34 @@ async function mount(page: Page, kind: Kind): Promise<void> {
                 estimatedHeight: 40,
             },
         };
+        if (kind === 'fullPivot' || kind === 'corePivot') {
+            const sales = rows.map((row) => ({
+                ...row,
+                region: row.amount % 2 ? 'East' : 'West',
+                year: String(2020 + (row.amount % 3)),
+            }));
+            type Sale = (typeof sales)[number];
+            const pivotOptions = {
+                container,
+                rowData: sales,
+                getRowId: (row: Sale): string => row.id,
+                columnDefs: [
+                    { colId: 'region', key: 'region' as const, name: 'Region' },
+                    { colId: 'year', key: 'year' as const, name: 'Year' },
+                    { colId: 'amount', key: 'amount' as const, name: 'Amount' },
+                ],
+                pivot: {
+                    rowGroupColumns: ['region'],
+                    pivotColumns: ['year'],
+                    measures: [{ measureId: 'total', colId: 'amount', aggFunc: 'sum' }],
+                },
+            };
+            state.packageGrid =
+                kind === 'fullPivot'
+                    ? new Grid<Sale>(pivotOptions)
+                    : new CoreGrid<Sale>({ ...pivotOptions, modules: [PivotModule] });
+            return;
+        }
         if (kind === 'fullRows' || kind === 'coreRows') {
             state.packageGrid =
                 kind === 'fullRows'
@@ -219,4 +263,53 @@ for (const kind of ['fullRows', 'coreRows'] as const)
             ok: true,
             value: [{ rowId: 'r0' }],
         });
+    });
+
+test('the core entry keeps pivot disabled without PivotModule', async ({ page }) => {
+    await mount(page, 'core');
+    expect(await call(page, 'grid.getPivotState()')).toEqual({
+        ok: true,
+        value: { enabled: false },
+    });
+    expect(await call(page, 'grid.getPivotCounts()')).toEqual({ ok: true, value: null });
+    expect(await call(page, "grid.setPivot({ pivotColumns: ['name'], measures: [] })")).toEqual({
+        ok: false,
+        message: 'Pivot requires PivotModule',
+    });
+    const message = await page.evaluate(() => {
+        const { CoreGrid } = window.nextGridPackage;
+        const container = document.createElement('div');
+        try {
+            new CoreGrid({
+                container,
+                rowData: [],
+                columnDefs: [{ colId: 'name', key: 'name' }],
+                pivot: {
+                    rowGroupColumns: [],
+                    pivotColumns: ['name'],
+                    measures: [{ measureId: 'count', colId: 'name', aggFunc: 'count' }],
+                },
+            });
+            return 'created';
+        } catch (error) {
+            return (error as Error).message;
+        }
+    });
+    expect(message).toBe('Grid option "pivot" requires PivotModule');
+});
+
+for (const kind of ['fullPivot', 'corePivot'] as const)
+    test(`${kind === 'fullPivot' ? 'the root entry' : 'the core entry with PivotModule'} renders a pivot result`, async ({
+        page,
+    }) => {
+        await mount(page, kind);
+        expect(await call(page, 'grid.getPivotState().enabled')).toEqual({
+            ok: true,
+            value: true,
+        });
+        expect(await call(page, 'grid.getPivotCounts().visibleResultRows > 0')).toEqual({
+            ok: true,
+            value: true,
+        });
+        await expect(page.getByRole('columnheader', { name: '2021' }).first()).toBeVisible();
     });

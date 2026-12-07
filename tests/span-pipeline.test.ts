@@ -31,6 +31,7 @@ import type {
     ViewportSubscription,
 } from '../src/types.ts';
 import type { TreeDataOptions } from '../src/data/hierarchy/HierarchyTypes.ts';
+import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
 
 const row = Object.freeze({ rowId: 'original' });
 const alias = Object.freeze({ kind: 'source', sourceIndex: 4, dataEpoch: 'epoch-1' } as const);
@@ -360,6 +361,7 @@ function commandHarness(
         },
     };
     const pipeline = new GridCommandPipeline({
+        pivot: PIVOT_FEATURE,
         rowModel: options?.source
             ? new DirectRowModel(options.source)
             : new ClientSideRowModel(sourceRows),
@@ -942,6 +944,7 @@ for (const mode of ['path', 'nested'] as const) {
         assert.ok(hierarchy.mode === 'tree');
         const tree = prepareTreeInput(rows, { treeData });
         const pipeline = new GridCommandPipeline({
+            pivot: PIVOT_FEATURE,
             tree,
             hierarchy,
             rowModel: tree.rowModel,
@@ -1030,6 +1033,7 @@ test('datasource frame eviction and same-epoch reload keep stable spans on their
     });
     const columnModel = new ColumnModel<RemoteRow>([{ key: 'a', isSortable: true }, { key: 'b' }]);
     const pipeline = new GridCommandPipeline({
+        pivot: PIVOT_FEATURE,
         rowModel: rows,
         columnModel,
         rowIdentity: { kind: 'getter', getRowId: ({ id }): string => id, sourceProvided: false },

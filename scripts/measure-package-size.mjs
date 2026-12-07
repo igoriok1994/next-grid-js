@@ -48,6 +48,10 @@ const SCENARIOS = {
         "import { Grid } from 'next-grid-js/core';\nimport { FullWidthModule } from 'next-grid-js/full-width';",
         `new Grid({ ${BASE}, modules: [FullWidthModule], getFullWidth: () => false, fullWidthRenderer: () => ({ element: document.createElement('div'), destroy() {} }) });`,
     ],
+    'core+pivot': [
+        "import { Grid } from 'next-grid-js/core';\nimport { PivotModule } from 'next-grid-js/pivot';",
+        `new Grid({ ${BASE}, modules: [PivotModule], pivot: { rowGroupColumns: [], pivotColumns: ['a'], measures: [{ measureId: 'n', colId: 'a', aggFunc: 'count' }] } });`,
+    ],
     full: ["import { Grid } from 'next-grid-js';", `new Grid({ ${BASE} });`],
     'full+core': [
         "import { Grid } from 'next-grid-js';\nimport { Grid as CoreGrid } from 'next-grid-js/core';",
@@ -109,6 +113,7 @@ const COSTS = {
     'export module': ['core+export', 'core'],
     'detail module': ['core+detail', 'core'],
     'full-width module': ['core+full-width', 'core'],
+    'pivot module': ['core+pivot', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
     'ru locale': ['core+ru', 'core'],
     'next-grid-react': ['react', 'react-base'],
@@ -156,6 +161,11 @@ const MARKERS = {
         'Full-width update must be synchronous',
         'Full-width factories must return synchronous content',
         'Full-width factory must return a fresh owned instance',
+    ],
+    pivot: [
+        'Pivot result view is disposed',
+        'Reentrant pivot preparation',
+        'Remote pivot matching count exceeds source count',
     ],
 };
 

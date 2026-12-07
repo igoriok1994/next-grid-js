@@ -167,6 +167,7 @@ import {
 import { GridText } from '../locale/GridText.ts';
 import { createValueLabels } from '../locale/valueLabels.ts';
 import { missingApiError, type ModuleApiMethod } from './modules/ModuleRequirements.ts';
+import { missingPivotModule } from './PivotAbsence.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
@@ -419,6 +420,7 @@ export class Grid<T extends object> implements GridApi<T> {
             minCenterWidth: this.minCenterWidth,
         });
         const restoredPivot = initialState?.pivot;
+        if (restoredPivot?.enabled && !features.pivot) throw missingPivotModule();
         const sourceInitialColumns = stagedConstructorRestore
             ? undefined
             : restoredPivot?.enabled
@@ -600,8 +602,8 @@ export class Grid<T extends object> implements GridApi<T> {
             this.dom.overlayLoading,
             this.text,
         );
-        this.commandPipeline = new GridCommandPipeline(
-            createCommandPipelineOptions(
+        this.commandPipeline = new GridCommandPipeline({
+            ...createCommandPipelineOptions(
                 this.moduleHost,
                 normalized,
                 restoredPivot,
@@ -628,7 +630,8 @@ export class Grid<T extends object> implements GridApi<T> {
                 stagedConstructorRestore,
                 initialSelection,
             ),
-        );
+            pivot: features.pivot,
+        });
         this.columnMenuController =
             normalized.columnMenu === false
                 ? null
