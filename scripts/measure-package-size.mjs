@@ -131,6 +131,8 @@ const BUDGETS = {
     // Confirmed by the user on 2026-12-07 (measured 8.3 and 1.3 KB).
     'detail module': 10,
     'full-width module': 2,
+    // Confirmed by the user on 2026-12-07 (measured 20.8 KB).
+    'pivot module': 23,
     // Confirmed by the user on 2026-12-04 (Angular plan A3, measured 4.7 KB).
     'next-grid-angular': 6,
 };
