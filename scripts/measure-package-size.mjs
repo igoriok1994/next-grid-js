@@ -153,6 +153,8 @@ const BUDGETS = {
     'grouping module': 30,
     'pivot module': 37,
     'remote module': 40,
+    // Confirmed by the user on 2026-12-07 (measured 3.1 KB).
+    'spans module': 5,
     // Confirmed by the user on 2026-12-04 (Angular plan A3, measured 4.7 KB).
     'next-grid-angular': 6,
 };
