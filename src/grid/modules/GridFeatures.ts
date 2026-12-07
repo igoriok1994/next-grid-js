@@ -12,6 +12,9 @@ import type { RowContentLifecycle } from '../../rendering/RowContentLifecycle';
 import type { GridPivotCommands } from '../commands/GridPivotCommands';
 import type { PivotCommands } from '../commands/PivotCommands';
 import type { ServerPivotCommands } from '../commands/ServerPivotCommands';
+import type { DatasourceCommands } from '../commands/DatasourceCommands';
+import type { createRemoteRowModel } from '../GridRemoteRowModels';
+import type { GridRemoteHierarchyHeightController } from '../GridRemoteHierarchyHeightController';
 
 /** Detail rows: expansion state, geometry, commands and nested content. */
 export interface GridDetailFeature {
@@ -34,8 +37,16 @@ export interface GridPivotFeature {
     readonly ServerPivotCommands: typeof ServerPivotCommands;
 }
 
+/** Infinite, server-side and viewport rows: their row models and datasource commands. */
+export interface GridRemoteFeature {
+    readonly createRowModel: typeof createRemoteRowModel;
+    readonly DatasourceCommands: typeof DatasourceCommands;
+    readonly GridRemoteHierarchyHeightController: typeof GridRemoteHierarchyHeightController;
+}
+
 export interface GridFeatures {
     readonly detail?: GridDetailFeature;
     readonly fullWidth?: GridFullWidthFeature;
     readonly pivot?: GridPivotFeature;
+    readonly remote?: GridRemoteFeature;
 }

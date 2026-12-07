@@ -9,6 +9,7 @@ import { InfiniteRowModel } from '../src/model/RemoteRowModel.ts';
 import { ViewportRowModel } from '../src/model/ViewportRowModel.ts';
 import type { ViewportConsumer, ViewportRowsRequest, ViewportSubscription } from '../src/types.ts';
 import type { LegacyGridStatePatch, RemoteRowsRequest, RemoteRowsResult } from '../src/types.ts';
+import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
 
 interface Row {
     id: string;
@@ -48,6 +49,7 @@ test('viewport query preparation is atomic and replacing its subscription releas
     });
     const columns = new ColumnModel<Row>([{ key: 'id' }, { key: 'value', isSortable: true }]);
     const pipeline = new GridCommandPipeline<Row>({
+        remote: REMOTE_FEATURE,
         rowModel: rows,
         rowIdentity: { kind: 'getter', sourceProvided: false, getRowId: (row): string => row.id },
         columnModel: columns,
@@ -152,6 +154,7 @@ function harness(
     const stateModel = new GridStateModel(initialState, (id) => columns.hasColumn(id));
     const eventService = new GridEventService();
     const pipeline = new GridCommandPipeline({
+        remote: REMOTE_FEATURE,
         rowModel: rows,
         rowIdGetter: (row): string => row.id,
         rowSelection: selection

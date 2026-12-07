@@ -4,7 +4,7 @@ import { resolve } from 'path';
 
 // Two library builds share `dist`:
 // - default: ES modules for `.`, `./core`, `./clipboard`, `./export`, `./detail`, `./full-width`,
-//   `./pivot` and `./locale/ru`, with shared chunks so an application that imports several entries loads
+//   `./pivot`, `./remote` and `./locale/ru`, with shared chunks so an application that imports several entries loads
 //   the core once, plus the type declarations;
 // - `--mode umd`: the UMD build of `.` only.
 export default defineConfig(({ mode }) =>
@@ -33,6 +33,7 @@ export default defineConfig(({ mode }) =>
                           detail: resolve(__dirname, 'src/detail.ts'),
                           'full-width': resolve(__dirname, 'src/full-width.ts'),
                           pivot: resolve(__dirname, 'src/pivot.ts'),
+                          remote: resolve(__dirname, 'src/remote.ts'),
                           'locale/ru': resolve(__dirname, 'src/locale/ru.ts'),
                       },
                       formats: ['es'],

@@ -43,10 +43,10 @@ import { prepareRowHistory } from '../../data/client/RowHistory.ts';
 import type { HistoryOptions, HistoryChangedEvent } from '../../types.ts';
 import { HierarchyStateModel } from '../../data/hierarchy/HierarchyStateModel.ts';
 import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
-import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
 import { prepareHierarchyRestore } from '../../data/hierarchy/HierarchyNormalization.ts';
 import { prepareGridHierarchy, type PreparedGridHierarchy } from './GridHierarchyCommands.ts';
 import type { GridPresentationCandidate, PreparedPresentation } from '../GridCommandContext';
+import { isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -356,10 +356,7 @@ export class PivotCommands<T extends object> {
 
     setPivot(options: false | Readonly<PivotOptions>): void {
         this.host.assertCanMutate();
-        if (
-            this.host.rowModel instanceof RemoteRowModel &&
-            this.host.rowModel.kind === 'serverSide'
-        ) {
+        if (isRemoteRowModel(this.host.rowModel) && this.host.rowModel.kind === 'serverSide') {
             if (options === false && !this.getPivotView())
                 this.host.serverPivotCommands.cancelServerPivot();
             else this.host.serverPivotCommands.requestServerPivot(options, 'setPivot', 'api');
@@ -413,7 +410,7 @@ export class PivotCommands<T extends object> {
         initializing = false,
     ): boolean {
         const rows = mutation?.candidate.rowModel ?? this.host.rowModel;
-        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+        if (isRemoteRowModel(rows) && rows.getPivotStore()) {
             if (mutation || options === false)
                 throw new Error('Server pivot requires a staged generation for this command');
             return this.host.serverPivotCommands.commitServerPivot({

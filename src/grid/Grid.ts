@@ -134,7 +134,7 @@ import { HeaderRenderer } from '../rendering/HeaderRenderer';
 import { OverlayRenderer } from '../rendering/OverlayRenderer.ts';
 import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel';
 import { isAsyncRowModel } from '../model/AsyncRowModel';
-import { RemoteRowModel } from '../model/RemoteRowModel';
+import type { RemoteRowModel } from '../model/RemoteRowModel';
 import type { RemoteHierarchyAnchor } from '../data/remote/RemoteHierarchyStore';
 import { createGridRowModel } from './GridRowModels';
 import { RowIdentityModel, getRowKeyId } from '../model/RowIdentityModel';
@@ -443,6 +443,7 @@ export class Grid<T extends object> implements GridApi<T> {
             (work) => this.commandPipeline.runDatasourceCallback(work),
             hierarchy,
             stagedConstructorRestore,
+            features.remote,
         );
         this.stateModel = new GridStateModel(
             stagedConstructorRestore
@@ -631,6 +632,7 @@ export class Grid<T extends object> implements GridApi<T> {
                 initialSelection,
             ),
             pivot: features.pivot,
+            remote: features.remote,
         });
         this.columnMenuController =
             normalized.columnMenu === false
@@ -755,6 +757,7 @@ export class Grid<T extends object> implements GridApi<T> {
                     heightIdGetter,
                     heightIdentity,
                 ),
+                features.remote?.GridRemoteHierarchyHeightController,
             );
         }
         const presentationOptions = createPresentationOptions(

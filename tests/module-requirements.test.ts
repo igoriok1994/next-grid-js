@@ -41,3 +41,11 @@ test('pivot options name the pivot module', () => {
         });
     assert.deepEqual(install({ pivot: false, pivotColumnLimit: undefined }), []);
 });
+
+test('remote row models name the remote module', () => {
+    for (const rowModelType of ['infinite', 'serverSide', 'viewport'])
+        assert.throws(() => install({ rowModelType }), {
+            message: 'Grid option "rowModelType" requires RemoteModule',
+        });
+    assert.deepEqual(install({ rowModelType: undefined }), []);
+});

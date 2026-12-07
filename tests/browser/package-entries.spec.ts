@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 /**
  * The public package entries `next-grid-js`, `next-grid-js/core`, `next-grid-js/clipboard`,
- * `next-grid-js/export`, `next-grid-js/detail`, `next-grid-js/full-width` and `next-grid-js/pivot`,
- * imported by name. They resolve to `src` by default and to an installed `npm pack` archive when
+ * `next-grid-js/export`, `next-grid-js/detail`, `next-grid-js/full-width`, `next-grid-js/pivot` and
+ * `next-grid-js/remote`, imported by name. They resolve to `src` by default and to an installed `npm pack` archive when
  * NEXTGRID_PACKAGE_DIR is set (npm run test:package). Public behavior only.
  */
 
@@ -15,7 +15,9 @@ type Kind =
     | 'fullRows'
     | 'coreRows'
     | 'fullPivot'
-    | 'corePivot';
+    | 'corePivot'
+    | 'fullRemote'
+    | 'coreRemote';
 
 async function mount(page: Page, kind: Kind): Promise<void> {
     await page.evaluate((kind) => {
@@ -27,6 +29,7 @@ async function mount(page: Page, kind: Kind): Promise<void> {
             DetailModule,
             FullWidthModule,
             PivotModule,
+            RemoteModule,
         } = window.nextGridPackage;
         const state = window as unknown as { packageGrid?: { destroy(): void } };
         state.packageGrid?.destroy();
@@ -64,6 +67,35 @@ async function mount(page: Page, kind: Kind): Promise<void> {
                 estimatedHeight: 40,
             },
         };
+        if (kind === 'fullRemote' || kind === 'coreRemote') {
+            const remoteOptions = {
+                container,
+                getRowId: (row: Row): string => row.id,
+                columnDefs: options.columnDefs,
+                rowModelType: 'infinite' as const,
+                remoteOptions: { initialRowCount: { kind: 'known' as const, count: 200 } },
+                datasource: {
+                    getRows: (request: {
+                        startRow: number;
+                        endRow: number;
+                    }): Promise<{
+                        startRow: number;
+                        rows: Row[];
+                        rowCount: { kind: 'known'; count: number };
+                    }> =>
+                        Promise.resolve({
+                            startRow: request.startRow,
+                            rows: rows.slice(request.startRow, request.endRow),
+                            rowCount: { kind: 'known', count: rows.length },
+                        }),
+                },
+            };
+            state.packageGrid =
+                kind === 'fullRemote'
+                    ? new Grid<Row>(remoteOptions)
+                    : new CoreGrid<Row>({ ...remoteOptions, modules: [RemoteModule] });
+            return;
+        }
         if (kind === 'fullPivot' || kind === 'corePivot') {
             const sales = rows.map((row) => ({
                 ...row,
@@ -312,4 +344,43 @@ for (const kind of ['fullPivot', 'corePivot'] as const)
             value: true,
         });
         await expect(page.getByRole('columnheader', { name: '2021' }).first()).toBeVisible();
+    });
+
+test('the core entry has no remote rows without RemoteModule', async ({ page }) => {
+    await mount(page, 'core');
+    expect(await call(page, 'grid.getDatasourceState()')).toEqual({ ok: true, value: null });
+    expect(await call(page, 'grid.setRemoteDatasource({ getRows: () => null })')).toEqual({
+        ok: false,
+        message: 'setRemoteDatasource requires infinite or serverSide row model',
+    });
+    const message = await page.evaluate(() => {
+        const { CoreGrid } = window.nextGridPackage;
+        const container = document.createElement('div');
+        try {
+            new CoreGrid({
+                container,
+                columnDefs: [],
+                rowModelType: 'infinite',
+                datasource: { getRows: (): Promise<never> => Promise.reject(new Error('unused')) },
+            });
+            return 'created';
+        } catch (error) {
+            return (error as Error).message;
+        }
+    });
+    expect(message).toBe('Grid option "rowModelType" requires RemoteModule');
+});
+
+for (const kind of ['fullRemote', 'coreRemote'] as const)
+    test(`${kind === 'fullRemote' ? 'the root entry' : 'the core entry with RemoteModule'} loads infinite rows`, async ({
+        page,
+    }) => {
+        await mount(page, kind);
+        await expect(
+            page.locator('#grid .grid-row[data-row-index="0"] .grid-cell[data-column-id="name"]'),
+        ).toHaveText('Name 0');
+        expect(await call(page, 'grid.getDatasourceState().rowModelType')).toEqual({
+            ok: true,
+            value: 'infinite',
+        });
     });

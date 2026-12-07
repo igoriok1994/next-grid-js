@@ -1,5 +1,4 @@
 import { SourceRowHeights } from '../model/SourceRowHeights.ts';
-import { ViewportRowModel } from '../model/ViewportRowModel.ts';
 import { RowHeightIndex } from '../model/RowHeightIndex.ts';
 import type { SourceRowModel } from '../model/RowModel';
 import type {
@@ -14,6 +13,7 @@ import type { RowGeometry } from '../rendering/RowGeometry';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import type { PreparedRowHeights } from './GridRowHeightController';
 import type { SourceHeightTransition } from './GridCommandContext';
+import { isViewportRowModel } from '../model/AsyncRowModel.ts';
 
 export class RowHeightPreparationError extends Error {
     reported = false;
@@ -265,7 +265,7 @@ export class GridSourceHeightController<T extends object> {
                               view,
                               rank,
                               fullWidthRows,
-                              model instanceof ViewportRowModel &&
+                              isViewportRowModel(model) &&
                                   !reset &&
                                   this.cache.hasCohort(model, cohort),
                           );

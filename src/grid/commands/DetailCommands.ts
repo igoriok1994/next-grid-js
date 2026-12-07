@@ -2,13 +2,13 @@ import type { Grid } from '../Grid';
 import type { GridEventSource, LegacyGridState } from '../../types';
 import { type GridPresentationCandidate } from '../GridCommandPipeline.ts';
 import { ClientSideRowModel, type OwnedRowModel } from '../../model/RowModel';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
 import { type DetailProjection } from '../GridDetailRowsController';
 import { createDetailProjection } from '../GridDetailProjection';
 import { snapshotRealRowAddress } from '../../model/RealRowAddress';
 import { DetailRowGeometry } from '../../rendering/DetailRowGeometry';
 import { getReachableLeafIds } from '../../model/GridNavigation';
 import { EMPTY_DETAIL_STATE } from '../GridStateV5';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -197,10 +197,9 @@ export class DetailCommands<T extends object> {
                 heightDetailDemand: true,
                 heightIdentity:
                     hierarchy?.getIdentity() ?? this.host.commandPipeline.getIdentityModel(),
-                heightHierarchy:
-                    hierarchy instanceof RemoteHierarchyView
-                        ? hierarchy
-                        : (this.host.commandPipeline.getClientHierarchy() ?? undefined),
+                heightHierarchy: isRemoteHierarchyView(hierarchy)
+                    ? hierarchy
+                    : (this.host.commandPipeline.getClientHierarchy() ?? undefined),
                 heightSourceModel: rows instanceof ClientSideRowModel ? undefined : rows,
             };
             const projection = this.createDetailProjection(candidate, rows);

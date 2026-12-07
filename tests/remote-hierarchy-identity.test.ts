@@ -10,6 +10,7 @@ import { ValueService } from '../src/model/ValueService.ts';
 import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import { RemoteHierarchyView } from '../src/data/hierarchy/RemoteHierarchyView.ts';
 import type { RemoteRowsRequest, RemoteRowsResult } from '../src/data/remote/RemoteTypes';
+import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
 interface Row {
     id: string;
     amount: number;
@@ -158,6 +159,7 @@ test('existing async frame replaces generated identity and clears old selection/
     const columns = new ColumnModel<Row>([{ key: 'id' }, { key: 'amount' }]);
     let epochs = 0;
     const pipeline = new GridCommandPipeline({
+        remote: REMOTE_FEATURE,
         rowModel: h.rows,
         columnModel: columns,
         valueService: new ValueService<Row>(),

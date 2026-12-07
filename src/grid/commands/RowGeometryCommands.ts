@@ -1,7 +1,7 @@
 import type { GridCommandPipeline } from '../GridCommandPipeline';
 import type { GridEventSource } from '../../types.ts';
 import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
+import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import type { PreparedPresentation } from '../GridCommandContext';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;

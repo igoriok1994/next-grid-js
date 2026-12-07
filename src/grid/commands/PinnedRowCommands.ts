@@ -18,9 +18,10 @@ import {
     ClientHierarchy,
     type ClientHierarchyInput,
 } from '../../data/hierarchy/ClientHierarchy.ts';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
+import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import { prepareGridHierarchyPinnedTotals } from './GridHierarchyCommands.ts';
 import { EMPTY_PIN_PROJECTION } from './GridCommandSupport.ts';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -195,7 +196,7 @@ export class PinnedRowCommands<T extends object> {
                     ),
                 );
                 this.host.hierarchyCommands.commitHierarchyView(command, source);
-            } else if (current instanceof RemoteHierarchyView) {
+            } else if (isRemoteHierarchyView(current)) {
                 const options = this.pinnedHierarchyOptions()!;
                 const next = this.host.runValueProcessing(() =>
                     current.withPinnedTotals(

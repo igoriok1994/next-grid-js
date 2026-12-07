@@ -12,7 +12,7 @@ import { CellSpanCommands, type CellSpanCommandsHost } from './commands/CellSpan
 import { HierarchyCommands, type HierarchyCommandsHost } from './commands/HierarchyCommands.ts';
 import type { PivotCommands, PivotCommandsHost } from './commands/PivotCommands';
 import type { ServerPivotCommands, ServerPivotCommandsHost } from './commands/ServerPivotCommands';
-import { DatasourceCommands, type DatasourceCommandsHost } from './commands/DatasourceCommands.ts';
+import type { DatasourceCommands, DatasourceCommandsHost } from './commands/DatasourceCommands';
 import { DataCommands, type DataCommandsHost } from './commands/DataCommands.ts';
 import {
     RowMutationCommands,
@@ -44,7 +44,7 @@ import { type SpanProjection } from '../model/SpanIndex.ts';
 import type { CellSpan, CellSpanState, RealRowAddress } from '../types/layout';
 import { ClientSideRowModel, type ClientDisplayView } from '../model/RowModel.ts';
 import type { OwnedRowModel } from '../model/RowModel.ts';
-import { isAsyncRowModel } from '../model/AsyncRowModel.ts';
+import { isAsyncRowModel, isRemoteRowModel } from '../model/AsyncRowModel.ts';
 import type {
     DatasourceState,
     RemoteDatasource,
@@ -105,8 +105,9 @@ import { phase8StateSnapshot } from './GridStateV5.ts';
 import type { GridPivotCommands } from './commands/GridPivotCommands';
 import { GridRemotePivotController } from './GridRemotePivotController.ts';
 import type { PivotRuntime } from './GridPivotState';
-import type { GridPivotFeature } from './modules/GridFeatures';
+import type { GridPivotFeature, GridRemoteFeature } from './modules/GridFeatures';
 import { NO_PIVOT, missingPivotModule } from './PivotAbsence.ts';
+import { missingRemoteModule } from './RemoteAbsence.ts';
 import type {
     PivotOptions,
     PivotState,
@@ -137,7 +138,7 @@ import type {
 } from '../types/layout';
 import { type PinnedRegionAddress } from '../model/PinnedRegionAddress.ts';
 import type { PinnedRowBudget } from '../model/PinnedRowModel';
-import { DatasourceFrameCoordinator } from './DatasourceFrameCoordinator.ts';
+import type { DatasourceFrameCoordinator } from './DatasourceFrameCoordinator';
 import { GridStateModel, splitGridStateInput, type GridStateChange } from './GridStateModel.ts';
 import {
     normalizeHistoryOptions,
@@ -152,8 +153,8 @@ import type { ClipboardTargetContext } from '../data/clipboard/ClipboardTargets.
 import { HierarchyStateModel } from '../data/hierarchy/HierarchyStateModel.ts';
 import { ClientHierarchy, type ClientHierarchyInput } from '../data/hierarchy/ClientHierarchy.ts';
 import type { HierarchyAddressView } from '../data/hierarchy/HierarchyView';
-import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
-import { RemoteRowModel } from '../model/RemoteRowModel.ts';
+import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
+import type { RemoteRowModel } from '../model/RemoteRowModel';
 import type { FullWidthFocusPosition, RegionFocusPosition } from '../types/layout';
 import {
     type PreparedTreeInventory,
@@ -182,6 +183,7 @@ import type {
     SourceHeightTransition,
     PreparedPresentation,
 } from './GridCommandContext';
+import { isRemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyKind.ts';
 export type { GridPresentationCandidate } from './GridCommandContext';
 
 export interface PreparedInteractionSource<T extends object> {
@@ -289,6 +291,8 @@ export interface GridCommandPipelineOptions<T extends object> {
     readonly pivotRuntime?: Readonly<PivotRuntime<T>>;
     /** Pivot classes of the pivot module; without them pivot stays disabled. */
     readonly pivot?: GridPivotFeature;
+    /** Remote row model classes of the remote module. */
+    readonly remote?: GridRemoteFeature;
     readonly rowHeight?: number;
     readonly rowHeightBounds?: Readonly<import('../types/layout').RowHeightBounds>;
     readonly pinnedRows?: Readonly<{
@@ -490,9 +494,8 @@ export class GridCommandPipeline<T extends object> {
         this.commandHost,
     );
     private readonly dataCommands: DataCommands<T> = new DataCommands<T>(this.commandHost);
-    private readonly datasourceCommands: DatasourceCommands<T> = new DatasourceCommands<T>(
-        this.commandHost,
-    );
+    /** Null without the remote module: then no row model is asynchronous. */
+    private readonly datasourceCommands: DatasourceCommands<T> | null;
     private readonly serverPivotCommands: ServerPivotCommands<T> | null;
     private readonly pivotViewCommands: PivotCommands<T> | null;
     private readonly hierarchyCommands: HierarchyCommands<T> = new HierarchyCommands<T>(
@@ -522,6 +525,9 @@ export class GridCommandPipeline<T extends object> {
         this.pivotViewCommands = pivot ? new pivot.PivotCommands<T>(this.commandHost) : null;
         this.serverPivotCommands = pivot
             ? new pivot.ServerPivotCommands<T>(this.commandHost)
+            : null;
+        this.datasourceCommands = options.remote
+            ? new options.remote.DatasourceCommands<T>(this.commandHost)
             : null;
         this.fillOptions = normalizeFillOptions(options.fill);
         this.historyOptions = normalizeHistoryOptions(options.history);
@@ -575,7 +581,7 @@ export class GridCommandPipeline<T extends object> {
         this.treeInventory = options.tree;
         if (options.hierarchy) {
             if (
-                this.rowModel instanceof RemoteRowModel &&
+                isRemoteRowModel(this.rowModel) &&
                 this.rowModel.kind === 'serverSide' &&
                 this.rowModel.getHierarchyStore()
             ) {
@@ -598,8 +604,7 @@ export class GridCommandPipeline<T extends object> {
         const identity = this.prepareIdentity(this.rowModel, this.identityModel);
         let state = this.stateModel.getSnapshot();
         if (this.initialPivot) {
-            const server =
-                this.rowModel instanceof RemoteRowModel && this.rowModel.kind === 'serverSide';
+            const server = isRemoteRowModel(this.rowModel) && this.rowModel.kind === 'serverSide';
             if (
                 (!(this.rowModel instanceof ClientSideRowModel) && !server) ||
                 this.hierarchyRuntime?.mode === 'tree'
@@ -786,7 +791,7 @@ export class GridCommandPipeline<T extends object> {
     getRowAddress(displayIndex: number): Readonly<RealRowAddress> | null {
         if (this.getPivotView() || this.destroyed) return null;
         const hierarchy = this.hierarchy;
-        if (hierarchy instanceof RemoteHierarchyView && !hierarchy.isCurrent()) return null;
+        if (isRemoteHierarchyView(hierarchy) && !hierarchy.isCurrent()) return null;
         const identity = hierarchy?.getIdentity() ?? this.getIdentityModel();
         if (!identity.isSourceCurrent()) return null;
         return this.runValueProcessing(() =>
@@ -1408,43 +1413,54 @@ export class GridCommandPipeline<T extends object> {
         return this.hierarchyCommands.collapseAllGroups(source);
     }
 
+    // Without the remote module the row model is client or direct: the datasource calls answer
+    // as they do for such a row model.
     getDatasourceState(): Readonly<DatasourceState> | null {
-        return this.datasourceCommands.getDatasourceState();
+        return this.datasourceCommands?.getDatasourceState() ?? null;
     }
 
     setRemoteDatasource(datasource: RemoteDatasource<T>): void {
-        return this.datasourceCommands.setRemoteDatasource(datasource);
+        if (this.datasourceCommands) return this.datasourceCommands.setRemoteDatasource(datasource);
+        this.assertCanMutate();
+        throw new Error('setRemoteDatasource requires infinite or serverSide row model');
     }
     setViewportDatasource(datasource: ViewportDatasource<T>): void {
-        return this.datasourceCommands.setViewportDatasource(datasource);
+        if (this.datasourceCommands)
+            return this.datasourceCommands.setViewportDatasource(datasource);
+        this.assertCanMutate();
+        throw new Error('setViewportDatasource requires viewport row model');
     }
     setDatasourceContext(context: unknown): void {
-        return this.datasourceCommands.setDatasourceContext(context);
+        if (this.datasourceCommands) return this.datasourceCommands.setDatasourceContext(context);
+        this.assertCanMutate();
+        throw new Error('Datasource context requires an asynchronous row model');
     }
     retryFailedRows(): void {
-        return this.datasourceCommands.retryFailedRows();
+        if (this.datasourceCommands) return this.datasourceCommands.retryFailedRows();
+        this.assertCanMutate(true);
+        throw new Error('Retry requires an asynchronous row model');
     }
 
     prepareDatasourceFrame(
         getInvalidationKey?: () => string,
     ): Readonly<PreparedDatasourceFrame<T>> | null {
-        return this.datasourceCommands.prepareDatasourceFrame(getInvalidationKey);
+        return this.datasourceCommands?.prepareDatasourceFrame(getInvalidationKey) ?? null;
     }
 
     isDatasourceFrameBlocked(): boolean {
-        return this.datasourceCommands.isDatasourceFrameBlocked();
+        return this.datasourceFrames?.isBlocked() ?? false;
     }
 
     hasPendingDatasourcePresentation(): boolean {
-        return this.datasourceCommands.hasPendingDatasourcePresentation();
+        return this.acceptedDatasourceFrame !== null;
     }
 
     completeDatasourcePresentation(): void {
-        return this.datasourceCommands.completeDatasourcePresentation();
+        this.datasourceCommands?.completeDatasourcePresentation();
     }
 
     emitAcceptedDatasourceEvents(): void {
-        return this.datasourceCommands.emitAcceptedDatasourceEvents();
+        this.datasourceCommands?.emitAcceptedDatasourceEvents();
     }
 
     getEditSession(): Readonly<EditSession> | null {
@@ -2635,6 +2651,7 @@ export class GridCommandPipeline<T extends object> {
                 return pipeline.viewportCommands.requestVisibility(request);
             },
             resetDatasource(candidate: Readonly<PreparedRemoteState>): void {
+                if (!pipeline.datasourceCommands) throw missingRemoteModule();
                 return pipeline.datasourceCommands.resetDatasource(candidate);
             },
             resolveHeightSourceAddress(

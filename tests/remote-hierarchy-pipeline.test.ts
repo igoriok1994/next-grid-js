@@ -13,6 +13,7 @@ import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import type { RemoteRowsRequest, RemoteRowsResult } from '../src/data/remote/RemoteTypes';
 import type { GridEventType, GridEventMap } from '../src/types';
 import { resolveOverlayState } from '../src/rendering/OverlayModel.ts';
+import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
 interface Row {
     id: string;
     region: string;
@@ -117,6 +118,7 @@ function harness(
             events.push(event);
         });
     const pipeline = new GridCommandPipeline<Row>({
+        remote: REMOTE_FEATURE,
         rowModel: rows,
         columnModel: columns,
         valueService: new ValueService<Row>(),

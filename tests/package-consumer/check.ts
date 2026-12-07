@@ -7,6 +7,7 @@ import { ClipboardModule } from 'next-grid-js/clipboard';
 import { DetailModule } from 'next-grid-js/detail';
 import { FullWidthModule } from 'next-grid-js/full-width';
 import { PivotModule } from 'next-grid-js/pivot';
+import { RemoteModule } from 'next-grid-js/remote';
 import { ru } from 'next-grid-js/locale/ru';
 import { en, type GridLocaleText } from 'next-grid-js';
 
@@ -20,7 +21,14 @@ const options: GridOptions<Row> = {
 export const full: Grid<Row> = new Grid<Row>(options);
 export const core: CoreGrid<Row> = new CoreGrid<Row>({
     ...options,
-    modules: [ExportModule, ClipboardModule, DetailModule, FullWidthModule, PivotModule],
+    modules: [
+        ExportModule,
+        ClipboardModule,
+        DetailModule,
+        FullWidthModule,
+        PivotModule,
+        RemoteModule,
+    ],
     clipboard: {},
     dataExport: { formats: 'csv' },
 });

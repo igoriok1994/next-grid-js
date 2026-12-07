@@ -373,6 +373,8 @@ export async function verifyHierarchyAnchorGeometry(): Promise<{
     let version = 0;
     // Only the anchor service boundary is exercised; no unsupported remote mode is enabled.
     const model = Object.assign(Object.create(RemoteRowModel.prototype) as object, {
+        // The core recognizes remote rows by their kind.
+        kind: 'serverSide',
         getHierarchyStore: () => ({}),
         getMappingVersion: () => version,
         getPaginationState: () => ({ enabled: false, page: 0, pageSize: 100 }),

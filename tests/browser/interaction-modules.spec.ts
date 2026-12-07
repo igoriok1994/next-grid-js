@@ -245,7 +245,7 @@ test('instances follow the constructor identity contract', async ({ page }) => {
         fullIsCore: true,
         fullIsFull: true,
         coreIsFull: false,
-        fullModules: ['detail', 'full-width', 'pivot', 'clipboard', 'export'],
+        fullModules: ['detail', 'full-width', 'pivot', 'remote', 'clipboard', 'export'],
     });
 });
 

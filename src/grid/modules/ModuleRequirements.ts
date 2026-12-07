@@ -9,7 +9,8 @@ export type GridModuleExportName =
     | 'DetailModule'
     | 'ExportModule'
     | 'FullWidthModule'
-    | 'PivotModule';
+    | 'PivotModule'
+    | 'RemoteModule';
 
 interface OptionRequirement {
     readonly module: GridModuleExportName;
@@ -41,6 +42,7 @@ const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
     pivotKeyGetter: pivotOption(isDefined),
     pivotValueFormatter: pivotOption(isDefined),
     pivotGroupColumn: pivotOption(isDefined),
+    rowModelType: { module: 'RemoteModule', moduleName: 'remote', isActive: isDefined },
 };
 
 /** API methods that a module implements; the core class keeps the public method. */

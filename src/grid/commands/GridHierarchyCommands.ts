@@ -40,6 +40,7 @@ import type {
     SelectionState,
 } from '../../types.ts';
 import { reconciliationColumns } from '../SelectionReconciliation.ts';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 export interface HierarchyFocusInput<T extends object> {
     readonly model: FocusModel;
@@ -175,7 +176,7 @@ export function prepareHierarchyFocusParticipant<T extends object>(
             key?.kind === 'data' &&
             !focus.node &&
             focus.rowId !== null &&
-            view instanceof RemoteHierarchyView &&
+            isRemoteHierarchyView(view) &&
             view.getDisplayRow(index)?.node.kind === 'leaf' &&
             view.getNodeDisplayIndex(key) === index
         )
@@ -298,7 +299,7 @@ export function prepareRemoteHierarchyExpansion<T extends object>(
 ): Readonly<PreparedGridHierarchy<T, RemoteHierarchyView<T>>> | null {
     const change = model.prepareHierarchyExpansion(handle, expanded);
     if (!change) return null;
-    const hierarchy = new RemoteHierarchyView({ ...options, model, change });
+    const hierarchy = model.createHierarchyView({ ...options, change });
     let consumed = false;
     const assertCanCommit = (): void => {
         if (consumed) throw new Error('Remote hierarchy command is stale or consumed');
@@ -316,7 +317,7 @@ export function prepareRemoteHierarchyExpansion<T extends object>(
             assertCanCommit();
             consumed = true;
             change.commit();
-            return new RemoteHierarchyView({ ...options, model });
+            return model.createHierarchyView({ ...options });
         },
         dispose: (): void => {
             if (consumed) throw new Error('Remote hierarchy command is consumed');
@@ -338,7 +339,7 @@ export function prepareRemoteHierarchyInitialization<T extends object>(
         previousPage.enabled !== change.pagination.enabled ||
         previousPage.page !== change.pagination.page ||
         previousPage.pageSize !== change.pagination.pageSize;
-    const hierarchy = new RemoteHierarchyView({ ...options, model, pagination: change.pagination });
+    const hierarchy = model.createHierarchyView({ ...options, pagination: change.pagination });
     const version = model.getDataVersion();
     let consumed = false;
     const assertCanCommit = (): void => {
@@ -358,7 +359,7 @@ export function prepareRemoteHierarchyInitialization<T extends object>(
             assertCanCommit();
             consumed = true;
             if (commitRows) change.commit();
-            return new RemoteHierarchyView({ ...options, model });
+            return model.createHierarchyView({ ...options });
         },
         dispose: (): void => {
             if (consumed) throw new Error('Initial remote hierarchy command is consumed');
@@ -373,7 +374,7 @@ export function prepareRemoteHierarchyConfiguration<T extends object>(
     options: Readonly<RemoteHierarchyViewOptions<T>>,
     configuration: Readonly<PreparedRemoteConfiguration<T>>,
 ): Readonly<PreparedGridHierarchy<T, RemoteHierarchyView<T>>> {
-    const hierarchy = new RemoteHierarchyView({ ...options, model, configuration });
+    const hierarchy = model.createHierarchyView({ ...options, configuration });
     let consumed = false;
     const assertCanCommit = (): void => {
         if (consumed)
@@ -392,7 +393,7 @@ export function prepareRemoteHierarchyConfiguration<T extends object>(
             assertCanCommit();
             consumed = true;
             configuration.commit();
-            return new RemoteHierarchyView({ ...options, model });
+            return model.createHierarchyView({ ...options });
         },
         dispose: (): void => {
             if (consumed) throw new Error('Remote hierarchy configuration command is consumed');

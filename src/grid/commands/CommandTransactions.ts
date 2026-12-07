@@ -18,7 +18,7 @@ import type { PivotResultView } from '../../data/pivot/PivotResultView';
 import { hierarchyStatesEqual } from '../../data/hierarchy/HierarchyStateModel.ts';
 import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
+import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import type {
     GridMutationContext,
     GridFinishMutationContext,

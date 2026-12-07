@@ -38,6 +38,10 @@ import {
     type PaginationProjection,
 } from '../data/client/ClientSidePagination.ts';
 import type { SourceRowModel } from './RowModel';
+import {
+    RemoteHierarchyView,
+    type RemoteHierarchyViewOptions,
+} from '../data/hierarchy/RemoteHierarchyView.ts';
 
 export interface PreparedRemoteState {
     readonly rowCount: number;
@@ -310,6 +314,13 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     getHierarchyStore(): RemoteHierarchyStore<T> | null {
         return this.hierarchyStore;
     }
+    /** A read projection of this model's server hierarchy. */
+    createHierarchyView(
+        options: Omit<RemoteHierarchyViewOptions<T>, 'model'>,
+    ): RemoteHierarchyView<T> {
+        return new RemoteHierarchyView({ ...options, model: this });
+    }
+
     getPivotStore(): RemotePivotStore | null {
         return isPivotStore(this.store) ? this.store : null;
     }

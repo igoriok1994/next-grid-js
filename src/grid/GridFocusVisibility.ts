@@ -5,10 +5,10 @@ import { CellEligibilityError } from '../model/SelectionModel.ts';
 import type { RegionFocusPosition } from '../types/layout';
 import { hierarchyNodeKeysEqual } from '../data/hierarchy/HierarchyKey';
 import { ClientSideRowModel } from '../model/RowModel';
-import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { spanRowBounds } from '../rendering/RowGeometry';
 import { resolveRowVisibility, resolveColumnVisibility } from '../rendering/ViewportNavigation';
 import { getReachableLeafIds } from '../model/GridNavigation';
+import { isRemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyKind.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -481,7 +481,7 @@ export class GridFocusVisibility<T extends object> {
         const hierarchy = this.host.commandPipeline.getHierarchyView();
         if (
             (status !== undefined && status !== 'loaded') ||
-            (hierarchy instanceof RemoteHierarchyView
+            (isRemoteHierarchyView(hierarchy)
                 ? this.host.rowHeightController.needsRemoteHierarchyDemand(hierarchy)
                 : this.host.rowHeightController.needsSourceDemand(
                       this.host.frameCoordinator.getSourceHeightView(model),

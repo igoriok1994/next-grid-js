@@ -6,7 +6,7 @@ import type { ServerPivotCommands } from './ServerPivotCommands';
 import type { GridCommandPipeline, PreparedDatasourceFrame } from '../GridCommandPipeline';
 import { paginationStatesEqual } from './GridCommandSupport.ts';
 import type { ColumnLayoutSnapshot } from '../../model/ColumnLayout.ts';
-import { isAsyncRowModel } from '../../model/AsyncRowModel.ts';
+import { isAsyncRowModel, isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 import type {
     DatasourceState,
     RemoteDatasource,
@@ -20,7 +20,6 @@ import {
 import type { RemotePivotStore } from '../../data/remote/RemotePivotStore';
 import type { RemotePivotValidationError } from '../../data/remote/RemotePivotValidation';
 import { DatasourceFrameCoordinator } from '../DatasourceFrameCoordinator.ts';
-import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
 import type { PreparedPresentation } from '../GridCommandContext';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
@@ -98,7 +97,7 @@ export class DatasourceCommands<T extends object> {
         if (!isAsyncRowModel(rows) || rows.kind === 'viewport')
             throw new Error('setRemoteDatasource requires infinite or serverSide row model');
         assertRemoteDatasource<T>(datasource);
-        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+        if (isRemoteRowModel(rows) && rows.getPivotStore()) {
             this.host.requestServerPivot(
                 this.host.getPivotView()!.kernel.config,
                 'refresh',
@@ -129,7 +128,7 @@ export class DatasourceCommands<T extends object> {
         if (!isAsyncRowModel(rows))
             throw new Error('Datasource context requires an asynchronous row model');
         this.host.cancelServerPivot();
-        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+        if (isRemoteRowModel(rows) && rows.getPivotStore()) {
             this.host.requestServerPivot(
                 this.host.getPivotView()!.kernel.config,
                 'refresh',
@@ -155,7 +154,7 @@ export class DatasourceCommands<T extends object> {
 
     resetDatasource(candidate: Readonly<PreparedRemoteState>): void {
         if (
-            this.host.rowModel instanceof RemoteRowModel &&
+            isRemoteRowModel(this.host.rowModel) &&
             this.host.rowModel.ownsPreparedConfiguration(candidate) &&
             this.host.hierarchyRuntime
         ) {
@@ -262,7 +261,7 @@ export class DatasourceCommands<T extends object> {
         const frames = (this.host.datasourceFrames ??= new DatasourceFrameCoordinator());
         const token = frames.prepare(rows, getInvalidationKey);
         if (!token) return null;
-        const store = rows instanceof RemoteRowModel ? rows.getPivotStore() : null;
+        const store = isRemoteRowModel(rows) ? rows.getPivotStore() : null;
         if (store)
             return this.prepareServerPivotDatasourceFrame(store, frames, token, getInvalidationKey);
         const commandVersion = this.host.transactionVersion;
@@ -284,7 +283,7 @@ export class DatasourceCommands<T extends object> {
             const state = change?.state ?? this.host.stateModel.getCommittedState();
             const acceptedIdentity = this.host.getIdentityModel();
             const hierarchy =
-                rows instanceof RemoteRowModel && rows.getHierarchyStore()
+                isRemoteRowModel(rows) && rows.getHierarchyStore()
                     ? (this.host.getHierarchyView() ?? undefined)
                     : undefined;
             const identity =

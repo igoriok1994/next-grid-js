@@ -19,7 +19,6 @@ import type { ColumnLayoutContext } from '../model/ColumnLayout';
 import { resolveOverlayState } from '../rendering/OverlayModel.ts';
 import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel';
 import { isAsyncRowModel } from '../model/AsyncRowModel';
-import { RemoteRowModel } from '../model/RemoteRowModel';
 import { RowIdentityModel } from '../model/RowIdentityModel';
 import { type RowRenderResult } from '../rendering/RowRenderer';
 import { type PreparedRowHeights } from './GridRowHeightController';
@@ -27,13 +26,14 @@ import {
     type FullWidthRowDescriptor,
     type ContentMetricSnapshot,
 } from './GridRowContentController.ts';
-import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
 import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
 import { LayoutCapacityError } from '../rendering/LayoutCapacity.ts';
 import { RowHeightPreparationError } from './GridSourceHeightController.ts';
 import { DETAIL_DEMAND_CAPACITY } from './DetailState.ts';
 import { type SelectionFrame } from './GridSelectionController';
 import { GridValueError } from '../model/ValueService';
+import { isRemoteRowModel } from '../model/AsyncRowModel.ts';
+import { isRemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyKind.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -306,8 +306,7 @@ export class GridFrameCoordinator<T extends object> {
             !pivotView && this.host.rowHeightController
                 ? this.host.commandPipeline.getHierarchyView()
                 : undefined;
-        const remoteHeightView =
-            hierarchyView instanceof RemoteHierarchyView ? hierarchyView : undefined;
+        const remoteHeightView = isRemoteHierarchyView(hierarchyView) ? hierarchyView : undefined;
         const heightSource =
             !pivotView &&
             this.host.rowHeightController &&
@@ -612,11 +611,10 @@ export class GridFrameCoordinator<T extends object> {
         const currentHeightHierarchy = remoteHeightView
             ? this.host.commandPipeline.getHierarchyView()
             : undefined;
-        const heightDemandPending =
-            currentHeightHierarchy instanceof RemoteHierarchyView
-                ? this.host.rowHeightController!.needsRemoteHierarchyDemand(currentHeightHierarchy)
-                : heightSource &&
-                  this.host.rowHeightController!.needsSourceDemand(heightSource, rowCount);
+        const heightDemandPending = isRemoteHierarchyView(currentHeightHierarchy)
+            ? this.host.rowHeightController!.needsRemoteHierarchyDemand(currentHeightHierarchy)
+            : heightSource &&
+              this.host.rowHeightController!.needsSourceDemand(heightSource, rowCount);
         if (heightDemandPending) this.host.scheduleRender();
         const settling = this.host.pendingHeightVisibility;
         if (settling && settling.model === rowModel) {
@@ -873,7 +871,7 @@ export class GridFrameCoordinator<T extends object> {
         if (
             !anchor ||
             model !== anchor.model ||
-            !(model instanceof RemoteRowModel) ||
+            !isRemoteRowModel(model) ||
             !model.getHierarchyStore() ||
             (model.getMappingVersion() === anchor.mappingVersion &&
                 this.host.viewportModel.getRowGeometry(rowCount).revision ===
@@ -911,7 +909,7 @@ export class GridFrameCoordinator<T extends object> {
         rowCount: number,
         scroll: Readonly<VerticalScrollState>,
     ): void {
-        if (!(model instanceof RemoteRowModel) || !model.getHierarchyStore() || !rowCount) {
+        if (!isRemoteRowModel(model) || !model.getHierarchyStore() || !rowCount) {
             this.host.hierarchyScrollAnchor = null;
             return;
         }
@@ -977,7 +975,7 @@ export class GridFrameCoordinator<T extends object> {
             const view = candidate.heightHierarchy ?? this.host.commandPipeline.getHierarchyView();
             const pinnedRows = this.host.commandPipeline.runDatasourceCallback(() =>
                 this.host.commandPipeline.preparePinnedRowsPresentation(
-                    view instanceof ClientHierarchy || view instanceof RemoteHierarchyView
+                    view instanceof ClientHierarchy || isRemoteHierarchyView(view)
                         ? view
                         : undefined,
                     candidate.retainPinnedHeights,
@@ -1301,7 +1299,7 @@ export class GridFrameCoordinator<T extends object> {
             const geometry = heights.getMeasurementGeometry(candidate.rowCount);
             if (geometry) return { geometry, commit: (): void => {} };
         }
-        if (candidate.heightHierarchy instanceof RemoteHierarchyView)
+        if (isRemoteHierarchyView(candidate.heightHierarchy))
             return heights.prepareRemoteHierarchy(
                 candidate.heightHierarchy,
                 candidate.heightRepair,

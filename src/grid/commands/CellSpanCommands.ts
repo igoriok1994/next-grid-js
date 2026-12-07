@@ -24,8 +24,8 @@ import { RowIdentityModel } from '../../model/RowIdentityModel.ts';
 import { CellEligibilityError, type SelectionChange } from '../../model/SelectionModel.ts';
 import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
 import type { GridPresentationCandidate } from '../GridCommandContext';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -100,7 +100,7 @@ export class CellSpanCommands<T extends object> {
             undefined,
             undefined,
             undefined,
-            hierarchy instanceof ClientHierarchy || hierarchy instanceof RemoteHierarchyView
+            hierarchy instanceof ClientHierarchy || isRemoteHierarchyView(hierarchy)
                 ? hierarchy
                 : undefined,
             undefined,

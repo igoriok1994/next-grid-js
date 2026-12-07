@@ -52,6 +52,10 @@ const SCENARIOS = {
         "import { Grid } from 'next-grid-js/core';\nimport { PivotModule } from 'next-grid-js/pivot';",
         `new Grid({ ${BASE}, modules: [PivotModule], pivot: { rowGroupColumns: [], pivotColumns: ['a'], measures: [{ measureId: 'n', colId: 'a', aggFunc: 'count' }] } });`,
     ],
+    'core+remote': [
+        "import { Grid } from 'next-grid-js/core';\nimport { RemoteModule } from 'next-grid-js/remote';",
+        "new Grid({ container: document.getElementById('app'), columnDefs: [], modules: [RemoteModule], rowModelType: 'infinite', datasource: { getRows() {} } });",
+    ],
     full: ["import { Grid } from 'next-grid-js';", `new Grid({ ${BASE} });`],
     'full+core': [
         "import { Grid } from 'next-grid-js';\nimport { Grid as CoreGrid } from 'next-grid-js/core';",
@@ -114,6 +118,7 @@ const COSTS = {
     'detail module': ['core+detail', 'core'],
     'full-width module': ['core+full-width', 'core'],
     'pivot module': ['core+pivot', 'core'],
+    'remote module': ['core+remote', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
     'ru locale': ['core+ru', 'core'],
     'next-grid-react': ['react', 'react-base'],
@@ -168,6 +173,11 @@ const MARKERS = {
         'Pivot result view is disposed',
         'Reentrant pivot preparation',
         'Remote pivot matching count exceeds source count',
+    ],
+    remote: [
+        'Cannot use a destroyed/transitioning remote row model',
+        'Cannot use a destroyed viewport row model',
+        'Cannot commit stale viewport refresh',
     ],
 };
 
