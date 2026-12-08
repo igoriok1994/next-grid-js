@@ -14,6 +14,10 @@ releases may change. Breaking changes list what to change in the application.
 - Cell renderers: the content box of a cell fills the cell, so a rendered element with a
   percentage width, such as a progress bar with `width: 100%`, takes the cell's width instead
   of collapsing to zero, and `text-align` on the content applies across the cell.
+- Row selection: with `checkboxPlacement: 'selectionColumn'`, a click anywhere in the selection
+  cell works like a click on its checkbox: it toggles the row, and Shift selects the rows from
+  the row clicked last. Before, a click beside the checkbox replaced the selection with that row,
+  or did nothing when `selectOnRowClick` was `false`.
 
 ## 0.2.0 - 2026-12-08
 

@@ -142,6 +142,49 @@ test('a full range limit does not block independent row toggle from the utility 
     await expect(rowCheckbox(page, 3)).not.toBeChecked();
 });
 
+for (const selectOnRowClick of [true, false]) {
+    test(`a click beside the checkbox in its own column toggles the row like the checkbox (selectOnRowClick: ${selectOnRowClick})`, async ({
+        page,
+    }) => {
+        await page.evaluate(
+            (selectOnRowClick) =>
+                window.nextGridInteractionFixture.create({
+                    columns: 3,
+                    noMenu: true,
+                    rowSelection: {
+                        mode: 'multiple',
+                        showCheckbox: true,
+                        checkboxPlacement: 'selectionColumn',
+                        selectOnRowClick,
+                    },
+                }),
+            selectOnRowClick,
+        );
+        const besideCheckbox = async (row: number, modifiers: 'Shift'[] = []): Promise<void> => {
+            const cell = rowCheckbox(page, row).locator('..');
+            const bounds = await cell.boundingBox();
+            if (!bounds) throw new Error('Missing utility cell bounds');
+            await cell.click({ modifiers, position: { x: bounds.width - 3, y: 3 } });
+        };
+        const rowIds = (): Promise<readonly string[]> =>
+            page.evaluate(() => window.nextGridInteractionFixture.grid.getSelectionState().rowIds);
+        await expect(rowCheckbox(page, 1)).toBeVisible();
+        await besideCheckbox(1);
+        await besideCheckbox(3);
+        expect(await rowIds()).toEqual(['1', '3']);
+        await expect(rowCheckbox(page, 1)).toBeChecked();
+        await besideCheckbox(1);
+        expect(await rowIds()).toEqual(['3']);
+        // Shift extends from the row clicked last, as it does from the checkbox.
+        await besideCheckbox(3);
+        await besideCheckbox(3);
+        await besideCheckbox(5, ['Shift']);
+        expect(await rowIds()).toEqual(['3', '4', '5']);
+        await rowCheckbox(page, 4).click();
+        expect(await rowIds()).toEqual(['3', '5']);
+    });
+}
+
 test('checkbox cannot keep a native checked claim when a direct command finds an unavailable row', async ({
     page,
 }) => {

@@ -1222,6 +1222,15 @@ export function createSelectionControllerOptions<T extends object>(
                 }),
             ) &&
             grid.commandPipeline.selectRowFromUi(index, id, extend ? 'extend' : 'toggle', false),
+        onSelectionCell: (index, id, extend): boolean =>
+            Boolean(
+                grid.focusVisibility.getBoundFocusTarget({
+                    kind: 'cell',
+                    displayIndex: index,
+                    colId: id,
+                    rowId: null,
+                }),
+            ) && grid.commandPipeline.selectRowFromUi(index, id, extend ? 'extend' : 'toggle'),
         onHeaderCheckbox: (): void => grid.commandPipeline.toggleFilteredRowSelection(),
         onRowClick: (index, id, action): boolean => {
             if (grid.commandPipeline.getPivotView())

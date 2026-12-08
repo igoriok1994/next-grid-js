@@ -175,13 +175,26 @@ export function bar<T extends object>(tone: (params: Params<T>) => Tone): Render
     };
 }
 
-/** A select editor with fixed choices. */
+/** A select editor with fixed choices; it opens its list when the edit starts. */
 export function choices<T extends object>(values: readonly string[]): Editor<T> {
     return (params) => {
         const element = params.document.createElement('select');
         element.append(...values.map((value) => new Option(value, value)));
         element.value = String(params.value);
-        return { element, getValue: () => element.value, destroy: () => element.remove() };
+        return {
+            element,
+            getValue: () => element.value,
+            // Open the list at once, so one click starts the edit and shows the choices.
+            focus: () => {
+                element.focus({ preventScroll: true });
+                try {
+                    element.showPicker();
+                } catch {
+                    // Without a user gesture, as when the API starts the edit, the browser refuses.
+                }
+            },
+            destroy: () => element.remove(),
+        };
     };
 }
 
