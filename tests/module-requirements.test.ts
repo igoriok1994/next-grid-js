@@ -58,4 +58,6 @@ test('declared cell spans name the spans module', () => {
     // No declarations need no module.
     assert.deepEqual(install({ cellSpans: [] }), []);
     assert.deepEqual(install({ cellSpans: undefined }), []);
+    // A value that is not an array is the option's own error, not a missing module.
+    assert.deepEqual(install({ cellSpans: null }), []);
 });

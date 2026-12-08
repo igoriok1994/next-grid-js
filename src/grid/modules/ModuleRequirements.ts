@@ -48,7 +48,8 @@ const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
     cellSpans: {
         module: 'SpansModule',
         moduleName: 'spans',
-        isActive: (value) => !(value === undefined || (Array.isArray(value) && value.length === 0)),
+        // Only declarations need the module; other values reach the option's own validation.
+        isActive: (value) => Array.isArray(value) && value.length > 0,
     },
 };
 

@@ -1339,6 +1339,11 @@ export class GridCommandPipeline<T extends object> {
     }
 
     setPivot(options: false | Readonly<PivotOptions>): void {
+        if (!this.pivotViewCommands && options === false) {
+            // Without the module pivot is never on, so turning it off changes nothing.
+            this.assertCanMutate();
+            return;
+        }
         return this.requirePivotView().setPivot(options);
     }
 

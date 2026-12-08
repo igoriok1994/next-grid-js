@@ -65,14 +65,14 @@ In 0.1 only clipboard and export were modules. In 0.2 six more capabilities left
 import `next-grid-js/core`, and the framework adapters, which create the core grid, add a module
 for each capability they use:
 
-| The application uses                                                       | Add               |
-| -------------------------------------------------------------------------- | ----------------- |
-| the `detail` option                                                        | `DetailModule`    |
-| the `getFullWidth` option                                                  | `FullWidthModule` |
-| client `rowGrouping` or `treeData`                                         | `GroupingModule`  |
-| `pivot` or another `pivot*` option, `setPivot`, a saved state with a pivot | `PivotModule`     |
-| `rowModelType` `infinite`, `serverSide` or `viewport`                      | `RemoteModule`    |
-| a nonempty `cellSpans` option or `setCellSpans` with declarations          | `SpansModule`     |
+| The application uses                                                                    | Add               |
+| --------------------------------------------------------------------------------------- | ----------------- |
+| the `detail` option                                                                     | `DetailModule`    |
+| the `getFullWidth` option                                                               | `FullWidthModule` |
+| client `rowGrouping` or `treeData`                                                      | `GroupingModule`  |
+| `pivot` or another `pivot*` option, `setPivot` with options, a saved state with a pivot | `PivotModule`     |
+| `rowModelType` `infinite`, `serverSide` or `viewport`                                   | `RemoteModule`    |
+| a nonempty `cellSpans` option or `setCellSpans` with declarations                       | `SpansModule`     |
 
 ```ts
 import { Grid } from 'next-grid-js/core';
@@ -149,7 +149,8 @@ Client row grouping and tree data, with aggregates, group rows and pinned totals
   (`setGroupExpanded`, `expandAllGroups`, `getGroupingState`, `getHierarchyCounts`) stay in the
   core and also serve server grouping.
 - **Events:** `hierarchyChanged`.
-- **Persisted state:** the `hierarchy` section of the grid state.
+- **Persisted state:** the `hierarchy` section of the grid state. Server grouping keeps its
+  state there too and restores it with `RemoteModule` alone.
 - **Dependencies:** none. Server grouping on a `serverSide` datasource runs with `RemoteModule`
   alone.
 
@@ -161,7 +162,8 @@ Pivot result groups and generated measure columns, from client rows or a server 
   `pivotValueFormatter` and `pivotGroupColumn` ([Pivot](./pivot.md)).
 - **API:** `setPivot`, `setPivotColumnLimit`, `setPivotGroupExpanded`, `setFocusedPivotCell`
   and `setPivotCellRange`. Without the module `getPivotState` returns `{ enabled: false }`,
-  the counts and displayed node read `null`, and focus, range and expansion calls return `false`.
+  the counts read `null`, `getDisplayedPivotNode` returns `undefined`, focus, range and
+  expansion calls return `false`, and `setPivot(false)` does nothing.
 - **Events:** `pivotChanged`.
 - **Persisted state:** the `pivot` section of the grid state. A state that enables pivot fails to apply
   without the module, and nothing changes.

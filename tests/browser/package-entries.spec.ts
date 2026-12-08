@@ -325,6 +325,8 @@ test('the core entry keeps pivot disabled without PivotModule', async ({ page })
         value: { enabled: false },
     });
     expect(await call(page, 'grid.getPivotCounts()')).toEqual({ ok: true, value: null });
+    // Pivot is never on without the module, so turning it off changes nothing.
+    expect(await call(page, 'grid.setPivot(false)')).toEqual({ ok: true });
     expect(await call(page, "grid.setPivot({ pivotColumns: ['name'], measures: [] })")).toEqual({
         ok: false,
         message: 'Pivot requires PivotModule',
