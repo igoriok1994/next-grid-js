@@ -121,6 +121,65 @@ test.describe('examples respond to their controls', () => {
         await expect(page.getByRole('gridcell', { name: 'ORD-5001' })).toHaveCount(0);
     });
 
+    test('row selection', async ({ page }) => {
+        await open(page, 'selection-editing--row-selection');
+        await page.getByRole('button', { name: 'Select ORD-1005' }).click();
+        await expect(page.getByText('1 selected: ORD-1005')).toBeVisible();
+        await page.getByRole('button', { name: 'Clear' }).click();
+        await expect(page.getByText('No orders selected')).toBeVisible();
+    });
+
+    test('cell renderer button updates its row', async ({ page }) => {
+        await open(page, 'selection-editing--cell-renderers');
+        // Rows are recycled DOM elements, so find the row by its content, not its position.
+        const firstRow = page
+            .getByRole('row')
+            .filter({ has: page.getByRole('gridcell', { name: 'ORD-1001', exact: true }) });
+        await firstRow.getByRole('button', { name: 'Cancel' }).click();
+        await expect(firstRow.getByText('Cancelled')).toBeVisible();
+        await expect(firstRow.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    });
+
+    test('editing commits valid values and keeps invalid ones in the editor', async ({ page }) => {
+        await open(page, 'selection-editing--editing-and-validation');
+        const cell = page.getByRole('gridcell', { name: 'Vandelay Imports' }).first();
+        await cell.dblclick();
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.type('A');
+        await page.keyboard.press('Enter');
+        await expect(page.getByText('Enter at least 2 characters')).toBeVisible();
+        await page.keyboard.type('cme Two');
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('gridcell', { name: 'Acme Two' })).toBeVisible();
+    });
+
+    test('undo after an edit', async ({ page }) => {
+        await open(page, 'selection-editing--clipboard-fill-and-undo');
+        const undo = page.getByRole('button', { name: 'Undo' });
+        await expect(undo).toBeDisabled();
+        await page.getByRole('gridcell', { name: 'Vandelay Imports' }).first().dblclick();
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.type('Changed');
+        await page.keyboard.press('Enter');
+        await expect(undo).toBeEnabled();
+        await undo.click();
+        await expect(
+            page.getByRole('gridcell', { name: 'Vandelay Imports' }).first(),
+        ).toBeVisible();
+        await expect(page.getByText('0 to undo, 1 to redo')).toBeVisible();
+    });
+
+    test('grouping and pivot commands', async ({ page }) => {
+        await open(page, 'grouping-pivot--row-grouping-with-aggregation');
+        await expect(page.getByRole('gridcell', { name: 'Canada' })).toBeVisible();
+        await page.getByRole('button', { name: 'Collapse all' }).click();
+        await expect(page.getByRole('gridcell', { name: 'Canada' })).toHaveCount(0);
+        await open(page, 'grouping-pivot--client-pivot');
+        await expect(page.getByRole('columnheader', { name: /Q1 · revenue/ })).toBeVisible();
+        await page.getByRole('button', { name: 'Source rows' }).click();
+        await expect(page.getByRole('columnheader', { name: /Quarter/ })).toBeVisible();
+    });
+
     test('column menu custom item', async ({ page }) => {
         await open(page, 'columns--column-menu');
         await page.getByRole('button', { name: 'Column menu for Customer' }).click();
