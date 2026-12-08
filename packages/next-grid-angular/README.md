@@ -9,7 +9,7 @@ Guide: [Angular on grid.nextjs.lt](https://grid.nextjs.lt/frameworks/angular/).
 npm install next-grid-angular next-grid-js
 ```
 
-Peers: `next-grid-js` 0.1, `@angular/core` 21 or 22. Nothing else: no `@angular/common`, no
+Peers: `next-grid-js` 0.2, `@angular/core` 21 or 22. Nothing else: no `@angular/common`, no
 `zone.js`. Standalone components only; the adapter works in zoneless applications and in
 applications with zone.js.
 

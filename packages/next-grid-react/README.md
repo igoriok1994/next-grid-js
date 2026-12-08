@@ -9,7 +9,7 @@ Guide: [React on grid.nextjs.lt](https://grid.nextjs.lt/frameworks/react/).
 npm install next-grid-react next-grid-js react react-dom
 ```
 
-Peers: `next-grid-js` 0.1, `react` and `react-dom` 18 or 19.
+Peers: `next-grid-js` 0.2, `react` and `react-dom` 18 or 19.
 
 ## Usage
 

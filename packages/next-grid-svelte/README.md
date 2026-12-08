@@ -9,7 +9,7 @@ Guide: [Svelte on grid.nextjs.lt](https://grid.nextjs.lt/frameworks/svelte/).
 npm install next-grid-svelte next-grid-js svelte
 ```
 
-Peers: `next-grid-js` 0.1, `svelte` 5.46 or later. The package ships compiled JavaScript, so it needs no
+Peers: `next-grid-js` 0.2, `svelte` 5.46 or later. The package ships compiled JavaScript, so it needs no
 Svelte preprocessing of its own; your components still need the Svelte compiler as usual.
 
 ## Usage

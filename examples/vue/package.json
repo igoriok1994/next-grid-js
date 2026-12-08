@@ -7,8 +7,8 @@
         "build": "vite build"
     },
     "dependencies": {
-        "next-grid-js": "^0.1.0",
-        "next-grid-vue": "^0.0.0",
+        "next-grid-js": "^0.2.0",
+        "next-grid-vue": "^0.2.0",
         "vue": "^3.4.0"
     },
     "devDependencies": {

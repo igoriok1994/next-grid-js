@@ -10,8 +10,8 @@
         "@angular/common": "^22.0.0",
         "@angular/core": "^22.0.0",
         "@angular/platform-browser": "^22.0.0",
-        "next-grid-angular": "^0.0.0",
-        "next-grid-js": "^0.1.0",
+        "next-grid-angular": "^0.2.0",
+        "next-grid-js": "^0.2.0",
         "rxjs": "^7.8.0",
         "tslib": "^2.3.0"
     },

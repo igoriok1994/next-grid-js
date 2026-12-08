@@ -9,7 +9,7 @@ Guide: [Vue on grid.nextjs.lt](https://grid.nextjs.lt/frameworks/vue/).
 npm install next-grid-vue next-grid-js vue
 ```
 
-Peers: `next-grid-js` 0.1, `vue` 3.4 or later.
+Peers: `next-grid-js` 0.2, `vue` 3.4 or later.
 
 ## Usage
 

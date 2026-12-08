@@ -1,6 +1,6 @@
 {
     "name": "next-grid-svelte",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Svelte 5 adapter for next-grid-js",
     "license": "MIT",
     "keywords": [
@@ -43,7 +43,7 @@
         "typecheck": "tsc --noEmit -p tsconfig.json"
     },
     "peerDependencies": {
-        "next-grid-js": "^0.1.0",
+        "next-grid-js": "^0.2.0",
         "svelte": "^5.46.0"
     },
     "devDependencies": {

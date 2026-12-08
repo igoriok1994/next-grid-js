@@ -1,6 +1,6 @@
 {
     "name": "next-grid-vue",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Vue 3 adapter for next-grid-js",
     "license": "MIT",
     "keywords": [
@@ -43,7 +43,7 @@
         "typecheck": "tsc --noEmit -p tsconfig.json"
     },
     "peerDependencies": {
-        "next-grid-js": "^0.1.0",
+        "next-grid-js": "^0.2.0",
         "vue": "^3.4.0"
     },
     "devDependencies": {

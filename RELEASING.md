@@ -46,7 +46,7 @@ declare as a peer is on npm.
 
 Release tooling is this manual checklist. The adapter workspaces under `packages/` have their own
 versions; each sets its `next-grid-js` peer range and README to the core minor it was tested with
-(today `^0.1.0`). A new core minor needs an adapter release, because in 0.x a caret range does
+(today `^0.2.0`). A new core minor needs an adapter release, because in 0.x a caret range does
 not cross minors. `ng-packagr` copies the Angular adapter's `package.json` into `dist/`, so its
 version and peers are set in the workspace and the package is built again. It is built with the
 lowest Angular compiler of its peer range (today 21): when the supported Angular majors change,
