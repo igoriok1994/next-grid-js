@@ -36,7 +36,8 @@ entries, private fields, undocumented DOM structure and the timing of internal f
   change in a minor release: a feature that is in the core today can become a module. The
   release then names the module to add to `modules`, and the core reports a missing module
   with an error that names it (see [Modules](./modules.md)). 0.2 moved detail and full-width
-  rows, grouping, pivot, remote rows and cell spans out of the core this way. From 1.0 the composition of `./core` follows the rules above.
+  rows, grouping, pivot, remote rows and cell spans out of the core this way. From 1.0 the
+  composition of `./core` follows the rules above.
 - Module entries (`next-grid-js/clipboard`, `next-grid-js/export` and the others) follow the
   rules above.
 - Both entries share one implementation, so an application that imports both loads the core

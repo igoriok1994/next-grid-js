@@ -170,8 +170,8 @@ Pivot result groups and generated measure columns, from client rows or a server 
   the counts read `null`, `getDisplayedPivotNode` returns `undefined`, focus, range and
   expansion calls return `false`, and `setPivot(false)` does nothing.
 - **Events:** `pivotChanged`.
-- **Persisted state:** the `pivot` section of the grid state. A state that enables pivot fails to apply
-  without the module, and nothing changes.
+- **Persisted state:** the `pivot` section of the grid state. A state that enables pivot fails
+  to apply without the module, and nothing changes.
 - **Dependencies:** server pivot also needs `RemoteModule`.
 
 ## RemoteModule

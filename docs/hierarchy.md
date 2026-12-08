@@ -8,7 +8,8 @@ speech (for example NVDA) are not verified yet.
 
 With `next-grid-js/core`, client grouping and trees need `GroupingModule` from
 `next-grid-js/grouping`, and server grouping needs `RemoteModule` from `next-grid-js/remote`
-([Entries and modules](./modules.md)).
+([Entries and modules](./modules.md)). Replacing the rows of a server-grouped grid with
+`setRowData` builds a client hierarchy, so it needs `GroupingModule` as well.
 
 ## Client Grouping
 
