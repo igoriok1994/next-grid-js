@@ -57,6 +57,8 @@ interface RowSelectionControllerOptions {
     readonly requestFrame?: () => void;
     readonly guardDom?: (operation: () => void) => void;
     readonly onCheckbox?: (displayIndex: number, colId: string, extend: boolean) => boolean;
+    /** A click in the selection column beside its checkbox; it toggles the row like the checkbox. */
+    readonly onSelectionCell?: (displayIndex: number, colId: string, extend: boolean) => boolean;
     readonly onHeaderCheckbox?: () => void;
     readonly onRowClick: (
         displayIndex: number,
@@ -415,6 +417,16 @@ export class GridSelectionController {
         return { displayIndex, colId };
     }
 
+    /** Whether the event is in a body cell of the selection column; call after `getTarget`. */
+    private isSelectionCell(event: MouseEvent): boolean {
+        return (
+            this.options?.showCheckbox === true &&
+            (event.target as Element)
+                .closest('.grid-cell')!
+                .classList.contains('grid-selection-column')
+        );
+    }
+
     private readonly onPointerDown = (event: PointerEvent): void => {
         this.suppressed = null;
         const options = this.options;
@@ -484,7 +496,9 @@ export class GridSelectionController {
         // Defer native composite focus to the one accepted row-click command. Native controls
         // and touch retain their own input behavior; cancellation does not commit selection.
         if (
-            (this.options?.selectOnRowClick || this.options?.cellSelectionEnabled) &&
+            (this.options?.selectOnRowClick ||
+                this.options?.cellSelectionEnabled ||
+                (target && this.isSelectionCell(event))) &&
             (event.pointerType === 'mouse' || event.pointerType === 'pen') &&
             target
         )
@@ -542,9 +556,17 @@ export class GridSelectionController {
                 return;
             }
         }
-        if (!options || (!options.selectOnRowClick && !options.cellSelectionEnabled)) return;
+        if (!options) return;
         const target = this.getTarget(event);
-        if (!options || !target) return;
+        // The selection column holds only the checkbox, so the whole cell works as the checkbox,
+        // whether or not row clicks select.
+        if (target && this.isSelectionCell(event)) {
+            if (options.onSelectionCell?.(target.displayIndex, target.colId, event.shiftKey))
+                event.preventDefault();
+            return;
+        }
+        if (!options.selectOnRowClick && !options.cellSelectionEnabled) return;
+        if (!target) return;
         const action = event.shiftKey
             ? 'extend'
             : event.ctrlKey || event.metaKey
