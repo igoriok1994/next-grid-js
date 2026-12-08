@@ -4,7 +4,7 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
-## Unreleased
+## 0.2.1 - 2026-12-08
 
 ### Fixes
 
