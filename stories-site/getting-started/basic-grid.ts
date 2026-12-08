@@ -9,6 +9,8 @@ export function basicGrid({ container }: ExampleHost): Grid<Order> {
         ariaLabel: 'Orders',
         rowData: [...orders],
         getRowId: (order) => order.id,
+        // Click a header to sort, drag its edge to resize.
+        defaultColDef: { isSortable: true, isResizable: true },
         columnDefs: [
             { key: 'id', name: 'Order', width: 110 },
             { key: 'customer', name: 'Customer', width: 180 },

@@ -28,6 +28,17 @@ export default tseslint.config(
         },
     },
     {
+        // Site examples are copied into applications: inline callbacks read better without
+        // return types, and exported functions keep theirs.
+        files: ['stories-site/**/*.ts'],
+        rules: {
+            '@typescript-eslint/explicit-function-return-type': [
+                'warn',
+                { allowExpressions: true, allowTypedFunctionExpressions: true },
+            ],
+        },
+    },
+    {
         // Untyped Node tooling: declare its runtime globals instead of adding a dependency.
         files: ['scripts/**/*.mjs'],
         languageOptions: {
