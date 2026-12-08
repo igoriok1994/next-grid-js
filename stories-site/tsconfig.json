@@ -1,0 +1,30 @@
+{
+    "extends": "../tsconfig.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "rootDir": "..",
+        "types": ["vite/client"],
+        "paths": {
+            "next-grid-js": ["../src/index.ts"],
+            "next-grid-js/core": ["../src/core.ts"],
+            "next-grid-js/clipboard": ["../src/clipboard.ts"],
+            "next-grid-js/detail": ["../src/detail.ts"],
+            "next-grid-js/export": ["../src/export.ts"],
+            "next-grid-js/full-width": ["../src/full-width.ts"],
+            "next-grid-js/grouping": ["../src/grouping.ts"],
+            "next-grid-js/pivot": ["../src/pivot.ts"],
+            "next-grid-js/remote": ["../src/remote.ts"],
+            "next-grid-js/spans": ["../src/spans.ts"],
+            "next-grid-js/locale/ru": ["../src/locale/ru.ts"],
+            "next-grid-react": ["../packages/next-grid-react/src/index.ts"]
+        }
+    },
+    "include": [
+        "../src",
+        "../.storybook/theme.ts",
+        "../.storybook/manager.ts",
+        "../.storybook-site",
+        "."
+    ],
+    "exclude": ["../node_modules", "../dist", "../tests"]
+}

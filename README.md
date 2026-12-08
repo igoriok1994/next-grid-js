@@ -21,7 +21,7 @@
 no runtime dependencies.
 
 Documentation, guides and live examples: **[grid.nextjs.lt](https://grid.nextjs.lt)**.
-Interactive scenarios: [Storybook](https://grid-storybook.nextjs.lt).
+Examples: [Storybook](https://grid-storybook.nextjs.lt).
 
 > **Alpha.** The API can change in any 0.x release. Desktop Chromium, Firefox and WebKit are
 > tested; screen-reader, touch and mobile support are not verified yet.
@@ -123,7 +123,7 @@ Each package documents its props, update rules and renderer lifecycles in its ow
 ## Documentation
 
 - [Documentation site](https://grid.nextjs.lt) with guides, API reference and live demos
-- [Storybook](https://grid-storybook.nextjs.lt) with interactive scenarios
+- [Storybook](https://grid-storybook.nextjs.lt) with an example per feature and showcases
 - [Entries and modules](./docs/modules.md)
 - [Versioning and compatibility](./docs/versioning.md)
 - [Localization](./docs/localization.md) and the [locale keys](./docs/locale-keys.md)

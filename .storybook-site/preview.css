@@ -1,0 +1,71 @@
+:root {
+    --site-story-bg: #f6f8f7;
+    --site-story-text: #202625;
+    --site-story-muted: #68716f;
+    --site-story-border: #d4d9d7;
+    color-scheme: light;
+}
+
+:root.next-grid-theme-dark {
+    --site-story-bg: #101112;
+    --site-story-text: #e3e7e6;
+    --site-story-muted: #9aa3a1;
+    --site-story-border: #343839;
+    color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not(.next-grid-theme-light) {
+        --site-story-bg: #101112;
+        --site-story-text: #e3e7e6;
+        --site-story-muted: #9aa3a1;
+        --site-story-border: #343839;
+        color-scheme: dark;
+    }
+}
+
+body {
+    margin: 0;
+    color: var(--site-story-text);
+    background: var(--site-story-bg);
+    font:
+        14px/1.4 'Segoe UI',
+        system-ui,
+        sans-serif;
+}
+
+/* The element a story mounts its example into. */
+.site-story {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 1100px;
+}
+
+.site-story-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.site-story-toolbar input,
+.site-story-toolbar select,
+.site-story-toolbar button {
+    font: inherit;
+    padding: 4px 8px;
+    color: inherit;
+    background: transparent;
+    border: 1px solid var(--site-story-border);
+    border-radius: 4px;
+}
+
+.site-story-toolbar button {
+    cursor: pointer;
+}
+
+.site-story-status {
+    color: var(--site-story-muted);
+}

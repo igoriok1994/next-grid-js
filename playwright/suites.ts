@@ -8,9 +8,10 @@ export type Engine = 'chromium' | 'firefox' | 'webkit';
 
 /**
  * How a suite is selected by the default entry points.
- * `functional` suites run in `npm test`; the others only run when named.
+ * `functional` suites run in `npm test`; the others only run when named. `build` suites check a
+ * production build that their server makes first.
  */
-export type SuiteKind = 'functional' | 'stress' | 'prototype' | 'benchmark';
+export type SuiteKind = 'functional' | 'stress' | 'prototype' | 'benchmark' | 'build';
 
 export interface BrowserSuite {
     readonly kind: SuiteKind;
@@ -18,7 +19,7 @@ export interface BrowserSuite {
     readonly specs: readonly string[];
     /** Engines the suite supports. The first entry is the default engine. */
     readonly engines: readonly Engine[];
-    readonly server: FixtureServer | StorybookServer;
+    readonly server: FixtureServer | StorybookServer | StaticBuildServer;
     /** Suite-specific Playwright settings applied over the shared defaults. */
     readonly config?: (context: SuiteContext) => PlaywrightTestConfig;
     /** Per-engine `use` overrides, such as launch options or a fixed viewport. */
@@ -36,6 +37,14 @@ interface FixtureServer {
 
 interface StorybookServer {
     readonly type: 'storybook';
+}
+
+/** Builds with an npm script, then serves the output folder. */
+interface StaticBuildServer {
+    readonly type: 'static-build';
+    readonly port: number;
+    readonly buildScript: string;
+    readonly directory: string;
 }
 
 export interface SuiteContext {
@@ -160,6 +169,18 @@ const definitions = {
         specs: ['stories.spec.ts', 'showcase.spec.ts'],
         engines: CHROMIUM,
         server: { type: 'storybook' },
+        config: reports,
+    },
+    'site-stories': {
+        kind: 'build',
+        specs: ['site-stories.spec.ts'],
+        engines: CHROMIUM,
+        server: {
+            type: 'static-build',
+            port: 6017,
+            buildScript: 'build-storybook:site',
+            directory: 'storybook-site-static',
+        },
         config: reports,
     },
     stress: {
@@ -293,28 +314,40 @@ function serverPort(server: FixtureServer): number {
 
 export function defineSuite(name: SuiteName): PlaywrightTestConfig {
     const suite: BrowserSuite = suites[name];
-    const port = suite.server.type === 'fixtures' ? serverPort(suite.server) : STORYBOOK_PORT;
+    const port =
+        suite.server.type === 'fixtures'
+            ? serverPort(suite.server)
+            : suite.server.type === 'static-build'
+              ? suite.server.port
+              : STORYBOOK_PORT;
     const baseURL = `http://127.0.0.1:${port}`;
     const webServer =
-        suite.server.type === 'fixtures'
+        suite.server.type === 'static-build'
             ? {
-                  command: `node node_modules/vite/bin/vite.js tests/browser/harness --config tests/browser/harness/vite.config.ts --host 127.0.0.1 --port ${port} --strictPort`,
-                  // A server started from src must not serve a run on the installed package.
-                  reuseExistingServer:
-                      !process.env.NEXTGRID_PACKAGE_DIR &&
-                      (suite.server.reuseExistingServer ?? !process.env.CI),
-                  timeout: suite.server.timeout ?? 120_000,
+                  // Always a fresh build: the suite checks the code it runs against.
+                  command: `npm run ${suite.server.buildScript} && node scripts/serve-static.mjs ${suite.server.directory} ${port}`,
+                  reuseExistingServer: false,
+                  timeout: 600_000,
               }
-            : {
-                  command: `npx storybook dev -p ${port} --host 127.0.0.1 --ci --no-open`,
-                  reuseExistingServer: !process.env.CI,
-                  timeout: 120_000,
-                  env: {
-                      CACHE_DIR:
-                          process.env.NEXTGRID_STORYBOOK_TEST_CACHE_DIR ??
-                          `${ROOT}agent_sandbox/storybook-tests-cache/`,
-                  },
-              };
+            : suite.server.type === 'fixtures'
+              ? {
+                    command: `node node_modules/vite/bin/vite.js tests/browser/harness --config tests/browser/harness/vite.config.ts --host 127.0.0.1 --port ${port} --strictPort`,
+                    // A server started from src must not serve a run on the installed package.
+                    reuseExistingServer:
+                        !process.env.NEXTGRID_PACKAGE_DIR &&
+                        (suite.server.reuseExistingServer ?? !process.env.CI),
+                    timeout: suite.server.timeout ?? 120_000,
+                }
+              : {
+                    command: `npx storybook dev -p ${port} --host 127.0.0.1 --ci --no-open`,
+                    reuseExistingServer: !process.env.CI,
+                    timeout: 120_000,
+                    env: {
+                        CACHE_DIR:
+                            process.env.NEXTGRID_STORYBOOK_TEST_CACHE_DIR ??
+                            `${ROOT}agent_sandbox/storybook-tests-cache/`,
+                    },
+                };
     const engines = selectedEngines(suite, process.env.NEXTGRID_ENGINES);
     if (!engines.length)
         throw new Error(

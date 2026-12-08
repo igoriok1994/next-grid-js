@@ -1,0 +1,45 @@
+import { Meta } from '@storybook/addon-docs/blocks';
+
+<Meta title="Introduction" />
+
+# NextGrid
+
+`next-grid-js` is a framework-agnostic TypeScript data grid with DOM recycling virtualization and
+no runtime dependencies. These examples show one feature each; the **Code** panel under every
+example holds its complete source, ready to copy.
+
+## Install
+
+```sh
+npm install next-grid-js
+```
+
+```ts
+import { Grid } from 'next-grid-js';
+import 'next-grid-js/styles.css';
+
+const grid = new Grid({
+    container: document.getElementById('grid')!,
+    rowData: [{ name: 'Ada', role: 'Engineer' }],
+    columnDefs: [
+        { key: 'name', name: 'Name' },
+        { key: 'role', name: 'Role' },
+    ],
+});
+```
+
+`next-grid-js` includes every feature. To ship less code, import the grid from
+`next-grid-js/core` and add the modules you use; see **Modules**.
+
+## Frameworks
+
+`next-grid-react`, `next-grid-vue`, `next-grid-svelte` and `next-grid-angular` wrap the same grid.
+The React example is under **Frameworks**.
+
+## Links
+
+- [Documentation](https://grid.nextjs.lt): guides, API reference and live demos
+- [GitHub](https://github.com/igoriok1994/next-grid-js)
+- [npm](https://www.npmjs.com/package/next-grid-js)
+
+Use the **Theme** button in the toolbar to switch between light and dark.
