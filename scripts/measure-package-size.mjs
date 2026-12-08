@@ -40,6 +40,30 @@ const SCENARIOS = {
         "import { Grid } from 'next-grid-js/core';\nimport { ExportModule } from 'next-grid-js/export';",
         `new Grid({ ${BASE}, modules: [ExportModule], dataExport: { formats: 'xlsx' } });`,
     ],
+    'core+detail': [
+        "import { Grid } from 'next-grid-js/core';\nimport { DetailModule } from 'next-grid-js/detail';",
+        `new Grid({ ${BASE}, modules: [DetailModule], detail: { isMaster: () => true, renderer: () => ({ element: document.createElement('div'), destroy() {} }) } });`,
+    ],
+    'core+full-width': [
+        "import { Grid } from 'next-grid-js/core';\nimport { FullWidthModule } from 'next-grid-js/full-width';",
+        `new Grid({ ${BASE}, modules: [FullWidthModule], getFullWidth: () => false, fullWidthRenderer: () => ({ element: document.createElement('div'), destroy() {} }) });`,
+    ],
+    'core+grouping': [
+        "import { Grid } from 'next-grid-js/core';\nimport { GroupingModule } from 'next-grid-js/grouping';",
+        `new Grid({ ${BASE}, modules: [GroupingModule], rowGrouping: { columns: ['a'] } });`,
+    ],
+    'core+pivot': [
+        "import { Grid } from 'next-grid-js/core';\nimport { PivotModule } from 'next-grid-js/pivot';",
+        `new Grid({ ${BASE}, modules: [PivotModule], pivot: { rowGroupColumns: [], pivotColumns: ['a'], measures: [{ measureId: 'n', colId: 'a', aggFunc: 'count' }] } });`,
+    ],
+    'core+remote': [
+        "import { Grid } from 'next-grid-js/core';\nimport { RemoteModule } from 'next-grid-js/remote';",
+        "new Grid({ container: document.getElementById('app'), columnDefs: [], modules: [RemoteModule], rowModelType: 'infinite', datasource: { getRows() {} } });",
+    ],
+    'core+spans': [
+        "import { Grid } from 'next-grid-js/core';\nimport { SpansModule } from 'next-grid-js/spans';",
+        `new Grid({ ${BASE}, modules: [SpansModule], cellSpans: [] });`,
+    ],
     full: ["import { Grid } from 'next-grid-js';", `new Grid({ ${BASE} });`],
     'full+core': [
         "import { Grid } from 'next-grid-js';\nimport { Grid as CoreGrid } from 'next-grid-js/core';",
@@ -99,6 +123,12 @@ Object.assign(SCENARIOS, {
 /** Costs: the entry chunk of a scenario minus that of its baseline. */
 const COSTS = {
     'export module': ['core+export', 'core'],
+    'detail module': ['core+detail', 'core'],
+    'full-width module': ['core+full-width', 'core'],
+    'grouping module': ['core+grouping', 'core'],
+    'pivot module': ['core+pivot', 'core'],
+    'remote module': ['core+remote', 'core'],
+    'spans module': ['core+spans', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
     'ru locale': ['core+ru', 'core'],
     'next-grid-react': ['react', 'react-base'],
@@ -113,6 +143,18 @@ const BUDGETS = {
     full: 285,
     'export module': 6,
     'clipboard module': 8,
+    // Confirmed by the user on 2026-12-07 (measured 8.3 and 1.3 KB).
+    'detail module': 10,
+    'full-width module': 2,
+    // Confirmed by the user on 2026-12-07 (pivot measured 20.8 KB). Raised twice the same day as
+    // shared code left `./core`: the remote code server pivot imports (27 and 29 KB), then the
+    // hierarchy index and sequences that grouping, pivot and remote share (measured 27.5, 34.1
+    // and 37.2 KB).
+    'grouping module': 30,
+    'pivot module': 37,
+    'remote module': 40,
+    // Confirmed by the user on 2026-12-07 (measured 3.1 KB).
+    'spans module': 5,
     // Confirmed by the user on 2026-12-04 (Angular plan A3, measured 4.7 KB).
     'next-grid-angular': 6,
 };
@@ -134,6 +176,32 @@ const MARKERS = {
     // Code of the module only: since Phase 9 WP4 its English texts live in the core dictionary.
     clipboard: ['grid-clipboard-status', 'grid-cell-pasted', 'Native clipboard data unavailable'],
     export: ['grid-export-button', 'Grid dataExport formats', 'The rows changed during the export'],
+    detail: [
+        'Detail isMaster must return a boolean',
+        'Detail update must be synchronous',
+        'Unknown or unavailable detail master',
+    ],
+    'full-width': [
+        'Full-width update must be synchronous',
+        'Full-width factories must return synchronous content',
+        'Full-width factory must return a fresh owned instance',
+    ],
+    grouping: [
+        'Cannot use a destroyed client hierarchy',
+        'Stale or reentrant client hierarchy preparation',
+        'Tree input contains an object cycle',
+    ],
+    pivot: [
+        'Pivot result view is disposed',
+        'Reentrant pivot preparation',
+        'Remote pivot matching count exceeds source count',
+    ],
+    spans: ['Stale or disposed span preparation', 'Unresolved span anchor', 'Missing span anchor'],
+    remote: [
+        'Cannot use a destroyed/transitioning remote row model',
+        'Cannot use a destroyed viewport row model',
+        'Cannot commit stale viewport refresh',
+    ],
 };
 
 function run(command, args, cwd) {

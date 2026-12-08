@@ -6,6 +6,10 @@ Pivot, cell spans, detail rows and pinned totals have their own guides
 ([Pivot](./pivot.md), [Advanced layout](./advanced-layout.md)). Android touch and screen-reader
 speech (for example NVDA) are not verified yet.
 
+With `next-grid-js/core`, client grouping and trees need `GroupingModule` from
+`next-grid-js/grouping`, and server grouping needs `RemoteModule` from `next-grid-js/remote`
+([Entries and modules](./modules.md)).
+
 ## Client Grouping
 
 ```ts

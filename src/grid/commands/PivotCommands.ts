@@ -1,4 +1,5 @@
 import type { CommandTransactions } from './CommandTransactions';
+import type { GridGroupingFeature } from '../modules/GridFeatures';
 import type { PinnedRowCommands } from './PinnedRowCommands';
 import type { CellSpanCommands } from './CellSpanCommands';
 import type { GridCommandPipeline, HierarchySourceCommit } from '../GridCommandPipeline';
@@ -42,16 +43,19 @@ import { UndoRedoModel } from '../../model/UndoRedoModel.ts';
 import { prepareRowHistory } from '../../data/client/RowHistory.ts';
 import type { HistoryOptions, HistoryChangedEvent } from '../../types.ts';
 import { HierarchyStateModel } from '../../data/hierarchy/HierarchyStateModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
-import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
+import type { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
 import { prepareHierarchyRestore } from '../../data/hierarchy/HierarchyNormalization.ts';
-import { prepareGridHierarchy, type PreparedGridHierarchy } from './GridHierarchyCommands.ts';
+import { type PreparedGridHierarchy } from './GridHierarchyCommands.ts';
 import type { GridPresentationCandidate, PreparedPresentation } from '../GridCommandContext';
+import { isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
 /** Narrow pipeline state and operations used by PivotCommands; the pipeline remains their owner. */
 export interface PivotCommandsHost<T extends object> {
+    /** The grouping module, or `missingGroupingModule` without it. */
+    requireGrouping(): GridGroupingFeature;
     readonly assertCanMutate: Pipeline<T>['assertCanMutate'];
     cellAnchor: Pipeline<T>['cellAnchor'];
     readonly cellSelection: Pipeline<T>['cellSelection'];
@@ -97,7 +101,7 @@ export interface PivotCommandsHost<T extends object> {
     readonly selectCellFromUi: Pipeline<T>['selectCellFromUi'];
     readonly selectionCommands: Pipeline<T>['selectionCommands'];
     readonly selectionModel: Pipeline<T>['selectionModel'];
-    readonly serverPivotCommands: Pipeline<T>['serverPivotCommands'];
+    readonly serverPivotCommands: NonNullable<Pipeline<T>['serverPivotCommands']>;
     readonly setFocusedHeader: Pipeline<T>['setFocusedHeader'];
     readonly setFocusedRegionCell: Pipeline<T>['setFocusedRegionCell'];
     readonly spanCommands: Pipeline<T>['spanCommands'];
@@ -356,10 +360,7 @@ export class PivotCommands<T extends object> {
 
     setPivot(options: false | Readonly<PivotOptions>): void {
         this.host.assertCanMutate();
-        if (
-            this.host.rowModel instanceof RemoteRowModel &&
-            this.host.rowModel.kind === 'serverSide'
-        ) {
+        if (isRemoteRowModel(this.host.rowModel) && this.host.rowModel.kind === 'serverSide') {
             if (options === false && !this.getPivotView())
                 this.host.serverPivotCommands.cancelServerPivot();
             else this.host.serverPivotCommands.requestServerPivot(options, 'setPivot', 'api');
@@ -413,7 +414,7 @@ export class PivotCommands<T extends object> {
         initializing = false,
     ): boolean {
         const rows = mutation?.candidate.rowModel ?? this.host.rowModel;
-        if (rows instanceof RemoteRowModel && rows.getPivotStore()) {
+        if (isRemoteRowModel(rows) && rows.getPivotStore()) {
             if (mutation || options === false)
                 throw new Error('Server pivot requires a staged generation for this command');
             return this.host.serverPivotCommands.commitServerPivot({
@@ -576,15 +577,14 @@ export class PivotCommands<T extends object> {
                     sort: view ? (suspended?.sort ?? []) : requested.sort,
                 };
                 if (sourceGrouped && sourceHierarchyState) {
-                    const previous =
-                        this.host.hierarchy instanceof ClientHierarchy
-                            ? this.host.hierarchy
-                            : undefined;
+                    const previous = isClientHierarchy(this.host.hierarchy)
+                        ? this.host.hierarchy
+                        : undefined;
                     const authored = sourceHierarchyState.getSnapshot();
                     if (authored.mode === 'flat')
                         throw new Error('Suspended hierarchy requires its source state');
                     hierarchyCommand = this.host.runValueProcessing(() =>
-                        prepareGridHierarchy(
+                        this.host.requireGrouping().prepareGridHierarchy(
                             {
                                 rowModel: rows,
                                 identity,
@@ -901,11 +901,11 @@ export class PivotCommands<T extends object> {
             if (hierarchyCommand) {
                 const old = this.host.hierarchy;
                 this.host.hierarchy = hierarchyCommand.commit();
-                if (old instanceof ClientHierarchy) old.destroy();
+                if (isClientHierarchy(old)) old.destroy();
             } else if (restore?.hierarchy?.mode === 'flat') {
                 const old = this.host.hierarchy;
                 this.host.hierarchy = null;
-                if (old instanceof ClientHierarchy) old.destroy();
+                if (isClientHierarchy(old)) old.destroy();
             }
             if (sourceHierarchyState !== this.host.hierarchyState) {
                 this.host.hierarchyState?.destroy();
@@ -1081,7 +1081,7 @@ export class PivotCommands<T extends object> {
             heightIdentity: source?.identity ?? this.host.getIdentityModel(),
             heightHierarchy:
                 source?.hierarchy ??
-                (this.host.hierarchy instanceof ClientHierarchy ? this.host.hierarchy : undefined),
+                (isClientHierarchy(this.host.hierarchy) ? this.host.hierarchy : undefined),
             detailState: source?.details,
             ...(pins
                 ? {

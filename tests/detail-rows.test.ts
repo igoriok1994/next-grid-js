@@ -15,6 +15,7 @@ import { GridEventService } from '../src/grid/GridEventService.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import type { DetailState } from '../src/types/layout';
 import { normalizeHierarchyOptions } from '../src/data/hierarchy/HierarchyNormalization.ts';
+import { GROUPING_FEATURE } from './fixtures/groupingFeature.ts';
 
 interface Row {
     id: string;
@@ -244,6 +245,7 @@ function pipelineHarness(
         : undefined;
     let failBinding = false;
     const pipeline: GridCommandPipeline<Row> = new GridCommandPipeline({
+        grouping: GROUPING_FEATURE,
         rowModel: rows,
         identityModel: identity,
         rowIdentity: config,

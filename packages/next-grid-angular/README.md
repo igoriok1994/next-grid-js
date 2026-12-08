@@ -67,7 +67,7 @@ Add `next-grid-js/styles.css` to the application's global styles (`styles` in `a
 `<next-grid>` creates a `Grid` from `next-grid-js/core` inside its own element. The element is a
 block (`:host { display: block }`): give it a height, as above, or size it with CSS. Optional
 modules go in the `modules` input, as with the core entry: for example `ExportModule` from
-`next-grid-js/export`.
+`next-grid-js/export`. Grouping and trees, pivot, remote row models, detail and full-width rows and cell spans are modules too; see [Entries and modules](https://github.com/igoriok1994/next-grid-js/blob/master/docs/modules.md).
 
 ### Inputs and outputs
 

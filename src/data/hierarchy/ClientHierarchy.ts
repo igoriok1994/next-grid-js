@@ -108,6 +108,8 @@ const EMPTY_VALUES: Readonly<Record<string, AggregateValue>> = Object.freeze({})
 
 /** Optional display projection; the existing client row model continues owning real rows. */
 export class ClientHierarchy<T extends object> implements HierarchyAddressView<T> {
+    /** Lets the core tell a client hierarchy apart without importing this class. */
+    readonly isClientHierarchy = true as const;
     private inventory: Inventory<T> | null;
     private accepted = false;
     private superseded = false;

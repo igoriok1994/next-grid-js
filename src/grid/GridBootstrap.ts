@@ -28,10 +28,10 @@ import { type OwnedRowModel } from '../model/RowModel';
 import { RowIdentityModel, getRowKeyId } from '../model/RowIdentityModel';
 import { GridRowHeightController, type PreparedRowHeights } from './GridRowHeightController';
 import { type FullWidthRowDescriptor } from './GridRowContentController.ts';
-import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
+import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
 import { cellPoolCapacity, assertAdvancedPoolTotals } from '../rendering/LayoutCapacity.ts';
 import { pinnedRowsWindow } from '../rendering/PinnedRowsWindow';
-import { GridDetailRowsController } from './GridDetailRowsController';
+import type { GridDetailRowsController } from './GridDetailRowsController';
 import { spanRowBounds } from '../rendering/RowGeometry';
 import {
     getReachableLeafIds,
@@ -75,6 +75,7 @@ import {
     FLAT_HIERARCHY_STATE,
 } from '../data/hierarchy/HierarchyNormalization';
 import { snapshotGridRestoreIntent } from './GridStateV5';
+import { isRemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyKind.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -598,7 +599,7 @@ export function createRowHeightOptions<T extends object>(
                   | ReturnType<GridCommandPipeline<T>['getClientHierarchy']>
                   | RemoteHierarchyView<T> => {
                   const view = grid.commandPipeline.getHierarchyView();
-                  return view instanceof RemoteHierarchyView
+                  return isRemoteHierarchyView(view)
                       ? view
                       : grid.commandPipeline.getClientHierarchy();
               }
@@ -1307,7 +1308,7 @@ export function createRenderPipelineOptions<T extends object>(
             ? (): ReturnType<GridDetailRowsController<T>['getMasterRows']> | undefined =>
                   grid.detailRows?.getMasterRows()
             : undefined,
-        onDetailFocusRetiring: (index): void => grid.detailCommands.returnDetailFocus(index),
+        onDetailFocusRetiring: (index): void => grid.detailCommands?.returnDetailFocus(index),
     };
 }
 

@@ -71,6 +71,8 @@ const grandHandle = 1;
 
 /** One parent-local block adapter. The attached row model owns the transport and budgets. */
 export class RemotePivotStore {
+    /** Tells the remote row model that this backend is a pivot store. */
+    readonly isPivotStore = true as const;
     private readonly options: Readonly<Options>;
     private readonly config: Readonly<Required<RemoteCacheOptions>>;
     private readonly schemaKey: string;

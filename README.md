@@ -89,7 +89,8 @@ once in the application; the JavaScript entries do not load it.
 ## Entries and modules
 
 `next-grid-js` is the full grid. `next-grid-js/core` is the same grid without optional modules,
-for applications that add only what they use:
+for applications that add only what they use. The modules are clipboard, export, detail and
+full-width rows, grouping and trees, pivot, remote row models and cell spans:
 
 ```ts
 import { Grid } from 'next-grid-js/core';

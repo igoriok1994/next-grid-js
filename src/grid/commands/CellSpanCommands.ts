@@ -1,13 +1,9 @@
 import type { CommandTransactions } from './CommandTransactions';
 import type { GridCommandPipeline } from '../GridCommandPipeline';
 import type { ColumnLayoutSnapshot } from '../../model/ColumnLayout.ts';
-import {
-    GridSpanCommands,
-    resolveSpanRow,
-    type PreparedSpanChange,
-    type ResolvedSpanColumn,
-    type StagedSpanRows,
-} from './GridSpanCommands.ts';
+import type { PreparedSpanChange, ResolvedSpanColumn, StagedSpanRows } from './GridSpanCommands';
+import type { GridSpansFeature } from '../modules/GridFeatures';
+import { missingSpansModule } from '../SpansAbsence.ts';
 import {
     EMPTY_CELL_SPAN_STATE,
     EMPTY_SPAN_PROJECTION,
@@ -22,10 +18,10 @@ import {
 import type { OwnedRowModel } from '../../model/RowModel.ts';
 import { RowIdentityModel } from '../../model/RowIdentityModel.ts';
 import { CellEligibilityError, type SelectionChange } from '../../model/SelectionModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
 import type { GridPresentationCandidate } from '../GridCommandContext';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -50,6 +46,8 @@ export interface CellSpanCommandsHost<T extends object> {
     readonly selectionCommands: Pipeline<T>['selectionCommands'];
     readonly selectionModel: Pipeline<T>['selectionModel'];
     spanCommands: Pipeline<T>['spanCommands'];
+    /** The spans module, or null without it: then no grid has span declarations. */
+    readonly spans: GridSpansFeature | null;
     readonly stateModel: Pipeline<T>['stateModel'];
 }
 
@@ -76,6 +74,11 @@ export class CellSpanCommands<T extends object> {
     setCellSpans(declarations: readonly Readonly<CellSpan>[]): void {
         this.host.assertCanMutate();
         if (!Array.isArray(declarations)) throw new Error('Cell spans must be an array');
+        if (!this.host.spans) {
+            // Without the module no declarations exist, so clearing them changes nothing.
+            if (declarations.length) throw missingSpansModule();
+            return;
+        }
         const previousState = this.host.getState();
         const hierarchy = this.host.getHierarchyView();
         const layout = this.host.columnModel.getLayoutSnapshot();
@@ -100,7 +103,7 @@ export class CellSpanCommands<T extends object> {
             undefined,
             undefined,
             undefined,
-            hierarchy instanceof ClientHierarchy || hierarchy instanceof RemoteHierarchyView
+            isClientHierarchy(hierarchy) || isRemoteHierarchyView(hierarchy)
                 ? hierarchy
                 : undefined,
             undefined,
@@ -189,7 +192,9 @@ export class CellSpanCommands<T extends object> {
             return undefined;
         const { view, page, hierarchy } = input;
         const identity = hierarchy?.getIdentity() ?? input.identity ?? this.host.getIdentityModel();
-        const owner = (this.host.spanCommands ??= new GridSpanCommands());
+        const spans = this.host.spans;
+        if (!spans) throw missingSpansModule();
+        const owner = (this.host.spanCommands ??= new spans.GridSpanCommands());
         const columns = new Map<string, ResolvedSpanColumn>();
         let order = 0;
         for (const partition of ['start', 'center', 'end'] as const) {
@@ -262,7 +267,7 @@ export class CellSpanCommands<T extends object> {
                 resumeStableMembers: Boolean(input.staged),
                 checkboxColId: input.pivot ? null : this.host.getCheckboxColumnId(layout),
                 resolveRow: (address, previous) =>
-                    resolveSpanRow(
+                    spans.resolveSpanRow(
                         address,
                         {
                             rows: model,

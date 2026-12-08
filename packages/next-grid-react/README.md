@@ -47,7 +47,7 @@ export function Orders({ orders }: { orders: Order[] }) {
 
 `NextGrid` creates a `Grid` from `next-grid-js/core` in its element. Its props are the grid
 options without `container`, plus `className`, `style` and `id` for that element. Optional modules
-go in `modules`, as with the core entry: for example `ExportModule` from `next-grid-js/export`.
+go in `modules`, as with the core entry: for example `ExportModule` from `next-grid-js/export`. Grouping and trees, pivot, remote row models, detail and full-width rows and cell spans are modules too; see [Entries and modules](https://github.com/igoriok1994/next-grid-js/blob/master/docs/modules.md).
 
 ## Updating props
 

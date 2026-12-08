@@ -12,7 +12,8 @@ import { RowIdentityError } from '../../model/RowIdentityModel.ts';
 import { GridValueError, type ValueService } from '../../model/ValueService.ts';
 import { ClientSideRowModel } from '../../model/RowModel.ts';
 import { isAsyncRowModel } from '../../model/AsyncRowModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import type { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy';
+import { isClientHierarchy } from '../../data/hierarchy/ClientHierarchyKind.ts';
 import { decodeHierarchyKey } from '../../data/hierarchy/HierarchyKey.ts';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView.ts';
 import type { GridCommandPipeline } from '../../grid/GridCommandPipeline.ts';
@@ -364,7 +365,7 @@ export class GridDataExport<T extends object> {
         }
         if (scope === 'page') return this.captureDisplayed();
         let rows: Readonly<CapturedRow<T>>[];
-        if (hierarchy instanceof ClientHierarchy) rows = this.captureHierarchy(hierarchy);
+        if (isClientHierarchy(hierarchy)) rows = this.captureHierarchy(hierarchy);
         else if (hierarchy) rows = this.captureDisplayed();
         else if (model instanceof ClientSideRowModel) {
             rows = [];

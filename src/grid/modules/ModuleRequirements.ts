@@ -4,7 +4,15 @@
  */
 
 /** The public names of the modules, as users import them. */
-export type GridModuleExportName = 'ClipboardModule' | 'ExportModule';
+export type GridModuleExportName =
+    | 'ClipboardModule'
+    | 'DetailModule'
+    | 'ExportModule'
+    | 'FullWidthModule'
+    | 'GroupingModule'
+    | 'PivotModule'
+    | 'RemoteModule'
+    | 'SpansModule';
 
 interface OptionRequirement {
     readonly module: GridModuleExportName;
@@ -14,6 +22,12 @@ interface OptionRequirement {
 }
 
 const isActive = (value: unknown): boolean => value !== undefined && value !== false;
+const isDefined = (value: unknown): boolean => value !== undefined;
+const pivotOption = (isOn: (value: unknown) => boolean): OptionRequirement => ({
+    module: 'PivotModule',
+    moduleName: 'pivot',
+    isActive: isOn,
+});
 
 const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
     clipboard: { module: 'ClipboardModule', moduleName: 'clipboard', isActive },
@@ -21,6 +35,21 @@ const OPTION_REQUIREMENTS: Readonly<Record<string, OptionRequirement>> = {
         module: 'ExportModule',
         moduleName: 'export',
         isActive,
+    },
+    detail: { module: 'DetailModule', moduleName: 'detail', isActive },
+    getFullWidth: { module: 'FullWidthModule', moduleName: 'full-width', isActive },
+    pivot: pivotOption(isActive),
+    pivotColumnLimit: pivotOption(isDefined),
+    pivotAggregateFunctions: pivotOption(isDefined),
+    pivotKeyGetter: pivotOption(isDefined),
+    pivotValueFormatter: pivotOption(isDefined),
+    pivotGroupColumn: pivotOption(isDefined),
+    rowModelType: { module: 'RemoteModule', moduleName: 'remote', isActive: isDefined },
+    cellSpans: {
+        module: 'SpansModule',
+        moduleName: 'spans',
+        // Only declarations need the module; other values reach the option's own validation.
+        isActive: (value) => Array.isArray(value) && value.length > 0,
     },
 };
 

@@ -8,6 +8,7 @@ import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import { normalizePivotRuntime } from '../src/grid/GridPivotState.ts';
 import type { PivotResultCellAddress } from '../src/types';
+import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
 
 interface Row {
     id: string;
@@ -39,6 +40,7 @@ function harness(
         },
     ]);
     const pipeline = new GridCommandPipeline<Row>({
+        pivot: PIVOT_FEATURE,
         rowModel: new ClientSideRowModel(rowData),
         rowIdGetter: (row): string => row.id,
         columnModel: columns,

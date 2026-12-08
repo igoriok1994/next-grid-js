@@ -18,6 +18,8 @@ import {
     type PaginationProjection,
 } from '../client/ClientSidePagination.ts';
 import { normalizePivotExpansion } from '../../grid/GridPivotState.ts';
+import { createPivotColumnGroups } from '../../model/PivotColumnState.ts';
+import type { ColumnGroupDef } from '../../types/columns';
 import { UniformRowGeometry, type RowGeometry } from '../../rendering/RowGeometry.ts';
 import { GridValueError } from '../../model/ValueService.ts';
 import { PinnedTotalsRanks } from '../../rendering/PinnedTotalsRowGeometry.ts';
@@ -56,6 +58,11 @@ export class PivotResultView {
     private labels: Readonly<GridValueLabels> = DEFAULT_VALUE_LABELS;
     private columnById: ReadonlyMap<string, Readonly<PivotResultColumn>> | null = null;
     private groupColId: string | null = null;
+
+    /** The header groups over the pivot result columns. */
+    createColumnGroups(labels: Readonly<GridValueLabels>): readonly ColumnGroupDef[] {
+        return createPivotColumnGroups(this.kernel.schema, labels);
+    }
 
     constructor(
         kernel: Readonly<PreparedPivotView | PreparedRemotePivotView>,

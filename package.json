@@ -35,7 +35,9 @@
         "README.md"
     ],
     "sideEffects": [
-        "**/*.css"
+        "**/*.css",
+        "./src/index.ts",
+        "./src/core.ts"
     ],
     "workspaces": [
         "packages/*"
@@ -58,6 +60,30 @@
             "types": "./dist/export.d.ts",
             "default": "./dist/export.js"
         },
+        "./detail": {
+            "types": "./dist/detail.d.ts",
+            "default": "./dist/detail.js"
+        },
+        "./full-width": {
+            "types": "./dist/full-width.d.ts",
+            "default": "./dist/full-width.js"
+        },
+        "./grouping": {
+            "types": "./dist/grouping.d.ts",
+            "default": "./dist/grouping.js"
+        },
+        "./pivot": {
+            "types": "./dist/pivot.d.ts",
+            "default": "./dist/pivot.js"
+        },
+        "./remote": {
+            "types": "./dist/remote.d.ts",
+            "default": "./dist/remote.js"
+        },
+        "./spans": {
+            "types": "./dist/spans.d.ts",
+            "default": "./dist/spans.js"
+        },
         "./locale/ru": {
             "types": "./dist/locale/ru.d.ts",
             "default": "./dist/locale/ru.js"
@@ -75,6 +101,24 @@
             ],
             "export": [
                 "./dist/export.d.ts"
+            ],
+            "detail": [
+                "./dist/detail.d.ts"
+            ],
+            "full-width": [
+                "./dist/full-width.d.ts"
+            ],
+            "grouping": [
+                "./dist/grouping.d.ts"
+            ],
+            "pivot": [
+                "./dist/pivot.d.ts"
+            ],
+            "remote": [
+                "./dist/remote.d.ts"
+            ],
+            "spans": [
+                "./dist/spans.d.ts"
             ],
             "locale/ru": [
                 "./dist/locale/ru.d.ts"

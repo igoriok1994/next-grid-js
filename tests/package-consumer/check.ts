@@ -4,6 +4,12 @@ import { Grid, type GridOptions } from 'next-grid-js';
 import { Grid as CoreGrid } from 'next-grid-js/core';
 import { ExportModule } from 'next-grid-js/export';
 import { ClipboardModule } from 'next-grid-js/clipboard';
+import { DetailModule } from 'next-grid-js/detail';
+import { FullWidthModule } from 'next-grid-js/full-width';
+import { GroupingModule } from 'next-grid-js/grouping';
+import { PivotModule } from 'next-grid-js/pivot';
+import { RemoteModule } from 'next-grid-js/remote';
+import { SpansModule } from 'next-grid-js/spans';
 import { ru } from 'next-grid-js/locale/ru';
 import { en, type GridLocaleText } from 'next-grid-js';
 
@@ -17,7 +23,16 @@ const options: GridOptions<Row> = {
 export const full: Grid<Row> = new Grid<Row>(options);
 export const core: CoreGrid<Row> = new CoreGrid<Row>({
     ...options,
-    modules: [ExportModule, ClipboardModule],
+    modules: [
+        ExportModule,
+        ClipboardModule,
+        DetailModule,
+        FullWidthModule,
+        GroupingModule,
+        PivotModule,
+        RemoteModule,
+        SpansModule,
+    ],
     clipboard: {},
     dataExport: { formats: 'csv' },
 });

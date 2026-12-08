@@ -1,4 +1,5 @@
 import type { CommandTransactions } from './CommandTransactions';
+import type { GridGroupingFeature } from '../modules/GridFeatures';
 import type { CellSpanCommands } from './CellSpanCommands';
 import type { HierarchyCommands } from './HierarchyCommands';
 import type { PivotCommands } from './PivotCommands';
@@ -46,6 +47,8 @@ type Pipeline<T extends object> = GridCommandPipeline<T>;
 
 /** Narrow pipeline state and operations used by EditCommands; the pipeline remains their owner. */
 export interface EditCommandsHost<T extends object> {
+    /** The grouping module, or `missingGroupingModule` without it. */
+    requireGrouping(): GridGroupingFeature;
     readonly acceptInteractionSource: SelectionCommands<T>['acceptInteractionSource'];
     readonly assertCanMutate: Pipeline<T>['assertCanMutate'];
     cellAnchor: Pipeline<T>['cellAnchor'];
@@ -569,6 +572,7 @@ export class EditCommands<T extends object> {
             identity,
             replay,
             inventory: this.host.treeInventory,
+            requireGrouping: () => this.host.requireGrouping(),
             runIdentity: <R>(work: () => R): R => this.host.withIdentityErrors(source, work),
             runValue: <R>(work: () => R): R => this.host.runValueProcessing(work),
         });
@@ -681,6 +685,7 @@ export class EditCommands<T extends object> {
             updates: prepared.updates,
             changes: result.changes,
             inventory: this.host.treeInventory,
+            requireGrouping: () => this.host.requireGrouping(),
             runIdentity: <R>(work: () => R): R => this.host.withIdentityErrors(source, work),
         });
         this.host.commitRowTransaction(

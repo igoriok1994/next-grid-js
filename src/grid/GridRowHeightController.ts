@@ -16,14 +16,16 @@ import {
     GridHierarchyHeightController,
     hierarchyFullWidthKinds,
 } from './GridHierarchyHeightController.ts';
-import { GridRemoteHierarchyHeightController } from './GridRemoteHierarchyHeightController.ts';
-import { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView.ts';
+import type { GridRemoteHierarchyHeightController } from './GridRemoteHierarchyHeightController';
+import { missingRemoteModule } from './RemoteAbsence.ts';
+import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
 import { GridSourceHeightController, type SourceHeightView } from './GridSourceHeightController.ts';
 import type {
     FullWidthRowDescriptor,
     MeasuredHeightInput,
     MeasuredRowOwner,
 } from './GridRowContentController';
+import { isRemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyKind.ts';
 
 export interface PreparedRowHeights {
     readonly geometry: RowGeometry;
@@ -100,8 +102,14 @@ export class GridRowHeightController<T extends object> {
     private source: GridSourceHeightController<T> | null = null;
     private remoteHierarchy: GridRemoteHierarchyHeightController<T> | null = null;
 
-    constructor(services: Readonly<HeightServices<T>>) {
+    private readonly RemoteHeights: typeof GridRemoteHierarchyHeightController | undefined;
+    /** `remoteHeights` comes from the remote module: only server hierarchy rows need it. */
+    constructor(
+        services: Readonly<HeightServices<T>>,
+        remoteHeights?: typeof GridRemoteHierarchyHeightController,
+    ) {
         this.services = services;
+        this.RemoteHeights = remoteHeights;
     }
 
     /** Numerical consumer only: DOM measurement and mount tokens are owned by the layout code. */
@@ -241,7 +249,7 @@ export class GridRowHeightController<T extends object> {
                     values,
                     services.getMeasurementCapacity?.() ?? 2048,
                 );
-            if (hierarchy instanceof RemoteHierarchyView)
+            if (isRemoteHierarchyView(hierarchy))
                 return this.remoteHierarchy!.prepareMeasuredValues(hierarchy, values);
             if (hierarchy) return this.hierarchy!.prepareMeasuredValues(hierarchy, values);
             return this.prepareFlatCorrections(previous!, values);
@@ -452,7 +460,8 @@ export class GridRowHeightController<T extends object> {
         reset?: ReadonlySet<number> | true,
     ): PreparedRowHeights {
         if (!this.services) throw new Error('Cannot prepare destroyed row heights');
-        this.remoteHierarchy ??= new GridRemoteHierarchyHeightController(this.services);
+        if (!this.RemoteHeights) throw missingRemoteModule();
+        this.remoteHierarchy ??= new this.RemoteHeights(this.services);
         const prepared = this.remoteHierarchy.prepare(view, repair, reset);
         return {
             ...prepared,
@@ -503,7 +512,7 @@ export class GridRowHeightController<T extends object> {
                 if (
                     owner.rowId !== undefined &&
                     identity.isStable() &&
-                    hierarchy instanceof RemoteHierarchyView
+                    isRemoteHierarchyView(hierarchy)
                 ) {
                     const handle = hierarchy.getHeightHandleByRowId(owner.rowId);
                     if (handle !== undefined && hierarchy.getIndex().isFullWidth(handle))
@@ -521,10 +530,9 @@ export class GridRowHeightController<T extends object> {
                 if (handle !== undefined && hierarchy.getIndex().isFullWidth(handle))
                     values.set(handle, services.fullWidthHeight ?? services.rowHeight);
             }
-            const owner =
-                hierarchy instanceof RemoteHierarchyView ? this.remoteHierarchy : this.hierarchy;
+            const owner = isRemoteHierarchyView(hierarchy) ? this.remoteHierarchy : this.hierarchy;
             if (!owner) throw new Error('Hierarchy metric reset requires accepted geometry');
-            return hierarchy instanceof RemoteHierarchyView
+            return isRemoteHierarchyView(hierarchy)
                 ? this.remoteHierarchy!.prepareMeasuredHandles(hierarchy, values)
                 : this.hierarchy!.prepareMeasuredHandles(hierarchy, values);
         }
@@ -999,8 +1007,7 @@ export class GridRowHeightController<T extends object> {
         )
             throw new Error('Invalid full-width demand range');
         if (hierarchy) {
-            if (hierarchy instanceof RemoteHierarchyView)
-                this.remoteHierarchy?.adoptBoundView(hierarchy);
+            if (isRemoteHierarchyView(hierarchy)) this.remoteHierarchy?.adoptBoundView(hierarchy);
             const index = hierarchy.getIndex();
             for (let rank = range.first; rank <= range.last; rank++) {
                 const row = hierarchy.getDisplayRow(rank);

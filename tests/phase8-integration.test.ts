@@ -8,6 +8,8 @@ import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import type { CellSpan, GridEventType } from '../src/types.ts';
+import { PIVOT_FEATURE } from './fixtures/pivotFeature.ts';
+import { SPANS_FEATURE } from './fixtures/spansFeature.ts';
 
 interface Row {
     id: string;
@@ -44,6 +46,8 @@ function fixture(): {
     let fail = false;
     let failAggregation = false;
     const pipeline = new GridCommandPipeline({
+        spans: SPANS_FEATURE,
+        pivot: PIVOT_FEATURE,
         columnModel: columns,
         rowModel: new ClientSideRowModel<Row>([
             { id: 'a', team: 'North', value: 2 },

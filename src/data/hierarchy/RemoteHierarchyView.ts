@@ -56,6 +56,8 @@ export interface RemoteHierarchyViewOptions<T extends object> {
 
 /** One read projection over the async row strategy; owns no source, cache or DOM. */
 export class RemoteHierarchyView<T extends object> implements HierarchyAddressView<T> {
+    /** Lets the core tell a remote hierarchy apart without importing this class. */
+    readonly isRemoteHierarchy = true as const;
     private readonly options: Readonly<RemoteHierarchyViewOptions<T>>;
     private readonly store: RemoteHierarchyStore<T>;
     private readonly baseIndex: Readonly<HierarchyProjection<T>>;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
 import type { GridOptions } from '../src/types.ts';
-import { createGridRowModel } from '../src/grid/GridRowModels.ts';
+import { createRemoteRowModel } from '../src/grid/GridRemoteRowModels.ts';
 import { isAsyncRowModel } from '../src/model/AsyncRowModel.ts';
 import { ServerSideRowModel } from '../src/model/RemoteRowModel.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
@@ -52,7 +52,7 @@ test('constructor metadata budget is snapshotted and survives late grouping, ref
             'serverSide',
             options.rowIdentity,
         );
-        const model = createGridRowModel(
+        const model = createRemoteRowModel(
             options,
             (): void => {},
             undefined,
@@ -110,7 +110,7 @@ test('async row identity preparation passes through the injected grid callback g
             }),
         },
     });
-    const rows = createGridRowModel(
+    const rows = createRemoteRowModel(
         options,
         (): void => {},
         <R>(work: () => R): R => {

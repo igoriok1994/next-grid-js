@@ -4,6 +4,32 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
+## Unreleased
+
+### Breaking changes
+
+- Six capabilities left `next-grid-js/core` and became modules. `next-grid-js` still includes
+  all of them, so applications that import it change nothing. Applications that import
+  `next-grid-js/core`, and the framework adapters, add the module for each capability they use:
+
+    | Capability                                               | Module            | Import                    |
+    | -------------------------------------------------------- | ----------------- | ------------------------- |
+    | master/detail rows (`detail`)                            | `DetailModule`    | `next-grid-js/detail`     |
+    | full-width rows (`getFullWidth`)                         | `FullWidthModule` | `next-grid-js/full-width` |
+    | client grouping and trees (`rowGrouping`, `treeData`)    | `GroupingModule`  | `next-grid-js/grouping`   |
+    | pivot (`pivot` and the `pivot*` options)                 | `PivotModule`     | `next-grid-js/pivot`      |
+    | infinite, server-side and viewport rows (`rowModelType`) | `RemoteModule`    | `next-grid-js/remote`     |
+    | cell spans (`cellSpans`)                                 | `SpansModule`     | `next-grid-js/spans`      |
+
+    Server pivot needs `PivotModule` and `RemoteModule`. Options, methods, events and state are
+    unchanged. A capability used without its module fails with an error that names the module.
+    See [Entries and modules](./docs/modules.md#changes-in-020).
+
+### Changed
+
+- `next-grid-js/core` is about 31% smaller: 184 KB gzip instead of 266 KB. The full entry stays
+  about 280 KB.
+
 ## 0.1.0 - 2026-12-05
 
 ### Added

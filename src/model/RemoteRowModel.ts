@@ -8,7 +8,7 @@ import type {
 } from '../types';
 import { RemoteCacheBudget } from '../data/remote/RemoteCacheBudget.ts';
 import { RemoteRequestBudget } from '../data/remote/RemoteRequestBudget.ts';
-import { RemotePivotStore } from '../data/remote/RemotePivotStore.ts';
+import type { RemotePivotStore } from '../data/remote/RemotePivotStore';
 import type {
     RemoteDataState,
     RemoteDatasource,
@@ -38,6 +38,10 @@ import {
     type PaginationProjection,
 } from '../data/client/ClientSidePagination.ts';
 import type { SourceRowModel } from './RowModel';
+import {
+    RemoteHierarchyView,
+    type RemoteHierarchyViewOptions,
+} from '../data/hierarchy/RemoteHierarchyView.ts';
 
 export interface PreparedRemoteState {
     readonly rowCount: number;
@@ -66,6 +70,11 @@ export interface PreparedRemoteConfiguration<T extends object> extends PreparedR
 
 type SourceBackend<T extends object> = RemoteBlockStore<T> | RemoteHierarchyStore<T>;
 type Backend<T extends object> = SourceBackend<T> | RemotePivotStore;
+
+/** The pivot store comes from the pivot module; the remote model only tells it apart. */
+function isPivotStore(backend: unknown): backend is RemotePivotStore {
+    return (backend as { readonly isPivotStore?: true } | null)?.isPivotStore === true;
+}
 
 export interface RemotePivotGeneration<T extends object = object> {
     readonly generation: number;
@@ -231,7 +240,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     }
 
     getSourceRowCount(): number {
-        if (this.store instanceof RemotePivotStore) return 0;
+        if (isPivotStore(this.store)) return 0;
         if (this.bootstrapEmpty) return 0;
         return this.hierarchyStore?.getSourceSlotCount() ?? this.store.getRowCount().count;
     }
@@ -305,11 +314,19 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     getHierarchyStore(): RemoteHierarchyStore<T> | null {
         return this.hierarchyStore;
     }
+    /** A read projection of this model's server hierarchy. */
+    createHierarchyView(
+        options: Omit<RemoteHierarchyViewOptions<T>, 'model'>,
+    ): RemoteHierarchyView<T> {
+        return new RemoteHierarchyView({ ...options, model: this });
+    }
+
     getPivotStore(): RemotePivotStore | null {
-        return this.store instanceof RemotePivotStore ? this.store : null;
+        return isPivotStore(this.store) ? this.store : null;
     }
 
     preparePivotGeneration(
+        PivotStore: typeof RemotePivotStore,
         config: Readonly<PivotConfig> | false,
         processing: Readonly<LegacyGridState>,
         expansion: Readonly<PivotExpansionState>,
@@ -385,7 +402,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         let next: Backend<T>;
         try {
             next = config
-                ? new RemotePivotStore({
+                ? new PivotStore({
                       ...settings,
                       query: { ...query, pivot: config },
                       generation,
@@ -445,11 +462,11 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         };
         const candidate: Readonly<RemotePivotGeneration<T>> = Object.freeze({
             generation: actualGeneration,
-            pivot: next instanceof RemotePivotStore ? next : null,
+            pivot: isPivotStore(next) ? next : null,
             isReady,
             getFailure: () => {
                 if (startFailure) return startFailure;
-                if (next instanceof RemotePivotStore) return next.getFailure();
+                if (isPivotStore(next)) return next.getFailure();
                 const failure = next.getSnapshot().blocks.find(({ status }) => status === 'error');
                 return failure
                     ? {
@@ -464,7 +481,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 started = true;
                 previous.setPaused(true);
                 if (consumed || this.destroyed) return;
-                if (next instanceof RemotePivotStore) next.start();
+                if (isPivotStore(next)) next.start();
                 else {
                     next.setRange(0, 0);
                     const info = next.getSnapshot();
@@ -492,8 +509,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 )
                     throw new Error('Remote pivot generation is still loading');
                 const version = this.version;
-                const pivotRevision =
-                    next instanceof RemotePivotStore ? next.getRevision() : undefined;
+                const pivotRevision = isPivotStore(next) ? next.getRevision() : undefined;
                 const projection = createPaginationProjection(
                     rowCount.count,
                     processing.pagination,
@@ -502,7 +518,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                     checkStage();
                     if (
                         this.version !== version ||
-                        (next instanceof RemotePivotStore && next.getRevision() !== pivotRevision)
+                        (isPivotStore(next) && next.getRevision() !== pivotRevision)
                     )
                         throw new Error('Stale remote pivot publication');
                 };
@@ -1063,7 +1079,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 this.transitioning = true;
                 try {
                     if (queryChanged) {
-                        if (this.store instanceof RemotePivotStore)
+                        if (isPivotStore(this.store))
                             throw new Error('Remote pivot processing requires a staged query');
                         this.store.setQuery(query);
                     }
@@ -1117,7 +1133,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
         context?: Readonly<{ value: unknown }>,
     ): Readonly<PreparedRemoteState> {
         this.assertActive();
-        if (this.store instanceof RemotePivotStore)
+        if (isPivotStore(this.store))
             throw new Error('Remote pivot refresh requires a staged query');
         if (datasource) assertRemoteDatasource<T>(datasource);
         if (this.hierarchyStore && this.hierarchyConfiguration) {
@@ -1152,7 +1168,7 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
                 this.transitioning = true;
                 try {
                     const store = this.store;
-                    if (store instanceof RemotePivotStore) throw new Error('Stale source refresh');
+                    if (isPivotStore(store)) throw new Error('Stale source refresh');
                     if (datasource) store.setDatasource(datasource);
                     else store.refresh();
                     if (this.destroyed) return;

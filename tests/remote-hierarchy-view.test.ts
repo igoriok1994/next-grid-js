@@ -11,6 +11,7 @@ import { bindFullWidthMeasurements } from './fixtures/fullWidthMeasurements.ts';
 import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import type { RemoteRowsRequest, RemoteRowsResult } from '../src/data/remote/RemoteTypes';
 import type { AggregateFormatterParams } from '../src/data/hierarchy/HierarchyTypes';
+import { GridRemoteHierarchyHeightController } from '../src/grid/GridRemoteHierarchyHeightController.ts';
 interface Row {
     id: string;
     amount: number;
@@ -259,23 +260,26 @@ test('full-width server leaves share the index height candidate without classify
     viewport.update({ width: 400, height: 400, scrollTop: 0, scrollLeft: 0 });
     const seen: string[] = [];
     let fail = false;
-    const controller = new GridRowHeightController<Row>({
-        viewport,
-        rowHeight: 26,
-        bounds: { minHeight: 8, maxHeight: 100_000 },
-        options: {},
-        fullWidthHeight: 120,
-        getFullWidth: (params): boolean => {
-            seen.push(params.data.id);
-            if (fail) throw new Error('remote classification failed');
-            return params.data.id === 'north-1';
+    const controller = new GridRowHeightController<Row>(
+        {
+            viewport,
+            rowHeight: 26,
+            bounds: { minHeight: 8, maxHeight: 100_000 },
+            options: {},
+            fullWidthHeight: 120,
+            getFullWidth: (params): boolean => {
+                seen.push(params.data.id);
+                if (fail) throw new Error('remote classification failed');
+                return params.data.id === 'north-1';
+            },
+            getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                scrollTop: 0,
+                scrollLeft: 0,
+            }),
+            writeOffsets: (): void => {},
         },
-        getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
-            scrollTop: 0,
-            scrollLeft: 0,
-        }),
-        writeOffsets: (): void => {},
-    });
+        GridRemoteHierarchyHeightController,
+    );
     try {
         const requests = h.pending.length;
         const before = make();
@@ -324,31 +328,34 @@ test('server measured batch keeps exact source revisions, anchor repair and one 
     const viewport = new ViewportModel(26);
     viewport.update({ width: 400, height: 200, scrollTop: 0, scrollLeft: 0 });
     const measurements = new RowHeightMeasurements(8, 100_000);
-    const heights = new GridRowHeightController<Row>({
-        viewport,
-        rowHeight: 26,
-        bounds: { minHeight: 8, maxHeight: 100_000 },
-        options: {},
-        getFullWidth: (): boolean => {
-            calls++;
-            return true;
+    const heights = new GridRowHeightController<Row>(
+        {
+            viewport,
+            rowHeight: 26,
+            bounds: { minHeight: 8, maxHeight: 100_000 },
+            options: {},
+            getFullWidth: (): boolean => {
+                calls++;
+                return true;
+            },
+            fullWidthHeight: 26,
+            getHierarchy: (): RemoteHierarchyView<Row> => current,
+            getContentRows: (): typeof descriptors => descriptors,
+            getContentContext: (): string => 'accepted:1',
+            getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
+                scrollTop: top,
+                scrollLeft: 0,
+            }),
+            writeOffsets: (_left, next): void => {
+                if (failWrite) {
+                    failWrite = false;
+                    throw new Error('native write');
+                }
+                top = next;
+            },
         },
-        fullWidthHeight: 26,
-        getHierarchy: (): RemoteHierarchyView<Row> => current,
-        getContentRows: (): typeof descriptors => descriptors,
-        getContentContext: (): string => 'accepted:1',
-        getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
-            scrollTop: top,
-            scrollLeft: 0,
-        }),
-        writeOffsets: (_left, next): void => {
-            if (failWrite) {
-                failWrite = false;
-                throw new Error('native write');
-            }
-            top = next;
-        },
-    });
+        GridRemoteHierarchyHeightController,
+    );
     try {
         const initial = heights.prepareRemoteHierarchy(current);
         initial.accept!();

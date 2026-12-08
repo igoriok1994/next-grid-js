@@ -10,6 +10,8 @@ export interface RowGeometry {
     slotAt(offset: number): number | null;
     dataRankOf(slot: number): number;
     slotOfDataRank(rank: number): number | undefined;
+    /** The detail slot of a master row; only a geometry with detail rows has it. */
+    detailSlotOfDataRank?(rank: number): number | undefined;
 }
 
 /** Reads the current geometry, never declaration-time or measured merged content. */

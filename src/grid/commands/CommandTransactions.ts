@@ -16,9 +16,9 @@ import type {
 } from '../../types.ts';
 import type { PivotResultView } from '../../data/pivot/PivotResultView';
 import { hierarchyStatesEqual } from '../../data/hierarchy/HierarchyStateModel.ts';
-import { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy.ts';
+import type { ClientHierarchy } from '../../data/hierarchy/ClientHierarchy';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
+import type { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView';
 import type {
     GridMutationContext,
     GridFinishMutationContext,
@@ -56,7 +56,7 @@ export interface CommandTransactionsHost<T extends object> {
     pendingDefinitionChange: Pipeline<T>['pendingDefinitionChange'];
     readonly pendingPins: Pipeline<T>['pendingPins'];
     readonly pinnedRowsController: Pipeline<T>['pinnedRowsController'];
-    readonly pivotViewCommands: Pipeline<T>['pivotViewCommands'];
+    readonly pivotViewCommands: NonNullable<Pipeline<T>['pivotViewCommands']>;
     readonly preparePinnedRowsPresentation: Pipeline<T>['preparePinnedRowsPresentation'];
     readonly rowModel: Pipeline<T>['rowModel'];
     readonly runDatasourceCallback: Pipeline<T>['runDatasourceCallback'];

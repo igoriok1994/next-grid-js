@@ -7,6 +7,7 @@ import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { ClientSideRowModel } from '../src/model/RowModel.ts';
 import { ValueService } from '../src/model/ValueService.ts';
 import { normalizeHierarchyOptions } from '../src/data/hierarchy/HierarchyNormalization.ts';
+import { GROUPING_FEATURE } from './fixtures/groupingFeature.ts';
 
 interface Row {
     amount: number;
@@ -22,6 +23,7 @@ test('WP5 supplied commands publish once and late presentation failure preserves
         });
     let fail = false;
     const pipeline = new GridCommandPipeline<Row>({
+        grouping: GROUPING_FEATURE,
         columnModel: columns,
         pinnedRows: { bottom: [{ id: 'initial', data: { amount: 5 } }] },
         stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
@@ -97,6 +99,7 @@ test('WP5 clear restores moved totals before pagination and does not reactivate 
             trace.push(event.type);
         });
     const pipeline = new GridCommandPipeline<GroupRow>({
+        grouping: GROUPING_FEATURE,
         columnModel: columns,
         stateModel: new GridStateModel(undefined, (id) => columns.hasColumn(id)),
         eventService: events,

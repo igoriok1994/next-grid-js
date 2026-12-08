@@ -17,7 +17,7 @@ import type {
     ColumnStatePatch,
     ColumnPin,
 } from '../../types.ts';
-import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
+import { isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -341,7 +341,7 @@ export class ColumnCommands<T extends object> {
     captureDisplayedRowCount(): number {
         const pivot = this.host.pivotCommands.getView();
         if (pivot) return pivot.getCounts().pageRows;
-        if (this.host.rowModel instanceof RemoteRowModel && this.host.rowModel.getHierarchyStore())
+        if (isRemoteRowModel(this.host.rowModel) && this.host.rowModel.getHierarchyStore())
             return this.host.rowModel.getDisplayedRowCount();
         if (this.host.hierarchy) return this.host.hierarchy.getCounts().pageNodes;
         return this.host.runValueProcessing(() => this.host.rowModel.getDisplayedRowCount());

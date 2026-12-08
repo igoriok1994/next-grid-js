@@ -2,6 +2,8 @@
 
 Pivot turns source records into read-only result groups and generated measure columns. Owned client data is aggregated locally. A `serverSide` datasource supplies authoritative remote results using the protocol below. Tree data, synchronous direct sources, infinite sources and live viewport sources reject pivot. Client pivot can enter from an ordinary grouped view.
 
+With `next-grid-js/core`, add `PivotModule` from `next-grid-js/pivot`, and `RemoteModule` for server pivot ([Entries and modules](./modules.md)).
+
 ## Configure and inspect a client pivot
 
 ```ts

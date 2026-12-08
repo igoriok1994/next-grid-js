@@ -13,6 +13,9 @@ import { encodeHierarchyKey } from '../src/data/hierarchy/HierarchyKey.ts';
 import type { RemoteRowsRequest, RemoteRowsResult } from '../src/data/remote/RemoteTypes';
 import type { GridEventType, GridEventMap } from '../src/types';
 import { resolveOverlayState } from '../src/rendering/OverlayModel.ts';
+import { REMOTE_FEATURE } from './fixtures/remoteFeature.ts';
+import { GROUPING_FEATURE } from './fixtures/groupingFeature.ts';
+import { SPANS_FEATURE } from './fixtures/spansFeature.ts';
 interface Row {
     id: string;
     region: string;
@@ -33,6 +36,7 @@ function harness(
         maxBlocks?: number;
         editable?: boolean;
         validateOverlay?: boolean;
+        withoutGrouping?: boolean;
     } = {},
 ): {
     pipeline: GridCommandPipeline<Row>;
@@ -117,6 +121,9 @@ function harness(
             events.push(event);
         });
     const pipeline = new GridCommandPipeline<Row>({
+        spans: SPANS_FEATURE,
+        grouping: options.withoutGrouping ? undefined : GROUPING_FEATURE,
+        remote: REMOTE_FEATURE,
         rowModel: rows,
         columnModel: columns,
         valueService: new ValueService<Row>(),
@@ -1278,6 +1285,26 @@ test('setRowData converts active server grouping to an owned client hierarchy on
     assert.equal(h.destroys(), 1);
     h.pipeline.destroy();
     assert.equal(h.destroys(), 1);
+});
+
+test('server grouping runs without the grouping module, which owned rows then require', async () => {
+    const h = harness({ withoutGrouping: true });
+    h.pipeline.initialize();
+    await roots(h);
+    const before = h.pipeline.getState();
+    const node = h.pipeline.getDisplayedRowNode(0)!;
+    assert.equal(node.kind, 'group');
+    h.pipeline.setGroupExpanded({ kind: 'node', key: node.key }, true);
+    const expanded = h.pipeline.getState();
+    assert.notEqual(expanded.hierarchy, before.hierarchy);
+    assert.throws(
+        () => h.pipeline.setRowData([{ id: 'local', region: 'Local', amount: 12 }]),
+        /Client grouping and tree require GroupingModule/,
+    );
+    assert.equal(h.pipeline.getRowModel(), h.rows);
+    assert.equal(h.pipeline.getState().hierarchy, expanded.hierarchy);
+    assert.equal(h.destroys(), 0);
+    h.pipeline.destroy();
 });
 
 test('hierarchy processing keeps inherited sort/filter scroll resets while expansion and no-op do not reset', async () => {

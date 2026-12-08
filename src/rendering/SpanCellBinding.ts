@@ -18,8 +18,11 @@ export class SpanCellBinding<T extends object> {
     readonly bindings: RowBinding<T>[] = [];
     readonly desired = new Set<number>();
     private readonly anchors = new WeakMap<Readonly<ProjectedSpan>, RowBinding<T>>();
+    private readonly columns: ColumnModel<T>;
 
-    constructor(private readonly columns: ColumnModel<T>) {}
+    constructor(columns: ColumnModel<T>) {
+        this.columns = columns;
+    }
 
     prepare(
         projection: Readonly<SpanProjection>,

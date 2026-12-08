@@ -1,9 +1,10 @@
 import { ClientSideRowModel, type OwnedRowModel } from '../model/RowModel.ts';
-import { ClientHierarchy } from '../data/hierarchy/ClientHierarchy.ts';
+import { isClientHierarchy } from '../data/hierarchy/ClientHierarchyKind.ts';
 import type { RowIdentityModel } from '../model/RowIdentityModel';
 import type { RealRowAddress, RealRowParams, DataRowHeightParams } from '../types/layout';
 import type { GridPresentationCandidate } from './GridCommandContext';
-import { DETAIL_DEMAND_CAPACITY, type DetailProjection } from './GridDetailRowsController.ts';
+import { DETAIL_DEMAND_CAPACITY } from './DetailState.ts';
+import type { DetailProjection } from './GridDetailRowsController';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import { snapshotRealRowAddress } from '../model/RealRowAddress.ts';
 
@@ -29,7 +30,7 @@ export function createDetailProjection<T extends object>(
     const { candidate, rows } = input;
     const hierarchy = candidate.heightHierarchy;
     const inMemory =
-        rows instanceof ClientSideRowModel && (!hierarchy || hierarchy instanceof ClientHierarchy);
+        rows instanceof ClientSideRowModel && (!hierarchy || isClientHierarchy(hierarchy));
     const identity = (): RowIdentityModel<T> =>
         hierarchy?.getIdentity() ?? candidate.heightIdentity ?? input.identity();
     const ids = new Map<number, string | undefined>();

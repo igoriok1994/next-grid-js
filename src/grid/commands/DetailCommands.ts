@@ -2,13 +2,13 @@ import type { Grid } from '../Grid';
 import type { GridEventSource, LegacyGridState } from '../../types';
 import { type GridPresentationCandidate } from '../GridCommandPipeline.ts';
 import { ClientSideRowModel, type OwnedRowModel } from '../../model/RowModel';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
 import { type DetailProjection } from '../GridDetailRowsController';
 import { createDetailProjection } from '../GridDetailProjection';
 import { snapshotRealRowAddress } from '../../model/RealRowAddress';
 import { DetailRowGeometry } from '../../rendering/DetailRowGeometry';
 import { getReachableLeafIds } from '../../model/GridNavigation';
 import { EMPTY_DETAIL_STATE } from '../GridStateV5';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -76,6 +76,25 @@ export class DetailCommands<T extends object> {
 
     getDetailFingerprint(): string {
         return `${this.host.commandPipeline.getRowProjectionStamp()}:${this.host.commandPipeline.getRowModel().getDataVersion()}:${this.host.columnModel.getLayoutSnapshot().layoutVersion}`;
+    }
+
+    /** The projection of the source rows behind a pivot result: no scroll anchor. */
+    createSourceDetailProjection(
+        candidate: Readonly<GridPresentationCandidate<T>>,
+        rows: OwnedRowModel<T>,
+    ): DetailProjection<T> {
+        return createDetailProjection({
+            candidate,
+            rows,
+            acceptedRows: this.host.commandPipeline.getRowModel(),
+            owner: this.getDetailOwner(rows, candidate.state),
+            viewport: this.host.viewportModel,
+            identity: () =>
+                candidate.heightIdentity ?? this.host.commandPipeline.getIdentityModel(),
+            key: this.host.detailRowKey!,
+            context: () => this.host.commandPipeline.getRowProjectionStamp(),
+            fingerprint: () => this.getDetailFingerprint(),
+        });
     }
 
     createDetailProjection(
@@ -178,10 +197,9 @@ export class DetailCommands<T extends object> {
                 heightDetailDemand: true,
                 heightIdentity:
                     hierarchy?.getIdentity() ?? this.host.commandPipeline.getIdentityModel(),
-                heightHierarchy:
-                    hierarchy instanceof RemoteHierarchyView
-                        ? hierarchy
-                        : (this.host.commandPipeline.getClientHierarchy() ?? undefined),
+                heightHierarchy: isRemoteHierarchyView(hierarchy)
+                    ? hierarchy
+                    : (this.host.commandPipeline.getClientHierarchy() ?? undefined),
                 heightSourceModel: rows instanceof ClientSideRowModel ? undefined : rows,
             };
             const projection = this.createDetailProjection(candidate, rows);

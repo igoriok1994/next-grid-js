@@ -8,13 +8,13 @@ NextGrid keeps one native body viewport per grid. Variable heights, full-width r
 
 In client pivot, `resetRowHeights()` recalculates result heights on the current page, refreshes pinned total heights and preserves the scroll anchor. While client pivot is active, an addressed reset can target a known source row by ID, source epoch and index, or hierarchy node key. It invalidates the suspended source layout and leaves the pivot result heights intact. Display indices address source rows in the source view. Server pivot result rows use the configured `rowHeight`.
 
-Pair `getFullWidth` with `fullWidthRenderer` to render an entire real row. The synchronous renderer returns an owned element and `destroy()`, with optional `update(params)` for the same element. `fullWidthHeight.estimatedHeight` defaults to `rowHeight`. `fullWidthHeight.measureHeight` defaults to `true`. Set it to `false` to use a fixed estimate. The shell obeys the height bounds and internally scrolls overflow. Full-width rows can be selected as rows. Their content supplies its own controls and has no grid cells to edit, span or include in cell ranges.
+With `next-grid-js/core`, full-width rows need `FullWidthModule` from `next-grid-js/full-width` ([Entries and modules](./modules.md)). Pair `getFullWidth` with `fullWidthRenderer` to render an entire real row. The synchronous renderer returns an owned element and `destroy()`, with optional `update(params)` for the same element. `fullWidthHeight.estimatedHeight` defaults to `rowHeight`. `fullWidthHeight.measureHeight` defaults to `true`. Set it to `false` to use a fixed estimate. The shell obeys the height bounds and internally scrolls overflow. Full-width rows can be selected as rows. Their content supplies its own controls and has no grid cells to edit, span or include in cell ranges.
 
 For both full-width and detail content, measurement uses separate extents with a 0.5 px tolerance and at most three accepted corrections per causal epoch. Offscreen mounts are released. A height callback failure is held until meaningful invalidation or successful `resetRowHeights()`.
 
 ## Master/detail and child ownership
 
-Supply `detail: { isMaster, renderer }` and call `setDetailExpanded(row, true)` to expand a loaded real master. The address can be a row ID, display index or eligible hierarchy node. `getDetailState()` reports the normalized expanded addresses. `estimatedHeight` defaults to 200 px and `measureHeight` defaults to `true`. `isMaster` must be cheap and free of side effects: for rows held in memory it may be called for rows a few hundred positions beyond the viewport, not only for visible ones. The renderer receives the actual row and address, the parent API, an `AbortSignal` and `registerChild`. It may return a promise.
+With `next-grid-js/core`, detail rows need `DetailModule` from `next-grid-js/detail`. Supply `detail: { isMaster, renderer }` and call `setDetailExpanded(row, true)` to expand a loaded real master. The address can be a row ID, display index or eligible hierarchy node. `getDetailState()` reports the normalized expanded addresses. `estimatedHeight` defaults to 200 px and `measureHeight` defaults to `true`. `isMaster` must be cheap and free of side effects: for rows held in memory it may be called for rows a few hundred positions beyond the viewport, not only for visible ones. The renderer receives the actual row and address, the parent API, an `AbortSignal` and `registerChild`. It may return a promise.
 
 ```ts
 import { Grid } from 'next-grid-js';
@@ -53,7 +53,7 @@ Pass `detail` to the parent with `getRowId: (row) => row.id` and expand with `gr
 
 ## Cell spans
 
-Use `cellSpans` at construction or `setCellSpans` to replace the declarations. Supply ordered real body rows and consecutive `colIds`, all in one column partition and on one page. Rows must be real siblings in hierarchical views. The anchor is the first row and column. `getRowAddress(displayIndex)` resolves a loaded real row on the current page and can return an epoch-qualified address when stable identity is unavailable.
+With `next-grid-js/core`, cell spans need `SpansModule` from `next-grid-js/spans`. Use `cellSpans` at construction or `setCellSpans` to replace the declarations. Supply ordered real body rows and consecutive `colIds`, all in one column partition and on one page. Rows must be real siblings in hierarchical views. The anchor is the first row and column. `getRowAddress(displayIndex)` resolves a loaded real row on the current page and can return an epoch-qualified address when stable identity is unavailable.
 
 ```ts
 import type { GridApi } from 'next-grid-js';

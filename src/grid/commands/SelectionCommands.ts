@@ -20,7 +20,7 @@ import {
     type ClientDisplayView,
 } from '../../model/RowModel.ts';
 import type { OwnedRowModel } from '../../model/RowModel.ts';
-import { isAsyncRowModel } from '../../model/AsyncRowModel.ts';
+import { isAsyncRowModel, isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 import { RowIdentityModel } from '../../model/RowIdentityModel.ts';
 import { getReachableLeafIds } from '../../model/GridNavigation.ts';
 import {
@@ -46,8 +46,6 @@ import type {
 } from '../../types.ts';
 import type { SelectionStateV3 } from '../../types';
 import type { HierarchyAddressView } from '../../data/hierarchy/HierarchyView';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
-import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
 import {
     createSelectionHierarchyContext,
     prepareHierarchySelectionParticipant,
@@ -55,6 +53,7 @@ import {
 import type { DisplayCellAddress } from '../../types';
 import type { PreparedPresentation } from '../GridCommandContext';
 import { DISABLED_ROW_SELECTION } from './GridCommandSupport.ts';
+import { isRemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyKind.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -425,12 +424,11 @@ export class SelectionCommands<T extends object> {
                 !isAsyncRowModel(this.host.rowModel))
         )
             return DISABLED_ROW_SELECTION;
-        const sourceRevision =
-            this.host.rowModel instanceof RemoteRowModel
-                ? this.host.rowModel.getChangeVersion()
-                : isAsyncRowModel(this.host.rowModel)
-                  ? this.host.rowModel.getDataVersion()
-                  : 0;
+        const sourceRevision = isRemoteRowModel(this.host.rowModel)
+            ? this.host.rowModel.getChangeVersion()
+            : isAsyncRowModel(this.host.rowModel)
+              ? this.host.rowModel.getDataVersion()
+              : 0;
         const stamp = `${this.host.modelVersion}:${this.host.processingVersion}:${this.host.selectionModel.getVersion()}:${sourceRevision}`;
         if (this.rowSummary?.stamp === stamp) return this.rowSummary.value;
         if (isAsyncRowModel(this.host.rowModel)) {
@@ -1770,7 +1768,7 @@ export class SelectionCommands<T extends object> {
         layout = this.host.columnModel.getLayoutSnapshot(),
     ): Readonly<PreparedInteractionSource<T>> | null {
         const hierarchy = this.host.getHierarchyView();
-        if (!(hierarchy instanceof RemoteHierarchyView)) return null;
+        if (!isRemoteHierarchyView(hierarchy)) return null;
         const identity = hierarchy.getIdentity();
         const previousIdentity = this.host.getIdentityModel();
         if (identity === previousIdentity) return null;

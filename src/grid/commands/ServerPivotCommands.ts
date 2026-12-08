@@ -12,7 +12,7 @@ import { normalizePivotExpansion } from '../GridPivotState.ts';
 import { normalizeServerPivot } from '../../data/pivot/PivotNormalization.ts';
 import { assertPivotMeasureColumnId, getPivotSchemaKey } from '../../data/pivot/PivotKey.ts';
 import type { PreparedRemotePivotView } from '../../data/pivot/PivotTypes';
-import type { RemotePivotStore } from '../../data/remote/RemotePivotStore';
+import { RemotePivotStore } from '../../data/remote/RemotePivotStore.ts';
 import { assertRemotePivotColumnLimit } from '../../data/remote/RemotePivotValidation.ts';
 import type {
     PivotOptions,
@@ -23,9 +23,9 @@ import type {
 import { pinnedRegionAddressKey } from '../../model/PinnedRegionAddress.ts';
 import { splitGridStateInput } from '../GridStateModel.ts';
 import { HierarchyStateModel } from '../../data/hierarchy/HierarchyStateModel.ts';
-import { RemoteHierarchyView } from '../../data/hierarchy/RemoteHierarchyView.ts';
-import { RemoteRowModel } from '../../model/RemoteRowModel.ts';
+import type { RemoteRowModel } from '../../model/RemoteRowModel';
 import { prepareHierarchyRestore } from '../../data/hierarchy/HierarchyNormalization.ts';
+import { isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 
 type Pipeline<T extends object> = GridCommandPipeline<T>;
 
@@ -94,7 +94,7 @@ export class ServerPivotCommands<T extends object> {
         const rows = this.host.rowModel;
         this.host.runDatasourceCallback(() => {
             this.host.remotePivot.cancel();
-            if (rows instanceof RemoteRowModel) rows.releasePendingPivotDatasource();
+            if (isRemoteRowModel(rows)) rows.releasePendingPivotDatasource();
         });
     }
 
@@ -109,7 +109,7 @@ export class ServerPivotCommands<T extends object> {
     ): void {
         const rows = this.host.rowModel;
         if (
-            !(rows instanceof RemoteRowModel) ||
+            !isRemoteRowModel(rows) ||
             rows.kind !== 'serverSide' ||
             this.host.hierarchyRuntime?.mode === 'tree' ||
             restore?.hierarchy?.mode === 'tree'
@@ -223,6 +223,7 @@ export class ServerPivotCommands<T extends object> {
         this.host.runDatasourceCallback(() =>
             this.host.remotePivot.start(operation, intent.options, intent, (retryGeneration) =>
                 rows.preparePivotGeneration(
+                    RemotePivotStore,
                     intent.options,
                     intent.processing,
                     intent.expansion,
@@ -280,7 +281,7 @@ export class ServerPivotCommands<T extends object> {
         dataUpdate = false,
     ): boolean {
         const rows = this.host.rowModel;
-        if (!(rows instanceof RemoteRowModel)) return false;
+        if (!isRemoteRowModel(rows)) return false;
         const pending = generation?.prepare();
         const store = generation ? generation.pivot : rows.getPivotStore();
         const { processing, restore, options, source, sourceHierarchy } = intent;
@@ -390,17 +391,15 @@ export class ServerPivotCommands<T extends object> {
             const runtime = sourceHierarchy ? sourceHierarchy.runtime : this.host.hierarchyRuntime;
             const hierarchy =
                 !view && pending?.hierarchyStore && runtime
-                    ? this.host.runValueProcessing(
-                          () =>
-                              new RemoteHierarchyView({
-                                  model: rows,
-                                  configuration: pending,
-                                  ...(sameSpanSource ? { identity: nextIdentity ?? identity } : {}),
-                                  autoColumnId: runtime.autoColumn.colId,
-                                  labels: runtime.labels,
-                                  aggregateFormatter: runtime.aggregateFormatter,
-                                  ...this.host.pinnedHierarchyOptions(),
-                              }),
+                    ? this.host.runValueProcessing(() =>
+                          rows.createHierarchyView({
+                              configuration: pending,
+                              ...(sameSpanSource ? { identity: nextIdentity ?? identity } : {}),
+                              autoColumnId: runtime.autoColumn.colId,
+                              labels: runtime.labels,
+                              aggregateFormatter: runtime.aggregateFormatter,
+                              ...this.host.pinnedHierarchyOptions(),
+                          }),
                       )
                     : null;
             const presentation = view
@@ -581,8 +580,7 @@ export class ServerPivotCommands<T extends object> {
             } else if (generation) {
                 this.host.hierarchy =
                     rows.getHierarchyStore() && runtime
-                        ? new RemoteHierarchyView({
-                              model: rows,
+                        ? rows.createHierarchyView({
                               identity: nextIdentity!,
                               autoColumnId: runtime.autoColumn.colId,
                               labels: runtime.labels,

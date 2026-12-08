@@ -3,7 +3,6 @@ import type { OwnedRowModel } from '../model/RowModel';
 import type { ColumnModel } from '../model/ColumnModel';
 import { getReachableLeafIds } from '../model/GridNavigation';
 import { isAsyncRowModel } from '../model/AsyncRowModel';
-import { RemoteRowModel } from '../model/RemoteRowModel.ts';
 import type { GridDom } from '../rendering/DomBuilder';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import type { SurfaceCoordinator } from '../rendering/SurfaceCoordinator';
@@ -19,6 +18,7 @@ import type { GridSelectionController } from './GridSelectionController';
 import type { ColumnMenuController } from './ColumnMenuController';
 import type { RealRowParams } from '../types/layout';
 import type { FullWidthRowDescriptor } from './GridRowContentController';
+import { isRemoteRowModel } from '../model/AsyncRowModel.ts';
 
 /** Reused only during a synchronous frame; Grid clears borrowed source references afterward. */
 export interface GridFrameContext<T extends object> {
@@ -123,7 +123,7 @@ export class GridRenderPipeline<T extends object> {
         const rowRange = services.viewport.getRowRange(rowCount);
         if (isAsyncRowModel(rowModel))
             services.commands.runValueProcessing(() => {
-                const store = rowModel instanceof RemoteRowModel ? rowModel.getPivotStore() : null;
+                const store = isRemoteRowModel(rowModel) ? rowModel.getPivotStore() : null;
                 if (store && pivot)
                     store.setRanges(pivot.getDemandRanges(rowRange.first, rowRange.last));
                 else rowModel.setRange(rowRange);
