@@ -750,15 +750,20 @@
 }
 
 // A retained anchor stays in its real row; transparent row space must not cover
-// unrelated cells on the ordinary rows beneath it.
+// unrelated cells on the ordinary rows beneath it. The row keeps its separator for the
+// cells outside the span: the merged cell paints over the separators inside it and
+// draws the one under its last row itself.
 .grid-row.grid-span-anchor-row {
     z-index: 1;
     background: transparent;
-    border-bottom-color: transparent;
     pointer-events: none;
 
     .grid-cell {
         pointer-events: auto;
+    }
+
+    .grid-cell[aria-rowspan] {
+        border-bottom: 1px solid var(--next-grid-cell-border-color, #f0f0f0);
     }
 
     .grid-cell:not(.grid-cell-error, .grid-cell-data-error, .grid-cell-selected) {
@@ -829,7 +834,10 @@
     }
 }
 
+// The content box fills the cell beside the optional checkbox, so a rendered element can use
+// percentage widths and `text-align` of the content applies across the cell.
 .grid-cell-content {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

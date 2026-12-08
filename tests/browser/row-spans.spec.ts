@@ -574,6 +574,32 @@ test('anchor rows preserve row-selection and hover backgrounds on merged and ord
         await expect(cell).toHaveCSS('background-color', 'rgb(50, 90, 130)');
 });
 
+test('a span hides row separators only inside its rectangle', async ({ page }) => {
+    await page.goto('/row-spans.html?plain');
+    await page.evaluate(async () => {
+        const { grid } = await import('./row-spans.ts');
+        const rows = [{ rowId: 'r0' }, { rowId: 'r1' }];
+        grid.setCellSpans([
+            { spanId: 'small', rows, colIds: ['c0', 'c1'], anchor: { row: rows[0], colId: 'c0' } },
+        ]);
+    });
+    const separator = (selector: string): Promise<string> =>
+        page.locator(selector).evaluate((element) => {
+            const style = getComputedStyle(element);
+            return `${style.borderBottomWidth} ${style.borderBottomStyle} ${style.borderBottomColor}`;
+        });
+    // Row 2 takes no part in the span: its separator is the reference.
+    const ordinary = await separator('.grid-row[data-row-index="2"]');
+    expect(ordinary).toMatch(/^1px solid /);
+    // The anchor row keeps its separator under the cells outside the span.
+    await expect(page.locator('.grid-row[data-row-index="0"]')).toHaveClass(/grid-span-anchor-row/);
+    expect(await separator('.grid-row[data-row-index="0"]')).toBe(ordinary);
+    // The merged cell covers the separators inside it and draws the one under its last row.
+    expect(await separator('.grid-row[data-row-index="0"] .grid-cell[data-column-id="c0"]')).toBe(
+        ordinary,
+    );
+});
+
 test('activating a rectangle expands existing selection before native Delete and undo', async ({
     page,
 }) => {

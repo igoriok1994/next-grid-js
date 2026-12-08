@@ -58,7 +58,10 @@ export interface DataExportRequest {
      */
     readonly values?: 'formatted' | 'raw';
     readonly csv?: Readonly<DataExportCsvOptions>;
-    /** The download name. Defaults to `export` with the start date and time. */
+    /**
+     * The download name. Defaults to `export` with the start date and time. The `dataExport`
+     * option's `fileName` applies only to the footer and menu exports, not to this request.
+     */
     readonly fileName?: DataExportFileName;
     /** Cancels the export; the promise then rejects with an `AbortError`. */
     readonly signal?: AbortSignal;
@@ -101,6 +104,9 @@ export interface DataExportOptions {
     readonly formats?: DataExportFormat | readonly DataExportFormat[];
     readonly values?: 'formatted' | 'raw';
     readonly csv?: Readonly<DataExportCsvOptions>;
-    /** The download name. Defaults to `export` with the start date and time. */
+    /**
+     * The download name of the footer and menu exports. Defaults to `export` with the start
+     * date and time. `exportData` and `downloadExport` requests take their own `fileName`.
+     */
     readonly fileName?: DataExportFileName;
 }

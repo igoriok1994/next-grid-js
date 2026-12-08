@@ -878,6 +878,46 @@ test('consumer native button activation is not a row-selection or grid keyboard 
     await expect(button).toHaveText('#3');
 });
 
+test('a rendered element with a percentage width fills its cell', async ({ page }) => {
+    await page.goto('/interaction-grid.html');
+    await page.waitForFunction(() => window.nextGridInteractionFixture?.stats.frames.length > 1);
+    const sizes = await page.evaluate(async () => {
+        const fixture = window.nextGridInteractionFixture;
+        const Constructor = fixture.grid.constructor as typeof Grid;
+        fixture.grid.destroy();
+        const grid = new Constructor<Row>({
+            container: document.querySelector<HTMLElement>('#grid')!,
+            rowData: [{ id: 'a', value: 40 }],
+            getRowId: (row): string => row.id,
+            columnDefs: [
+                {
+                    key: 'value',
+                    width: 200,
+                    cellRenderer: (params): CellRendererInstance<Row> => {
+                        const bar = params.document.createElement('div');
+                        bar.className = 'percent-bar';
+                        bar.style.cssText = 'width: 100%; height: 6px;';
+                        return { element: bar, destroy: () => bar.remove() };
+                    },
+                },
+            ],
+        });
+        Reflect.set(window, 'percentGrid', grid);
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+        const bar = document.querySelector<HTMLElement>('.percent-bar')!;
+        const cell = bar.closest<HTMLElement>('.grid-cell')!;
+        const style = getComputedStyle(cell);
+        return {
+            bar: bar.getBoundingClientRect().width,
+            inner:
+                cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        };
+    });
+    // Without a stretched content box the percentage resolves against nothing and gives 0.
+    expect(sizes.inner).toBeGreaterThan(100);
+    expect(sizes.bar).toBeCloseTo(sizes.inner, 0);
+});
+
 test('history replay updates the same custom owner from accepted raw values', async ({ page }) => {
     await setup(page);
     await page.evaluate(() => {
