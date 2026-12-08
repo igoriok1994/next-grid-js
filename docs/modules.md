@@ -38,16 +38,16 @@ entry.
 3. Run the application's tests. A capability used without its module fails with an error that
    names the module: see [Missing modules](#missing-modules).
 
-| Module            | Import                    | Covers                                                               |
-| ----------------- | ------------------------- | -------------------------------------------------------------------- |
-| `ClipboardModule` | `next-grid-js/clipboard`  | system clipboard copy, cut, paste and delete                         |
-| `ExportModule`    | `next-grid-js/export`     | CSV, JSON, Markdown and Excel export                                 |
-| `DetailModule`    | `next-grid-js/detail`     | master/detail rows                                                   |
-| `FullWidthModule` | `next-grid-js/full-width` | full-width rows                                                      |
-| `GroupingModule`  | `next-grid-js/grouping`   | client row grouping and tree data, with aggregates and pinned totals |
-| `PivotModule`     | `next-grid-js/pivot`      | client and server pivot                                              |
-| `RemoteModule`    | `next-grid-js/remote`     | infinite, server-side and viewport row models, server grouping       |
-| `SpansModule`     | `next-grid-js/spans`      | cell spans                                                           |
+| Module            | Import                    | Covers                                                              |
+| ----------------- | ------------------------- | ------------------------------------------------------------------- |
+| `ClipboardModule` | `next-grid-js/clipboard`  | system clipboard copy, cut, paste and delete                        |
+| `ExportModule`    | `next-grid-js/export`     | CSV, JSON, Markdown and Excel export                                |
+| `DetailModule`    | `next-grid-js/detail`     | master/detail rows                                                  |
+| `FullWidthModule` | `next-grid-js/full-width` | full-width rows                                                     |
+| `GroupingModule`  | `next-grid-js/grouping`   | client row grouping and tree data, with their aggregates and totals |
+| `PivotModule`     | `next-grid-js/pivot`      | client and server pivot                                             |
+| `RemoteModule`    | `next-grid-js/remote`     | infinite, server-side and viewport row models, server grouping      |
+| `SpansModule`     | `next-grid-js/spans`      | cell spans                                                          |
 
 Everything else is part of the core: client arrays and row sources, sorting and filtering,
 pagination, selection, editing, fill, history, pinned columns and rows, column groups, column
@@ -57,6 +57,10 @@ capability from the core into a module; see [Versioning](./versioning.md).
 Some features need two modules: server pivot needs `PivotModule` and `RemoteModule`; replacing
 the rows of a server-grouped grid with `setRowData` builds a client hierarchy, so it needs
 `GroupingModule` as well.
+
+`pinnedTotals` is part of the core. It pins the totals of the current client grouping or tree,
+server grouping or pivot, so the module it needs is the one that produces those totals. Without
+grouping or pivot the option is accepted and pins nothing.
 
 ## Changes in 0.2.0
 
@@ -142,13 +146,14 @@ Rows that span the whole width of the grid.
 
 ## GroupingModule
 
-Client row grouping and tree data, with aggregates, group rows and pinned totals.
+Client row grouping and tree data, with aggregates, group rows and totals.
 
 - **Options:** `rowGrouping` and `treeData` on client rows ([Hierarchy](./hierarchy.md)).
 - **API:** `setRowGrouping` and `setHierarchyOptions`. Expansion, counts and state
   (`setGroupExpanded`, `expandAllGroups`, `getGroupingState`, `getHierarchyCounts`) stay in the
   core and also serve server grouping.
-- **Events:** `hierarchyChanged`.
+- **Events:** `hierarchyChanged` comes from the core when the hierarchy state changes, so server
+  grouping reports it with `RemoteModule` alone.
 - **Persisted state:** the `hierarchy` section of the grid state. Server grouping keeps its
   state there too and restores it with `RemoteModule` alone.
 - **Dependencies:** none. Server grouping on a `serverSide` datasource runs with `RemoteModule`

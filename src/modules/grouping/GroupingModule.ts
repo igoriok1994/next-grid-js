@@ -29,7 +29,7 @@ const GROUPING: GridGroupingFeature = Object.freeze({
 
 const FEATURES = Object.freeze({ grouping: GROUPING });
 
-/** Client row grouping and tree data with aggregation and pinned totals. */
+/** Client row grouping and tree data with their aggregates and totals. */
 export const GroupingModule: GridModule = defineGridModule(
     'grouping',
     <T extends object>(): GridModuleInstance<T> =>
