@@ -888,7 +888,7 @@ test('a rendered element with a percentage width fills its cell', async ({ page 
         const grid = new Constructor<Row>({
             container: document.querySelector<HTMLElement>('#grid')!,
             rowData: [{ id: 'a', value: 40 }],
-            getRowId: (row) => row.id,
+            getRowId: (row): string => row.id,
             columnDefs: [
                 {
                     key: 'value',
