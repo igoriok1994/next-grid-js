@@ -11,6 +11,9 @@ releases may change. Breaking changes list what to change in the application.
 - Cell spans: a span that covers several rows no longer hides the row separators of the other
   cells in its first row, and draws the separator under its own last row. Before, the span looked
   larger than it was and merged with the empty cells next to it.
+- Cell renderers: the content box of a cell fills the cell, so a rendered element with a
+  percentage width, such as a progress bar with `width: 100%`, takes the cell's width instead
+  of collapsing to zero, and `text-align` on the content applies across the cell.
 
 ## 0.2.0 - 2026-12-08
 

@@ -834,7 +834,10 @@
     }
 }
 
+// The content box fills the cell beside the optional checkbox, so a rendered element can use
+// percentage widths and `text-align` of the content applies across the cell.
 .grid-cell-content {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
