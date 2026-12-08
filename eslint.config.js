@@ -7,6 +7,7 @@ export default tseslint.config(
         ignores: [
             '**/dist/',
             'storybook-static/',
+            'storybook-site-static/',
             'agent_sandbox/',
             'test-results/',
             'playwright-report/',

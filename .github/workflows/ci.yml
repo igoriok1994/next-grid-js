@@ -43,6 +43,7 @@ jobs:
             - run: npm run typecheck:test
             - run: npm run typecheck:browser
             - run: npm run typecheck:stories
+            - run: npm run typecheck:site-stories
             - run: npm run typecheck:packages
             - run: npm run test:unit
 

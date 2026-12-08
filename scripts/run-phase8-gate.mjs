@@ -105,7 +105,6 @@ function snapshot() {
                 'tests',
                 'stories',
                 '.storybook',
-                '.storybook-deploy',
                 'scripts',
                 'package.json',
                 'package-lock.json',
