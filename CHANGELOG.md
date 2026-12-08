@@ -4,6 +4,14 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
+## Unreleased
+
+### Fixes
+
+- Cell spans: a span that covers several rows no longer hides the row separators of the other
+  cells in its first row, and draws the separator under its own last row. Before, the span looked
+  larger than it was and merged with the empty cells next to it.
+
 ## 0.2.0 - 2026-12-08
 
 ### Breaking changes
