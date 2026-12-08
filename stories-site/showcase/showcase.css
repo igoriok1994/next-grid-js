@@ -1,0 +1,141 @@
+/* Styles of the showcase renderers and toolbar. The tones follow the grid's light and dark theme. */
+
+:root {
+    --showcase-green: light-dark(#176847, #7de0b4);
+    --showcase-blue: light-dark(#2459aa, #9bbdff);
+    --showcase-amber: light-dark(#8b5700, #f1c36c);
+    --showcase-rose: light-dark(#b1365f, #ffa9c1);
+    --showcase-purple: light-dark(#6e43a4, #cfb0ff);
+    --showcase-neutral: light-dark(#5c6675, #bec4cd);
+}
+
+.site-story-toolbar h2 {
+    margin: 0 auto 0 0;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.showcase-badge,
+.showcase-bar {
+    --showcase-tone: var(--showcase-neutral);
+}
+:is(.showcase-badge, .showcase-bar)[data-tone='green'] {
+    --showcase-tone: var(--showcase-green);
+}
+:is(.showcase-badge, .showcase-bar)[data-tone='blue'] {
+    --showcase-tone: var(--showcase-blue);
+}
+:is(.showcase-badge, .showcase-bar)[data-tone='amber'] {
+    --showcase-tone: var(--showcase-amber);
+}
+:is(.showcase-badge, .showcase-bar)[data-tone='rose'] {
+    --showcase-tone: var(--showcase-rose);
+}
+:is(.showcase-badge, .showcase-bar)[data-tone='purple'] {
+    --showcase-tone: var(--showcase-purple);
+}
+
+.showcase-badge {
+    display: inline-block;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 4px;
+    color: var(--showcase-tone);
+    background: color-mix(in srgb, var(--showcase-tone) 12%, transparent);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.showcase-label {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    line-height: 1.2;
+}
+.showcase-label strong {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.showcase-label span {
+    font-size: 10px;
+    opacity: 0.65;
+}
+
+.showcase-person {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.showcase-person span:first-child {
+    display: grid;
+    place-items: center;
+    flex: 0 0 24px;
+    height: 24px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--showcase-blue);
+    background: color-mix(in srgb, var(--showcase-blue) 12%, transparent);
+}
+
+/* Cell content shrinks to its content, so the bar gets a fixed width. */
+.showcase-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 140px;
+}
+.showcase-bar span:first-child {
+    flex: 1;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.showcase-bar span:first-child span {
+    display: block;
+    height: 100%;
+    background: var(--showcase-tone);
+}
+.showcase-bar > span:last-child {
+    flex: 0 0 6ch;
+    text-align: end;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.showcase-editor {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 0 8px;
+    box-sizing: border-box;
+}
+.showcase-editor input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    outline: 0;
+}
+
+@media (forced-colors: active) {
+    .showcase-badge {
+        border: 1px solid CanvasText;
+    }
+    .showcase-bar span:first-child {
+        border: 1px solid CanvasText;
+    }
+    .showcase-bar span:first-child span {
+        forced-color-adjust: none;
+        background: Highlight;
+    }
+}

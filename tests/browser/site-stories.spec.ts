@@ -245,6 +245,48 @@ test.describe('examples respond to their controls', () => {
         await expect(page.getByRole('gridcell', { name: 'New' })).toHaveCount(0);
     });
 
+    test('showcase toolbar filters, edits and undoes', async ({ page }) => {
+        await open(page, 'showcase--orders');
+        const count = page.getByRole('status').filter({ hasText: / orders$/ });
+        await expect(count).toHaveText('80 orders');
+        await page.getByRole('combobox', { name: 'Payment filter' }).selectOption('Paid');
+        await expect(count).not.toHaveText('80 orders');
+        await page.getByRole('button', { name: 'Reset' }).click();
+        await expect(count).toHaveText('80 orders');
+
+        await open(page, 'showcase--support-queue');
+        const undo = page.getByRole('button', { name: 'Undo' });
+        await expect(undo).toBeDisabled();
+        const close = page.getByRole('button', { name: 'Close TKT-001' });
+        await close.click();
+        await expect(close).toBeDisabled();
+        await expect(undo).toBeEnabled();
+        await undo.click();
+        await expect(close).toBeEnabled();
+    });
+
+    test('showcase switch, grouping and layout controls', async ({ page }) => {
+        await open(page, 'showcase--release-control');
+        const flag = page.getByRole('switch', { name: 'Feature flag REL-001' });
+        await expect(flag).not.toBeChecked();
+        await flag.click();
+        await expect(flag).toBeChecked();
+        await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
+
+        await open(page, 'showcase--portfolio-by-department');
+        await expect(page.getByRole('gridcell', { name: 'Engineering total' })).toBeVisible();
+        await page.getByRole('button', { name: 'Expand all' }).click();
+        await expect(page.getByText('PRJ-001', { exact: true })).toBeVisible();
+        await page.getByRole('button', { name: 'Collapse all' }).click();
+        await expect(page.getByText('PRJ-001', { exact: true })).toHaveCount(0);
+
+        await open(page, 'showcase--shipment-operations');
+        await expect(page.getByText('Shipments 1–3 share the morning window')).toBeVisible();
+        await page.getByRole('button', { name: 'Toggle shipment 1 detail' }).click();
+        await expect(page.getByText(/Shipment 1 checklist/)).toBeVisible();
+        await expect(page.getByText(/The shared window is suspended/)).toBeVisible();
+    });
+
     test('column menu custom item', async ({ page }) => {
         await open(page, 'columns--column-menu');
         await page.getByRole('button', { name: 'Column menu for Customer' }).click();
