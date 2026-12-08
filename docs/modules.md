@@ -119,7 +119,9 @@ CSV, JSON, Markdown and Excel export of the grid's rows.
 
 - **Option:** `dataExport: { formats?, values?, csv?, fileName? }` adds the footer Export
   control. Off by default.
-- **API:** `exportData(request)` and `downloadExport(request)`.
+- **API:** `exportData(request)` and `downloadExport(request)`. A request carries its own
+  settings: the `dataExport` option configures only the footer and menu exports, so a request
+  without `fileName` downloads as `export-<date and time>.<extension>`.
 - **Body menu:** an `export-<format>` item for each format in `dataExport.formats`.
 - **Events:** a failed footer or menu export reports an `error` event with the `export`
   operation.

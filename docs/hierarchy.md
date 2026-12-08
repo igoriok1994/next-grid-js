@@ -150,6 +150,9 @@ eligible totals can be null; an estimated display horizon is not an exact datase
 `getDisplayedRowNode(displayIndex)` distinguishes leaf, real/filler tree, group
 and aggregate with parent/level/key/availability. It never fabricates `T` for a
 group or hole. Existing source APIs/row addresses still address real data.
+It answers only while client grouping, tree data or server grouping is active: on a flat grid
+it returns `undefined`, so read a displayed row there with `getRowAddress(displayIndex)` or keep
+the row data in the application. A pivot result has its own `getDisplayedPivotNode`.
 In a remote hierarchy, `sourceIndex` is a bounded local leaf slot, not a
 server-global ordinal. Payload eviction/refetch and structural retirement have
 different identity lifetimes; retain stable IDs or returned structural keys,
