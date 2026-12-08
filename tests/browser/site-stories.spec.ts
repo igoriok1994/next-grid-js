@@ -180,6 +180,71 @@ test.describe('examples respond to their controls', () => {
         await expect(page.getByRole('columnheader', { name: /Quarter/ })).toBeVisible();
     });
 
+    test('infinite rows recover after a failed block', async ({ page }) => {
+        await open(page, 'remote-data--infinite-rows');
+        await expect(page.getByText(/rows loaded/)).toBeVisible();
+        await page.getByRole('button', { name: 'Fail the next request' }).click();
+        await page.getByRole('columnheader', { name: /Customer/ }).click();
+        await expect(page.getByText('A block failed to load')).toBeVisible();
+        await page.getByRole('button', { name: 'Retry failed rows' }).click();
+        await expect(page.getByText(/rows loaded/)).toBeVisible();
+    });
+
+    test('server-side groups expand', async ({ page }) => {
+        await open(page, 'remote-data--server-side-rows');
+        await page.getByRole('gridcell', { name: 'France' }).getByRole('button').click();
+        await expect(page.getByRole('gridcell', { name: 'Shipped' }).first()).toBeVisible();
+    });
+
+    test('live viewport pushes new values', async ({ page }) => {
+        await open(page, 'remote-data--live-viewport');
+        const grid = page.locator(
+            '#storybook-root [role="grid"], #storybook-root [role="treegrid"]',
+        );
+        const before = await grid.innerText();
+        await expect.poll(async () => grid.innerText(), { timeout: 10_000 }).not.toBe(before);
+    });
+
+    test('master/detail shows a child grid', async ({ page }) => {
+        await open(page, 'layout--master-detail');
+        await expect(page.getByRole('grid', { name: 'Orders of Vandelay Imports' })).toBeVisible();
+    });
+
+    test('pinned totals move between the body and the pinned region', async ({ page }) => {
+        await open(page, 'layout--pinned-rows-and-totals');
+        await expect(page.getByRole('gridcell', { name: 'Grand total' })).toHaveCount(1);
+        await page.getByRole('button', { name: 'Totals in the body' }).click();
+        await expect(page.getByRole('gridcell', { name: 'Grand total' })).toHaveCount(1);
+        await page.getByRole('button', { name: 'Remove the target row' }).click();
+        await expect(page.getByText('Quarter target')).toHaveCount(0);
+    });
+
+    test('localization and export', async ({ page }) => {
+        await open(page, 'customization--localization');
+        await expect(page.getByText('Страница 1 из 8')).toBeVisible();
+        await open(page, 'export--csv-excel-and-json');
+        await page.getByRole('checkbox', { name: 'Select row ORD-1001' }).click();
+        await expect(page.getByRole('checkbox', { name: 'Select row ORD-1001' })).toBeChecked();
+        await page.getByRole('button', { name: 'Selected rows as JSON' }).click();
+        await expect(page.locator('#storybook-root pre')).toContainText('ORD-1001');
+        const download = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Download CSV' }).click();
+        expect((await download).suggestedFilename()).toBe('orders.csv');
+    });
+
+    test('a missing module names itself', async ({ page }) => {
+        await open(page, 'modules--core-with-modules');
+        await page.getByRole('button', { name: 'Try a pivot without PivotModule' }).click();
+        await expect(page.getByRole('status').filter({ hasText: 'PivotModule' })).toBeVisible();
+    });
+
+    test('React props update the grid', async ({ page }) => {
+        await open(page, 'frameworks--react');
+        await expect(page.getByRole('gridcell', { name: 'New' }).first()).toBeVisible();
+        await page.getByLabel('Shipped only').check();
+        await expect(page.getByRole('gridcell', { name: 'New' })).toHaveCount(0);
+    });
+
     test('column menu custom item', async ({ page }) => {
         await open(page, 'columns--column-menu');
         await page.getByRole('button', { name: 'Column menu for Customer' }).click();
