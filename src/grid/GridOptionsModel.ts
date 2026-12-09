@@ -248,13 +248,48 @@ export function normalizeGridOptions<T extends object>(
     const density = options.density ?? 'default';
     if (density !== 'default' && density !== 'compact')
         throw new Error('Grid density must be default or compact');
-    // An explicit rowHeight wins, then the stylesheet token, then the density constant. Every
-    // default derived from the row height below uses this resolved value.
+    if (
+        options.rowHeightBounds !== undefined &&
+        (!options.rowHeightBounds ||
+            typeof options.rowHeightBounds !== 'object' ||
+            Array.isArray(options.rowHeightBounds) ||
+            Object.keys(options.rowHeightBounds).some(
+                (key) => key !== 'minHeight' && key !== 'maxHeight',
+            ))
+    )
+        throw new Error('rowHeightBounds must be a bounds record');
+    const bounds = Object.freeze({
+        minHeight:
+            options.rowHeightBounds?.minHeight === undefined
+                ? 8
+                : options.rowHeightBounds.minHeight,
+        maxHeight:
+            options.rowHeightBounds?.maxHeight === undefined
+                ? 100_000
+                : options.rowHeightBounds.maxHeight,
+    });
+    if (
+        !Number.isFinite(bounds.minHeight) ||
+        !Number.isFinite(bounds.maxHeight) ||
+        bounds.minHeight < 8 ||
+        bounds.maxHeight < bounds.minHeight
+    )
+        throw new Error('Invalid rowHeightBounds');
+    // An explicit rowHeight wins, then the stylesheet token, then the density constant. A token
+    // outside the bounds is unusable rather than an error: a stylesheet must not make
+    // construction throw. Every default derived from the row height below uses this value.
+    const token =
+        options.rowHeight === undefined
+            ? readRowHeightToken?.(options.container, density, theme)
+            : undefined;
     const rowHeight =
         options.rowHeight !== undefined
             ? options.rowHeight
-            : (readRowHeightToken?.(options.container, density, theme) ??
-              (density === 'compact' ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT));
+            : token != null && token >= bounds.minHeight && token <= bounds.maxHeight
+              ? token
+              : density === 'compact'
+                ? COMPACT_ROW_HEIGHT
+                : DEFAULT_ROW_HEIGHT;
     assertPositiveNumber(rowHeight, 'rowHeight');
     const heights = options.variableRowHeights === undefined ? false : options.variableRowHeights;
     if (options.detail !== undefined) {
@@ -312,33 +347,6 @@ export function normalizeGridOptions<T extends object>(
         options.fullWidthHeight?.estimatedHeight === undefined
             ? rowHeight
             : options.fullWidthHeight.estimatedHeight;
-    if (
-        options.rowHeightBounds !== undefined &&
-        (!options.rowHeightBounds ||
-            typeof options.rowHeightBounds !== 'object' ||
-            Array.isArray(options.rowHeightBounds) ||
-            Object.keys(options.rowHeightBounds).some(
-                (key) => key !== 'minHeight' && key !== 'maxHeight',
-            ))
-    )
-        throw new Error('rowHeightBounds must be a bounds record');
-    const bounds = Object.freeze({
-        minHeight:
-            options.rowHeightBounds?.minHeight === undefined
-                ? 8
-                : options.rowHeightBounds.minHeight,
-        maxHeight:
-            options.rowHeightBounds?.maxHeight === undefined
-                ? 100_000
-                : options.rowHeightBounds.maxHeight,
-    });
-    if (
-        !Number.isFinite(bounds.minHeight) ||
-        !Number.isFinite(bounds.maxHeight) ||
-        bounds.minHeight < 8 ||
-        bounds.maxHeight < bounds.minHeight
-    )
-        throw new Error('Invalid rowHeightBounds');
     if (heights !== false) {
         if (
             !heights ||

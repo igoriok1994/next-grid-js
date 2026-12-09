@@ -212,6 +212,24 @@ describe('Grid options normalization', () => {
         assert.equal(normalizeGridOptions(base).rowHeight, 26);
     });
 
+    test('a token outside rowHeightBounds falls back to the density height', () => {
+        const base = {
+            container: createForeignRealmContainer(),
+            columnDefs: [],
+            rowData: [{ id: 1, name: 'A' }],
+            rowHeightBounds: { maxHeight: 30 },
+            variableRowHeights: {},
+        };
+        const reader = (): number => 36;
+        assert.equal(normalizeGridOptions(base, reader).rowHeight, 26);
+        assert.equal(normalizeGridOptions({ ...base, density: 'compact' }, reader).rowHeight, 22);
+        assert.equal(normalizeGridOptions(base, () => 28).rowHeight, 28);
+        assert.throws(
+            () => normalizeGridOptions({ ...base, rowHeight: 36 }, reader),
+            /rowHeight is outside rowHeightBounds/,
+        );
+    });
+
     test('clipboard is opt-in with frozen bounded defaults and strict untyped validation', () => {
         assert.equal(normalizeClipboard(undefined), false);
         assert.equal(normalizeClipboard(false), false);
