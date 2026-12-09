@@ -6,6 +6,13 @@ releases may change. Breaking changes list what to change in the application.
 
 ## Unreleased
 
+### Added
+
+- Tokens `--next-grid-column-divider-color` and `--next-grid-header-column-divider-color` set the
+  color of the vertical lines between body cells and between header cells. They default to the
+  colors used before; `transparent` removes the lines. The pinned column edge keeps
+  `--next-grid-border-color`.
+
 ### Changed
 
 - Row height: when `rowHeight` is not set, the body row height comes from the

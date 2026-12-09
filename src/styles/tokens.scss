@@ -127,6 +127,10 @@
     --next-grid-cell-padding-x: 8px;
     --next-grid-hierarchy-indent: 16px;
     --next-grid-hierarchy-toggle-size: 20px;
+    // Vertical lines between cells; a theme sets them to `transparent` to remove the lines. The
+    // pinned edge and the grouped header rule keep `--next-grid-border-color`.
+    --next-grid-column-divider-color: var(--next-grid-cell-border-color);
+    --next-grid-header-column-divider-color: var(--next-grid-border-color);
 }
 
 // `density: 'compact'`. `:where()` keeps the specificity of `.grid-container`, so a user's

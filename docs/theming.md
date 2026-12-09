@@ -58,6 +58,11 @@ stylesheet loaded after it:
 }
 ```
 
+The vertical lines between cells use `--next-grid-column-divider-color` (body cells, default
+`--next-grid-cell-border-color`) and `--next-grid-header-column-divider-color` (header cells,
+default `--next-grid-border-color`). Set both to `transparent` to remove them; the edge of a
+pinned column keeps `--next-grid-border-color`.
+
 Custom properties the grid sets while it runs (layout sizes, range segments, hierarchy levels)
 are internal. Changing a token's name or meaning is a breaking change; see
 [Versioning](./versioning.md).

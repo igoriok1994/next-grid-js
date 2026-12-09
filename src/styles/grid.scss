@@ -266,7 +266,8 @@
     font-weight: var(--next-grid-font-weight-header, 600);
     font-size: var(--next-grid-font-size-header, 11px);
     color: var(--next-grid-header-text, #555555);
-    border-right: 1px solid var(--next-grid-border-color, #dddddd);
+    border-right: 1px solid
+        var(--next-grid-header-column-divider-color, var(--next-grid-border-color, #dddddd));
     background: var(--next-grid-header-bg, #f4f4f4);
     box-sizing: border-box;
     overflow: hidden;
@@ -886,7 +887,8 @@
     padding: var(--next-grid-cell-padding, 0 10px);
     font-size: var(--next-grid-font-size, 12px);
     color: var(--next-grid-text-primary, #1a1a1a);
-    border-right: 1px solid var(--next-grid-cell-border-color, #f0f0f0);
+    border-right: 1px solid
+        var(--next-grid-column-divider-color, var(--next-grid-cell-border-color, #f0f0f0));
     background: inherit;
     box-sizing: border-box;
     overflow: hidden;

@@ -141,6 +141,7 @@ const definitions = {
             'row-geometry.spec.ts',
             'hierarchy-heights.spec.ts',
             'source-heights.spec.ts',
+            'themes.spec.ts',
         ],
         engines: ALL,
         server: { type: 'fixtures', port: 6013, portFromEnv: true, timeout: 60_000 },
