@@ -86,6 +86,12 @@ Object.assign(SCENARIOS, {
         `${CORE_GRID}\nimport { ru } from 'next-grid-js/locale/ru';`,
         `new Grid({ ${BASE}, localeText: ru });`,
     ],
+    themes: [
+        `${CORE_GRID}
+import { createGridTheme } from 'next-grid-js/themes';`,
+        `new Grid({ ${BASE} });
+console.log(createGridTheme({ accent: '#0e9f6e' }).css);`,
+    ],
     'react-base': [
         `${REACT_BASE}\n${CORE_GRID}`,
         `createRoot(document.getElementById('root')).render(createElement('div'));\nnew Grid({ ${BASE} });`,
@@ -131,6 +137,7 @@ const COSTS = {
     'spans module': ['core+spans', 'core'],
     'clipboard module': ['core+clipboard', 'core'],
     'ru locale': ['core+ru', 'core'],
+    'themes entry': ['themes', 'core'],
     'next-grid-react': ['react', 'react-base'],
     'next-grid-vue': ['vue', 'vue-base'],
     'next-grid-svelte': ['svelte', 'svelte-base'],
@@ -155,6 +162,11 @@ const BUDGETS = {
     'remote module': 40,
     // Confirmed by the user on 2026-12-07 (measured 3.1 KB).
     'spans module': 5,
+    // Proposed on 2026-12-09; pending the user's confirmation (themes entry measured 4.2 KB, each theme file 1.1 to 1.2 KB).
+    'themes entry': 5,
+    'slate.css': 2,
+    'jade.css': 2,
+    'fjord.css': 2,
     // Confirmed by the user on 2026-12-04 (Angular plan A3, measured 4.7 KB).
     'next-grid-angular': 6,
 };
@@ -362,6 +374,11 @@ for (const [name, [scenario, baseline]] of Object.entries(COSTS)) {
 }
 const css = join(root, 'node_modules', 'next-grid-js', 'dist', 'next-grid-js.css');
 if (existsSync(css)) costs.push({ cost: 'styles.css', 'gzip KB': kb(gzip(readFileSync(css))) });
+// Each shipped theme file, on its own: an application loads one of them after styles.css.
+const themeDir = join(root, 'node_modules', 'next-grid-js', 'dist', 'themes');
+if (existsSync(themeDir))
+    for (const file of readdirSync(themeDir).filter((name) => name.endsWith('.css')))
+        costs.push({ cost: file, 'gzip KB': kb(gzip(readFileSync(join(themeDir, file)))) });
 console.table(costs);
 const over = Object.entries(BUDGETS).flatMap(([name, budget]) => {
     const size = entrySize(name) ?? costs.find((item) => item.cost === name)?.['gzip KB'];

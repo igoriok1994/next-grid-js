@@ -84,6 +84,11 @@
             "types": "./dist/spans.d.ts",
             "default": "./dist/spans.js"
         },
+        "./themes": {
+            "types": "./dist/themes.d.ts",
+            "default": "./dist/themes.js"
+        },
+        "./themes/*.css": "./dist/themes/*.css",
         "./locale/ru": {
             "types": "./dist/locale/ru.d.ts",
             "default": "./dist/locale/ru.js"
@@ -120,6 +125,9 @@
             "spans": [
                 "./dist/spans.d.ts"
             ],
+            "themes": [
+                "./dist/themes.d.ts"
+            ],
             "locale/ru": [
                 "./dist/locale/ru.d.ts"
             ]
@@ -128,7 +136,7 @@
     "scripts": {
         "dev": "storybook dev -p 6006",
         "dev:site": "storybook dev -c .storybook-site -p 6016",
-        "build": "tsc -p tsconfig.build.json && vite build && node scripts/fix-declaration-extensions.mjs && vite build --mode umd",
+        "build": "tsc -p tsconfig.build.json && vite build && node scripts/fix-declaration-extensions.mjs && node --experimental-strip-types scripts/build-themes.ts && vite build --mode umd",
         "prepack": "npm run build",
         "build:packages": "npm run build --workspaces",
         "typecheck": "tsc --noEmit",

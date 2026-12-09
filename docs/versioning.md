@@ -10,8 +10,9 @@ The public API is:
 - what the package entries export: `next-grid-js`, `next-grid-js/core`, the module entries
   (`next-grid-js/clipboard`, `next-grid-js/export`, `next-grid-js/detail`,
   `next-grid-js/full-width`, `next-grid-js/grouping`, `next-grid-js/pivot`,
-  `next-grid-js/remote` and `next-grid-js/spans`), `next-grid-js/locale/ru` and
-  `next-grid-js/styles.css`;
+  `next-grid-js/remote` and `next-grid-js/spans`), `next-grid-js/locale/ru`,
+  `next-grid-js/themes` (`createGridTheme` and its types), `next-grid-js/styles.css` and the
+  theme stylesheets `next-grid-js/themes/*.css`;
 - the `localeText` keys and their parameters ([Locale keys](./locale-keys.md));
 - grid options, API methods, events and their payloads, and persisted state;
 - the DOM classes and `data-*` attributes documented for styling and testing, and the
