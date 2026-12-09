@@ -8,9 +8,12 @@ export type Step = keyof Scale;
 
 export const STEPS: readonly Step[] = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
 
-/** Neutral lightness targets (OKLCH L): soft near-white surfaces down to near-black. */
+/**
+ * Neutral lightness targets (OKLCH L): a near-white surface, a header and hover step, borders at
+ * 200, and body text at 900 a little above near-black, so it reads soft rather than stark.
+ */
 const NEUTRAL_LIGHTNESS = [
-    0.985, 0.968, 0.929, 0.869, 0.704, 0.554, 0.446, 0.372, 0.279, 0.208, 0.129,
+    0.993, 0.968, 0.915, 0.86, 0.704, 0.554, 0.446, 0.372, 0.3, 0.2385, 0.129,
 ];
 
 /**
@@ -21,14 +24,14 @@ const DARK_NEUTRAL_LIGHTNESS = [0.985, 0.93, 0.87, 0.785, 0.7, 0.56, 0.45, 0.37,
 
 /**
  * Neutral chroma caps per step. Chroma follows the tint but stays low so surfaces read as tinted
- * greys, slightly higher in the middle steps where the tint is most visible. Step 50 (the light
- * surface) stays almost neutral, so a tinted theme still reads as white. Dark scheme gets a
- * little more, since tint is harder to see on dark surfaces.
+ * greys. Step 50 (the light surface) stays almost neutral, so a tinted theme still reads as
+ * white; the text end keeps some tint so it reads as ink of the theme's hue rather than black.
  */
-const NEUTRAL_CHROMA_CAP = [
-    0.004, 0.014, 0.017, 0.02, 0.026, 0.03, 0.03, 0.027, 0.023, 0.02, 0.016,
+const NEUTRAL_CHROMA_CAP = [0.003, 0.014, 0.02, 0.02, 0.026, 0.03, 0.03, 0.03, 0.03, 0.032, 0.03];
+/** Dark-scheme caps: the deep surface steps carry a little more, as tint is harder to see there. */
+const DARK_NEUTRAL_CHROMA_CAP = [
+    0.005, 0.0175, 0.021, 0.025, 0.0325, 0.0375, 0.0375, 0.034, 0.032, 0.026, 0.02,
 ];
-const DARK_CHROMA_BOOST = 1.25;
 
 /** Accent lightness targets; the input's own step is pinned to the input and the rest rescaled. */
 const ACCENT_LIGHTNESS = [0.97, 0.93, 0.86, 0.78, 0.7, 0.62, 0.54, 0.46, 0.38, 0.3, 0.22];
@@ -43,13 +46,11 @@ function toScale(colors: readonly string[]): Scale {
 
 function buildNeutral(color: string, scheme: 'light' | 'dark'): Scale {
     const tint = toOklch(parseHex(color));
-    const boost = scheme === 'dark' ? DARK_CHROMA_BOOST : 1;
+    const caps = scheme === 'dark' ? DARK_NEUTRAL_CHROMA_CAP : NEUTRAL_CHROMA_CAP;
     const lightness = scheme === 'dark' ? DARK_NEUTRAL_LIGHTNESS : NEUTRAL_LIGHTNESS;
     return toScale(
         lightness.map((l, i) =>
-            formatHex(
-                fromOklch({ l, c: Math.min(tint.c, NEUTRAL_CHROMA_CAP[i]! * boost), h: tint.h }),
-            ),
+            formatHex(fromOklch({ l, c: Math.min(tint.c, caps[i]!), h: tint.h })),
         ),
     );
 }
@@ -102,4 +103,47 @@ export function buildScale(
     kind: 'neutral' | 'accent',
 ): Scale {
     return kind === 'neutral' ? buildNeutral(color, scheme) : buildAccent(color);
+}
+
+/**
+ * Selection fills, `[row, cell]` as OKLCH lightness and chroma relative to the accent. Light
+ * selections sit at fixed lightness, so a pale or deep accent still gives a pale fill. Dark
+ * selections follow the accent's lightness (a brighter accent lifts them), clamped to a range
+ * where light text keeps its contrast. Chroma is a share of the accent's, capped so a vivid
+ * accent stays a tint rather than a block of color.
+ */
+const SELECTION = {
+    light: {
+        row: { l: () => 0.952, share: 0.17, cap: 0.035 },
+        cell: { l: () => 0.912, share: 0.3, cap: 0.06 },
+    },
+    dark: {
+        row: {
+            l: (accent: number) => clamp(0.266 + 0.44 * (accent - 0.661), 0.24, 0.34),
+            share: 0.33,
+            cap: 0.06,
+        },
+        cell: {
+            l: (accent: number) => clamp(0.32 + 0.68 * (accent - 0.661), 0.28, 0.42),
+            share: 0.46,
+            cap: 0.085,
+        },
+    },
+} as const;
+
+function clamp(value: number, low: number, high: number): number {
+    return Math.min(high, Math.max(low, value));
+}
+
+/** The row or cell selection fill for an accent in one scheme. */
+export function selectionColor(
+    accent: string,
+    scheme: 'light' | 'dark',
+    kind: 'row' | 'cell',
+): string {
+    const input = toOklch(parseHex(accent));
+    const rule = SELECTION[scheme][kind];
+    return formatHex(
+        fromOklch({ l: rule.l(input.l), c: Math.min(rule.cap, input.c * rule.share), h: input.h }),
+    );
 }

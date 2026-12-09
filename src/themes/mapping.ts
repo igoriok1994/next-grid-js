@@ -1,5 +1,5 @@
-import { contrast, parseHex, type Rgb } from './color.ts';
-import { buildScale, STEPS, type Scale, type Step } from './scale.ts';
+import { contrast, formatHex, fromOklch, parseHex, toOklch, type Rgb } from './color.ts';
+import { buildScale, selectionColor, STEPS, type Scale, type Step } from './scale.ts';
 
 /** Token values keyed without the `--next-grid-` prefix. */
 export type GridThemeTokens = Readonly<Record<string, string>>;
@@ -12,6 +12,7 @@ type Source =
     | { readonly family: Family; readonly step: Step | 'natural' }
     | { readonly alias: string }
     | { readonly fixed: string }
+    | { readonly selection: 'row' | 'cell' }
     | { readonly derived: (resolved: (token: string) => string) => string };
 
 const n = (step: Step): Source => ({ family: 'neutral', step });
@@ -46,19 +47,20 @@ const TABLE: readonly (readonly [string, Source, Source])[] = [
     // Themes drop the zebra stripe: alternate rows match the body.
     ['row-alt-bg', n(50), n(950)],
     ['row-hover-bg', n(100), n(900)],
-    // Selection: a pale accent for rows, one step stronger for cells; neutral when inactive.
-    ['row-selected-bg', a(50), a(900)],
+    // Selection: a soft accent tint for rows, a stronger one for cells; neutral when inactive.
+    ['row-selected-bg', { selection: 'row' }, { selection: 'row' }],
     ['row-selected-text', n(900), n(100)],
-    ['cell-selected-bg', a(100), a(800)],
+    ['cell-selected-bg', { selection: 'cell' }, { selection: 'cell' }],
     ['cell-selected-text', n(900), n(50)],
     ['row-selected-inactive-bg', n(100), n(900)],
     ['cell-selected-inactive-bg', n(200), n(800)],
     ['cell-selected-inactive-text', n(900), n(100)],
     ['checkbox-accent', a('natural'), a('natural')],
-    // Lines: outer borders two steps off the body, header dividers three, cell hairlines one.
+    // Lines: borders and row hairlines two steps off the body, so hairlines stay visible on the
+    // hover and header fills one step off; header dividers three.
     ['border-color', n(200), n(800)],
     ['header-divider-color', n(300), n(700)],
-    ['cell-border-color', n(100), n(900)],
+    ['cell-border-color', n(200), n(800)],
     ['text-primary', n(900), n(100)],
     ['text-secondary', n(600), n(400)],
     ['loading-text', n(600), n(400)],
@@ -143,21 +145,44 @@ const PAIRS: readonly (readonly [string, string, number])[] = [
 const BLACK: Rgb = [0, 0, 0];
 const WHITE: Rgb = [255, 255, 255];
 
+/** Color tokens an override may replace: every mapped token but the shadow, which is no color. */
+export const OVERRIDABLE_TOKENS: readonly string[] = TABLE.map(([token]) => token).filter(
+    (token) => token !== 'shadow',
+);
+
+/** Lightness step for moving a fixed color (an override) towards black or white. */
+const LIGHTNESS_STEP = 0.02;
+
+function shiftLightness(hex: string, darker: boolean): string {
+    const color = toOklch(parseHex(hex));
+    const l = color.l + (darker ? -LIGHTNESS_STEP : LIGHTNESS_STEP);
+    if (l <= 0) return '#000000';
+    if (l >= 1) return '#ffffff';
+    return formatHex(fromOklch({ ...color, l }));
+}
+
 /**
- * Maps a neutral and an accent scale onto every color token of one scheme, then corrects the
- * table: for each contrast pair that fails, the foreground moves one step further from its
- * background along its own scale until the pair passes (black or white past the scale's end).
- * `natural` is the accent scale step that holds the user's color (see `accentStep`).
+ * Maps a neutral and an accent scale onto every color token of one scheme, applies `overrides`
+ * (normalized `#rrggbb` values keyed by token), then corrects the table: for each contrast pair
+ * that fails, the foreground moves one step further from its background along its own scale until
+ * the pair passes (black or white past the scale's end); a fixed foreground, such as an override,
+ * moves in lightness instead. `natural` is the accent scale step that holds the user's color (see
+ * `accentStep`).
  */
 export function mapTokens(
     neutral: Scale,
     accent: Scale,
     scheme: Scheme,
     natural: Step = 500,
+    overrides: Readonly<Record<string, string>> = {},
 ): GridThemeTokens {
     const scales: Record<Family, Scale> = { neutral, accent, red: RED };
     const column = scheme === 'light' ? 1 : 2;
     const sources = new Map<string, Source>(TABLE.map((row) => [row[0], row[column] as Source]));
+    for (const [token, value] of Object.entries(overrides)) {
+        if (!sources.has(token)) throw new Error(`Theme token ${token} cannot be overridden.`);
+        sources.set(token, { fixed: value });
+    }
 
     // Concrete step per scale-backed token; the correction pass moves these.
     const steps = new Map<string, { family: Family; index: number }>();
@@ -167,6 +192,8 @@ export function mapTokens(
             const step = source.step === 'natural' ? natural : source.step;
             steps.set(token, { family: source.family, index: STEPS.indexOf(step) });
         } else if ('fixed' in source) fixed.set(token, source.fixed);
+        else if ('selection' in source)
+            fixed.set(token, selectionColor(accent[natural], scheme, source.selection));
     }
 
     const owner = (token: string): string => {
@@ -214,9 +241,15 @@ export function mapTokens(
             // Darker steps have higher indices: move away from the background's side.
             const darker = contrast(BLACK, back) >= contrast(WHITE, back);
             while (contrast(parseHex(hexOf(foreground)), back) < minimum) {
-                const at = steps.get(foreground);
-                if (!at) break;
                 moved = true;
+                const at = steps.get(foreground);
+                if (!at) {
+                    const current = fixed.get(foreground);
+                    if (current === undefined || current === '#000000' || current === '#ffffff')
+                        break;
+                    fixed.set(foreground, shiftLightness(current, darker));
+                    continue;
+                }
                 const next = at.index + (darker ? 1 : -1);
                 if (next < 0 || next >= STEPS.length) {
                     steps.delete(foreground);
@@ -226,6 +259,20 @@ export function mapTokens(
                 at.index = next;
             }
         }
+    }
+
+    // Black or white reaches 4.5:1 on any one background, so without overrides a pair still
+    // failing here is a bug in the table or the correction. Overrides can give one foreground two
+    // backgrounds no single color reads on (a dark hover under a light surface's text).
+    for (const [foreground, background, minimum] of PAIRS) {
+        const value = contrast(parseHex(hexOf(foreground)), parseHex(hexOf(background)));
+        if (value >= minimum) continue;
+        const detail = `${foreground} on ${background} is ${value.toFixed(2)}:1 after correction, below ${minimum}:1`;
+        if (Object.keys(overrides).length > 0)
+            throw new TypeError(
+                `createGridTheme: overrides.${scheme} leave no readable color: ${detail}.`,
+            );
+        throw new Error(`Theme ${scheme} pair ${detail}.`);
     }
 
     const tokens: Record<string, string> = {};
