@@ -4,9 +4,9 @@ export type Scale = Readonly<
     Record<50 | 100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900 | 950, string>
 >;
 
-type Step = keyof Scale;
+export type Step = keyof Scale;
 
-const STEPS: readonly Step[] = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+export const STEPS: readonly Step[] = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
 
 /** Neutral lightness targets (OKLCH L): soft near-white surfaces down to near-black. */
 const NEUTRAL_LIGHTNESS = [
@@ -14,12 +14,19 @@ const NEUTRAL_LIGHTNESS = [
 ];
 
 /**
+ * Dark-scheme lightness targets. Dark surfaces sit on the deep end of the scale and need a few
+ * close steps there (surface, header, borders) rather than near-black, and light text near the top.
+ */
+const DARK_NEUTRAL_LIGHTNESS = [0.985, 0.93, 0.87, 0.785, 0.7, 0.56, 0.45, 0.37, 0.3, 0.24, 0.196];
+
+/**
  * Neutral chroma caps per step. Chroma follows the tint but stays low so surfaces read as tinted
- * greys, slightly higher in the middle steps where the tint is most visible. Dark scheme gets a
+ * greys, slightly higher in the middle steps where the tint is most visible. Step 50 (the light
+ * surface) stays almost neutral, so a tinted theme still reads as white. Dark scheme gets a
  * little more, since tint is harder to see on dark surfaces.
  */
 const NEUTRAL_CHROMA_CAP = [
-    0.012, 0.014, 0.017, 0.02, 0.026, 0.03, 0.03, 0.027, 0.023, 0.02, 0.016,
+    0.004, 0.014, 0.017, 0.02, 0.026, 0.03, 0.03, 0.027, 0.023, 0.02, 0.016,
 ];
 const DARK_CHROMA_BOOST = 1.25;
 
@@ -37,8 +44,9 @@ function toScale(colors: readonly string[]): Scale {
 function buildNeutral(color: string, scheme: 'light' | 'dark'): Scale {
     const tint = toOklch(parseHex(color));
     const boost = scheme === 'dark' ? DARK_CHROMA_BOOST : 1;
+    const lightness = scheme === 'dark' ? DARK_NEUTRAL_LIGHTNESS : NEUTRAL_LIGHTNESS;
     return toScale(
-        NEUTRAL_LIGHTNESS.map((l, i) =>
+        lightness.map((l, i) =>
             formatHex(
                 fromOklch({ l, c: Math.min(tint.c, NEUTRAL_CHROMA_CAP[i]! * boost), h: tint.h }),
             ),
@@ -46,14 +54,25 @@ function buildNeutral(color: string, scheme: 'light' | 'dark'): Scale {
     );
 }
 
-function buildAccent(color: string): Scale {
-    const input = toOklch(parseHex(color));
+function pinnedIndex(lightness: number): number {
     let pinned = 0;
     for (let i = 1; i < ACCENT_LIGHTNESS.length; i++)
         if (
-            Math.abs(ACCENT_LIGHTNESS[i]! - input.l) < Math.abs(ACCENT_LIGHTNESS[pinned]! - input.l)
+            Math.abs(ACCENT_LIGHTNESS[i]! - lightness) <
+            Math.abs(ACCENT_LIGHTNESS[pinned]! - lightness)
         )
             pinned = i;
+    return pinned;
+}
+
+/** The step of an accent scale that holds the input color itself. */
+export function accentStep(color: string): Step {
+    return STEPS[pinnedIndex(toOklch(parseHex(color)).l)]!;
+}
+
+function buildAccent(color: string): Scale {
+    const input = toOklch(parseHex(color));
+    const pinned = pinnedIndex(input.l);
 
     const pinnedTarget = ACCENT_LIGHTNESS[pinned]!;
     const top = ACCENT_LIGHTNESS[0]!;
