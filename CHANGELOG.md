@@ -4,6 +4,15 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
+## Unreleased
+
+### Changed
+
+- Row height: when `rowHeight` is not set, the body row height comes from the
+  `--next-grid-row-height` token that the application's stylesheet sets for `.grid-container`,
+  read once when the grid is created. Without such a stylesheet rows keep 26px, or 22px with
+  `density: 'compact'`; a value that is not in pixels also keeps them.
+
 ## 0.2.1 - 2026-12-08
 
 ### Fixes

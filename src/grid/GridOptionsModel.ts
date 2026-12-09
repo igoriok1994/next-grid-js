@@ -115,8 +115,19 @@ export type NormalizedGridOptions<T extends object> =
     | NormalizedRemoteGridOptions<T>
     | NormalizedViewportGridOptions<T>;
 
+/**
+ * Reads the stylesheet's body row height for a grid frame in `container`; null when the
+ * stylesheet gives no usable value. Kept outside this DOM-free model.
+ */
+export type RowHeightTokenReader = (
+    container: HTMLElement,
+    density: GridDensity,
+    theme: GridTheme,
+) => number | null;
+
 export function normalizeGridOptions<T extends object>(
     options: GridOptions<T>,
+    readRowHeightToken?: RowHeightTokenReader,
 ): NormalizedGridOptions<T> {
     assertOptionsRecord(options);
     assertInstalledLayoutOptions(options);
@@ -233,12 +244,17 @@ export function normalizeGridOptions<T extends object>(
     if (options.ariaLabel !== undefined && options.ariaLabelledBy !== undefined)
         throw new Error('Grid ariaLabel and ariaLabelledBy cannot both be supplied');
 
+    const theme = normalizeTheme(options.theme ?? 'auto');
+    const density = options.density ?? 'default';
+    if (density !== 'default' && density !== 'compact')
+        throw new Error('Grid density must be default or compact');
+    // An explicit rowHeight wins, then the stylesheet token, then the density constant. Every
+    // default derived from the row height below uses this resolved value.
     const rowHeight =
-        options.rowHeight === undefined
-            ? options.density === 'compact'
-                ? COMPACT_ROW_HEIGHT
-                : DEFAULT_ROW_HEIGHT
-            : options.rowHeight;
+        options.rowHeight !== undefined
+            ? options.rowHeight
+            : (readRowHeightToken?.(options.container, density, theme) ??
+              (density === 'compact' ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT));
     assertPositiveNumber(rowHeight, 'rowHeight');
     const heights = options.variableRowHeights === undefined ? false : options.variableRowHeights;
     if (options.detail !== undefined) {
@@ -354,10 +370,6 @@ export function normalizeGridOptions<T extends object>(
     const direction = options.direction ?? 'ltr';
     if (direction !== 'ltr' && direction !== 'rtl')
         throw new Error('Grid direction must be ltr or rtl');
-    const theme = normalizeTheme(options.theme ?? 'auto');
-    const density = options.density ?? 'default';
-    if (density !== 'default' && density !== 'compact')
-        throw new Error('Grid density must be default or compact');
     const headerRowHeight = options.headerRowHeight ?? null;
     if (
         headerRowHeight !== null &&

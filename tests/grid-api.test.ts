@@ -176,6 +176,42 @@ describe('Grid options normalization', () => {
         );
     });
 
+    test('row height resolves the option, then the token reader, then the density', () => {
+        const base = {
+            container: createForeignRealmContainer(),
+            columnDefs: [],
+            rowData: [{ id: 1, name: 'A' }],
+            getRowId: (row: TestRow): string => String(row.id),
+        };
+        const calls: unknown[][] = [];
+        const reader = (...args: unknown[]): number | null => {
+            calls.push(args);
+            return 36;
+        };
+        assert.equal(normalizeGridOptions({ ...base, rowHeight: 30 }, reader).rowHeight, 30);
+        assert.equal(calls.length, 0);
+        const full = {
+            getFullWidth: (): boolean => true,
+            fullWidthRenderer: (): import('../src/types/layout').MountedRowContent<TestRow> => ({
+                element: createForeignRealmContainer(),
+                destroy: (): void => {},
+            }),
+        };
+        const resolved = normalizeGridOptions(
+            { ...base, ...full, density: 'compact', theme: 'dark' },
+            reader,
+        );
+        assert.equal(resolved.rowHeight, 36);
+        assert.equal(resolved.fullWidthHeight, 36);
+        assert.deepEqual(calls, [[base.container, 'compact', 'dark']]);
+        assert.equal(normalizeGridOptions(base, () => null).rowHeight, 26);
+        assert.equal(
+            normalizeGridOptions({ ...base, density: 'compact' }, () => null).rowHeight,
+            22,
+        );
+        assert.equal(normalizeGridOptions(base).rowHeight, 26);
+    });
+
     test('clipboard is opt-in with frozen bounded defaults and strict untyped validation', () => {
         assert.equal(normalizeClipboard(undefined), false);
         assert.equal(normalizeClipboard(false), false);

@@ -34,7 +34,10 @@ new Grid({ container, columnDefs, rowData, density: 'compact' });
 Density is set at construction; to change it, create the grid again. Sizes that the grid
 virtualizes come from options, so the DOM and the scroll geometry always agree:
 
-- the body row height: `rowHeight`, otherwise the density;
+- the body row height: `rowHeight`, otherwise the `--next-grid-row-height` token set for
+  `.grid-container` in the application's stylesheet (a pixel value, read once when the grid is
+  created), otherwise the density. Heights for single rows, such as `variableRowHeights`, detail
+  and full-width rows, still win for their rows;
 - one header row: `headerRowHeight`, otherwise the `--next-grid-header-row-height` token set for
   `.grid-container` in the application's stylesheet, otherwise the density. Grouped column
   headers stack one such row per level.
