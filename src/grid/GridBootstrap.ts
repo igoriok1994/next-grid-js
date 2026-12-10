@@ -542,7 +542,6 @@ export function createColumnReorderOptions<T extends object>(
 
 export function createPinnedInputOptions<T extends object>(
     grid: GridBootstrapHost<T>,
-    normalized: NormalizedGridOptions<T>,
 ): ConstructorParameters<typeof PinnedInputController>[0] {
     return {
         surfaces: [
@@ -552,7 +551,7 @@ export function createPinnedInputOptions<T extends object>(
             grid.dom.headerPinnedEnd,
         ],
         document: grid.container.ownerDocument,
-        rowHeight: normalized.rowHeight,
+        getRowHeight: (): number => grid.viewportModel.getRowHeight(),
         interactionRoot: grid.dom.gridRoot,
         getPosition: (): Readonly<{ x: number; y: number }> => {
             const offsets = grid.surfaceCoordinator.getNativeOffsets();
@@ -950,7 +949,7 @@ export function createEditControllerOptions<T extends object>(
 
 export function createKeyboardControllerOptions<T extends object>(
     grid: GridBootstrapHost<T>,
-    rowHeight: number,
+    getRowHeight: () => number,
     cellSelection: false | Readonly<CellSelectionOptions>,
     historyEnabled: boolean,
     fillEnabled: boolean,
@@ -982,7 +981,7 @@ export function createKeyboardControllerOptions<T extends object>(
             rowCount: grid.commandPipeline.getDisplayedRowCount(),
             direction: grid.direction,
             bodyHeight: grid.dom.bodyViewport.clientHeight,
-            rowHeight,
+            rowHeight: getRowHeight(),
             rowGeometry: grid.viewportModel.getRowGeometry(
                 grid.commandPipeline.getDisplayedRowCount(),
             ),
@@ -997,7 +996,7 @@ export function createKeyboardControllerOptions<T extends object>(
                       rowCount: grid.displayedRowCount,
                       direction: grid.direction,
                       bodyHeight: grid.committedMetrics?.nativeHeight ?? 0,
-                      rowHeight,
+                      rowHeight: getRowHeight(),
                       rowGeometry: grid.viewportModel.getRowGeometry(grid.displayedRowCount),
                   })
                 : undefined,

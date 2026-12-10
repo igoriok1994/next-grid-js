@@ -23,11 +23,13 @@ import {
     type RowHeightResetCommandsHost,
 } from './commands/RowHeightResetCommands.ts';
 import type { DetailCommands, DetailCommandsHost } from './commands/DetailCommands.ts';
+import { SizingCommands, type SizingCommandsHost } from './commands/SizingCommands.ts';
 import { ColumnMenuCommands, type ColumnMenuCommandsHost } from './commands/ColumnMenuCommands.ts';
 import { GridFrameCoordinator, type GridFrameCoordinatorHost } from './GridFrameCoordinator.ts';
 import type {
     FilterModel,
     GridApi,
+    GridDensity,
     GridDiagnosticsOptions,
     GridEventListener,
     GridEventType,
@@ -190,6 +192,7 @@ type GridModuleHost<T extends object> = GridBootstrapHost<T> &
     BodyMenuCommandsHost<T> &
     DetailCommandsHost<T> &
     RowHeightResetCommandsHost<T> &
+    SizingCommandsHost<T> &
     GridFocusVisibilityHost<T>;
 
 export class Grid<T extends object> implements GridApi<T> {
@@ -331,6 +334,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly detailCommands: DetailCommands<T> | null;
     private readonly rowHeightResetCommands: RowHeightResetCommands<T> =
         new RowHeightResetCommands<T>(this.moduleHost);
+    /** Row height, header row height and density of the live grid. */
+    private readonly sizingCommands: SizingCommands<T>;
     private readonly focusVisibility: GridFocusVisibility<T> = new GridFocusVisibility<T>(
         this.moduleHost,
     );
@@ -485,6 +490,13 @@ export class Grid<T extends object> implements GridApi<T> {
         );
         this.theme = normalized.theme;
         this.applyThemeClass();
+        this.sizingCommands = new SizingCommands<T>(this.moduleHost, {
+            explicitRowHeight: options.rowHeight ?? null,
+            headerRowHeight: normalized.headerRowHeight,
+            density: normalized.density,
+            rowHeight: normalized.rowHeight,
+            bounds: normalized.rowHeightBounds,
+        });
         if (normalized.density === 'compact')
             this.dom.gridContainer.classList.add('next-grid-density-compact');
         // An explicit header row height wins over the token and the density.
@@ -678,9 +690,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.onScroll = this.onScroll.bind(this);
         this.dom.bodyViewport.addEventListener('scroll', this.onScroll, { passive: true });
 
-        this.pinnedInput = new PinnedInputController(
-            createPinnedInputOptions(this.moduleHost, normalized),
-        );
+        this.pinnedInput = new PinnedInputController(createPinnedInputOptions(this.moduleHost));
 
         if (normalized.detail && detailFeature) {
             this.detailController = new detailFeature.GridDetailController(
@@ -820,7 +830,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.keyboardController = new GridKeyboardController(
             createKeyboardControllerOptions(
                 this.moduleHost,
-                rowHeight,
+                (): number => this.viewportModel.getRowHeight(),
                 cellSelection,
                 historyEnabled,
                 fillEnabled,
@@ -1236,10 +1246,46 @@ export class Grid<T extends object> implements GridApi<T> {
         this.assertActive();
         const next = normalizeTheme(theme);
         if (next === this.theme) return;
+        this.commandPipeline.assertCanMutate();
         this.theme = next;
         this.applyThemeClass();
-        // Themes change colors only; the frame refreshes cached style calibration.
-        this.scheduleRender();
+        // A theme can scope the row height token to its scheme; the frame refreshes the colors.
+        this.sizingCommands.apply({ reread: true });
+    }
+
+    setRowHeight(height: number | null): void {
+        this.assertActive();
+        this.sizingCommands.apply({ rowHeight: height, reread: false });
+    }
+
+    getRowHeight(): number {
+        this.assertActive();
+        return this.sizingCommands.getRowHeight();
+    }
+
+    setHeaderRowHeight(height: number | null): void {
+        this.assertActive();
+        this.sizingCommands.apply({ headerRowHeight: height, reread: false });
+    }
+
+    getHeaderRowHeight(): number | null {
+        this.assertActive();
+        return this.sizingCommands.getHeaderRowHeight();
+    }
+
+    setDensity(density: GridDensity): void {
+        this.assertActive();
+        this.sizingCommands.apply({ density, reread: false });
+    }
+
+    getDensity(): GridDensity {
+        this.assertActive();
+        return this.sizingCommands.getDensity();
+    }
+
+    refreshStyles(): void {
+        this.assertActive();
+        this.sizingCommands.apply({ reread: true });
     }
 
     private applyThemeClass(): void {

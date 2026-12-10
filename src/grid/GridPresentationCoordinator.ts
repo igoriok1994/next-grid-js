@@ -376,6 +376,14 @@ export class GridPresentationCoordinator<T extends object> {
         );
     }
 
+    /**
+     * Makes the next presentation measure the shell again. For a change the reuse check cannot
+     * see, such as a new uniform row height, which changes only the canvas height.
+     */
+    invalidate(): void {
+        this.accepted = null;
+    }
+
     commitDataOnly(candidate: Readonly<GridPresentationCandidate<T>>): void {
         const services = this.assertActive();
         this.nativeCommitPending = true;

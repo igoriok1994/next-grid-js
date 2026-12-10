@@ -4,7 +4,8 @@ export interface PinnedInputControllerOptions {
     readonly surfaces: readonly HTMLElement[];
     readonly document: Document;
     readonly interactionRoot?: HTMLElement;
-    readonly rowHeight: number;
+    /** The body row height in use, the step of a wheel line. */
+    readonly getRowHeight: () => number;
     readonly getPosition: () => KineticPosition;
     /** Moves the sole native owner from its live offsets and returns the applied delta. */
     readonly moveNative: (dx: number, dy: number) => KineticPosition;
@@ -106,7 +107,7 @@ export class PinnedInputController {
         const bounds = this.options.getBounds();
         const factor =
             event.deltaMode === 1
-                ? this.options.rowHeight
+                ? this.options.getRowHeight()
                 : event.deltaMode === 2
                   ? bounds.height
                   : 1;

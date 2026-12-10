@@ -142,6 +142,7 @@ const definitions = {
             'hierarchy-heights.spec.ts',
             'source-heights.spec.ts',
             'themes.spec.ts',
+            'runtime-sizing.spec.ts',
         ],
         engines: ALL,
         server: { type: 'fixtures', port: 6013, portFromEnv: true, timeout: 60_000 },

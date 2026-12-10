@@ -5,7 +5,7 @@ const DEFAULT_ROW_HEIGHT = 26;
 /** The body row height of `density: 'compact'`, matching its CSS token. */
 const COMPACT_ROW_HEIGHT = 22;
 
-function assertPositiveNumber(value: number, name: string): void {
+export function assertPositiveNumber(value: number, name: string): void {
     if (!Number.isFinite(value) || value <= 0) {
         throw new Error(`${name} must be a positive number`);
     }
