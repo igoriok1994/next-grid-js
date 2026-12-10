@@ -30,7 +30,7 @@ function createRows(count: number): SizingRow[] {
 
 const columns: ColumnDef<SizingRow>[] = [
     { colId: 'id', key: 'id', width: 120 },
-    { colId: 'name', key: 'name', width: 200, isEditable: true },
+    { colId: 'name', key: 'name', width: 200, isEditable: true, isSortable: true },
 ];
 
 /** Builds the grid of one host, replacing the one it had. */

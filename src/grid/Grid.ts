@@ -883,6 +883,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.destroy();
             throw error;
         }
+        this.sizingCommands.followTheme(this.theme);
         this.scheduleRender();
     }
 
@@ -1001,6 +1002,14 @@ export class Grid<T extends object> implements GridApi<T> {
     private scheduleRender(): void {
         if (this.destroyed || this.rafId !== null) return;
         this.rafId = this.container.ownerDocument.defaultView!.requestAnimationFrame((time) => {
+            // A sizing change deferred while the grid was busy or detached is laid out first.
+            // The frame still counts as scheduled, so the render it asks for is this one.
+            try {
+                this.sizingCommands.flushPending();
+            } catch (error) {
+                this.rafId = null;
+                if (!(error instanceof GridValueError)) throw error;
+            }
             this.rafId = null;
             try {
                 this.pinnedInput.advance(time);
@@ -1248,13 +1257,9 @@ export class Grid<T extends object> implements GridApi<T> {
         if (next === this.theme) return;
         this.theme = next;
         this.applyThemeClass();
-        // While the grid is busy (an event listener, a menu provider, a server pivot restore)
-        // the theme still switches; only its colors refresh, the row height stays.
-        if (!this.commandPipeline.isMutationAllowed()) {
-            this.scheduleRender();
-            return;
-        }
+        this.sizingCommands.followTheme(next);
         // A theme can scope the row height token to its scheme; the frame refreshes the colors.
+        // While the grid is busy the theme switches now and the row height on the next frame.
         this.sizingCommands.apply({ reread: true });
     }
 
@@ -1747,6 +1752,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.columnMenuController?.destroy();
         this.bodyMenuController?.destroy();
         this.resizeObserver.disconnect();
+        this.sizingCommands.destroy();
         if (this.rafId !== null)
             this.container.ownerDocument.defaultView?.cancelAnimationFrame(this.rafId);
         this.rafId = null;

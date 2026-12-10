@@ -1,10 +1,16 @@
 import type { Grid } from '../Grid';
-import type { GridDensity } from '../../types';
+import type { GridDensity, GridTheme } from '../../types';
 import type { RowHeightBounds } from '../../types/layout';
 import { assertPositiveNumber, resolveRowHeight } from '../RowHeightResolution.ts';
 import { readRowHeightToken } from '../../rendering/RowHeightToken.ts';
 
 type GridOwner<T extends object> = Grid<T>;
+
+/** The strictest holder limit: the row renderer keeps offsets within safe integer precision. */
+function assertHolderLimits(height: number): void {
+    if (height > Number.MAX_SAFE_INTEGER)
+        throw new Error('Row height must be positive, finite and within safe numeric precision');
+}
 
 /** One size change: the values a setter passes, and whether the size tokens are read again. */
 export interface SizingChange {
@@ -60,6 +66,14 @@ export class SizingCommands<T extends object> {
     private headerRowHeight: number | null;
     private density: GridDensity;
     private rowHeight: number;
+    /**
+     * The stored values changed while the grid was busy, or an explicit height while the
+     * container was detached; the next frame in which the grid is free and connected lays out.
+     */
+    private layoutPending = false;
+    /** The token could not be read from a detached container; read on the first connected frame. */
+    private tokenPending = false;
+    private schemeQuery: MediaQueryList | null = null;
 
     constructor(host: SizingCommandsHost<T>, initial: Readonly<InitialSizing>) {
         this.host = host;
@@ -86,12 +100,14 @@ export class SizingCommands<T extends object> {
 
     apply(change: Readonly<SizingChange>): void {
         this.host.assertActive();
-        this.host.commandPipeline.assertCanMutate();
         const setsRow = 'rowHeight' in change;
         const setsHeader = 'headerRowHeight' in change;
         const setsDensity = 'density' in change;
-        if (setsRow && change.rowHeight !== null)
+        if (setsRow && change.rowHeight !== null) {
             assertPositiveNumber(change.rowHeight as number, 'rowHeight');
+            // Checked before anything changes, so a rejected value leaves the grid as it was.
+            assertHolderLimits(change.rowHeight as number);
+        }
         if (
             setsHeader &&
             change.headerRowHeight !== null &&
@@ -124,17 +140,79 @@ export class SizingCommands<T extends object> {
             if (header === null) container.style.removeProperty('--next-grid-header-row-height');
             else container.style.setProperty('--next-grid-header-row-height', `${header}px`);
         }
+        // A busy grid (an event dispatch, a menu provider, a server pivot restore) cannot lay out
+        // now; the stored values above are the pending change, so the newest call wins and the
+        // next frame in which the grid is free lays out once.
+        if (!this.host.commandPipeline.isMutationAllowed()) {
+            this.layoutPending = true;
+            this.host.scheduleRender();
+            return;
+        }
+        // Header, density padding and colors are measured from the DOM in the next frame.
+        this.layout(densityChanged || headerChanged || change.reread);
+    }
+
+    /**
+     * Runs at the start of a frame: lays out a change deferred while the grid was busy, or reads
+     * the token a detached container could not give once the container is connected again.
+     */
+    flushPending(): void {
+        if (!this.layoutPending && !this.tokenPending) return;
+        if (!this.host.container.isConnected || !this.host.commandPipeline.isMutationAllowed())
+            return;
+        this.layout(false);
+    }
+
+    /** Subscribes to the system colour scheme while the theme is `auto`, and only then. */
+    followTheme(theme: GridTheme): void {
+        if (theme !== 'auto') {
+            this.schemeQuery?.removeEventListener('change', this.onSchemeChange);
+            this.schemeQuery = null;
+            return;
+        }
+        if (this.schemeQuery) return;
+        const view = this.host.container.ownerDocument.defaultView;
+        if (!view || typeof view.matchMedia !== 'function') return;
+        this.schemeQuery = view.matchMedia('(prefers-color-scheme: dark)');
+        this.schemeQuery.addEventListener('change', this.onSchemeChange);
+    }
+
+    destroy(): void {
+        this.followTheme('light');
+        this.layoutPending = false;
+        this.tokenPending = false;
+    }
+
+    /** A theme from `createGridTheme` can give the light and dark schemes different heights. */
+    private readonly onSchemeChange = (): void => {
+        this.apply({ reread: true });
+    };
+
+    /** Resolves the body row height from the stored values and gives it to every holder. */
+    private layout(cssChanged: boolean): void {
+        const explicit = this.explicitRowHeight;
+        // A detached container has neither computed styles for the token nor a size to measure
+        // the presentation with: the height in use stays until the container is connected again.
+        if (!this.host.container.isConnected) {
+            if (explicit === null) this.tokenPending = true;
+            else this.layoutPending = true;
+            // A container connected again before this frame gets no resize notification.
+            this.host.scheduleRender();
+            return;
+        }
+        this.layoutPending = false;
+        this.tokenPending = false;
+        const token =
+            explicit === null
+                ? readRowHeightToken(this.host.container, this.density, this.host.api.getTheme())
+                : null;
         const height = resolveRowHeight({
             explicit,
-            token:
-                explicit === null
-                    ? readRowHeightToken(this.host.container, density, this.host.api.getTheme())
-                    : null,
-            density,
+            token,
+            density: this.density,
             bounds: this.bounds,
         });
-        // Header, density padding and colors are measured from the DOM in the next frame.
-        const cssChanged = densityChanged || headerChanged || change.reread;
+        assertHolderLimits(height);
         // Grids with variable, full-width or detail rows keep the height they were built with.
         if (height === this.rowHeight || this.host.rowHeightController) {
             if (cssChanged) this.host.scheduleRender();

@@ -341,3 +341,162 @@ test('invalid heights are rejected with the constructor messages', async ({ page
         'default',
     ]);
 });
+
+test('a height beyond safe precision is rejected without changing the grid', async ({ page }) => {
+    await open(page);
+    const result = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        let rejected: string | null = null;
+        try {
+            grid.setRowHeight(1e20);
+        } catch (error) {
+            rejected = (error as Error).message;
+        }
+        const after = grid.getRowHeight();
+        grid.setDensity('compact');
+        return { rejected, after, compact: grid.getRowHeight() };
+    });
+    expect(result.rejected).not.toBeNull();
+    expect(result.after).toBe(26);
+    expect(result.compact).toBe(22);
+    await frames(page);
+    expect(await rowHeight(page)).toBe(22);
+});
+
+test('setter inside an event handler applies next frame', async ({ page }) => {
+    await open(page);
+    const error = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        let message: string | null = 'listener not called';
+        grid.addEventListener('sortChanged', () => {
+            try {
+                grid.setRowHeight(40);
+                message = null;
+            } catch (cause) {
+                message = (cause as Error).message;
+            }
+        });
+        grid.setSortModel([{ colId: 'name', direction: 'desc' }]);
+        return message;
+    });
+    expect(error).toBeNull();
+    await frames(page);
+    expect(await rowHeight(page)).toBe(40);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(40);
+});
+
+test('two density calls in one frame', async ({ page }) => {
+    await open(page);
+    // Counts the frames the grid asks for, and runs the calls both directly and while busy.
+    const scheduled = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        const original = window.requestAnimationFrame;
+        let count = 0;
+        window.requestAnimationFrame = (callback): number => {
+            count++;
+            return original.call(window, callback);
+        };
+        try {
+            grid.setDensity('compact');
+            grid.setDensity('default');
+        } finally {
+            window.requestAnimationFrame = original;
+        }
+        return count;
+    });
+    expect(scheduled).toBe(1);
+    await frames(page);
+    expect(await rowHeight(page)).toBe(26);
+
+    const busy = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        const heights: number[] = [];
+        let message: string | null = 'listener not called';
+        grid.addEventListener('sortChanged', () => {
+            try {
+                grid.setDensity('compact');
+                heights.push(grid.getRowHeight());
+                grid.setDensity('default');
+                heights.push(grid.getRowHeight());
+                message = null;
+            } catch (cause) {
+                message = (cause as Error).message;
+            }
+        });
+        grid.setSortModel([{ colId: 'name', direction: 'desc' }]);
+        return { message, heights, density: grid.getDensity() };
+    });
+    expect(busy).toEqual({ message: null, heights: [26, 26], density: 'default' });
+    await frames(page);
+    expect(await rowHeight(page)).toBe(26);
+    await expect(page.locator('#main .grid-container')).not.toHaveClass(
+        /next-grid-density-compact/,
+    );
+});
+
+test('detached then reattached', async ({ page }) => {
+    await open(page);
+    const detached = await page.evaluate(() => {
+        const host = document.getElementById('main')!;
+        const parent = host.parentElement!;
+        host.remove();
+        const grid = window.sizingHarness.get();
+        grid.setDensity('compact');
+        (window as unknown as { detachedHost: [HTMLElement, HTMLElement] }).detachedHost = [
+            host,
+            parent,
+        ];
+        return grid.getRowHeight();
+    });
+    expect(detached).toBe(26);
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(26);
+    await page.evaluate(() => {
+        const [host, parent] = (window as unknown as { detachedHost: [HTMLElement, HTMLElement] })
+            .detachedHost;
+        parent.prepend(host);
+    });
+    await expect
+        .poll(() => page.evaluate(() => window.sizingHarness.get().getRowHeight()))
+        .toBe(22);
+    await frames(page);
+    expect(await rowHeight(page)).toBe(22);
+});
+
+test('auto theme follows the system scheme', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await open(
+        page,
+        { theme: 'auto' },
+        '@media (prefers-color-scheme: dark) { .grid-container { --next-grid-row-height: 32px } }',
+    );
+    expect(await rowHeight(page)).toBe(26);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(() => rowHeight(page)).toBe(32);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect.poll(() => rowHeight(page)).toBe(26);
+});
+
+test('explicit height on a detached container applies once it is connected', async ({ page }) => {
+    await open(page);
+    const detached = await page.evaluate(() => {
+        const host = document.getElementById('main')!;
+        const parent = host.parentElement!;
+        host.remove();
+        const grid = window.sizingHarness.get();
+        let error: string | null = null;
+        try {
+            grid.setRowHeight(40);
+        } catch (cause) {
+            error = (cause as Error).message;
+        }
+        parent.prepend(host);
+        return { error, height: grid.getRowHeight() };
+    });
+    expect(detached).toEqual({ error: null, height: 26 });
+    await expect
+        .poll(() => page.evaluate(() => window.sizingHarness.get().getRowHeight()))
+        .toBe(40);
+    await frames(page);
+    expect(await rowHeight(page)).toBe(40);
+});
