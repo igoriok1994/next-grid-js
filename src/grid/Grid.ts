@@ -1246,9 +1246,14 @@ export class Grid<T extends object> implements GridApi<T> {
         this.assertActive();
         const next = normalizeTheme(theme);
         if (next === this.theme) return;
-        this.commandPipeline.assertCanMutate();
         this.theme = next;
         this.applyThemeClass();
+        // While the grid is busy (an event listener, a menu provider, a server pivot restore)
+        // the theme still switches; only its colors refresh, the row height stays.
+        if (!this.commandPipeline.isMutationAllowed()) {
+            this.scheduleRender();
+            return;
+        }
         // A theme can scope the row height token to its scheme; the frame refreshes the colors.
         this.sizingCommands.apply({ reread: true });
     }

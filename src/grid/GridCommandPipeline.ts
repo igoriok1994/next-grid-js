@@ -1948,6 +1948,24 @@ export class GridCommandPipeline<T extends object> {
         );
     }
 
+    /**
+     * Whether a mutation would be accepted now: no menu provider, value processing, event
+     * dispatch or whole server pivot restore is running. Unlike `assertCanMutate` it changes
+     * nothing, so it does not cancel the restore.
+     */
+    isMutationAllowed(): boolean {
+        return (
+            !this.destroyed &&
+            !this.menuProviderActive &&
+            !this.valueProcessing &&
+            this.eventDispatchDepth === 0 &&
+            !(
+                this.getPivotRequestState().status !== 'idle' &&
+                this.remotePivot.getIntent()?.wholeRestore
+            )
+        );
+    }
+
     assertCanMutate(preserveRestore = false): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();

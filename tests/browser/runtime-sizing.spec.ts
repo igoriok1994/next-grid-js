@@ -214,6 +214,28 @@ test('setTheme re-reads tokens', async ({ page }) => {
     expect(await rowHeight(page)).toBe(32);
 });
 
+test('setTheme inside an event listener switches the theme without throwing', async ({ page }) => {
+    await open(page, { theme: 'light' });
+    const result = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        let error: string | null = 'listener not called';
+        grid.addEventListener('focusChanged', () => {
+            try {
+                grid.setTheme('dark');
+                error = null;
+            } catch (cause) {
+                error = (cause as Error).message;
+            }
+        });
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'id' });
+        return { error, theme: grid.getTheme() };
+    });
+    expect(result).toEqual({ error: null, theme: 'dark' });
+    await frames(page);
+    await expect(page.locator('#main .grid-container')).toHaveClass(/next-grid-theme-dark/);
+    await expect(page.locator('#main .grid-container')).not.toHaveClass(/next-grid-theme-light/);
+});
+
 test('same value is a no-op', async ({ page }) => {
     await open(page);
     await frames(page);
