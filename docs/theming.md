@@ -40,7 +40,8 @@ virtualizes come from options, so the DOM and the scroll geometry always agree:
 
 - the body row height: `rowHeight`, otherwise the `--next-grid-row-height` token set for
   `.grid-container` in the application's stylesheet (a pixel value, read once when the grid is
-  created), otherwise the density. Heights for single rows, such as `variableRowHeights`, detail
+  created, so the container must be attached to the document at that moment; otherwise the
+  default is used), otherwise the density. Heights for single rows, such as `variableRowHeights`, detail
   and full-width rows, still win for their rows;
 - one header row: `headerRowHeight`, otherwise the `--next-grid-header-row-height` token set for
   `.grid-container` in the application's stylesheet, otherwise the density. Grouped column

@@ -162,7 +162,7 @@ const BUDGETS = {
     'remote module': 40,
     // Confirmed by the user on 2026-12-07 (measured 3.1 KB).
     'spans module': 5,
-    // Proposed on 2026-12-09; pending the user's confirmation (themes entry measured 4.2 KB, each theme file 1.1 to 1.2 KB).
+    // Confirmed by the user on 2026-12-10 (measured 4.2 KB entry, 1.1–1.2 KB per theme).
     'themes entry': 5,
     'slate.css': 2,
     'jade.css': 2,

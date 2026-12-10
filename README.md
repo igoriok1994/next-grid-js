@@ -127,7 +127,7 @@ Each package documents its props, update rules and renderer lifecycles in its ow
 - [Entries and modules](./docs/modules.md)
 - [Versioning and compatibility](./docs/versioning.md)
 - [Localization](./docs/localization.md) and the [locale keys](./docs/locale-keys.md)
-- [Themes and density](./docs/theming.md)
+- [Color scheme and density](./docs/theming.md)
 - [Optional themes and `createGridTheme`](./docs/themes.md)
 - [Grouping, trees and server-side hierarchy](./docs/hierarchy.md)
 - [Pivot](./docs/pivot.md)

@@ -42,6 +42,12 @@ The nearest look ancestor decides, up to three levels of nesting. When several t
 loaded, the last one loaded styles the grids that are outside any look element. To make the page
 look independent of the load order, put `next-grid-look-<name>` on `<html>`.
 
+The body row height is read once, when a grid is created. Load the theme CSS and set any
+`next-grid-look-*` class before creating the grids; to switch looks at runtime, recreate the grids
+(or pass an explicit `rowHeight`). The grid's container must be attached to the document when the
+grid is constructed, otherwise the default row height is used. Header height, fonts, padding and
+colors follow the CSS live.
+
 ## Color scheme and density
 
 Every theme ships a light and a dark palette. The `theme` option, `setTheme()` and a
@@ -93,7 +99,8 @@ is needed.
 ```
 
 A rule for plain `.grid-container` loses to the class that the `theme: 'light'` or `'dark'` option
-puts on the container, so use the second form for those grids. Shipped themes keep error colors
+puts on the container, and to a `next-grid-theme-light` or `next-grid-theme-dark` class on an
+ancestor, so use the second form for those grids. Shipped themes keep error colors
 red; overriding the error tokens is your choice.
 
 ## Create your own theme
@@ -117,7 +124,7 @@ const theme = createGridTheme({
 | ----------- | --------------------------------------------------------------------------------------------------- |
 | `accent`    | Required. Focus, selection, the sorted header and the other indicators.                             |
 | `tint`      | The hue of the greys. Plain grey when omitted.                                                      |
-| `name`      | Lowercase letters, digits and dashes, starting with a letter. Default `'custom'`.                   |
+| `name`      | Lowercase letters, digits and dashes, starting with a letter; not `'default'`. Default `'custom'`.  |
 | `dark`      | `{ accent?, tint? }` for the dark palette where they differ. They default to the light ones.        |
 | `overrides` | `{ light?, dark? }`: color tokens by name without the `--next-grid-` prefix, such as `'header-bg'`. |
 
@@ -148,6 +155,11 @@ document.head.append(style); // after next-grid-js/styles.css
 
 The theme is page-wide. To scope it, put `next-grid-look-ember` on an ancestor and give the
 other grids a look class of their own, or `next-grid-look-default`.
+
+Create the grids after the CSS is appended: a grid reads the body row height once, when it is
+created, and its container must be attached to the document at that moment, otherwise the default
+row height is used. To change the look later, recreate the grids or pass an explicit `rowHeight`.
+Header height, fonts, padding and colors follow the CSS live.
 
 ### At build time
 
