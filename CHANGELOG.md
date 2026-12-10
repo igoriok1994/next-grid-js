@@ -8,6 +8,8 @@ releases may change. Breaking changes list what to change in the application.
 
 ### Added
 
+- Optional themes Slate, Jade and Fjord (`next-grid-js/themes/*.css`) and `createGridTheme`
+  (`next-grid-js/themes`) to build your own. See [Themes](./docs/themes.md).
 - Tokens `--next-grid-column-divider-color` and `--next-grid-header-column-divider-color` set the
   color of the vertical lines between body cells and between header cells. They default to the
   colors used before; `transparent` removes the lines. The pinned column edge keeps

@@ -1,5 +1,9 @@
 # Themes and density
 
+The `theme` option and `setTheme()` choose the color scheme: light, dark or auto. The names stay as
+they are. For the optional look themes Slate, Jade and Fjord and for `createGridTheme`, see
+[Themes](./themes.md).
+
 ## Theme
 
 ```ts
@@ -12,8 +16,8 @@ grid.getTheme(); // 'light'
   `next-grid-theme-light` or `next-grid-theme-dark` class on an ancestor, the nearest one
   winning, and otherwise the OS `prefers-color-scheme`.
 - `'light'` and `'dark'` set that class on the grid's container.
-- Themes change colors only, never sizes, so switching keeps scroll, focus and selection.
-- Text and focus indicators meet WCAG AA in both themes (4.5:1 for text, 3:1 for focus rings
+- Switching the color scheme changes colors only, never sizes, so it keeps scroll, focus and selection.
+- Text and focus indicators meet WCAG AA in both color schemes (4.5:1 for text, 3:1 for focus rings
   and selection borders); a unit test checks the token pairs.
 
 ## Density
@@ -45,8 +49,8 @@ virtualizes come from options, so the DOM and the scroll geometry always agree:
 ## Tokens
 
 Colors and sizes are `--next-grid-*` custom properties declared in the package stylesheet
-(`next-grid-js/styles.css`). Override them for `.grid-container` or a theme class in a
-stylesheet loaded after it:
+(`next-grid-js/styles.css`). Override them for `.grid-container` or a color scheme class in a
+stylesheet loaded after it (after an optional theme file too; see [Themes](./themes.md)):
 
 ```css
 .grid-container {
