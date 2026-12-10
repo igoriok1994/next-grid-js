@@ -127,10 +127,10 @@
     --next-grid-cell-padding-x: 8px;
     --next-grid-hierarchy-indent: 16px;
     --next-grid-hierarchy-toggle-size: 20px;
-    // Vertical lines between cells; a theme sets them to `transparent` to remove the lines. The
-    // pinned edge and the grouped header rule keep `--next-grid-border-color`.
-    --next-grid-column-divider-color: var(--next-grid-cell-border-color);
-    --next-grid-header-column-divider-color: var(--next-grid-border-color);
+    // `--next-grid-column-divider-color` and `--next-grid-header-column-divider-color` (the vertical
+    // lines between cells) are not declared here: grid.scss falls back to the cell and header
+    // border colors at the cell, so a rule that changes those tokens on a row or cell still
+    // recolors the lines. A theme sets them to `transparent` to remove the lines.
 }
 
 // `density: 'compact'`. `:where()` keeps the specificity of `.grid-container`, so a user's

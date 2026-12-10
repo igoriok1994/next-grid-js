@@ -58,6 +58,17 @@ for (const scheme of ['light', 'dark'] as const) {
     });
 }
 
+test('border tokens set below the container still recolor the vertical lines', async ({ page }) => {
+    await open(page);
+    await page.addStyleTag({
+        content: `.grid-cell { --next-grid-cell-border-color: rgb(255, 0, 0); }
+        .grid-header-cell { --next-grid-border-color: rgb(255, 0, 0); }`,
+    });
+    const result = await colors(page);
+    expect(result.cell).toBe('rgb(255, 0, 0)');
+    expect(result.header).toBe('rgb(255, 0, 0)');
+});
+
 test('transparent dividers remove vertical lines', async ({ page }) => {
     await open(page);
     await page.addStyleTag({

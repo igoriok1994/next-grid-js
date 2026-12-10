@@ -92,13 +92,23 @@ function resolveLight(value: string, depth = 0): string {
     );
 }
 
+/**
+ * Public tokens that tokens.scss leaves undeclared on purpose: grid.scss falls back to the cell and
+ * header border colors at the cell itself, so a rule on those tokens below the container still
+ * applies. Only a theme sets them.
+ */
+const FALLBACK_ONLY = new Set(['column-divider-color', 'header-column-divider-color']);
+
 describe('grid tokens', () => {
     test('every token the stylesheet reads is declared', () => {
         const missing = [
             ...new Set(
                 uses(grid)
                     .map((use) => use.name)
-                    .filter((name) => !INTERNAL.has(name) && !light.has(name)),
+                    .filter(
+                        (name) =>
+                            !INTERNAL.has(name) && !FALLBACK_ONLY.has(name) && !light.has(name),
+                    ),
             ),
         ];
         assert.deepEqual(missing, []);
