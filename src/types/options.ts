@@ -273,7 +273,7 @@ interface GridOptionsBase<T extends object> {
     theme?: GridTheme;
     /**
      * Row, header and control sizes, set at construction. `compact` uses 22px body rows and
-     * 26px header rows; `rowHeight` and `headerRowHeight` win over it.
+     * 26px header rows; `rowHeight`, `headerRowHeight` and their stylesheet tokens win over it.
      */
     density?: GridDensity;
     /**
@@ -296,6 +296,11 @@ interface GridOptionsBase<T extends object> {
     pivotGroupColumn?: Readonly<PivotGroupColumnOptions>;
     /** Independent of hierarchy key resolution. */
     pivotKeyGetter?: (params: Readonly<PivotKeyParams<T>>) => HierarchyKeyValue;
+    /**
+     * Height of one body row in pixels. Without it the `--next-grid-row-height` token that the
+     * stylesheets set for `.grid-container` decides, read once at construction (a pixel value
+     * only), then the density. Per-row heights still win for their rows.
+     */
     rowHeight?: number;
     detail?: Readonly<DetailOptions<T>>;
     variableRowHeights?: false | Readonly<RowHeightOptions<T>>;

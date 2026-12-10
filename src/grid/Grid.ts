@@ -127,6 +127,7 @@ import type {
 import type { PinnedRegionAddress } from '../model/PinnedRegionAddress';
 import { PinnedInputController } from './PinnedInputController';
 import { normalizeGridOptions, normalizeTheme } from './GridOptionsModel';
+import { readRowHeightToken } from '../rendering/RowHeightToken';
 import { GridStateModel } from './GridStateModel';
 import { EMPTY_DETAIL_STATE } from './GridStateV5.ts';
 import { missingGroupingModule } from './GroupingAbsence.ts';
@@ -334,7 +335,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.moduleHost,
     );
     constructor(options: GridOptions<T>) {
-        const normalized = normalizeGridOptions(options);
+        const normalized = normalizeGridOptions(options, readRowHeightToken);
         this.text = new GridText(options.localeText);
         // Modules validate their options here, before any DOM exists.
         this.modules = installGridModules(this, new.target as GridModuleDefaults, options, {

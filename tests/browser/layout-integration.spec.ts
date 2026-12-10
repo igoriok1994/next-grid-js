@@ -332,3 +332,103 @@ test('WP11 ordinary and full-width reuse keeps one content owner', async ({ page
         page.locator('.grid-row-content-inner').filter({ hasText: 'Content r8' }),
     ).toHaveCount(1);
 });
+
+test.describe('body row height token', () => {
+    const tokenCss = '.grid-container { --next-grid-row-height: 40px; }';
+
+    test('row height follows the token when rowHeight is not set', async ({ page }) => {
+        await page.goto('/layout-integration.html');
+        const result = await page.evaluate(
+            async (css) => (await import('./layout-integration.ts')).plainRowGeometry({}, css),
+            tokenCss,
+        );
+        expect(result.token).toBe('40px');
+        expect(result.steps).toEqual([40, 40]);
+        expect(result.heights).toEqual([40, 40, 40]);
+        expect(result.content).toBe(160 * 40);
+        expect(result.lastVisible).toBe(true);
+        expect(result.lastHeight).toBe(40);
+    });
+
+    test('explicit rowHeight wins over the token', async ({ page }) => {
+        await page.goto('/layout-integration.html');
+        const result = await page.evaluate(
+            async (css) =>
+                (await import('./layout-integration.ts')).plainRowGeometry({ rowHeight: 30 }, css),
+            tokenCss,
+        );
+        expect(result.token).toBe('30px');
+        expect(result.steps).toEqual([30, 30]);
+        expect(result.heights).toEqual([30, 30, 30]);
+        expect(result.content).toBe(160 * 30);
+        expect(result.lastVisible).toBe(true);
+    });
+
+    for (const [density, height] of [
+        ['compact', 22],
+        ['default', 26],
+    ] as const) {
+        test(`${density} keeps ${height}px without a theme`, async ({ page }) => {
+            await page.goto('/layout-integration.html');
+            const result = await page.evaluate(
+                async (density) =>
+                    (await import('./layout-integration.ts')).plainRowGeometry({ density }),
+                density,
+            );
+            expect(result.token).toBe(`${height}px`);
+            expect(result.steps).toEqual([height, height]);
+            expect(result.content).toBe(160 * height);
+            expect(result.lastVisible).toBe(true);
+        });
+    }
+
+    test('compact reads the token set for the compact frame', async ({ page }) => {
+        await page.goto('/layout-integration.html');
+        const result = await page.evaluate(
+            async (css) =>
+                (await import('./layout-integration.ts')).plainRowGeometry(
+                    { density: 'compact' },
+                    css,
+                ),
+            `${tokenCss} .grid-container.next-grid-density-compact { --next-grid-row-height: 30px; }`,
+        );
+        expect(result.token).toBe('30px');
+        expect(result.steps).toEqual([30, 30]);
+        expect(result.content).toBe(160 * 30);
+    });
+
+    test('a token that is not a pixel length falls back to the density height', async ({
+        page,
+    }) => {
+        await page.goto('/layout-integration.html');
+        const result = await page.evaluate(
+            async (css) => (await import('./layout-integration.ts')).plainRowGeometry({}, css),
+            '.grid-container { --next-grid-row-height: 2.5rem; }',
+        );
+        expect(result.token).toBe('26px');
+        expect(result.steps).toEqual([26, 26]);
+        expect(result.content).toBe(160 * 26);
+    });
+
+    test('per-row heights win over the token', async ({ page }) => {
+        await page.goto('/layout-integration.html');
+        const result = await page.evaluate(
+            async (css) =>
+                (await import('./layout-integration.ts')).plainRowGeometry(
+                    {
+                        variableRowHeights: {
+                            getHeight: (params) =>
+                                params.kind === 'data' && params.sourceIndex === 0 ? 50 : undefined,
+                        },
+                    },
+                    css,
+                ),
+            tokenCss,
+        );
+        expect(result.steps).toEqual([50, 40]);
+        expect(result.heights).toEqual([50, 40, 40]);
+        expect(result.content).toBe(50 + 159 * 40);
+        expect(result.lastVisible).toBe(true);
+        expect(result.lastHeight).toBe(40);
+    });
+});

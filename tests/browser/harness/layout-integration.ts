@@ -4,6 +4,7 @@ import type {
     DetailChangedEvent,
     DetailContentParams,
     GridEventType,
+    GridOptions,
     GridState,
     MountedRowContent,
     RowContentParams,
@@ -238,3 +239,77 @@ window.addEventListener('pagehide', () => {
     grid.destroy();
     releaseDetails();
 });
+
+export interface PlainRowGeometry {
+    /** Distance between the tops of rows 0/1 and 1/2. */
+    steps: number[];
+    /** Rendered heights of rows 0, 1 and 2. */
+    heights: number[];
+    /** The virtual body height. */
+    content: number;
+    /** The inline row height token on the grid frame. */
+    token: string;
+    /** Whether the last row is fully inside the viewport after scrolling to the end. */
+    lastVisible: boolean;
+    lastHeight: number;
+}
+
+const frame = (): Promise<void> =>
+    new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+/** Builds a plain grid in a fresh host, optionally under extra CSS, and measures its rows. */
+export async function plainRowGeometry(
+    options: Partial<GridOptions<Row>>,
+    css = '',
+): Promise<PlainRowGeometry> {
+    const style = document.createElement('style');
+    style.textContent = css;
+    document.head.append(style);
+    const element = document.createElement('div');
+    element.style.cssText = 'width: 720px; height: 440px';
+    document.body.append(element);
+    const created = new Grid<Row>({
+        container: element,
+        getRowId: (row: Row) => row.id,
+        rowData: data(),
+        columnDefs: [
+            { key: 'id', width: 100 },
+            { key: 'value', width: 100 },
+        ],
+        ...options,
+    } as GridOptions<Row>);
+    try {
+        await frame();
+        const row = (index: number): DOMRect =>
+            element
+                .querySelector(`.grid-body-viewport .grid-row[data-source-index="${index}"]`)!
+                .getBoundingClientRect();
+        const rows = [row(0), row(1), row(2)];
+        const viewport = element.querySelector<HTMLElement>('.grid-body-viewport')!;
+        const content = element.querySelector<HTMLElement>('.grid-body-content')!;
+        const result = {
+            steps: [rows[1].top - rows[0].top, rows[2].top - rows[1].top],
+            heights: rows.map((rect) => rect.height),
+            content: content.getBoundingClientRect().height,
+            token: element
+                .querySelector<HTMLElement>('.grid-container')!
+                .style.getPropertyValue('--next-grid-row-height'),
+        };
+        viewport.scrollTop = viewport.scrollHeight;
+        await frame();
+        await frame();
+        const last = row(159);
+        const bounds = viewport.getBoundingClientRect();
+        return {
+            ...result,
+            lastVisible:
+                last.top >= bounds.top - 0.5 &&
+                last.bottom <= bounds.top + viewport.clientHeight + 0.5,
+            lastHeight: last.height,
+        };
+    } finally {
+        created.destroy();
+        element.remove();
+        style.remove();
+    }
+}

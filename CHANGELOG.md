@@ -4,6 +4,25 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
+## Unreleased
+
+### Added
+
+- Optional themes Slate, Jade and Fjord (`next-grid-js/themes/*.css`) and `createGridTheme`
+  (`next-grid-js/themes`) to build your own. See [Themes](./docs/themes.md).
+- Tokens `--next-grid-column-divider-color` and `--next-grid-header-column-divider-color` set the
+  color of the vertical lines between body cells and between header cells. They default to the
+  colors used before; `transparent` removes the lines. The pinned column edge keeps
+  `--next-grid-border-color`.
+
+### Changed
+
+- Row height: when `rowHeight` is not set, the body row height comes from the
+  `--next-grid-row-height` token that the application's stylesheet sets for `.grid-container`,
+  read once when the grid is created. Without such a stylesheet rows keep 26px, or 22px with
+  `density: 'compact'`; a value that is not in pixels or is outside `rowHeightBounds` also
+  keeps them.
+
 ## 0.2.1 - 2026-12-08
 
 ### Fixes

@@ -15,6 +15,7 @@ const moduleEntries = [
     'pivot',
     'remote',
     'spans',
+    'themes',
 ];
 
 // The library's declaration plugin comes in with the root `vite.config.ts`; Storybook needs none.
