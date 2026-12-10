@@ -1,4 +1,4 @@
-import type { GridTheme } from './createGridTheme.ts';
+import type { GeneratedGridTheme } from './createGridTheme.ts';
 import type { GridThemeTokens } from './mapping.ts';
 
 /**
@@ -42,7 +42,7 @@ function rule(selectors: readonly string[], tokens: GridThemeTokens, indent = ''
 }
 
 /** The theme's CSS text: page-wide and `next-grid-look-<name>` blocks for both color schemes. */
-export function renderThemeCss(theme: Omit<GridTheme, 'css'>): string {
+export function renderThemeCss(theme: Omit<GeneratedGridTheme, 'css'>): string {
     const where = conditions(theme.name);
     const on = (base: string): string[] => where.map((condition) => `${base}${condition}`);
     const grid = on('.grid-container');

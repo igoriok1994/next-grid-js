@@ -76,9 +76,19 @@ describe('createGridTheme tokens', () => {
             const missing = expected.filter((key) => !own.includes(key) && !geometry.includes(key));
             const extra = own.filter((key) => !expected.includes(key));
             const duplicated = own.filter((key) => geometry.includes(key));
+            // The two divider tokens are set by the geometry only: tokens.scss leaves them to the
+            // fallbacks in grid.scss, so an application rule on the border tokens still applies.
+            const geometryOnly = geometry.filter(
+                (key) => key.endsWith('-color') && !expected.includes(key),
+            );
             assert.deepEqual(
-                { missing, extra, duplicated },
-                { missing: [], extra: [], duplicated: [] },
+                { missing, extra, duplicated, geometryOnly },
+                {
+                    missing: [],
+                    extra: [],
+                    duplicated: [],
+                    geometryOnly: ['column-divider-color', 'header-column-divider-color'],
+                },
             );
         });
     }
@@ -163,6 +173,10 @@ describe('createGridTheme tokens', () => {
     test('rejects invalid colors and names with a TypeError', () => {
         assert.throws(() => createGridTheme({ accent: 'red' }), TypeError);
         assert.throws(() => createGridTheme({ accent: '#5e6ad2', name: 'Jade' }), TypeError);
+        assert.throws(
+            () => createGridTheme({ accent: '#5e6ad2', name: 'default' }),
+            (error: unknown) => error instanceof TypeError && /name/.test(error.message),
+        );
         assert.throws(() => createGridTheme({ accent: '#5e6ad2', tint: 'rgb(1,2,3)' }), TypeError);
         assert.throws(
             () => createGridTheme({ accent: '#5e6ad2', dark: { accent: '#12345' } }),
@@ -345,6 +359,35 @@ describe('per-scheme overrides', () => {
                     overrides: { light: { 'row-height': '#fff' } },
                 }),
             TypeError,
+        );
+        assert.throws(
+            () =>
+                createGridTheme({
+                    accent: '#5e6ad2',
+                    overrides: { light: { 'overlay-bg': '#ffffff' } },
+                }),
+            (error: unknown) => error instanceof TypeError && /overlay-bg/.test(error.message),
+        );
+    });
+
+    test('reject non-string values naming the field', () => {
+        assert.throws(
+            () =>
+                createGridTheme({
+                    accent: '#5e6ad2',
+                    overrides: { light: { 'header-bg': undefined as unknown as string } },
+                }),
+            (error: unknown) =>
+                error instanceof TypeError && /overrides\.light\.header-bg/.test(error.message),
+        );
+        assert.throws(
+            () =>
+                createGridTheme({
+                    accent: '#5e6ad2',
+                    overrides: { dark: { 'header-bg': 5 as unknown as string } },
+                }),
+            (error: unknown) =>
+                error instanceof TypeError && /overrides\.dark\.header-bg/.test(error.message),
         );
     });
 });

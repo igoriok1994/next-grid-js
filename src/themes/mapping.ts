@@ -145,9 +145,12 @@ const PAIRS: readonly (readonly [string, string, number])[] = [
 const BLACK: Rgb = [0, 0, 0];
 const WHITE: Rgb = [255, 255, 255];
 
-/** Color tokens an override may replace: every mapped token but the shadow, which is no color. */
+/**
+ * Color tokens an override may replace: every mapped token but the shadow, which is no color, and
+ * the overlay, whose translucency a hex value cannot express.
+ */
 export const OVERRIDABLE_TOKENS: readonly string[] = TABLE.map(([token]) => token).filter(
-    (token) => token !== 'shadow',
+    (token) => token !== 'shadow' && token !== 'overlay-bg',
 );
 
 /** Lightness step for moving a fixed color (an override) towards black or white. */

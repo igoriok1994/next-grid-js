@@ -2,7 +2,7 @@
 // the stylesheets `next-grid-js/themes/slate.css`, `jade.css` and `fjord.css`.
 export { createGridTheme } from './themes/createGridTheme.ts';
 export type {
-    GridTheme,
+    GeneratedGridTheme,
     GridThemeColors,
     GridThemeInput,
     GridThemeTokens,

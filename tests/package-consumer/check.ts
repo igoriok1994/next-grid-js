@@ -11,7 +11,7 @@ import { PivotModule } from 'next-grid-js/pivot';
 import { RemoteModule } from 'next-grid-js/remote';
 import { SpansModule } from 'next-grid-js/spans';
 import { ru } from 'next-grid-js/locale/ru';
-import { createGridTheme, type GridTheme, type GridThemeInput } from 'next-grid-js/themes';
+import { createGridTheme, type GeneratedGridTheme, type GridThemeInput } from 'next-grid-js/themes';
 import { en, type GridLocaleText } from 'next-grid-js';
 
 type Row = { id: string; name: string };
@@ -49,5 +49,5 @@ const themeInput: GridThemeInput = {
     accent: '#0e9f6e',
     dark: { accent: '#34d399' },
 };
-export const theme: GridTheme = createGridTheme(themeInput);
+export const theme: GeneratedGridTheme = createGridTheme(themeInput);
 export const themeCss: string = theme.css;

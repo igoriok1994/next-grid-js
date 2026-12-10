@@ -29,7 +29,7 @@ export interface GridThemeInput extends GridThemeColors {
     };
 }
 
-export interface GridTheme {
+export interface GeneratedGridTheme {
     readonly name: string;
     readonly css: string;
     readonly light: GridThemeTokens;
@@ -64,6 +64,10 @@ function checkOverrides(
             throw new TypeError(
                 `createGridTheme: ${field} has no color token ${JSON.stringify(token)}; use a token name without the --next-grid- prefix, such as "header-bg".`,
             );
+        if (typeof value !== 'string')
+            throw new TypeError(
+                `createGridTheme: ${field}.${token} must be a #rgb or #rrggbb color, got ${String(value)}.`,
+            );
         checkColor(value, `${field}.${token}`);
         result[token] = formatHex(parseHex(value));
     }
@@ -85,8 +89,12 @@ function schemeTokens(
  * schemes, the shared geometry and the CSS that applies them page-wide and under
  * `next-grid-look-<name>`. Pure and synchronous; it does not touch the DOM.
  */
-export function createGridTheme(input: GridThemeInput): GridTheme {
+export function createGridTheme(input: GridThemeInput): GeneratedGridTheme {
     const name = input.name ?? 'custom';
+    if (name === 'default')
+        throw new TypeError(
+            'createGridTheme: name must not be "default"; next-grid-look-default keeps the default look.',
+        );
     if (!NAME.test(name))
         throw new TypeError(
             `createGridTheme: name must match ${NAME.source}, got ${JSON.stringify(name)}.`,
