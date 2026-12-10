@@ -15,6 +15,7 @@
             "next-grid-js/pivot": ["../src/pivot.ts"],
             "next-grid-js/remote": ["../src/remote.ts"],
             "next-grid-js/spans": ["../src/spans.ts"],
+            "next-grid-js/themes": ["../src/themes.ts"],
             "next-grid-js/locale/ru": ["../src/locale/ru.ts"],
             "next-grid-react": ["../packages/next-grid-react/src/index.ts"]
         }

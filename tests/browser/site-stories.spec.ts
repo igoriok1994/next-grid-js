@@ -294,3 +294,52 @@ test.describe('examples respond to their controls', () => {
         await expect(page.getByRole('columnheader')).toHaveCount(1);
     });
 });
+
+test.describe('the site themes', () => {
+    const focusColor = (
+        page: Page,
+        selector = '#storybook-root .grid-container',
+    ): Promise<string> =>
+        page
+            .locator(selector)
+            .first()
+            .evaluate((element) =>
+                getComputedStyle(element).getPropertyValue('--next-grid-focus-color').trim(),
+            );
+
+    const openLook = async (page: Page, look: string, scheme = 'light'): Promise<string> => {
+        await page.goto(
+            `/iframe.html?id=getting-started--basic-grid&viewMode=story&globals=theme:${scheme};look:${look}`,
+        );
+        await expect(page.locator('html')).toHaveClass(new RegExp(`next-grid-look-${look}`));
+        await expect(page.locator('#storybook-root [role="row"]').first()).toBeVisible();
+        return focusColor(page);
+    };
+
+    test('the look control applies a theme to the showcase grids', async ({ page }) => {
+        const base = await openLook(page, 'default');
+        const jade = await openLook(page, 'jade');
+        const fjord = await openLook(page, 'fjord');
+        expect(base).not.toBe('');
+        expect(jade).not.toBe(base);
+        expect(fjord).not.toBe(jade);
+        // Back to the default look restores the base value.
+        expect(await openLook(page, 'default')).toBe(base);
+        // Every grid is themed by the class on <html>, in dark as well.
+        expect(await openLook(page, 'jade', 'dark')).not.toBe(
+            await openLook(page, 'default', 'dark'),
+        );
+    });
+
+    test('the custom theme follows its accent input', async ({ page }) => {
+        await page.goto('/iframe.html?id=theming--custom-theme&viewMode=story&globals=theme:light');
+        await expect(page.locator('#storybook-root [role="row"]').first()).toBeVisible();
+        const before = await focusColor(page);
+        const accent = page.getByLabel('Accent');
+        await accent.fill('#1f6feb');
+        await expect.poll(() => focusColor(page)).not.toBe(before);
+        const blue = await focusColor(page);
+        await accent.fill('#c2185b');
+        await expect.poll(() => focusColor(page)).not.toBe(blue);
+    });
+});
