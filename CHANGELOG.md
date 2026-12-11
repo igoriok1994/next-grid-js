@@ -8,6 +8,13 @@ releases may change. Breaking changes list what to change in the application.
 
 ### Added
 
+- Runtime sizing: `setRowHeight`, `getRowHeight`, `setHeaderRowHeight`, `getHeaderRowHeight`,
+  `setDensity`, `getDensity` and `refreshStyles` change the sizes of a live grid without creating
+  it again. The row at the top stays in place, and selection, focus, editors, expanded groups and
+  details, pinned rows, pivot state and loaded remote blocks are kept. `setTheme` and, with theme
+  `'auto'`, a change of the system color scheme read the size tokens again. The React, Vue, Svelte
+  and Angular adapters apply changed `rowHeight`, `headerRowHeight` and `density` props on the
+  live grid. See [Themes and density](./docs/theming.md).
 - Optional themes Slate, Jade and Fjord (`next-grid-js/themes/*.css`) and `createGridTheme`
   (`next-grid-js/themes`) to build your own. See [Themes](./docs/themes.md).
 - Tokens `--next-grid-column-divider-color` and `--next-grid-header-column-divider-color` set the
@@ -19,9 +26,15 @@ releases may change. Breaking changes list what to change in the application.
 
 - Row height: when `rowHeight` is not set, the body row height comes from the
   `--next-grid-row-height` token that the application's stylesheet sets for `.grid-container`,
-  read once when the grid is created. Without such a stylesheet rows keep 26px, or 22px with
+  read when the grid is created and again by `refreshStyles`, `setTheme` and `setDensity`. Without such a stylesheet rows keep 26px, or 22px with
   `density: 'compact'`; a value that is not in pixels or is outside `rowHeightBounds` also
   keeps them.
+
+### Fixed
+
+- On a grid with variable row heights, turning on row grouping after `setRowData` no longer
+  throws "Hierarchy pixel geometry is not configured", and pinned rows keep their `getHeight`
+  heights after `setRowData`.
 
 ## 0.2.1 - 2026-12-08
 

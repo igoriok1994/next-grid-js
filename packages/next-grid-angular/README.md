@@ -83,12 +83,13 @@ modules go in the `modules` input, as with the core entry: for example `ExportMo
 
 Inputs with a grid setter update the live grid:
 
-| Input                                                                                   | Setter                |
-| --------------------------------------------------------------------------------------- | --------------------- |
-| `columnDefs`, `columnGroups`, `defaultColDef`                                           | `setColumnDefs`       |
-| `rowData`, `rowSource`, `datasource`, `viewportDatasource`                              | the matching `set*`   |
-| `rowGrouping`, `treeData` and the value options (`valueColumns`, `aggregationScope`, …) | `setHierarchyOptions` |
-| `pivot`, `pivotColumnLimit`, `cellSpans`, `pinnedRows`, `pinnedTotals`, `theme`         | the matching `set*`   |
+| Input                                                                                   | Setter                                             |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `columnDefs`, `columnGroups`, `defaultColDef`                                           | `setColumnDefs`                                    |
+| `rowData`, `rowSource`, `datasource`, `viewportDatasource`                              | the matching `set*`                                |
+| `rowGrouping`, `treeData` and the value options (`valueColumns`, `aggregationScope`, …) | `setHierarchyOptions`                              |
+| `pivot`, `pivotColumnLimit`, `cellSpans`, `pinnedRows`, `pinnedTotals`, `theme`         | the matching `set*`                                |
+| `rowHeight`, `headerRowHeight`, `density`                                               | `setRowHeight`, `setHeaderRowHeight`, `setDensity` |
 
 Changes arrive through `ngOnChanges`, that is when an input gets a new value. An object or array
 changed in place keeps its reference and is not seen, as with any `OnPush` component: give the
