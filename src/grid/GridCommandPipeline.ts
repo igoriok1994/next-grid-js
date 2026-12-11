@@ -426,6 +426,8 @@ export class GridCommandPipeline<T extends object> {
     private pinRowHeight: number;
     private readonly pinBounds: Readonly<RowHeightBounds> | undefined;
     private rowHeights: ClientHierarchyInput<T>['rowHeights'];
+    /** The height input the last `setRowHeightEstimate` replaced. */
+    private replacedRowHeights: ClientHierarchyInput<T>['rowHeights'];
     private hierarchyAdapters: Readonly<HierarchyRuntimeAdapters<T>> | undefined;
     private hierarchyRuntime:
         | Readonly<Exclude<NormalizedHierarchyOptions<T>, { mode: 'flat' }>>
@@ -1376,7 +1378,17 @@ export class GridCommandPipeline<T extends object> {
             (heights.estimate === rowHeight && heights.fullWidthHeight === fullWidthHeight)
         )
             return;
-        this.rowHeights = Object.freeze({ ...heights, estimate: rowHeight, fullWidthHeight });
+        const previous = this.replacedRowHeights;
+        this.replacedRowHeights = heights;
+        // Returning to the values just replaced (a failed change rolled back) restores the same
+        // object, so the client hierarchy does not rebuild its height inventory for nothing.
+        this.rowHeights =
+            previous?.estimate === rowHeight &&
+            previous.fullWidthHeight === fullWidthHeight &&
+            previous.getHeight === heights.getHeight &&
+            previous.getFullWidth === heights.getFullWidth
+                ? previous
+                : Object.freeze({ ...heights, estimate: rowHeight, fullWidthHeight });
     }
 
     prepareHierarchyHeightReset(

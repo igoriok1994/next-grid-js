@@ -92,6 +92,12 @@ export class SizingCommands<T extends object> {
     /** The token could not be read from a detached container; read on the first connected frame. */
     private tokenPending = false;
     private schemeQuery: MediaQueryList | null = null;
+    /** The stored values of the last completed layout; a failed layout returns to them. */
+    private settled: Readonly<{
+        explicit: number | null;
+        header: number | null;
+        density: GridDensity;
+    }>;
 
     constructor(host: SizingCommandsHost<T>, initial: Readonly<InitialSizing>) {
         this.host = host;
@@ -101,6 +107,11 @@ export class SizingCommands<T extends object> {
         this.headerRowHeight = initial.headerRowHeight;
         this.density = initial.density;
         this.rowHeight = initial.rowHeight;
+        this.settled = {
+            explicit: initial.explicitRowHeight,
+            header: initial.headerRowHeight,
+            density: initial.density,
+        };
     }
 
     /** The resolved body row height in use. */
@@ -152,14 +163,8 @@ export class SizingCommands<T extends object> {
         this.explicitRowHeight = explicit;
         this.headerRowHeight = header;
         this.density = density;
-        const container = this.host.dom.gridContainer;
-        if (densityChanged)
-            container.classList.toggle('next-grid-density-compact', density === 'compact');
-        // Removing the property, not emptying it, lets the token or the density rule win again.
-        if (headerChanged) {
-            if (header === null) container.style.removeProperty('--next-grid-header-row-height');
-            else container.style.setProperty('--next-grid-header-row-height', `${header}px`);
-        }
+        if (densityChanged) this.applyDensityClass(density);
+        if (headerChanged) this.applyHeaderProperty(header);
         // A busy grid (an event dispatch, a menu provider, a server pivot restore) cannot lay out
         // now; the stored values above are the pending change, so the newest call wins and the
         // next frame in which the grid is free lays out once.
@@ -237,10 +242,25 @@ export class SizingCommands<T extends object> {
         // but the density default may fall outside them: the height in use then stays, because a
         // stylesheet or a density switch must not make the grid throw.
         if (height === this.rowHeight || (explicit === null && !this.isInBounds(height))) {
+            this.settle();
             if (cssChanged) this.host.scheduleRender();
             return;
         }
 
+        const previous = this.rowHeight;
+        try {
+            this.relayout(height);
+        } catch (error) {
+            // A failed layout (a height callback that throws, for example) leaves the grid as it
+            // was before the call, so the caller can call again once the cause is gone.
+            this.rollBack(previous);
+            throw error;
+        }
+        this.settle();
+    }
+
+    /** Gives the holders the new height and lays the rows out again. */
+    private relayout(height: number): void {
         const pivot = this.host.commandPipeline.getPivotView() !== null;
         if (this.host.rowHeightController) {
             this.applyBodyRowHeight(height);
@@ -258,6 +278,40 @@ export class SizingCommands<T extends object> {
         }
         this.present();
         if (anchor) this.restoreTopRow(anchor);
+    }
+
+    private settle(): void {
+        this.settled = {
+            explicit: this.explicitRowHeight,
+            header: this.headerRowHeight,
+            density: this.density,
+        };
+    }
+
+    /** Returns the holders, the stored values and the CSS to the last completed layout. */
+    private rollBack(height: number): void {
+        const settled = this.settled;
+        if (this.rowHeight !== height) this.applyBodyRowHeight(height);
+        if (settled.density !== this.density) this.applyDensityClass(settled.density);
+        if (settled.header !== this.headerRowHeight) this.applyHeaderProperty(settled.header);
+        this.explicitRowHeight = settled.explicit;
+        this.headerRowHeight = settled.header;
+        this.density = settled.density;
+        this.host.scheduleRender();
+    }
+
+    private applyDensityClass(density: GridDensity): void {
+        this.host.dom.gridContainer.classList.toggle(
+            'next-grid-density-compact',
+            density === 'compact',
+        );
+    }
+
+    /** Removing the property, not emptying it, lets the token or the density rule win again. */
+    private applyHeaderProperty(header: number | null): void {
+        const style = this.host.dom.gridContainer.style;
+        if (header === null) style.removeProperty('--next-grid-header-row-height');
+        else style.setProperty('--next-grid-header-row-height', `${header}px`);
     }
 
     /** The single place that gives every holder of the body row height its new value. */

@@ -39,9 +39,15 @@ export interface SizingScenario {
     fullWidth?: 'estimate' | 'estimate80' | 'measured';
     /** Every row is a master whose detail is 90 px tall. */
     detail?: boolean;
-    /** Groups the rows by team (three teams), all groups expanded. */
+    /** Groups the rows by team (three teams), all groups expanded unless `expandedDepth` says. */
     rowGrouping?: boolean;
+    expandedDepth?: 0 | 'all';
+    /** Adds the team column without grouping, so grouping can be turned on later. */
+    teamColumn?: boolean;
 }
+
+/** Set to make the next `getHeight` call throw once. */
+let failNextHeight = false;
 
 const grids = new Map<string, Grid<SizingRow>>();
 
@@ -104,9 +110,10 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
     // The optional features are spread in, so the literal is checked as plain options.
     const grid = new Grid<SizingRow>({
         container: document.getElementById(target)!,
-        columnDefs: scenario.rowGrouping
-            ? [...columns, { colId: 'team', key: 'team', width: 100 }]
-            : columns,
+        columnDefs:
+            scenario.rowGrouping || scenario.teamColumn
+                ? [...columns, { colId: 'team', key: 'team', width: 100 }]
+                : columns,
         ...(scenario.grouped
             ? { columnGroups: [{ groupId: 'all', name: 'All', children: ['id', 'name'] }] }
             : {}),
@@ -120,8 +127,15 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
         ...(scenario.variable === 'even'
             ? {
                   variableRowHeights: {
-                      getHeight: (params): number | undefined =>
-                          params.kind === 'data' && params.data.id % 2 === 0 ? 60 : undefined,
+                      getHeight: (params): number | undefined => {
+                          if (failNextHeight) {
+                              failNextHeight = false;
+                              throw new Error('height callback failed');
+                          }
+                          return params.kind === 'data' && params.data.id % 2 === 0
+                              ? 60
+                              : undefined;
+                      },
                   },
               }
             : scenario.variable === 'none'
@@ -130,7 +144,10 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
         ...(scenario.fullWidth ? fullWidthOptions(scenario.fullWidth) : {}),
         ...(scenario.detail ? detailOptions() : {}),
         ...(scenario.rowGrouping
-            ? { rowGrouping: { columns: ['team'] }, defaultExpandedDepth: 'all' as const }
+            ? {
+                  rowGrouping: { columns: ['team'] },
+                  defaultExpandedDepth: scenario.expandedDepth ?? 'all',
+              }
             : {}),
     } as GridOptions<SizingRow>);
     grids.set(target, grid);
@@ -144,7 +161,16 @@ function get(target: 'main' | 'second' = 'main'): Grid<SizingRow> {
     return grid;
 }
 
-const harness = { create, get };
+function failNextHeightCall(): void {
+    failNextHeight = true;
+}
+
+/** Replaces the rows of a grid with fresh rows of the same shape. */
+function replaceRows(count: number, target: 'main' | 'second' = 'main'): void {
+    get(target).setRowData(createRows(count));
+}
+
+const harness = { create, get, failNextHeightCall, replaceRows };
 
 declare global {
     interface Window {

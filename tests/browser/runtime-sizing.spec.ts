@@ -655,3 +655,111 @@ test('out of bounds with variable heights throws', async ({ page }) => {
     await frames(page);
     expect((await renderedHeights(page))[1]).toBe(22);
 });
+
+test('a failed change leaves the grid as it was and can be called again', async ({ page }) => {
+    await open(page, { rows: 1_000, variable: 'even' });
+    const failed = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        window.sizingHarness.failNextHeightCall();
+        let message: string | null = null;
+        try {
+            grid.setRowHeight(40);
+        } catch (error) {
+            message = (error as Error).message;
+        }
+        return {
+            message,
+            height: grid.getRowHeight(),
+            property: document
+                .querySelector<HTMLElement>('#main .grid-container')!
+                .style.getPropertyValue('--next-grid-row-height'),
+        };
+    });
+    expect(failed.message).toContain('height callback failed');
+    expect(failed).toMatchObject({ height: 26, property: '26px' });
+    await frames(page);
+    let heights = await renderedHeights(page);
+    expect(heights[0]).toBe(60);
+    expect(heights[1]).toBe(26);
+
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(40);
+    heights = await renderedHeights(page);
+    expect(heights[0]).toBe(60);
+    expect(heights[1]).toBe(40);
+});
+
+test('group expansion survives the hierarchy rebuild', async ({ page }) => {
+    /** Group labels with their expansion, and the leaves, in display order. */
+    async function outline(): Promise<string[]> {
+        return page.evaluate(() => {
+            const grid = window.sizingHarness.get();
+            const lines: string[] = [];
+            for (let index = 0; ; index++) {
+                const node = grid.getDisplayedRowNode(index);
+                if (!node) break;
+                lines.push(
+                    node.kind === 'group'
+                        ? `${JSON.stringify(node.key)}:${node.expanded}`
+                        : `${node.kind}:${index}`,
+                );
+            }
+            return lines;
+        });
+    }
+    for (const expandedDepth of ['all', 0] as const) {
+        await open(page, { rowGrouping: true, rows: 300, variable: 'even', expandedDepth });
+        // Flips the second group: collapses it under 'all', expands it under 0.
+        await page.evaluate((expand) => {
+            const grid = window.sizingHarness.get();
+            const groups: number[] = [];
+            for (let index = 0; index < 400; index++)
+                if (grid.getDisplayedRowNode(index)?.kind === 'group') groups.push(index);
+            const node = grid.getDisplayedRowNode(groups[1])!;
+            grid.setGroupExpanded({ kind: 'node', key: node.key }, expand);
+        }, expandedDepth === 0);
+        await frames(page);
+        const before = await outline();
+        expect(before.filter((line) => line.endsWith(':false')).length).toBe(
+            expandedDepth === 'all' ? 1 : 2,
+        );
+        const target = Math.min(40, before.length - 5);
+        await page.evaluate(
+            (index) =>
+                window.sizingHarness.get().ensureRowVisible({ displayIndex: index }, 'start'),
+            target,
+        );
+        await frames(page);
+        const top = (await topRow(page)).index;
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        expect(await outline()).toEqual(before);
+        expect((await topRow(page)).index).toBe(top);
+    }
+});
+
+test('grouping enabled after replacing flat rows takes the new height', async ({ page }) => {
+    await open(page, { rows: 300, variable: 'even', teamColumn: true });
+    await page.evaluate(() => {
+        window.sizingHarness.replaceRows(300);
+        window.sizingHarness.get().setRowGrouping({ columns: ['team'] });
+        window.sizingHarness.get().expandAllGroups();
+    });
+    await frames(page);
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    const evenLeaves = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        const result: Record<number, boolean> = {};
+        for (let index = 0; index < 60; index++) {
+            const node = grid.getDisplayedRowNode(index);
+            result[index] = node?.kind === 'leaf' && (node.data as { id: number }).id % 2 === 0;
+        }
+        return result;
+    });
+    const heights = await renderedHeights(page);
+    expect(Object.keys(heights).length).toBeGreaterThan(4);
+    for (const [index, height] of Object.entries(heights))
+        expect(height).toBe(evenLeaves[Number(index)] ? 60 : 40);
+});
