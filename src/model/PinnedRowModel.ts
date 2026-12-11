@@ -69,13 +69,19 @@ export class PinnedRowModel<T extends object> {
     private revision = 0;
     private readonly minHeight: number;
     private readonly maxHeight: number;
-    private readonly rowHeight: number;
+    private rowHeight: number;
 
     constructor(rowHeight: number, bounds: Readonly<RowHeightBounds> = {}) {
         this.rowHeight = rowHeight;
         this.minHeight = bounds.minHeight ?? 8;
         this.maxHeight = bounds.maxHeight ?? 100_000;
         this.regions = { top: this.empty(), bottom: this.empty() };
+    }
+
+    /** The height of rows without their own; regions prepared later use it. */
+    setRowHeight(height: number): void {
+        this.assertActive();
+        this.rowHeight = height;
     }
 
     getRows(region: PinnedRowRegion): readonly Readonly<PinnedRow<T>>[] {

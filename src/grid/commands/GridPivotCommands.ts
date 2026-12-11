@@ -171,7 +171,7 @@ export class GridPivotCommands<T extends object> {
                     kernel === previous.kernel &&
                     JSON.stringify(expansion) === JSON.stringify(previous.expansion) &&
                     JSON.stringify(sort) === JSON.stringify(previous.sort)
-                        ? previous.preparePage(input.processing.pagination)
+                        ? previous.preparePage(input.processing.pagination, input.rowHeight)
                         : new PivotResultView(
                               kernel,
                               input.processing.pagination,

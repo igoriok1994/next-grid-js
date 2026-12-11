@@ -8,6 +8,8 @@ import {
     resolveRowHeight,
 } from '../RowHeightResolution.ts';
 import { readRowHeightToken } from '../../rendering/RowHeightToken.ts';
+import { UniformRowGeometry } from '../../rendering/RowGeometry.ts';
+import type { PivotResultView } from '../../data/pivot/PivotResultView';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -55,6 +57,7 @@ export interface SizingCommandsHost<T extends object> {
     readonly container: GridOwner<T>['container'];
     readonly dom: GridOwner<T>['dom'];
     readonly frameCoordinator: GridOwner<T>['frameCoordinator'];
+    readonly pinnedRowsRenderer: GridOwner<T>['pinnedRowsRenderer'];
     readonly presentation: GridOwner<T>['presentation'];
     readonly resetRowHeights: GridOwner<T>['resetRowHeights'];
     readonly rowHeightController: GridOwner<T>['rowHeightController'];
@@ -261,23 +264,74 @@ export class SizingCommands<T extends object> {
 
     /** Gives the holders the new height and lays the rows out again. */
     private relayout(height: number): void {
-        const pivot = this.host.commandPipeline.getPivotView() !== null;
+        const pivot = this.host.commandPipeline.getPivotView();
+        if (pivot) {
+            this.applyBodyRowHeight(height);
+            this.presentPivot(pivot, height);
+            return;
+        }
         if (this.host.rowHeightController) {
             this.applyBodyRowHeight(height);
-            if (pivot) this.host.scheduleRender();
             // Re-reads every height: rows without their own height take the new one, measured
             // rows are measured again, and the height controller keeps the top row by its key.
-            else this.host.resetRowHeights();
+            this.host.resetRowHeights();
             return;
         }
-        const anchor = pivot ? null : this.captureTopRow();
+        const anchor = this.captureTopRow();
         this.applyBodyRowHeight(height);
-        if (pivot) {
-            this.host.scheduleRender();
-            return;
-        }
         this.present();
         if (anchor) this.restoreTopRow(anchor);
+    }
+
+    /**
+     * Rebuilds the geometry of the current pivot result with the new height. The presentation
+     * keeps the top row through its pivot anchor, captured on the geometry in use before the
+     * prepared one is accepted. The suspended source takes the height when it is restored.
+     */
+    private presentPivot(view: PivotResultView, height: number): void {
+        const pipeline = this.host.commandPipeline;
+        const before = { geometry: view.getRowGeometry(), height: view.getRowHeight() };
+        const revision = before.geometry.revision + 1;
+        const geometry =
+            pipeline.preparePivotRowGeometry(view, revision) ??
+            new UniformRowGeometry(view.getCounts().pageRows, height, revision);
+        const counts = view.getCounts();
+        let accepted = false;
+        const commit = pipeline.runValueProcessing(() =>
+            this.host.frameCoordinator.preparePresentation(
+                {
+                    state: this.host.stateModel.getCommittedState(),
+                    layout: this.host.columnModel.getLayoutSnapshot(),
+                    rowCount: counts.pageRows,
+                    totalRowCount: counts.bodyRows,
+                    sourceRowCount: counts.sourceRows,
+                    eligibleRowCount: view.getEligibleRowCountForOverlay(),
+                    pivotView: view,
+                },
+                {
+                    geometry,
+                    accept: (): void => {
+                        accepted = true;
+                        view.setRowHeight(height);
+                        view.setPreparedGeometry(geometry);
+                    },
+                    commit: (): void => {},
+                },
+            ),
+        );
+        try {
+            commit();
+            pipeline.reconcilePinnedRegionFocus();
+        } catch (error) {
+            if (accepted && pipeline.getPivotView() === view) {
+                view.setRowHeight(before.height);
+                view.setPreparedGeometry(before.geometry);
+            }
+            this.host.frameCoordinator.handlePresentationFailure(error, 'api');
+            throw error;
+        } finally {
+            this.host.scheduleRender();
+        }
     }
 
     private settle(): void {
@@ -319,9 +373,11 @@ export class SizingCommands<T extends object> {
         // The renderer checks the height most strictly, so it takes it before the other holders.
         this.host.rowRenderer.setRowHeight(height);
         this.host.viewportModel.setRowHeight(height);
+        this.host.pinnedRowsRenderer?.setRowHeight(height);
         this.rowHeight = height;
         // Height controllers read the height through a getter; the pipeline keeps its own copy
-        // for pinned rows, pivot results and the client hierarchy's height input.
+        // for pinned rows, pivot results and the client hierarchy's height input, and gives it
+        // to the pinned rows controller, whose next prepared candidate rebuilds its geometry.
         this.host.commandPipeline.setRowHeightEstimate(
             height,
             defaultFullWidthHeight(height, this.features?.fullWidthEstimate),

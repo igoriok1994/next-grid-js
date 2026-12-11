@@ -37,7 +37,7 @@ async function topRow(
         const edge = viewport.getBoundingClientRect().top;
         let best: { index: number; offset: number; height: number } | null = null;
         for (const row of viewport.querySelectorAll<HTMLElement>('.grid-row')) {
-            if (row.style.display === 'none') continue;
+            if (row.style.display === 'none' || row.closest('.grid-pinned-rows')) continue;
             const rect = row.getBoundingClientRect();
             if (rect.height === 0 || rect.bottom <= edge + 0.5 || rect.top > edge + 0.5) continue;
             const index = Number(row.dataset.rowIndex);
@@ -507,7 +507,7 @@ async function renderedHeights(page: Page, target = 'main'): Promise<Record<numb
         const heights: Record<number, number> = {};
         const viewport = document.querySelector<HTMLElement>(`#${id} .grid-body-viewport`)!;
         for (const row of viewport.querySelectorAll<HTMLElement>('.grid-row[data-row-index]')) {
-            if (row.style.display === 'none') continue;
+            if (row.style.display === 'none' || row.closest('.grid-pinned-rows')) continue;
             const height = row.getBoundingClientRect().height;
             if (height > 0) heights[Number(row.dataset.rowIndex)] = height;
         }
@@ -762,4 +762,192 @@ test('grouping enabled after replacing flat rows takes the new height', async ({
     expect(Object.keys(heights).length).toBeGreaterThan(4);
     for (const [index, height] of Object.entries(heights))
         expect(height).toBe(evenLeaves[Number(index)] ? 60 : 40);
+});
+
+/** Heights of the rendered pinned rows of a region, in order, and the region's height. */
+async function pinnedRegion(
+    page: Page,
+    region: 'top' | 'bottom',
+    target = 'main',
+): Promise<{ rows: number[]; height: number }> {
+    return page.evaluate(
+        ([id, name]) => {
+            const wrapper = document.querySelector<HTMLElement>(`#${id} .grid-pinned-rows-${name}`);
+            if (!wrapper) return { rows: [], height: 0 };
+            const rows = [
+                ...wrapper.querySelectorAll<HTMLElement>(
+                    '.grid-pinned-rows-center-content [role=row]',
+                ),
+            ]
+                .filter((row) => row.style.display !== 'none')
+                .map((row) => row.getBoundingClientRect())
+                .sort((a, b) => a.top - b.top)
+                .map((rect) => rect.height);
+            return { rows, height: wrapper.getBoundingClientRect().height };
+        },
+        [target, region],
+    );
+}
+
+async function bodyHeight(page: Page, target = 'main'): Promise<number> {
+    return page
+        .locator(`#${target} .grid-body-viewport`)
+        .evaluate((viewport) => viewport.getBoundingClientRect().height);
+}
+
+test('pinned top/bottom rows and totals take the new height and the body area shrinks accordingly', async ({
+    page,
+}) => {
+    for (const scenario of [
+        { rows: 300, pinned: true },
+        { rows: 300, pinned: true, rowGrouping: true, pinnedTotals: true },
+    ] satisfies SizingScenario[]) {
+        await open(page, scenario);
+        const bottomCount = scenario.pinnedTotals ? 2 : 1;
+        expect(await pinnedRegion(page, 'top')).toEqual({ rows: [26, 26], height: 52 });
+        expect(await pinnedRegion(page, 'bottom')).toEqual({
+            rows: new Array(bottomCount).fill(26),
+            height: 26 * bottomCount,
+        });
+        const body = await bodyHeight(page);
+        // Row 101 at the top of the body, 10 px into it.
+        await page.evaluate(() => {
+            document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop =
+                101 * 26 + 10;
+        });
+        await frames(page);
+        expect(await topRow(page)).toEqual({ index: 101, offset: -10, height: 26 });
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        expect(await pinnedRegion(page, 'top')).toEqual({ rows: [40, 40], height: 80 });
+        expect(await pinnedRegion(page, 'bottom')).toEqual({
+            rows: new Array(bottomCount).fill(40),
+            height: 40 * bottomCount,
+        });
+        expect(await bodyHeight(page)).toBeCloseTo(body - 14 * (2 + bottomCount), 0);
+        const top = await topRow(page);
+        expect(top.index).toBe(101);
+        expect(top.height).toBe(40);
+        // Pinned rows created after the change take the new height as well.
+        await page.evaluate(() =>
+            window.sizingHarness.get().setPinnedRows('top', [
+                { id: 'late-a', data: { id: 3001, name: 'Late', team: 'Pinned', quarter: 'Q1' } },
+                { id: 'late-b', data: { id: 3003, name: 'Late', team: 'Pinned', quarter: 'Q1' } },
+                { id: 'late-c', data: { id: 3005, name: 'Late', team: 'Pinned', quarter: 'Q1' } },
+            ]),
+        );
+        await frames(page);
+        expect(await pinnedRegion(page, 'top')).toEqual({ rows: [40, 40, 40], height: 120 });
+    }
+});
+
+test('pinned rows first created after a change take the new height', async ({ page }) => {
+    await open(page, { rows: 300 });
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    await page.evaluate(() =>
+        window.sizingHarness
+            .get()
+            .setPinnedRows('bottom', [
+                { id: 'late', data: { id: 3001, name: 'Late', team: 'Pinned', quarter: 'Q1' } },
+            ]),
+    );
+    await frames(page);
+    expect(await pinnedRegion(page, 'bottom')).toEqual({ rows: [40], height: 40 });
+});
+
+test('pinned rows with getHeight keep their height across setRowData and setRowHeight', async ({
+    page,
+}) => {
+    await open(page, { rows: 300, pinned: true, variable: 'even' });
+    // Pinned ids 1000 and 1002 are even (60 px), 1001 is odd (body row height).
+    expect(await pinnedRegion(page, 'top')).toEqual({ rows: [60, 60], height: 120 });
+    expect(await pinnedRegion(page, 'bottom')).toEqual({ rows: [26], height: 26 });
+    await page.evaluate(() => window.sizingHarness.replaceRows(300));
+    await frames(page);
+    expect(await pinnedRegion(page, 'top')).toEqual({ rows: [60, 60], height: 120 });
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    expect(await pinnedRegion(page, 'top')).toEqual({ rows: [60, 60], height: 120 });
+    expect(await pinnedRegion(page, 'bottom')).toEqual({ rows: [40], height: 40 });
+});
+
+test('client pivot rows take the new height, top pivot row kept', async ({ page }) => {
+    for (const variable of [undefined, 'even'] as const) {
+        await open(page, { rows: 600, pivot: true, pinnedTotals: true, variable });
+        await page.evaluate(() => window.sizingHarness.get().expandAllGroups());
+        await frames(page);
+        expect(
+            await page.evaluate(() => window.sizingHarness.get().getPivotCounts()!.pageRows),
+        ).toBeGreaterThan(300);
+        await page.evaluate(() =>
+            window.sizingHarness.get().ensureRowVisible({ displayIndex: 151 }, 'start'),
+        );
+        await frames(page);
+        expect(await topRow(page)).toMatchObject({ index: 151, height: 26 });
+        const before = await page.evaluate(() =>
+            JSON.stringify(window.sizingHarness.get().getDisplayedPivotNode(151)!.address),
+        );
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        const top = await topRow(page);
+        expect(top).toMatchObject({ index: 151, height: 40 });
+        expect(
+            await page.evaluate(() =>
+                JSON.stringify(window.sizingHarness.get().getDisplayedPivotNode(151)!.address),
+            ),
+        ).toBe(before);
+        const heights = await renderedHeights(page);
+        expect(Object.keys(heights).length).toBeGreaterThan(4);
+        for (const height of Object.values(heights)) expect(height).toBe(40);
+        expect(await pinnedRegion(page, 'bottom')).toEqual({ rows: [40], height: 40 });
+        // Views built later (collapse, sort) keep the new height.
+        await page.evaluate(() => window.sizingHarness.get().collapseAllGroups());
+        await frames(page);
+        for (const height of Object.values(await renderedHeights(page))) expect(height).toBe(40);
+        // The source rows shown again after pivot take the new height too.
+        await page.evaluate(() => window.sizingHarness.get().setPivot(false));
+        await frames(page);
+        const source = await renderedHeights(page);
+        expect(Object.keys(source).length).toBeGreaterThan(4);
+        for (const [index, height] of Object.entries(source))
+            expect(height).toBe(variable === 'even' && Number(index) % 2 === 0 ? 60 : 40);
+    }
+});
+
+test('server pivot result rows take the new height', async ({ page }) => {
+    await page.goto('/pivot-remote.html');
+    await expect(page.locator('#status')).toHaveText('ready');
+    await page.evaluate(async () => {
+        const { grid, config } = await import('./pivot-remote.ts');
+        grid.setPivot(config);
+    });
+    await expect(page.getByRole('button', { name: 'Expand Region 01' })).toBeVisible();
+    await frames(page);
+    const heightsOf = (): Promise<number[]> =>
+        page.evaluate(() =>
+            [...document.querySelectorAll<HTMLElement>('.grid-body-viewport .grid-row')]
+                .filter((row) => row.style.display !== 'none')
+                .map((row) => row.getBoundingClientRect().height)
+                .filter((height) => height > 0),
+        );
+    const calls = await page.evaluate(
+        async () => (await import('./pivot-remote.ts')).server.calls.length,
+    );
+    expect(new Set(await heightsOf())).toEqual(new Set([26]));
+    await page.evaluate(async () => (await import('./pivot-remote.ts')).grid.setRowHeight(40));
+    await frames(page);
+    const after = await heightsOf();
+    expect(after.length).toBeGreaterThan(2);
+    expect(new Set(after)).toEqual(new Set([40]));
+    const pinned = await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>('.grid-pinned-rows-bottom [role=row]')]
+            .map((row) => row.getBoundingClientRect().height)
+            .filter((height) => height > 0),
+    );
+    expect(pinned.length).toBeGreaterThan(0);
+    expect(new Set(pinned)).toEqual(new Set([40]));
+    expect(
+        await page.evaluate(async () => (await import('./pivot-remote.ts')).server.calls.length),
+    ).toBe(calls);
 });

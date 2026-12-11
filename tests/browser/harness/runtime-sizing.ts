@@ -15,6 +15,7 @@ export interface SizingRow {
     id: number;
     name: string;
     team: string;
+    quarter: string;
 }
 
 /** A scenario is a set of options; the spec drives the sizing API on the grid it gets back. */
@@ -44,6 +45,12 @@ export interface SizingScenario {
     expandedDepth?: 0 | 'all';
     /** Adds the team column without grouping, so grouping can be turned on later. */
     teamColumn?: boolean;
+    /** Two supplied rows pinned at the top (ids 1000, 1002) and one at the bottom (id 1001). */
+    pinned?: boolean;
+    /** Pins the grand total at the bottom (with `rowGrouping` or `pivot`). */
+    pinnedTotals?: boolean;
+    /** Starts in client pivot: rows grouped by team and name, a column per quarter. */
+    pivot?: boolean;
 }
 
 /** Set to make the next `getHeight` call throw once. */
@@ -54,7 +61,12 @@ const grids = new Map<string, Grid<SizingRow>>();
 function createRows(count: number): SizingRow[] {
     const rows = new Array<SizingRow>(count);
     for (let index = 0; index < count; index++)
-        rows[index] = { id: index, name: `Name ${index}`, team: `Team ${index % 3}` };
+        rows[index] = {
+            id: index,
+            name: `Name ${index}`,
+            team: `Team ${index % 3}`,
+            quarter: `Q${(index % 4) + 1}`,
+        };
     return rows;
 }
 
@@ -102,6 +114,13 @@ function detailOptions(): Partial<GridOptions<SizingRow>> {
     };
 }
 
+function pinnedRow(id: number): { id: string; data: SizingRow } {
+    return {
+        id: `pin-${id}`,
+        data: { id, name: `Pinned ${id}`, team: 'Pinned', quarter: 'Q1' },
+    };
+}
+
 /** Builds the grid of one host, replacing the one it had. */
 function create(scenario: SizingScenario = {}): Grid<SizingRow> {
     const target = scenario.target ?? 'main';
@@ -110,10 +129,15 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
     // The optional features are spread in, so the literal is checked as plain options.
     const grid = new Grid<SizingRow>({
         container: document.getElementById(target)!,
-        columnDefs:
-            scenario.rowGrouping || scenario.teamColumn
-                ? [...columns, { colId: 'team', key: 'team', width: 100 }]
-                : columns,
+        columnDefs: scenario.pivot
+            ? [
+                  ...columns,
+                  { colId: 'team', key: 'team', width: 100 },
+                  { colId: 'quarter', key: 'quarter', width: 80 },
+              ]
+            : scenario.rowGrouping || scenario.teamColumn
+              ? [...columns, { colId: 'team', key: 'team', width: 100 }]
+              : columns,
         ...(scenario.grouped
             ? { columnGroups: [{ groupId: 'all', name: 'All', children: ['id', 'name'] }] }
             : {}),
@@ -132,7 +156,8 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
                               failNextHeight = false;
                               throw new Error('height callback failed');
                           }
-                          return params.kind === 'data' && params.data.id % 2 === 0
+                          return (params.kind === 'data' || params.kind === 'pinned') &&
+                              params.data.id % 2 === 0
                               ? 60
                               : undefined;
                       },
@@ -147,6 +172,32 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
             ? {
                   rowGrouping: { columns: ['team'] },
                   defaultExpandedDepth: scenario.expandedDepth ?? 'all',
+              }
+            : {}),
+        ...(scenario.pinned
+            ? {
+                  pinnedRows: {
+                      top: [pinnedRow(1000), pinnedRow(1002)],
+                      bottom: [pinnedRow(1001)],
+                  },
+              }
+            : {}),
+        ...(scenario.pinnedTotals
+            ? {
+                  pinnedTotals: { grand: 'bottom', placement: 'copy' },
+                  ...(scenario.rowGrouping ? { grandTotal: true } : {}),
+              }
+            : {}),
+        ...(scenario.pivot
+            ? {
+                  pivot: {
+                      rowGroupColumns: ['team', 'name'],
+                      pivotColumns: ['quarter'],
+                      measures: [{ measureId: 'ids', colId: 'id', aggFunc: 'sum' }],
+                      rowTotals: true,
+                      groupTotals: true,
+                      columnTotals: true,
+                  },
               }
             : {}),
     } as GridOptions<SizingRow>);

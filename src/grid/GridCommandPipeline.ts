@@ -1366,12 +1366,13 @@ export class GridCommandPipeline<T extends object> {
     }
 
     /**
-     * Takes a new body row height. Pinned rows and pivot results read it on their next build; a
+     * Takes a new body row height. Pinned rows and pivot results take it on their next build; a
      * client hierarchy rebuilds its height inventory on the next full height reset, because its
      * height input is a new object.
      */
     setRowHeightEstimate(rowHeight: number, fullWidthHeight: number): void {
         this.pinRowHeight = rowHeight;
+        this.pinnedRowsController?.setRowHeight(rowHeight);
         const heights = this.rowHeights;
         if (
             !heights ||

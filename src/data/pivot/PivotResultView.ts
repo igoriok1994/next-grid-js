@@ -53,6 +53,8 @@ export class PivotResultView {
         excludedRanks: Object.freeze([]),
     });
     private geometry: RowGeometry;
+    /** The height of rows without their own; views built from this one start with it. */
+    private height: number;
     private disposed = false;
     private formatter: ((params: Readonly<PivotValueFormatterParams>) => string) | undefined;
     private labels: Readonly<GridValueLabels> = DEFAULT_VALUE_LABELS;
@@ -104,6 +106,7 @@ export class PivotResultView {
         this.page = createPaginationProjection(this.index.getVisibleCount(), pagination);
         this.ranks = new PinnedTotalsRanks(this.index.getVisibleCount(), []);
         this.pagination = this.page.pagination;
+        this.height = height;
         this.geometry = new UniformRowGeometry(this.page.windowLength, height);
     }
     getCounts(): Readonly<
@@ -260,6 +263,14 @@ export class PivotResultView {
             throw new Error('Pivot geometry must match the accepted page');
         this.geometry = geometry;
     }
+    /** The body row height of this view; set together with a geometry built for it. */
+    getRowHeight(): number {
+        return this.height;
+    }
+    setRowHeight(height: number): void {
+        this.assertActive();
+        this.height = height;
+    }
     preparePinnedTotals(options: false | Readonly<PinnedTotalsOptions>): void {
         this.assertActive();
         const top: Readonly<PivotPinnedTotalRow>[] = [],
@@ -297,7 +308,7 @@ export class PivotResultView {
         this.ranks = new PinnedTotalsRanks(this.index.getVisibleCount(), excluded);
         this.page = createPaginationProjection(this.ranks.count, this.pagination);
         this.pagination = this.page.pagination;
-        this.geometry = new UniformRowGeometry(this.page.windowLength, this.geometry.minHeight);
+        this.geometry = new UniformRowGeometry(this.page.windowLength, this.height);
     }
     getPinnedTotals<T extends object>(): Readonly<PinnedTotalsProjection<T, PivotPinnedTotalRow>> {
         this.assertActive();
@@ -406,14 +417,14 @@ export class PivotResultView {
     prepareSort(sort: SortModel): PivotResultView {
         return this.next(this.expansion, sort, this.pagination);
     }
-    preparePage(page: Readonly<PaginationState>): PivotResultView {
+    preparePage(page: Readonly<PaginationState>, height = this.height): PivotResultView {
         this.assertActive();
         return new PivotResultView(
             this.kernel,
             page,
             this.expansion,
             this.sort,
-            this.geometry.minHeight,
+            height,
             'fork' in this.index ? this.index.fork() : undefined,
         );
     }
@@ -425,13 +436,7 @@ export class PivotResultView {
         this.assertActive();
         if ('remote' in this.kernel)
             throw new Error('Server pivot processing requires a prepared remote projection');
-        return new PivotResultView(
-            this.kernel,
-            pagination,
-            expansion,
-            sort,
-            this.geometry.minHeight,
-        );
+        return new PivotResultView(this.kernel, pagination, expansion, sort, this.height);
     }
     dispose(): void {
         if (this.disposed) return;
