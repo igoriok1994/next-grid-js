@@ -1112,6 +1112,7 @@ test('server hierarchy rows take the new height', async ({ page }) => {
                 before.offset / before.height,
                 1,
             );
+        else expect(Math.abs(after.offset - before.offset), failure).toBeLessThanOrEqual(1);
         const rows = await renderedRows(page);
         expect(rows.length, failure).toBeGreaterThan(4);
         for (const row of rows) expect(row.height, failure).toBe(expected(row.id));

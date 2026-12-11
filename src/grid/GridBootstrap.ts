@@ -608,6 +608,7 @@ export function createRowHeightOptions<T extends object>(
         getFullWidthHeight: normalized.getFullWidth
             ? (): number => defaultFullWidthHeight(getRowHeight(), normalized.fullWidthEstimate)
             : undefined,
+        fullWidthFollowsRowHeight: normalized.fullWidthEstimate === undefined,
         getKey: heightIdGetter
             ? (params): string => heightIdGetter(params.data, params.sourceIndex)
             : heightIdentity?.kind === 'key'

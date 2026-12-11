@@ -346,6 +346,46 @@ describe('Hierarchy structural pixel geometry', () => {
         exact.destroy();
     });
 
+    test('only rows without a height of their own follow a new estimate, whatever the values', () => {
+        const index = new HierarchyIndex<Row>(
+            [
+                // An own height equal to the estimate in use must not follow it.
+                { node: node(1, null, 0, 'leaf'), height: 26 },
+                { node: node(2, null, 1, 'leaf') },
+                { node: node(3, null, 2, 'leaf') },
+            ],
+            { remote: true, rootCount: 4, rowHeights: bounds },
+        );
+        index.setRowHeightEstimate(40);
+        assert.deepEqual(
+            [1, 2, 3].map((handle) => index.getRowHeight(handle)),
+            [26, 40, 40],
+        );
+        // A height published between two changes, equal to the new estimate, is the row's own.
+        index.commitPrepared(
+            index.prepareRowHeights([
+                { handle: 2, height: 40 },
+                { handle: 3, estimate: true },
+            ])!,
+        );
+        index.setRowHeightEstimate(26);
+        assert.deepEqual(
+            [1, 2, 3].map((handle) => index.getRowHeight(handle)),
+            [26, 40, 26],
+        );
+        assert.equal(index.rowGeometry!.totalHeight, 26 + 40 + 26 + 26);
+        // An estimate update returns the row to the estimate; eviction does the same.
+        index.commitPrepared(index.prepareRowHeights([{ handle: 2, estimate: true }])!);
+        index.commitPrepared(index.preparePayloadEviction([1])!);
+        index.setRowHeightEstimate(40);
+        assert.deepEqual(
+            [1, 2, 3].map((handle) => index.getRowHeight(handle)),
+            [40, 40, 40],
+        );
+        assert.equal(index.rowGeometry!.totalHeight, 160);
+        index.destroy();
+    });
+
     test('remote root-total height changes never insert a duplicate sibling', () => {
         const index = new HierarchyIndex<Row>(
             [

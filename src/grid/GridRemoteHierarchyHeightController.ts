@@ -1,4 +1,5 @@
 import type { RemoteHierarchyView } from '../data/hierarchy/RemoteHierarchyView';
+import type { HierarchyHeightUpdate } from '../data/hierarchy/HierarchyIndex';
 import type { RowGeometry } from '../rendering/RowGeometry';
 import type { ViewportModel } from '../rendering/ViewportModel';
 import type { HeightParams, RealRowParams, RowHeightOptions } from '../types/layout';
@@ -17,6 +18,8 @@ interface Services<T extends object> {
     readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
     /** The full-width estimate: explicit, or the body row height in use. */
     readonly getFullWidthHeight?: () => number;
+    /** True when no explicit full-width estimate was given, so it follows the body row height. */
+    readonly fullWidthFollowsRowHeight?: boolean;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;
 }
@@ -62,7 +65,9 @@ export class GridRemoteHierarchyHeightController<T extends object> {
             if (!reset && this.failure && this.covers(this.failure.demand, demand))
                 throw this.failure.error;
             try {
-                const updates: { handle: number; height: number; fullWidth?: boolean }[] = [];
+                // A row without a height of its own follows the estimate of the index, so it
+                // takes a new body row height with it.
+                const updates: HierarchyHeightUpdate[] = [];
                 const handles = reset === true ? view.getKnownHeightHandles() : reset;
                 const positions = handles ?? ranks(demand.first, demand.last);
                 for (const rank of positions) {
@@ -91,14 +96,20 @@ export class GridRemoteHierarchyHeightController<T extends object> {
                     kinds?.set(handle, fullWidth);
                     if (fullWidth && (node.kind !== 'leaf' || !node.rowId))
                         throw new Error('Full-width source rows require stable IDs');
-                    const value = fullWidth
-                        ? !reset && view.getIndex().isFullWidth(handle)
+                    const kept =
+                        fullWidth && !reset && view.getIndex().isFullWidth(handle)
                             ? view.getIndex().getRowHeight(handle)
-                            : services.getFullWidthHeight?.()
-                        : services.options.getHeight?.(params);
+                            : undefined;
+                    const follows = services.fullWidthFollowsRowHeight === true;
+                    let value: number | undefined;
+                    if (!fullWidth) value = services.options.getHeight?.(params);
+                    // A full-width row keeps a measured height; at the default it follows.
+                    else if (kept !== undefined && !(follows && kept === services.getRowHeight()))
+                        value = kept;
+                    else value = follows ? undefined : services.getFullWidthHeight?.();
                     updates.push({
                         handle,
-                        height: value ?? services.getRowHeight(),
+                        ...(value === undefined ? { estimate: true as const } : { height: value }),
                         ...(services.getFullWidth ? { fullWidth } : undefined),
                     });
                 }

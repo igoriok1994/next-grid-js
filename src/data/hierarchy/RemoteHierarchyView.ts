@@ -9,7 +9,7 @@ import type {
     DisplayNode,
     AggregateValue,
 } from './HierarchyTypes';
-import type { HierarchyProjection, InternalNode } from './HierarchyIndex';
+import type { HierarchyHeightUpdate, HierarchyProjection, InternalNode } from './HierarchyIndex';
 import type { RowIdentityModel } from '../../model/RowIdentityModel';
 import type { PaginationState } from '../../types';
 import type {
@@ -166,9 +166,7 @@ export class RemoteHierarchyView<T extends object> implements HierarchyAddressVi
         const candidate = prepared && (this.options.change || this.options.configuration);
         return `${this.store.getGeneration()}:${this.options.model.getMappingVersion()}:${this.options.model.getDataVersion()}:${this.store.getAggregateVersion()}:${this.store.getHierarchyVersion()}:${page.enabled}:${page.page}:${page.pageSize}:${candidate ? 'prepared' : 'accepted'}`;
     }
-    prepareHeightPatch(
-        updates: readonly Readonly<{ handle: number; height: number; fullWidth?: boolean }>[],
-    ): {
+    prepareHeightPatch(updates: readonly HierarchyHeightUpdate[]): {
         readonly geometry: RowGeometry;
         readonly assertCanCommit: () => void;
         readonly getCommittedGeometry: () => RowGeometry;

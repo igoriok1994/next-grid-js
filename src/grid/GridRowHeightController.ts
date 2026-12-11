@@ -59,6 +59,8 @@ interface HeightServices<T extends object> {
     readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
     /** The full-width estimate: explicit, or the body row height in use. */
     readonly getFullWidthHeight?: () => number;
+    /** True when no explicit full-width estimate was given, so it follows the body row height. */
+    readonly fullWidthFollowsRowHeight?: boolean;
     readonly getKey?: (params: Readonly<DataRowHeightParams<T>>) => unknown;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;

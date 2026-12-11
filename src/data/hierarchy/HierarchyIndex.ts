@@ -56,6 +56,16 @@ export interface HierarchyIndexEntry<T extends object> {
     readonly childCountKind?: 'estimated' | 'known' | 'final';
     readonly height?: number;
 }
+/**
+ * A row height for a hierarchy node: a height of its own, or `estimate` for a row that follows the
+ * row height estimate (and takes a new one when the estimate changes).
+ */
+export type HierarchyHeightUpdate = Readonly<
+    { handle: number; fullWidth?: boolean } & (
+        | { height: number; estimate?: never }
+        | { estimate: true; height?: never }
+    )
+>;
 export interface SparseLocation {
     readonly kind: 'sparse';
     readonly handle?: never;
@@ -107,6 +117,8 @@ interface NodeRecord<T extends object> {
     readonly extent: HierarchyExtent;
     readonly childCountKind: 'estimated' | 'known' | 'final';
     readonly rowHeight?: number;
+    /** The row has a height of its own; without it the row follows the estimate. */
+    readonly ownHeight?: true;
     readonly fullWidth?: boolean;
     readonly pixelDelta?: number;
 }
@@ -226,6 +238,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             if (entry.childCountKind !== undefined) assertExtent(entry.childCountKind);
             const rowHeight = this.readHeight(entry.height);
             this.records.set(node.handle, {
+                ...(entry.height === undefined ? undefined : { ownHeight: true as const }),
                 node,
                 expanded: entry.expanded ?? false,
                 childCount: entry.childCount ?? -1,
@@ -630,6 +643,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 : (previous?.children ?? null);
             const rowHeight = this.readHeight(entry.height, previous?.rowHeight);
             const preparedRecord = {
+                ...(entry.height !== undefined || previous?.ownHeight
+                    ? { ownHeight: true as const }
+                    : undefined),
                 node,
                 childCount,
                 expanded,
@@ -763,9 +779,13 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             if (!Object.prototype.hasOwnProperty.call(node, 'data')) continue;
             const { data, ...structural } = node;
             void data;
-            if (this.rowHeights && record.rowHeight !== this.rowHeights.estimate) {
+            if (
+                this.rowHeights &&
+                (record.rowHeight !== this.rowHeights.estimate || record.ownHeight)
+            ) {
+                // An evicted row follows the estimate again until its height is read anew.
                 const preparedRecord = {
-                    ...record,
+                    ...withoutOwnHeight(record),
                     node: Object.freeze(structural),
                     rowHeight: this.rowHeights.estimate,
                 };
@@ -787,7 +807,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     }
 
     prepareRowHeights(
-        updates: readonly Readonly<{ handle: number; height: number; fullWidth?: boolean }>[],
+        updates: readonly HierarchyHeightUpdate[],
         prepared?: Readonly<PreparedHierarchyIndexChange<T>>,
     ): Readonly<PreparedHierarchyIndexChange<T>> | null {
         this.assertActive();
@@ -799,8 +819,12 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         const work = { copied: 0 };
         let roots = base ? base.roots : this.roots;
         let changedHeight = false;
-        for (const { handle, height, fullWidth } of updates) {
-            if (!Number.isFinite(height)) throw new Error('Hierarchy row height must be finite');
+        for (const update of updates) {
+            const { handle, fullWidth } = update;
+            const own = update.estimate !== true;
+            const height = own ? update.height : undefined;
+            if (own && !Number.isFinite(height))
+                throw new Error('Hierarchy row height must be finite');
             if (seen.has(handle)) throw new Error('Duplicate hierarchy height handle');
             seen.add(handle);
             const record = base?.removed.has(handle)
@@ -818,12 +842,14 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             const rowHeight = this.readHeight(height);
             if (
                 rowHeight === record.rowHeight &&
+                own === (record.ownHeight === true) &&
                 (fullWidth === undefined || fullWidth === (record.fullWidth ?? false))
             )
                 continue;
             changedHeight = true;
             const preparedRecord = {
-                ...record,
+                ...withoutOwnHeight(record),
+                ...(own ? { ownHeight: true as const } : undefined),
                 rowHeight,
                 ...(fullWidth === undefined ? undefined : { fullWidth }),
             };
@@ -874,8 +900,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             const prepared = {
                 ...record,
                 children: record.children && rebuild(record.children),
-                rowHeight:
-                    record.rowHeight === previous.estimate ? next.estimate : record.rowHeight,
+                rowHeight: record.ownHeight ? record.rowHeight : next.estimate,
             };
             const changed = Object.freeze(Object.assign(prepared, this.metrics(prepared, rebased)));
             rebased.set(handle, changed);
@@ -1291,8 +1316,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     }
 
     /**
-     * Gives unloaded rows, and rows whose height is the estimate in use, a new estimate; rows with
-     * their own height keep it. Loaded nodes and payloads stay. Prepared candidates become stale.
+     * Gives unloaded rows, and rows without a height of their own, a new estimate; rows with
+     * their own height keep it, whatever its value. Loaded nodes and payloads stay. Prepared
+     * candidates become stale.
      * Returning to the replaced estimate before anything else is published restores the replaced
      * inventory as it was.
      */
@@ -1736,6 +1762,13 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
                 this.metadataLimit,
             );
     }
+}
+
+function withoutOwnHeight<T extends object>(record: NodeRecord<T>): NodeRecord<T> {
+    if (!record.ownHeight) return record;
+    const { ownHeight, ...rest } = record;
+    void ownHeight;
+    return rest;
 }
 
 function snapshotPixelRecord(
