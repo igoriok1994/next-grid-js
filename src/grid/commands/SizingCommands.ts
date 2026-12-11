@@ -10,6 +10,7 @@ import {
 import { readRowHeightToken } from '../../rendering/RowHeightToken.ts';
 import { UniformRowGeometry, type RowGeometry } from '../../rendering/RowGeometry.ts';
 import type { PivotResultView } from '../../data/pivot/PivotResultView';
+import { isRemoteRowModel } from '../../model/AsyncRowModel.ts';
 
 type GridOwner<T extends object> = Grid<T>;
 
@@ -407,6 +408,10 @@ export class SizingCommands<T extends object> {
             height,
             defaultFullWidthHeight(height, this.features?.fullWidthEstimate),
         );
+        // A server hierarchy keeps its loaded blocks: its unloaded rows and rows without their
+        // own height take the new estimate, and so do the hierarchies it builds later.
+        const rows = this.host.commandPipeline.getRowModel();
+        if (isRemoteRowModel(rows)) rows.setRowHeightEstimate(height);
         // The stylesheets size rows from this property, so it always shows the height in use.
         this.host.dom.gridContainer.style.setProperty('--next-grid-row-height', `${height}px`);
     }

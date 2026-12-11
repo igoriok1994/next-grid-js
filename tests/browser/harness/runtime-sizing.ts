@@ -6,8 +6,11 @@ import type {
     GridOptions,
     GridTheme,
     MountedRowContent,
+    RemoteDatasource,
+    RemoteRowsResult,
     RowContentParams,
 } from '../../../src/types';
+import { encodeHierarchyKey } from '../../../src/data/hierarchy/HierarchyKey';
 import type { RowHeightBounds } from '../../../src/types/layout';
 import '../../../src/styles/grid.scss';
 
@@ -51,12 +54,20 @@ export interface SizingScenario {
     pinnedTotals?: boolean;
     /** Starts in client pivot: rows grouped by team and name, a column per quarter. */
     pivot?: boolean;
+    /**
+     * Loads the rows from a datasource instead: `infinite` rows in blocks of 100, or a `hierarchy`
+     * of server-side groups by team (all expanded) whose leaves load in blocks of 100.
+     */
+    remote?: 'infinite' | 'hierarchy';
 }
 
 /** Set to make the next `getHeight` call throw once. */
 let failNextHeight = false;
 
 const grids = new Map<string, Grid<SizingRow>>();
+
+/** The `getRows` calls every remote datasource of this page received. */
+let remoteRequests = 0;
 
 function createRows(count: number): SizingRow[] {
     const rows = new Array<SizingRow>(count);
@@ -121,6 +132,69 @@ function pinnedRow(id: number): { id: string; data: SizingRow } {
     };
 }
 
+/** Answers from `count` rows; a hierarchy groups them by team at the root. */
+function createDatasource(count: number): RemoteDatasource<SizingRow> {
+    const rows = createRows(count);
+    return {
+        getRows: async (request): Promise<RemoteRowsResult<SizingRow>> => {
+            remoteRequests++;
+            const groups = request.groupKeys ?? [];
+            if (!request.rowGroupCols?.length)
+                return {
+                    startRow: request.startRow,
+                    rows: rows.slice(request.startRow, request.endRow),
+                    rowCount: { kind: 'final', count },
+                };
+            if (!groups.length) {
+                const teams = [...new Set(rows.map((row) => row.team))];
+                return {
+                    startRow: request.startRow,
+                    nodes: teams.slice(request.startRow, request.endRow).map((team) => ({
+                        kind: 'group' as const,
+                        key: encodeHierarchyKey(team),
+                        label: team,
+                        childCount: {
+                            kind: 'final' as const,
+                            count: rows.filter((row) => row.team === team).length,
+                        },
+                    })),
+                    rowCount: { kind: 'final', count: teams.length },
+                };
+            }
+            const members = rows.filter((row) => encodeHierarchyKey(row.team) === groups[0]);
+            return {
+                startRow: request.startRow,
+                nodes: members
+                    .slice(request.startRow, request.endRow)
+                    .map((data) => ({ kind: 'leaf' as const, data })),
+                rowCount: { kind: 'final', count: members.length },
+            };
+        },
+    };
+}
+
+/** The row source options: the rows themselves, or a datasource. */
+function remoteOptions(scenario: Readonly<SizingScenario>): Readonly<Record<string, unknown>> {
+    const count = scenario.rows ?? 200;
+    if (!scenario.remote) return { rowData: createRows(count) };
+    return {
+        rowModelType: scenario.remote === 'infinite' ? 'infinite' : 'serverSide',
+        datasource: createDatasource(count),
+        remoteOptions: {
+            blockSize: 100,
+            maxBlocks: 100,
+            prefetchBlocks: 0,
+            initialRowCount:
+                scenario.remote === 'infinite'
+                    ? { kind: 'known', count }
+                    : { kind: 'known', count: 3 },
+        },
+        ...(scenario.remote === 'hierarchy'
+            ? { rowGrouping: { columns: ['team'] }, defaultExpandedDepth: 'all' }
+            : {}),
+    };
+}
+
 /** Builds the grid of one host, replacing the one it had. */
 function create(scenario: SizingScenario = {}): Grid<SizingRow> {
     const target = scenario.target ?? 'main';
@@ -135,13 +209,13 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
                   { colId: 'team', key: 'team', width: 100 },
                   { colId: 'quarter', key: 'quarter', width: 80 },
               ]
-            : scenario.rowGrouping || scenario.teamColumn
+            : scenario.rowGrouping || scenario.teamColumn || scenario.remote === 'hierarchy'
               ? [...columns, { colId: 'team', key: 'team', width: 100 }]
               : columns,
         ...(scenario.grouped
             ? { columnGroups: [{ groupId: 'all', name: 'All', children: ['id', 'name'] }] }
             : {}),
-        rowData: createRows(scenario.rows ?? 200),
+        ...remoteOptions(scenario),
         getRowId: (row): string => String(row.id),
         rowHeight: scenario.rowHeight,
         headerRowHeight: scenario.headerRowHeight,
@@ -235,7 +309,25 @@ function failNextFocusReconcile(target: 'main' | 'second' = 'main'): void {
     };
 }
 
-const harness = { create, get, failNextHeightCall, failNextFocusReconcile, replaceRows };
+/** The `getRows` calls the remote datasources received so far. */
+function getRemoteRequests(): number {
+    return remoteRequests;
+}
+
+/** Gives the remote grid of a host a new datasource over the same rows. */
+function replaceDatasource(count: number, target: 'main' | 'second' = 'main'): void {
+    get(target).setRemoteDatasource(createDatasource(count));
+}
+
+const harness = {
+    create,
+    get,
+    failNextHeightCall,
+    failNextFocusReconcile,
+    replaceRows,
+    getRemoteRequests,
+    replaceDatasource,
+};
 
 declare global {
     interface Window {

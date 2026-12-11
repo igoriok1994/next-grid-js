@@ -1012,3 +1012,154 @@ test('server pivot result rows take the new height', async ({ page }) => {
         await page.evaluate(async () => (await import('./pivot-remote.ts')).server.calls.length),
     ).toBe(calls);
 });
+
+/** The rendered body rows from the top: height and the text of the id cell (empty on groups). */
+async function renderedRows(
+    page: Page,
+): Promise<{ index: number; id: string; height: number; loading: boolean }[]> {
+    return page.evaluate(() => {
+        const viewport = document.querySelector<HTMLElement>('#main .grid-body-viewport')!;
+        return [...viewport.querySelectorAll<HTMLElement>('.grid-row[data-row-index]')]
+            .filter((row) => row.style.display !== 'none' && !row.closest('.grid-pinned-rows'))
+            .map((row) => ({
+                index: Number(row.dataset.rowIndex),
+                id: row.querySelector('.grid-cell[data-column-id="id"]')?.textContent ?? '',
+                height: row.getBoundingClientRect().height,
+                loading: row.querySelector('.grid-cell-loading') !== null,
+            }))
+            .filter((row) => row.height > 0)
+            .sort((a, b) => a.index - b.index);
+    });
+}
+
+/** Scrolls about `rows` rows down and waits until the rendered rows show loaded data. */
+async function scrollToLoaded(page: Page, rows: number): Promise<void> {
+    await page.evaluate((count) => {
+        const viewport = document.querySelector<HTMLElement>('#main .grid-body-viewport')!;
+        viewport.scrollTop = count * window.sizingHarness.get().getRowHeight() + 7;
+    }, rows);
+    await expect
+        .poll(async () => {
+            const rendered = await renderedRows(page);
+            return rendered.length > 4 && rendered.every((row) => !row.loading);
+        })
+        .toBe(true);
+    await frames(page);
+}
+
+function remoteRequests(page: Page): Promise<number> {
+    return page.evaluate(() => window.sizingHarness.getRemoteRequests());
+}
+
+test('infinite rows: loaded blocks are not requested again', async ({ page }) => {
+    for (const variable of [undefined, 'even'] as const) {
+        const failure = `variable heights: ${variable ?? 'off'}`;
+        await open(page, { remote: 'infinite', rows: 1_000, variable });
+        await scrollToLoaded(page, 301);
+        const before = await topRow(page);
+        expect(before.index, failure).toBeGreaterThan(100);
+        const requests = await remoteRequests(page);
+
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        const after = await topRow(page);
+        expect(after.index, failure).toBe(before.index);
+        expect(after.offset / after.height, failure).toBeCloseTo(before.offset / before.height, 1);
+        const rows = await renderedRows(page);
+        expect(rows.length, failure).toBeGreaterThan(4);
+        for (const row of rows) {
+            expect(row.loading, failure).toBe(false);
+            expect(row.height, failure).toBe(
+                variable === 'even' && Number(row.id) % 2 === 0 ? 60 : 40,
+            );
+        }
+        expect(await remoteRequests(page), failure).toBe(requests);
+
+        // Rows loaded after the change, and from a new datasource, take the new height.
+        await scrollToLoaded(page, 850);
+        for (const row of await renderedRows(page))
+            expect(row.height, failure).toBe(
+                variable === 'even' && Number(row.id) % 2 === 0 ? 60 : 40,
+            );
+        await page.evaluate(() => window.sizingHarness.replaceDatasource(1_000));
+        await scrollToLoaded(page, 120);
+        for (const row of await renderedRows(page))
+            expect(row.height, failure).toBe(
+                variable === 'even' && Number(row.id) % 2 === 0 ? 60 : 40,
+            );
+    }
+});
+
+test('server hierarchy rows take the new height', async ({ page }) => {
+    for (const variable of [undefined, 'none', 'even'] as const) {
+        const failure = `variable heights: ${variable ?? 'off'}`;
+        const expected = (id: string): number =>
+            variable === 'even' && id !== '' && Number(id) % 2 === 0 ? 60 : 40;
+        // Three teams of 334 rows: each team loads its leaves in blocks of 100.
+        await open(page, { remote: 'hierarchy', rows: 1_002, variable });
+        await scrollToLoaded(page, 40);
+        const before = await topRow(page);
+        expect(before.index, failure).toBeGreaterThan(10);
+        const requests = await remoteRequests(page);
+
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        const after = await topRow(page);
+        expect(after.index, failure).toBe(before.index);
+        // Variable heights keep the top row by its key and its offset in pixels.
+        if (!variable)
+            expect(after.offset / after.height, failure).toBeCloseTo(
+                before.offset / before.height,
+                1,
+            );
+        const rows = await renderedRows(page);
+        expect(rows.length, failure).toBeGreaterThan(4);
+        for (const row of rows) expect(row.height, failure).toBe(expected(row.id));
+        expect(await remoteRequests(page), failure).toBe(requests);
+
+        // Leaves never loaded before the change, and a new datasource, use the new height.
+        await scrollToLoaded(page, 666);
+        const later = await renderedRows(page);
+        for (const row of later) expect(row.height, failure).toBe(expected(row.id));
+        // The new datasource is given at the top; keeping a scrolled top row of a variable-height
+        // hierarchy across a datasource replacement is not what this test is about.
+        await page.evaluate(() => {
+            document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop = 0;
+        });
+        await frames(page);
+        await page.evaluate(() => window.sizingHarness.replaceDatasource(1_002));
+        await scrollToLoaded(page, 20);
+        for (const row of await renderedRows(page))
+            expect(row.height, failure).toBe(expected(row.id));
+    }
+});
+
+test('a failed change on server hierarchy rows leaves them as they were', async ({ page }) => {
+    await open(page, { remote: 'hierarchy', rows: 1_002, variable: 'even' });
+    await scrollToLoaded(page, 40);
+    const before = await renderedRows(page);
+    const top = await topRow(page);
+    const requests = await remoteRequests(page);
+    const message = await page.evaluate(() => {
+        window.sizingHarness.failNextHeightCall();
+        try {
+            window.sizingHarness.get().setRowHeight(40);
+            return null;
+        } catch (error) {
+            return (error as Error).message;
+        }
+    });
+    expect(message).toContain('height callback failed');
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(26);
+    expect(await renderedRows(page)).toEqual(before);
+    expect(await topRow(page)).toEqual(top);
+
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    const rows = await renderedRows(page);
+    expect(rows.length).toBeGreaterThan(4);
+    for (const row of rows)
+        expect(row.height).toBe(row.id !== '' && Number(row.id) % 2 === 0 ? 60 : 40);
+    expect(await remoteRequests(page)).toBe(requests);
+});

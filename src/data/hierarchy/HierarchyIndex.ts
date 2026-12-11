@@ -110,6 +110,15 @@ interface NodeRecord<T extends object> {
     readonly fullWidth?: boolean;
     readonly pixelDelta?: number;
 }
+interface ReplacedHeights<T extends object> {
+    readonly rowHeights: NonNullable<HierarchyIndexOptions['rowHeights']>;
+    readonly records: ReadonlyMap<number, NodeRecord<T>>;
+    readonly roots: WeightedSequence | null;
+    readonly pixelRecords: WeightedSequence | null | undefined;
+    readonly pixelSnapshot: RowGeometry | undefined;
+    /** The version the change published; a later publication makes the inventory stale. */
+    readonly version: number;
+}
 interface Candidate<T extends object> {
     readonly records: ReadonlyMap<number, NodeRecord<T>>;
     readonly roots: WeightedSequence | null;
@@ -154,7 +163,9 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
     private readonly remote: boolean;
     private rootTotalHandle?: number;
     private candidates = new WeakMap<Readonly<PreparedHierarchyIndexChange<T>>, Candidate<T>>();
-    private readonly rowHeights: HierarchyIndexOptions['rowHeights'];
+    private rowHeights: HierarchyIndexOptions['rowHeights'];
+    /** The inventory the last estimate change replaced, while nothing was published after it. */
+    declare private replacedHeights?: Readonly<ReplacedHeights<T>>;
     private pixelGeometry: RowGeometry | undefined;
     declare private pixelRecords?: WeightedSequence | null;
     declare private pixelSnapshot?: RowGeometry;
@@ -838,6 +849,63 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
             : (prepared ?? null);
     }
 
+    /**
+     * Rebuilds every pixel delta for a new estimate, children before parents; counts, extents and
+     * positions are unchanged. Nothing is assigned until every record is rebuilt.
+     */
+    private rebaseHeights(next: NonNullable<HierarchyIndexOptions['rowHeights']>): void {
+        const previous = this.rowHeights!;
+        const rebased = new Map<number, NodeRecord<T>>();
+        const rebuild = (root: WeightedSequence | null): WeightedSequence | null =>
+            buildSequence(
+                Array.from(sequenceEntries(root), (entry) => ({
+                    position: entry.position,
+                    handle: entry.handle,
+                    weight: entry.weight,
+                    extent: entry.extent,
+                    pixelDelta: rebase(entry.handle).pixelDelta,
+                })),
+            );
+        const rebase = (handle: number): NodeRecord<T> => {
+            const done = rebased.get(handle);
+            if (done) return done;
+            const record = this.records.get(handle)!;
+            if (record.totalHandle !== undefined) rebase(record.totalHandle);
+            const prepared = {
+                ...record,
+                children: record.children && rebuild(record.children),
+                rowHeight:
+                    record.rowHeight === previous.estimate ? next.estimate : record.rowHeight,
+            };
+            const changed = Object.freeze(Object.assign(prepared, this.metrics(prepared, rebased)));
+            rebased.set(handle, changed);
+            return changed;
+        };
+        this.rowHeights = next;
+        let roots: WeightedSequence | null;
+        try {
+            roots = rebuild(this.roots);
+            for (const handle of this.records.keys()) rebase(handle);
+            this.pixelHeight(roots, this.rootCount, rebased);
+        } catch (error) {
+            this.rowHeights = previous;
+            throw error;
+        }
+        for (const [handle, record] of rebased) this.records.set(handle, record);
+        this.roots = roots;
+        if (this.pixelRecords !== undefined) {
+            this.pixelRecords = buildSequence(
+                Array.from(this.records, ([handle, record]) => ({
+                    position: handle,
+                    handle,
+                    weight: 1,
+                    geometryRecord: snapshotPixelRecord(record),
+                })).sort((a, b) => a.position - b.position),
+            );
+            this.pixelSnapshot = undefined;
+        }
+    }
+
     private propagate(
         patches: Map<number, NodeRecord<T>>,
         initial: NodeRecord<T>,
@@ -1213,11 +1281,54 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         this.metadataCount = candidate.metadataCount;
         this.version++;
         this.pixelGeometry = undefined;
+        // The replaced inventory can no longer come back; it must not keep evicted payloads.
+        if (this.replacedHeights) this.replacedHeights = undefined;
         if (candidate.pixelRecords !== undefined) {
             this.pixelRecords = candidate.pixelRecords;
             this.pixelSnapshot = change.projection.rowGeometrySnapshot;
         }
         if (candidate.ranksChanged) this.rankVersion++;
+    }
+
+    /**
+     * Gives unloaded rows, and rows whose height is the estimate in use, a new estimate; rows with
+     * their own height keep it. Loaded nodes and payloads stay. Prepared candidates become stale.
+     * Returning to the replaced estimate before anything else is published restores the replaced
+     * inventory as it was.
+     */
+    setRowHeightEstimate(estimate: number): void {
+        this.assertActive();
+        const bounds = this.rowHeights;
+        if (!bounds || estimate === bounds.estimate) return;
+        if (
+            !Number.isFinite(estimate) ||
+            estimate < bounds.minHeight ||
+            estimate > bounds.maxHeight
+        )
+            throw new Error('Hierarchy row height estimate is outside configured bounds');
+        const replaced = this.replacedHeights;
+        const current: ReplacedHeights<T> = {
+            rowHeights: bounds,
+            records: new Map(this.records),
+            roots: this.roots,
+            pixelRecords: this.pixelRecords,
+            pixelSnapshot: this.pixelSnapshot,
+            version: this.version + 1,
+        };
+        if (replaced?.rowHeights.estimate === estimate && replaced.version === this.version) {
+            this.records.clear();
+            for (const [handle, record] of replaced.records) this.records.set(handle, record);
+            this.roots = replaced.roots;
+            this.rowHeights = replaced.rowHeights;
+            if (this.pixelRecords !== undefined) {
+                this.pixelRecords = replaced.pixelRecords;
+                this.pixelSnapshot = replaced.pixelSnapshot;
+            }
+        } else this.rebaseHeights(Object.freeze({ ...bounds, estimate }));
+        this.replacedHeights = current;
+        this.candidates = new WeakMap();
+        this.pixelGeometry = undefined;
+        this.version++;
     }
 
     destroy(): void {
@@ -1230,6 +1341,7 @@ export class HierarchyIndex<T extends object> implements HierarchyProjection<T> 
         this.metadataCount = 0;
         this.candidates = new WeakMap();
         this.pixelGeometry = undefined;
+        if (this.replacedHeights) this.replacedHeights = undefined;
         if (this.pixelRecords !== undefined) {
             this.pixelRecords = undefined;
             this.pixelSnapshot = undefined;

@@ -289,6 +289,63 @@ describe('Hierarchy structural pixel geometry', () => {
         index.destroy();
     });
 
+    test('a new estimate moves unloaded and default rows, keeps own heights and returns exactly', () => {
+        const index = new HierarchyIndex<Row>(
+            [
+                { node: node(1, null, 0), expanded: true, childCount: 10, totalHandle: 4 },
+                { node: node(2, 1, 0, 'leaf'), height: 60 },
+                { node: node(3, 1, 4, 'leaf') },
+                { node: node(4, 1, 10, 'aggregate') },
+                { node: node(5, null, 1), height: 30 },
+            ],
+            { remote: true, rootCount: 100, rowHeights: bounds },
+        );
+        // Group 1 (26), ten children (one 60), its total (26), group 5 (30) and 98 unloaded roots.
+        assert.equal(index.rowGeometry!.totalHeight, 26 + 9 * 26 + 60 + 26 + 30 + 98 * 26);
+        const loaded = index.rowGeometrySnapshot!;
+        const version = index.getVersion();
+        const stale = index.prepareRowHeights([{ handle: 3, height: 50 }])!;
+
+        index.setRowHeightEstimate(40);
+        assert.equal(index.getVersion(), version + 1);
+        assert.equal(index.getRowHeight(3), 40);
+        assert.equal(index.getRowHeight(2), 60);
+        assert.equal(index.getRowHeight(5), 30);
+        for (const geometry of [index.rowGeometry!, index.rowGeometrySnapshot!]) {
+            assert.equal(geometry.totalHeight, 40 + 9 * 40 + 60 + 40 + 30 + 98 * 40);
+            assert.equal(geometry.offsetOf(2), 100);
+            assert.equal(geometry.heightOf(1), 60);
+            assert.equal(geometry.offsetOf(13), 40 + 9 * 40 + 60 + 40 + 30);
+        }
+        assert.equal(loaded.totalHeight, 26 + 9 * 26 + 60 + 26 + 30 + 98 * 26);
+        assert.throws(() => index.commitPrepared(stale), /candidate/);
+        // New rows and evicted payloads take the estimate in use.
+        index.commitPrepared(
+            index.prepareChildren(null, [{ node: node(6, null, 50, 'leaf') }], 100)!,
+        );
+        assert.equal(index.getRowHeight(6), 40);
+        index.commitPrepared(index.preparePayloadEviction([2])!);
+        assert.equal(index.getRowHeight(2), 40);
+        assert.throws(() => index.setRowHeightEstimate(7), /bounds/);
+        assert.equal(index.getRowHeight(3), 40);
+
+        // Going back with nothing published in between returns the replaced inventory as it was.
+        const exact = new HierarchyIndex<Row>(
+            [
+                { node: node(1, null, 0, 'leaf'), height: 40 },
+                { node: node(2, null, 1, 'leaf'), height: 60 },
+            ],
+            { remote: true, rootCount: 3, rowHeights: bounds },
+        );
+        exact.setRowHeightEstimate(40);
+        exact.setRowHeightEstimate(26);
+        assert.equal(exact.getRowHeight(1), 40);
+        assert.equal(exact.getRowHeight(2), 60);
+        assert.equal(exact.rowGeometry!.totalHeight, 40 + 60 + 26);
+        index.destroy();
+        exact.destroy();
+    });
+
     test('remote root-total height changes never insert a duplicate sibling', () => {
         const index = new HierarchyIndex<Row>(
             [
