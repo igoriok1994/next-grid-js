@@ -221,7 +221,21 @@ function replaceRows(count: number, target: 'main' | 'second' = 'main'): void {
     get(target).setRowData(createRows(count));
 }
 
-const harness = { create, get, failNextHeightCall, replaceRows };
+/**
+ * Makes the next pinned-region focus reconcile throw once. A pivot size change runs it after the
+ * new geometry was accepted, so this fails the change after its presentation committed.
+ */
+function failNextFocusReconcile(target: 'main' | 'second' = 'main'): void {
+    const pipeline = Reflect.get(get(target), 'commandPipeline') as {
+        reconcilePinnedRegionFocus: () => void;
+    };
+    pipeline.reconcilePinnedRegionFocus = (): void => {
+        Reflect.deleteProperty(pipeline, 'reconcilePinnedRegionFocus');
+        throw new Error('focus reconcile failed');
+    };
+}
+
+const harness = { create, get, failNextHeightCall, failNextFocusReconcile, replaceRows };
 
 declare global {
     interface Window {

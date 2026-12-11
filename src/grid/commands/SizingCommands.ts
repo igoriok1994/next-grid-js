@@ -8,7 +8,7 @@ import {
     resolveRowHeight,
 } from '../RowHeightResolution.ts';
 import { readRowHeightToken } from '../../rendering/RowHeightToken.ts';
-import { UniformRowGeometry } from '../../rendering/RowGeometry.ts';
+import { UniformRowGeometry, type RowGeometry } from '../../rendering/RowGeometry.ts';
 import type { PivotResultView } from '../../data/pivot/PivotResultView';
 
 type GridOwner<T extends object> = Grid<T>;
@@ -62,6 +62,7 @@ export interface SizingCommandsHost<T extends object> {
     readonly resetRowHeights: GridOwner<T>['resetRowHeights'];
     readonly rowHeightController: GridOwner<T>['rowHeightController'];
     readonly rowRenderer: GridOwner<T>['rowRenderer'];
+    rowHeightResetVersion: GridOwner<T>['rowHeightResetVersion'];
     readonly scheduleRender: GridOwner<T>['scheduleRender'];
     readonly stateModel: GridOwner<T>['stateModel'];
     readonly surfaceCoordinator: GridOwner<T>['surfaceCoordinator'];
@@ -95,6 +96,12 @@ export class SizingCommands<T extends object> {
     /** The token could not be read from a detached container; read on the first connected frame. */
     private tokenPending = false;
     private schemeQuery: MediaQueryList | null = null;
+    /** The pivot view of a change in progress and the height it had; a failed change returns to it. */
+    private pivotBefore: Readonly<{
+        view: PivotResultView;
+        height: number;
+        geometry: RowGeometry;
+    }> | null = null;
     /** The stored values of the last completed layout; a failed layout returns to them. */
     private settled: Readonly<{
         explicit: number | null;
@@ -253,6 +260,7 @@ export class SizingCommands<T extends object> {
         const previous = this.rowHeight;
         try {
             this.relayout(height);
+            this.pivotBefore = null;
         } catch (error) {
             // A failed layout (a height callback that throws, for example) leaves the grid as it
             // was before the call, so the caller can call again once the cause is gone.
@@ -266,6 +274,11 @@ export class SizingCommands<T extends object> {
     private relayout(height: number): void {
         const pivot = this.host.commandPipeline.getPivotView();
         if (pivot) {
+            this.pivotBefore = {
+                view: pivot,
+                height: pivot.getRowHeight(),
+                geometry: pivot.getRowGeometry(),
+            };
             this.applyBodyRowHeight(height);
             this.presentPivot(pivot, height);
             return;
@@ -290,13 +303,11 @@ export class SizingCommands<T extends object> {
      */
     private presentPivot(view: PivotResultView, height: number): void {
         const pipeline = this.host.commandPipeline;
-        const before = { geometry: view.getRowGeometry(), height: view.getRowHeight() };
-        const revision = before.geometry.revision + 1;
+        const revision = view.getRowGeometry().revision + 1;
         const geometry =
             pipeline.preparePivotRowGeometry(view, revision) ??
             new UniformRowGeometry(view.getCounts().pageRows, height, revision);
         const counts = view.getCounts();
-        let accepted = false;
         const commit = pipeline.runValueProcessing(() =>
             this.host.frameCoordinator.preparePresentation(
                 {
@@ -311,7 +322,6 @@ export class SizingCommands<T extends object> {
                 {
                     geometry,
                     accept: (): void => {
-                        accepted = true;
                         view.setRowHeight(height);
                         view.setPreparedGeometry(geometry);
                     },
@@ -319,14 +329,12 @@ export class SizingCommands<T extends object> {
                 },
             ),
         );
+        // A frame blocked by an earlier failure sees a new invalidation key and tries again.
+        this.host.rowHeightResetVersion++;
         try {
             commit();
             pipeline.reconcilePinnedRegionFocus();
         } catch (error) {
-            if (accepted && pipeline.getPivotView() === view) {
-                view.setRowHeight(before.height);
-                view.setPreparedGeometry(before.geometry);
-            }
             this.host.frameCoordinator.handlePresentationFailure(error, 'api');
             throw error;
         } finally {
@@ -345,7 +353,24 @@ export class SizingCommands<T extends object> {
     /** Returns the holders, the stored values and the CSS to the last completed layout. */
     private rollBack(height: number): void {
         const settled = this.settled;
+        const pivot = this.pivotBefore;
+        this.pivotBefore = null;
         if (this.rowHeight !== height) this.applyBodyRowHeight(height);
+        if (
+            pivot &&
+            pivot.view.getRowHeight() !== pivot.height &&
+            this.host.commandPipeline.getPivotView() === pivot.view
+        ) {
+            // The new geometry was accepted before the failure: the view is laid out again with
+            // the height it had, now that the holders have it, and its anchor keeps the top row.
+            try {
+                this.presentPivot(pivot.view, pivot.height);
+            } catch {
+                // The failure already scheduled a repair frame; it presents this geometry.
+                pivot.view.setRowHeight(pivot.height);
+                pivot.view.setPreparedGeometry(pivot.geometry);
+            }
+        }
         if (settled.density !== this.density) this.applyDensityClass(settled.density);
         if (settled.header !== this.headerRowHeight) this.applyHeaderProperty(settled.header);
         this.explicitRowHeight = settled.explicit;

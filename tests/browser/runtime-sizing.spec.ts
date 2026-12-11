@@ -915,6 +915,67 @@ test('client pivot rows take the new height, top pivot row kept', async ({ page 
     }
 });
 
+test('a failed pivot change leaves the grid as it was and can be called again', async ({
+    page,
+}) => {
+    // Before the geometry is accepted (getHeight throws) and after it (focus reconcile throws).
+    for (const failure of ['failNextHeightCall', 'failNextFocusReconcile'] as const) {
+        await open(page, {
+            rows: 600,
+            pivot: true,
+            pinned: true,
+            pinnedTotals: true,
+            variable: 'even',
+        });
+        await page.evaluate(() => window.sizingHarness.get().expandAllGroups());
+        await frames(page);
+        await page.evaluate(() => {
+            document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop =
+                151 * 26 + 10;
+        });
+        await frames(page);
+        const before = await topRow(page);
+        expect(before).toEqual({ index: 151, offset: -10, height: 26 });
+        const result = await page.evaluate((name) => {
+            const grid = window.sizingHarness.get();
+            window.sizingHarness[name]();
+            let message: string | null = null;
+            try {
+                grid.setRowHeight(40);
+            } catch (cause) {
+                message = (cause as Error).message;
+            }
+            return {
+                message,
+                height: grid.getRowHeight(),
+                property: document
+                    .querySelector<HTMLElement>('#main .grid-container')!
+                    .style.getPropertyValue('--next-grid-row-height'),
+            };
+        }, failure);
+        expect(result.message, failure).not.toBeNull();
+        expect(result, failure).toMatchObject({ height: 26, property: '26px' });
+        await frames(page);
+        await frames(page);
+        expect(await topRow(page), failure).toEqual(before);
+        for (const height of Object.values(await renderedHeights(page)))
+            expect(height, failure).toBe(26);
+        expect(await pinnedRegion(page, 'bottom'), failure).toEqual({ rows: [26], height: 26 });
+
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        expect(await topRow(page), failure).toMatchObject({ index: 151, height: 40 });
+        for (const height of Object.values(await renderedHeights(page)))
+            expect(height, failure).toBe(40);
+        expect(await pinnedRegion(page, 'bottom'), failure).toEqual({ rows: [40], height: 40 });
+        // The supplied pins, suspended under pivot, come back with the new height.
+        await page.evaluate(() => window.sizingHarness.get().setPivot(false));
+        await frames(page);
+        expect(await pinnedRegion(page, 'top'), failure).toEqual({ rows: [60, 60], height: 120 });
+        expect(await pinnedRegion(page, 'bottom'), failure).toEqual({ rows: [40], height: 40 });
+    }
+});
+
 test('server pivot result rows take the new height', async ({ page }) => {
     await page.goto('/pivot-remote.html');
     await expect(page.locator('#status')).toHaveText('ready');
