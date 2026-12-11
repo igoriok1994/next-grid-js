@@ -80,6 +80,32 @@ test('prop changes reach the live grid without a remount', async ({ page }) => {
     await expect(page.locator('#app .grid-container')).toHaveClass(/next-grid-theme-dark/);
 });
 
+test('a rowHeight prop change resizes the rows of the live grid without a remount', async ({
+    page,
+}) => {
+    await renderBase(page, JSON.stringify({ rowHeight: 30 }));
+    const row = page.locator('#app .grid-row[data-row-index="0"]');
+    await expect.poll(async () => (await row.boundingBox())?.height).toBe(30);
+    const same = await page.evaluate(() => {
+        const f = window.reactAdapter;
+        const w = window as unknown as Record<string, unknown>;
+        const grid = f.handle.current;
+        const container = document.querySelector('#app .grid-container');
+        f.render({
+            columnDefs: w.columns,
+            rowData: w.data,
+            getRowId: (row: { id: string }): string => row.id,
+            rowHeight: 44,
+        });
+        return (
+            f.handle.current === grid &&
+            document.querySelector('#app .grid-container') === container
+        );
+    });
+    expect(same).toBe(true);
+    await expect.poll(async () => (await row.boundingBox())?.height).toBe(44);
+});
+
 test('event props call the latest callback', async ({ page }) => {
     await renderBase(page);
     const calls = await page.evaluate(() => {
@@ -114,18 +140,18 @@ test('a construction-only prop change warns once and keeps the grid', async ({ p
         const f = window.reactAdapter;
         const w = window as unknown as Record<string, unknown>;
         const grid = f.handle.current;
-        for (const height of [30, 34])
+        for (const overscan of [4, 6])
             f.render({
                 columnDefs: w.columns,
                 rowData: w.data,
                 getRowId: (row: { id: string }): string => row.id,
-                rowHeight: height,
+                rowOverscan: overscan,
             });
         return f.handle.current === grid;
     });
     expect(same).toBe(true);
     await expect.poll(() => warnings.length).toBe(1);
-    expect(warnings[0]).toContain('"rowHeight"');
+    expect(warnings[0]).toContain('"rowOverscan"');
     // Inline literals equal to the previous ones are no change.
     await page.evaluate(() => {
         const f = window.reactAdapter;
@@ -135,7 +161,7 @@ test('a construction-only prop change warns once and keeps the grid', async ({ p
                 columnDefs: w.columns,
                 rowData: w.data,
                 getRowId: (row: { id: string }): string => row.id,
-                rowHeight: 34,
+                rowOverscan: 6,
                 rowSelection: { mode: 'multiple' },
             });
     });

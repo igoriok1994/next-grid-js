@@ -139,6 +139,9 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             limit = next as number;
         }),
         setTheme: record('setTheme'),
+        setDensity: record('setDensity'),
+        setRowHeight: record('setRowHeight'),
+        setHeaderRowHeight: record('setHeaderRowHeight'),
         setColumnDefs: record('setColumnDefs', (defs, options) => {
             const ids = new Set((defs as { colId: string }[]).map((def) => def.colId));
             const min = (options as { defaultColDef?: { minWidth?: number } } | undefined)
@@ -224,6 +227,36 @@ test('a failing setter does not skip the other updates and stays unapplied', () 
     assert.deepEqual(retry.calls, [['setRowData', rows]]);
     assert.equal(again.failed, false);
     assert.equal(again.applied, next);
+});
+
+test('density, rowHeight and headerRowHeight apply on the live grid in that order', () => {
+    const rowData: unknown[] = [];
+    const previous: Props = { rowData };
+    const next: Props = { rowData, density: 'compact', rowHeight: 40, headerRowHeight: 48 };
+    const fake = fakeGrid();
+    const result = applyProps(fake.grid, previous, next, noWarn);
+
+    assert.deepEqual(fake.calls, [
+        ['setDensity', 'compact'],
+        ['setRowHeight', 40],
+        ['setHeaderRowHeight', 48],
+    ]);
+    assert.equal(result.failed, false);
+    assert.equal(result.applied, next);
+
+    // A removed prop is back to the default, as at construction.
+    const back = fakeGrid();
+    applyProps(back.grid, next, { rowData }, noWarn);
+    assert.deepEqual(back.calls, [
+        ['setDensity', 'default'],
+        ['setRowHeight', null],
+        ['setHeaderRowHeight', null],
+    ]);
+
+    // An unchanged value is no update.
+    const same = fakeGrid();
+    applyProps(same.grid, next, { ...next, rowHeight: 40 }, noWarn);
+    assert.deepEqual(same.calls, []);
 });
 
 test('the binding rethrows a setter error and retries it on the next update', () => {

@@ -3,6 +3,7 @@
 import {
     Grid,
     type CellEditorParams,
+    type GridDensity,
     type GridEventMap,
     type GridOptions,
 } from 'next-grid-js/core';
@@ -162,6 +163,9 @@ const RUNTIME_PROPS = new Set<string>([
     'pivot',
     'pivotColumnLimit',
     'theme',
+    'density',
+    'rowHeight',
+    'headerRowHeight',
     // Read once, like the core's own option.
     'initialState',
 ]);
@@ -524,6 +528,22 @@ export function applyProps<T extends object>(
     if (limit && nextLimit < previousLimit) updates.push(limit);
     if (next.theme !== previous.theme)
         updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
+    // Density first: the row and header heights read their tokens under the new density.
+    if (next.density !== previous.density)
+        updates.push({
+            props: ['density'],
+            run: () => api.setDensity((next.density as GridDensity | undefined) ?? 'default'),
+        });
+    if (next.rowHeight !== previous.rowHeight)
+        updates.push({
+            props: ['rowHeight'],
+            run: () => api.setRowHeight((next.rowHeight as number | undefined) ?? null),
+        });
+    if (next.headerRowHeight !== previous.headerRowHeight)
+        updates.push({
+            props: ['headerRowHeight'],
+            run: () => api.setHeaderRowHeight((next.headerRowHeight as number | undefined) ?? null),
+        });
 
     for (const key of new Set([...Object.keys(previous), ...Object.keys(next)]))
         if (
