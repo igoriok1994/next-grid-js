@@ -106,7 +106,7 @@ test('configured identity outranks a source provider in height callback contexts
     viewport.update({ width: 100, height: 200, scrollTop: 0, scrollLeft: 0 });
     const controller = new GridSourceHeightController<{ id: number }>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 1000 },
         getKey: (params): string => `app:${params.data.id}`,
         options: {
@@ -150,7 +150,7 @@ test('default-only source heights never read/classify demanded rows', () => {
     });
     const controller = new GridSourceHeightController({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 1000 },
         options: {},
         getOffsets: (): Readonly<{ scrollTop: number; scrollLeft: number }> => ({
@@ -184,7 +184,7 @@ test('a direct count changed by a callback cannot publish a stale height candida
     viewport.update({ width: 100, height: 200, scrollTop: 0, scrollLeft: 0 });
     const controller = new GridSourceHeightController({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 1000 },
         options: {
             getHeight: (): number => {
@@ -225,7 +225,7 @@ test('source native-write repair retains the accepted anchor without another dem
     let reads = 0;
     const controller = new GridSourceHeightController({
         viewport,
-        rowHeight: 20,
+        getRowHeight: (): number => 20,
         bounds: { minHeight: 8, maxHeight: 1000 },
         options: {
             getHeight: (params): number =>

@@ -67,6 +67,8 @@ interface NormalizedGridOptionsBase<T extends object> {
     getFullWidth?: GridOptions<T>['getFullWidth'];
     fullWidthRenderer?: GridOptions<T>['fullWidthRenderer'];
     fullWidthHeight: number;
+    /** The application's full-width estimate; without one the estimate follows the row height. */
+    fullWidthEstimate: number | undefined;
     fullWidthMeasureHeight: boolean;
     rowOverscan: number;
     columnOverscan: number;
@@ -455,6 +457,7 @@ export function normalizeGridOptions<T extends object>(
         getFullWidth: options.getFullWidth,
         fullWidthRenderer: options.fullWidthRenderer,
         fullWidthHeight,
+        fullWidthEstimate: options.fullWidthHeight?.estimatedHeight,
         fullWidthMeasureHeight: fullWidth && options.fullWidthHeight?.measureHeight !== false,
         rowOverscan,
         columnOverscan,

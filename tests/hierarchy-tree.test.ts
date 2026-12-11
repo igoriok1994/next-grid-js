@@ -136,7 +136,7 @@ describe('Shared client hierarchy tree projection', () => {
             let rows: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
             const heights = new GridRowHeightController<Row>({
                 viewport,
-                rowHeight: 26,
+                getRowHeight: (): number => 26,
                 bounds: { minHeight: 8, maxHeight: 100_000 },
                 options: {},
                 getHierarchy: (): ClientHierarchy<Row> => view,

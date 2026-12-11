@@ -1,10 +1,20 @@
 import { Grid } from '../../../src/grid/FullGrid';
-import type { ColumnDef, GridDensity, GridTheme } from '../../../src/types';
+import type {
+    ColumnDef,
+    DetailContentParams,
+    GridDensity,
+    GridOptions,
+    GridTheme,
+    MountedRowContent,
+    RowContentParams,
+} from '../../../src/types';
+import type { RowHeightBounds } from '../../../src/types/layout';
 import '../../../src/styles/grid.scss';
 
 export interface SizingRow {
     id: number;
     name: string;
+    team: string;
 }
 
 /** A scenario is a set of options; the spec drives the sizing API on the grid it gets back. */
@@ -18,13 +28,27 @@ export interface SizingScenario {
     theme?: GridTheme;
     /** Puts both columns under one group, so the header has two rows. */
     grouped?: boolean;
+    /** Variable row heights; `even` gives rows with an even id 60 px and leaves the rest. */
+    variable?: 'none' | 'even';
+    rowHeightBounds?: RowHeightBounds;
+    /**
+     * Every fourth row (id 1, 5, 9, ...) is a full-width row. `estimate` uses the default
+     * estimate, `estimate80` an explicit 80 px estimate (neither is measured), `measured` measures
+     * content twice the body row height.
+     */
+    fullWidth?: 'estimate' | 'estimate80' | 'measured';
+    /** Every row is a master whose detail is 90 px tall. */
+    detail?: boolean;
+    /** Groups the rows by team (three teams), all groups expanded. */
+    rowGrouping?: boolean;
 }
 
 const grids = new Map<string, Grid<SizingRow>>();
 
 function createRows(count: number): SizingRow[] {
     const rows = new Array<SizingRow>(count);
-    for (let index = 0; index < count; index++) rows[index] = { id: index, name: `Name ${index}` };
+    for (let index = 0; index < count; index++)
+        rows[index] = { id: index, name: `Name ${index}`, team: `Team ${index % 3}` };
     return rows;
 }
 
@@ -33,23 +57,82 @@ const columns: ColumnDef<SizingRow>[] = [
     { colId: 'name', key: 'name', width: 200, isEditable: true, isSortable: true },
 ];
 
+function fullWidthOptions(
+    mode: NonNullable<SizingScenario['fullWidth']>,
+): Partial<GridOptions<SizingRow>> {
+    return {
+        getFullWidth: (params): boolean => params.data.id % 4 === 1,
+        fullWidthRenderer: (params): MountedRowContent<SizingRow, RowContentParams<SizingRow>> => {
+            const element = params.document.createElement('div');
+            element.className = 'sizing-full-width';
+            element.textContent = `Full width ${params.data.id}`;
+            if (mode === 'measured')
+                element.style.cssText =
+                    'box-sizing:border-box;height:calc(var(--next-grid-row-height) * 2)';
+            return { element, destroy: (): void => {} };
+        },
+        fullWidthHeight:
+            mode === 'measured'
+                ? undefined
+                : mode === 'estimate80'
+                  ? { estimatedHeight: 80, measureHeight: false }
+                  : { measureHeight: false },
+    };
+}
+
+function detailOptions(): Partial<GridOptions<SizingRow>> {
+    return {
+        detail: {
+            isMaster: (): boolean => true,
+            estimatedHeight: 90,
+            measureHeight: false,
+            renderer: (params): MountedRowContent<SizingRow, DetailContentParams<SizingRow>> => {
+                const element = params.document.createElement('section');
+                element.className = 'sizing-detail';
+                element.textContent = `Detail ${params.data.id}`;
+                return { element, destroy: (): void => {} };
+            },
+        },
+    };
+}
+
 /** Builds the grid of one host, replacing the one it had. */
 function create(scenario: SizingScenario = {}): Grid<SizingRow> {
     const target = scenario.target ?? 'main';
     grids.get(target)?.destroy();
     grids.delete(target);
+    // The optional features are spread in, so the literal is checked as plain options.
     const grid = new Grid<SizingRow>({
         container: document.getElementById(target)!,
-        columnDefs: columns,
+        columnDefs: scenario.rowGrouping
+            ? [...columns, { colId: 'team', key: 'team', width: 100 }]
+            : columns,
         ...(scenario.grouped
             ? { columnGroups: [{ groupId: 'all', name: 'All', children: ['id', 'name'] }] }
             : {}),
         rowData: createRows(scenario.rows ?? 200),
+        getRowId: (row): string => String(row.id),
         rowHeight: scenario.rowHeight,
         headerRowHeight: scenario.headerRowHeight,
         density: scenario.density,
         theme: scenario.theme,
-    });
+        ...(scenario.rowHeightBounds ? { rowHeightBounds: scenario.rowHeightBounds } : {}),
+        ...(scenario.variable === 'even'
+            ? {
+                  variableRowHeights: {
+                      getHeight: (params): number | undefined =>
+                          params.kind === 'data' && params.data.id % 2 === 0 ? 60 : undefined,
+                  },
+              }
+            : scenario.variable === 'none'
+              ? { variableRowHeights: {} }
+              : {}),
+        ...(scenario.fullWidth ? fullWidthOptions(scenario.fullWidth) : {}),
+        ...(scenario.detail ? detailOptions() : {}),
+        ...(scenario.rowGrouping
+            ? { rowGrouping: { columns: ['team'] }, defaultExpandedDepth: 'all' as const }
+            : {}),
+    } as GridOptions<SizingRow>);
     grids.set(target, grid);
     return grid;
 }

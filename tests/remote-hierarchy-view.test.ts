@@ -263,10 +263,10 @@ test('full-width server leaves share the index height candidate without classify
     const controller = new GridRowHeightController<Row>(
         {
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
-            fullWidthHeight: 120,
+            getFullWidthHeight: (): number => 120,
             getFullWidth: (params): boolean => {
                 seen.push(params.data.id);
                 if (fail) throw new Error('remote classification failed');
@@ -331,14 +331,14 @@ test('server measured batch keeps exact source revisions, anchor repair and one 
     const heights = new GridRowHeightController<Row>(
         {
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getFullWidth: (): boolean => {
                 calls++;
                 return true;
             },
-            fullWidthHeight: 26,
+            getFullWidthHeight: (): number => 26,
             getHierarchy: (): RemoteHierarchyView<Row> => current,
             getContentRows: (): typeof descriptors => descriptors,
             getContentContext: (): string => 'accepted:1',

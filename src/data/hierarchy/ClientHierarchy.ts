@@ -1050,12 +1050,19 @@ interface HierarchyParticipants<T extends object> {
     readonly index: Readonly<PreparedHierarchyIndexChange<T>> | null;
 }
 
+/**
+ * Re-reads row heights. New height input (a runtime row height change) rebuilds the hierarchy
+ * index, whose estimate is fixed at construction; the structure and expansion stay the same.
+ */
 export function prepareClientHierarchyHeightReset<T extends object>(
     previous: ClientHierarchy<T>,
     handles?: ReadonlySet<number>,
+    rowHeights?: ClientHierarchyInput<T>['rowHeights'],
 ): Readonly<PreparedClientHierarchy<T>> {
     previous.assertReady();
     const context = previous.getBuildContext();
+    if (rowHeights !== undefined && rowHeights !== context.input.rowHeights)
+        return prepareClientHierarchy({ ...context.input, rowHeights }, previous);
     const known =
         handles ??
         new Set([

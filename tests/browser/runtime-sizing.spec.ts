@@ -500,3 +500,158 @@ test('explicit height on a detached container applies once it is connected', asy
     await frames(page);
     expect(await rowHeight(page)).toBe(40);
 });
+
+/** Heights of the rendered body rows by display index. */
+async function renderedHeights(page: Page, target = 'main'): Promise<Record<number, number>> {
+    return page.evaluate((id) => {
+        const heights: Record<number, number> = {};
+        const viewport = document.querySelector<HTMLElement>(`#${id} .grid-body-viewport`)!;
+        for (const row of viewport.querySelectorAll<HTMLElement>('.grid-row[data-row-index]')) {
+            if (row.style.display === 'none') continue;
+            const height = row.getBoundingClientRect().height;
+            if (height > 0) heights[Number(row.dataset.rowIndex)] = height;
+        }
+        return heights;
+    }, target);
+}
+
+/** Distance between the tops of two rendered rows. */
+async function rowDistance(page: Page, from: number, to: number): Promise<number> {
+    return page.evaluate(
+        ([first, second]) => {
+            const top = (index: number): number =>
+                document
+                    .querySelector<HTMLElement>(`#main .grid-row[data-row-index="${index}"]`)!
+                    .getBoundingClientRect().top;
+            return top(second) - top(first);
+        },
+        [from, to],
+    );
+}
+
+test('variable heights: getHeight rows keep their height, others take the new one', async ({
+    page,
+}) => {
+    await open(page, { rows: 1_000, variable: 'even' });
+    await page.evaluate(() =>
+        window.sizingHarness.get().ensureRowVisible({ displayIndex: 301 }, 'start'),
+    );
+    await frames(page);
+    expect((await topRow(page)).index).toBe(301);
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    const top = await topRow(page);
+    expect(top.index).toBe(301);
+    expect(top.height).toBe(40);
+    const heights = await renderedHeights(page);
+    expect(Object.keys(heights).length).toBeGreaterThan(4);
+    for (const [index, height] of Object.entries(heights))
+        expect(height).toBe(Number(index) % 2 === 0 ? 60 : 40);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(40);
+});
+
+test('measured content rows are re-measured', async ({ page }) => {
+    await open(page, { fullWidth: 'measured' });
+    await create(page, { target: 'second', fullWidth: 'measured', density: 'compact' });
+    // The content is twice the body row height, plus the row's own border.
+    await expect
+        .poll(async () => (await renderedHeights(page, 'second'))[1])
+        .toBeGreaterThanOrEqual(44);
+    const fresh = await renderedHeights(page, 'second');
+    expect(fresh[0]).toBe(22);
+    await expect.poll(async () => (await renderedHeights(page))[1]).toBe(fresh[1] - 44 + 52);
+    await page.evaluate(() => window.sizingHarness.get().setDensity('compact'));
+    await expect.poll(() => renderedHeights(page)).toEqual(fresh);
+});
+
+test('full-width default estimate follows', async ({ page }) => {
+    await open(page, { fullWidth: 'estimate', variable: 'none' });
+    expect((await renderedHeights(page))[1]).toBe(26);
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    let heights = await renderedHeights(page);
+    expect(heights[0]).toBe(40);
+    expect(heights[1]).toBe(40);
+
+    await create(page, { fullWidth: 'estimate80' });
+    expect((await renderedHeights(page))[1]).toBe(80);
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    heights = await renderedHeights(page);
+    expect(heights[0]).toBe(40);
+    expect(heights[1]).toBe(80);
+});
+
+test('detail rows keep their height', async ({ page }) => {
+    await open(page, { detail: true });
+    await page.evaluate(() =>
+        window.sizingHarness.get().setDetailExpanded({ displayIndex: 0 }, true),
+    );
+    await frames(page);
+    expect(await rowDistance(page, 0, 1)).toBe(26 + 90);
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    expect((await renderedHeights(page))[1]).toBe(40);
+    expect(await rowDistance(page, 0, 1)).toBe(40 + 90);
+    expect(await rowDistance(page, 1, 2)).toBe(40);
+});
+
+test('grouped client rows take the new height', async ({ page }) => {
+    for (const variable of [undefined, 'even'] as const) {
+        await open(page, { rowGrouping: true, rows: 300, variable });
+        await page.evaluate(() =>
+            window.sizingHarness.get().ensureRowVisible({ displayIndex: 51 }, 'start'),
+        );
+        await frames(page);
+        expect((await topRow(page)).index).toBe(51);
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        expect((await topRow(page)).index).toBe(51);
+        const nodes = await page.evaluate(() => {
+            const grid = window.sizingHarness.get();
+            const result: Record<number, boolean> = {};
+            for (let index = 0; index < 120; index++) {
+                const node = grid.getDisplayedRowNode(index);
+                result[index] = node?.kind === 'leaf' && (node.data as { id: number }).id % 2 === 0;
+            }
+            return result;
+        });
+        const heights = await renderedHeights(page);
+        expect(Object.keys(heights).length).toBeGreaterThan(4);
+        for (const [index, height] of Object.entries(heights))
+            expect(height).toBe(variable === 'even' && nodes[Number(index)] ? 60 : 40);
+    }
+});
+
+test('out of bounds with variable heights throws', async ({ page }) => {
+    await open(page, { variable: 'none', rowHeightBounds: { minHeight: 20, maxHeight: 50 } });
+    const result = await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        let message: string | null = null;
+        try {
+            grid.setRowHeight(60);
+        } catch (error) {
+            message = (error as Error).message;
+        }
+        return {
+            message,
+            height: grid.getRowHeight(),
+            inline: grid.getRowHeight() === 26,
+            property: document
+                .querySelector<HTMLElement>('#main .grid-container')!
+                .style.getPropertyValue('--next-grid-row-height'),
+        };
+    });
+    expect(result).toEqual({
+        message: 'rowHeight is outside rowHeightBounds',
+        height: 26,
+        inline: true,
+        property: '26px',
+    });
+    await frames(page);
+    expect((await renderedHeights(page))[1]).toBe(26);
+    // A later valid change still works: the rejected value was not stored.
+    await page.evaluate(() => window.sizingHarness.get().setDensity('compact'));
+    await frames(page);
+    expect((await renderedHeights(page))[1]).toBe(22);
+});

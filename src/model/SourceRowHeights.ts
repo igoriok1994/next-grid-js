@@ -23,7 +23,9 @@ export interface SourceHeightContext {
  * Entries retain scalar heights, never payloads. A failed/stale batch publishes nothing.
  */
 export class SourceRowHeights {
-    private readonly estimate: number;
+    private readonly getEstimate: () => number;
+    /** The estimate the accepted geometry was built with. */
+    private acceptedEstimate = 0;
     private readonly min: number;
     private readonly max: number;
     private readonly capacity: number;
@@ -38,11 +40,13 @@ export class SourceRowHeights {
     private first = 0;
     private last = -1;
 
-    constructor(estimate: number, min: number, max: number, capacity = 2048) {
+    /** `estimate` may be a getter: unknown rows take the body row height in use. */
+    constructor(estimate: number | (() => number), min: number, max: number, capacity = 2048) {
         if (!Number.isSafeInteger(capacity) || capacity < 1)
             throw new Error('Invalid source height capacity');
-        new RowHeightIndex(0, estimate, min, max);
-        this.estimate = estimate;
+        const getEstimate = typeof estimate === 'number' ? (): number => estimate : estimate;
+        new RowHeightIndex(0, getEstimate(), min, max);
+        this.getEstimate = getEstimate;
         this.min = min;
         this.max = max;
         this.capacity = capacity;
@@ -125,15 +129,18 @@ export class SourceRowHeights {
             throw new Error('Invalid source height demand/capacity');
         demand.assertCurrent();
         const version = this.version;
+        const estimate = this.getEstimate();
+        // A changed estimate rebuilds the geometry: rows not read again take the new estimate.
         const reusable =
             !demand.fresh &&
+            this.acceptedEstimate === estimate &&
             this.owner === demand.owner &&
             this.cohort === demand.cohort &&
             this.revision === demand.revision &&
             this.accepted !== null;
         let geometry = reusable
             ? this.accepted!.withCount(count)
-            : new RowHeightIndex(count, this.estimate, this.min, this.max);
+            : new RowHeightIndex(count, estimate, this.min, this.max);
         const entries = reusable ? new Map(this.entries) : new Map<number, number>();
         const reserves = reusable ? new Map(this.reserves) : new Map<number, number>();
         for (const rank of entries.keys()) if (rank >= count) entries.delete(rank);
@@ -157,7 +164,7 @@ export class SourceRowHeights {
                 const height = reserves.get(rank) ?? demand.read(rank);
                 if (height === undefined) {
                     entries.delete(rank);
-                    geometry = geometry.withHeight(rank, this.estimate);
+                    geometry = geometry.withHeight(rank, estimate);
                     continue;
                 }
                 geometry = geometry.withHeight(rank, height);
@@ -172,7 +179,7 @@ export class SourceRowHeights {
         while (entries.size > this.capacity) {
             const oldest = entries.keys().next().value!;
             entries.delete(oldest);
-            if (!reserves.has(oldest)) geometry = geometry.withHeight(oldest, this.estimate);
+            if (!reserves.has(oldest)) geometry = geometry.withHeight(oldest, estimate);
         }
         demand.assertCurrent();
         let consumed = false;
@@ -204,6 +211,7 @@ export class SourceRowHeights {
                 this.entries = entries;
                 this.reserves = reserves;
                 this.accepted = geometry;
+                this.acceptedEstimate = estimate;
                 this.first = first;
                 this.last = last;
             },

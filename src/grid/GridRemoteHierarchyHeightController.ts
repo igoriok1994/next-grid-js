@@ -11,10 +11,12 @@ import type { PreparedRowHeights } from './GridRowHeightController';
 
 interface Services<T extends object> {
     readonly viewport: ViewportModel;
-    readonly rowHeight: number;
+    /** The body row height in use; it changes when the grid is resized at runtime. */
+    readonly getRowHeight: () => number;
     readonly options: Readonly<RowHeightOptions<T>>;
     readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
-    readonly fullWidthHeight?: number;
+    /** The full-width estimate: explicit, or the body row height in use. */
+    readonly getFullWidthHeight?: () => number;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;
 }
@@ -92,11 +94,11 @@ export class GridRemoteHierarchyHeightController<T extends object> {
                     const value = fullWidth
                         ? !reset && view.getIndex().isFullWidth(handle)
                             ? view.getIndex().getRowHeight(handle)
-                            : services.fullWidthHeight
+                            : services.getFullWidthHeight?.()
                         : services.options.getHeight?.(params);
                     updates.push({
                         handle,
-                        height: value ?? services.rowHeight,
+                        height: value ?? services.getRowHeight(),
                         ...(services.getFullWidth ? { fullWidth } : undefined),
                     });
                 }

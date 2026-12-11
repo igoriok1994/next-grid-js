@@ -128,7 +128,7 @@ function harness(
     const controller = new GridRowHeightController<Row>({
         viewport,
         getContext,
-        rowHeight: 20,
+        getRowHeight: (): number => 20,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {
             getHeight: (params): number | undefined =>

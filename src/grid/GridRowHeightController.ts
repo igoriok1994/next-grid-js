@@ -47,7 +47,8 @@ export interface PreparedHeightReset {
 
 interface HeightServices<T extends object> {
     readonly viewport: ViewportModel;
-    readonly rowHeight: number;
+    /** The body row height in use; it changes when the grid is resized at runtime. */
+    readonly getRowHeight: () => number;
     readonly bounds: Readonly<Required<RowHeightBounds>>;
     readonly options: Readonly<RowHeightOptions<T>>;
     readonly getContext?: () => string;
@@ -56,7 +57,8 @@ interface HeightServices<T extends object> {
     readonly getHierarchy?: () => ClientHierarchy<T> | RemoteHierarchyView<T> | null;
     readonly getMeasurementCapacity?: () => number;
     readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
-    readonly fullWidthHeight?: number;
+    /** The full-width estimate: explicit, or the body row height in use. */
+    readonly getFullWidthHeight?: () => number;
     readonly getKey?: (params: Readonly<DataRowHeightParams<T>>) => unknown;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;
@@ -379,11 +381,11 @@ export class GridRowHeightController<T extends object> {
             if (typeof fullWidth !== 'boolean')
                 throw new Error('getFullWidth must return a boolean');
             let value: number | undefined;
-            if (fullWidth) value = services.fullWidthHeight;
+            if (fullWidth) value = services.getFullWidthHeight?.();
             else {
                 value = services.options.getHeight?.(Object.freeze({ ...params, address }));
             }
-            const height = value === undefined ? services.rowHeight : value;
+            const height = value === undefined ? services.getRowHeight() : value;
             if (
                 !Number.isFinite(height) ||
                 height < services.bounds.minHeight ||
@@ -516,7 +518,10 @@ export class GridRowHeightController<T extends object> {
                 ) {
                     const handle = hierarchy.getHeightHandleByRowId(owner.rowId);
                     if (handle !== undefined && hierarchy.getIndex().isFullWidth(handle))
-                        values.set(handle, services.fullWidthHeight ?? services.rowHeight);
+                        values.set(
+                            handle,
+                            services.getFullWidthHeight?.() ?? services.getRowHeight(),
+                        );
                     continue;
                 }
                 const index =
@@ -528,7 +533,7 @@ export class GridRowHeightController<T extends object> {
                 const key = index === undefined ? undefined : hierarchy.getSourceNodeKey(index);
                 const handle = key === undefined ? undefined : hierarchy.getHeightHandle(key);
                 if (handle !== undefined && hierarchy.getIndex().isFullWidth(handle))
-                    values.set(handle, services.fullWidthHeight ?? services.rowHeight);
+                    values.set(handle, services.getFullWidthHeight?.() ?? services.getRowHeight());
             }
             const owner = isRemoteHierarchyView(hierarchy) ? this.remoteHierarchy : this.hierarchy;
             if (!owner) throw new Error('Hierarchy metric reset requires accepted geometry');
@@ -541,7 +546,10 @@ export class GridRowHeightController<T extends object> {
         const values = new Map<number, number>();
         for (const reserve of previous.reserves?.values() ?? [])
             if (reserve.rank !== undefined)
-                values.set(reserve.rank, services.fullWidthHeight ?? services.rowHeight);
+                values.set(
+                    reserve.rank,
+                    services.getFullWidthHeight?.() ?? services.getRowHeight(),
+                );
         return this.prepare(
             previous.base.slotCount,
             (): never => {
@@ -629,13 +637,16 @@ export class GridRowHeightController<T extends object> {
         if (!services) throw new Error('Cannot prepare destroyed row heights');
         let geometry = new RowHeightIndex(
             count,
-            services.rowHeight,
+            services.getRowHeight(),
             services.bounds.minHeight,
             services.bounds.maxHeight,
         );
         let keys: readonly unknown[] = [];
         const previous = this.accepted;
-        const precomputed = heightValues !== undefined && previous?.base.slotCount === count;
+        // A new body row height changes every row without its own height: rebuild them all.
+        const estimateChanged = previous?.base.getEstimate() !== services.getRowHeight();
+        const precomputed =
+            !estimateChanged && heightValues !== undefined && previous?.base.slotCount === count;
         const reserves = measuredReserves
             ? new Map(measuredReserves)
             : previous?.sourceOwner === sourceOwner && previous?.reserves
@@ -659,9 +670,12 @@ export class GridRowHeightController<T extends object> {
         );
         const fullWidthKeys = services.getFullWidth ? new Set<string>() : null;
         const pointReset =
-            heightIndices && previous?.base.slotCount === count && !services.getFullWidth;
+            !estimateChanged &&
+            heightIndices &&
+            previous?.base.slotCount === count &&
+            !services.getFullWidth;
         if (pointReset || precomputed) geometry = previous!.base;
-        let geometryChanged = !previous || previous.base.slotCount !== count;
+        let geometryChanged = !previous || previous.base.slotCount !== count || estimateChanged;
         // Complete rebuilds collect heights and build the tree bottom-up once.
         const batch = !precomputed && !pointReset ? new Array<number>(count) : null;
         let order: number[] | null = null;
@@ -735,11 +749,14 @@ export class GridRowHeightController<T extends object> {
                     reserves!.set(reserveKey, { height: measured.height, rank: index });
             } else if (reserveKey) reserves?.delete(reserveKey);
             const value =
-                heightIndices && !heightIndices.has(index) && previous?.base.slotCount === count
+                !estimateChanged &&
+                heightIndices &&
+                !heightIndices.has(index) &&
+                previous?.base.slotCount === count
                     ? previous.base.heightOf(index)
                     : fullWidth
                       ? ((reserveKey ? reserves?.get(reserveKey)?.height : undefined) ??
-                        services.fullWidthHeight)
+                        services.getFullWidthHeight?.())
                       : services.options.getHeight?.(
                             Object.freeze({
                                 ...params,
@@ -749,7 +766,7 @@ export class GridRowHeightController<T extends object> {
                                         : Object.freeze({ displayIndex: index }),
                             }),
                         );
-            const height = value === undefined ? services.rowHeight : value;
+            const height = value === undefined ? services.getRowHeight() : value;
             if (!geometryChanged && previous!.base.heightOf(index) !== height)
                 geometryChanged = true;
             if (batch) batch[index] = height;
@@ -760,7 +777,7 @@ export class GridRowHeightController<T extends object> {
         if (batch && geometryChanged) {
             geometry = RowHeightIndex.fromHeights(
                 batch,
-                services.rowHeight,
+                services.getRowHeight(),
                 services.bounds.minHeight,
                 services.bounds.maxHeight,
             );

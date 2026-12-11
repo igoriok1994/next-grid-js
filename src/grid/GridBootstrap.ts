@@ -47,6 +47,7 @@ import { GridSelectionController } from './GridSelectionController';
 import { GridValueError } from '../model/ValueService';
 import { EMPTY_DETAIL_STATE } from './GridStateV5';
 import type { NormalizedGridOptions } from './GridOptionsModel';
+import { defaultFullWidthHeight } from './RowHeightResolution.ts';
 import type { LegacyGridStatePatch, SuspendedGridViewState } from '../types/state';
 import type {
     DetailState,
@@ -569,7 +570,7 @@ export function createPinnedInputOptions<T extends object>(
 
 export function createRowHeightOptions<T extends object>(
     grid: GridBootstrapHost<T>,
-    rowHeight: number,
+    getRowHeight: () => number,
     heightBounds: Readonly<Required<RowHeightBounds>>,
     variableHeights: false | Readonly<RowHeightOptions<T>>,
     normalized: NormalizedGridOptions<T>,
@@ -578,7 +579,7 @@ export function createRowHeightOptions<T extends object>(
 ): ConstructorParameters<typeof GridRowHeightController<T>>[0] {
     return {
         viewport: grid.viewportModel,
-        rowHeight,
+        getRowHeight,
         bounds: heightBounds,
         options: variableHeights === false ? {} : variableHeights,
         getContext: (): string =>
@@ -604,7 +605,9 @@ export function createRowHeightOptions<T extends object>(
               }
             : undefined,
         getFullWidth: normalized.getFullWidth,
-        fullWidthHeight: normalized.fullWidthHeight,
+        getFullWidthHeight: normalized.getFullWidth
+            ? (): number => defaultFullWidthHeight(getRowHeight(), normalized.fullWidthEstimate)
+            : undefined,
         getKey: heightIdGetter
             ? (params): string => heightIdGetter(params.data, params.sourceIndex)
             : heightIdentity?.kind === 'key'

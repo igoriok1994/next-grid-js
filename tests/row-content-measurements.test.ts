@@ -75,11 +75,11 @@ for (const stable of [false, true]) {
         let rows: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
         const heights = new GridRowHeightController<Row>({
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getFullWidth: (): boolean => true,
-            fullWidthHeight: 26,
+            getFullWidthHeight: (): number => 26,
             getKey: stable ? (params): string => params.data.id : undefined,
             getContext: (): string => context,
             getContentContext: (): string => 'accepted:1',
@@ -246,7 +246,7 @@ function flat(): FlatHarness {
         });
     const heights = new GridRowHeightController<Row>({
         viewport,
-        rowHeight: 20,
+        getRowHeight: (): number => 20,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {
             getHeight: (params): number | undefined =>
@@ -457,14 +457,14 @@ test('a source batch reuses accepted identity and pixels without callbacks and p
     let descriptors: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
     const heights = new GridRowHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => {
             calls++;
             return true;
         },
-        fullWidthHeight: 26,
+        getFullWidthHeight: (): number => 26,
         getMeasurementCapacity: (): number => capacity,
         getContentContext: (): string => 'accepted:1',
         getContentRows: (): typeof descriptors => descriptors,
@@ -649,10 +649,10 @@ function verifyAsyncSourceBatch(
     const measurements = new RowHeightMeasurements(8, 100_000);
     const heights = new GridRowHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
-        fullWidthHeight: 26,
+        getFullWidthHeight: (): number => 26,
         getFullWidth: (): boolean => {
             calls++;
             return true;

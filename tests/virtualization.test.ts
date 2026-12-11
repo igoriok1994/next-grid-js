@@ -208,7 +208,7 @@ describe('Prepared height anchors', () => {
         let fail = false;
         const controller = new GridRowHeightController<{ id: number; height: number }>({
             viewport,
-            rowHeight: 20,
+            getRowHeight: (): number => 20,
             bounds: { minHeight: 8, maxHeight: 100000 },
             options: {
                 getHeight: (params): number | undefined =>

@@ -423,7 +423,7 @@ export class GridCommandPipeline<T extends object> {
         bottom: readonly Readonly<PinnedRow<T>>[];
         totals: false | Readonly<PinnedTotalsOptions>;
     }>;
-    private readonly pinRowHeight: number;
+    private pinRowHeight: number;
     private readonly pinBounds: Readonly<RowHeightBounds> | undefined;
     private rowHeights: ClientHierarchyInput<T>['rowHeights'];
     private hierarchyAdapters: Readonly<HierarchyRuntimeAdapters<T>> | undefined;
@@ -1361,6 +1361,22 @@ export class GridCommandPipeline<T extends object> {
 
     getClientHierarchy(): ClientHierarchy<T> | null {
         return this.hierarchyCommands.getClientHierarchy();
+    }
+
+    /**
+     * Takes a new body row height. Pinned rows and pivot results read it on their next build; a
+     * client hierarchy rebuilds its height inventory on the next full height reset, because its
+     * height input is a new object.
+     */
+    setRowHeightEstimate(rowHeight: number, fullWidthHeight: number): void {
+        this.pinRowHeight = rowHeight;
+        const heights = this.rowHeights;
+        if (
+            !heights ||
+            (heights.estimate === rowHeight && heights.fullWidthHeight === fullWidthHeight)
+        )
+            return;
+        this.rowHeights = Object.freeze({ ...heights, estimate: rowHeight, fullWidthHeight });
     }
 
     prepareHierarchyHeightReset(

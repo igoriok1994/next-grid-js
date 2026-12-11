@@ -1,7 +1,12 @@
 import type { Grid } from '../Grid';
 import type { GridDensity, GridTheme } from '../../types';
 import type { RowHeightBounds } from '../../types/layout';
-import { assertPositiveNumber, resolveRowHeight } from '../RowHeightResolution.ts';
+import {
+    assertPositiveNumber,
+    assertRowHeightInBounds,
+    defaultFullWidthHeight,
+    resolveRowHeight,
+} from '../RowHeightResolution.ts';
 import { readRowHeightToken } from '../../rendering/RowHeightToken.ts';
 
 type GridOwner<T extends object> = Grid<T>;
@@ -21,6 +26,15 @@ export interface SizingChange {
     readonly reread: boolean;
 }
 
+/** The row features whose heights the constructor checks against `rowHeightBounds`. */
+export interface HeightFeatures {
+    readonly variable: boolean;
+    readonly fullWidth: boolean;
+    /** The application's full-width estimate; without one it follows the body row height. */
+    readonly fullWidthEstimate: number | undefined;
+    readonly detailHeight: number | null;
+}
+
 /** The sizes a grid starts with, after its options were validated. */
 export interface InitialSizing {
     readonly explicitRowHeight: number | null;
@@ -28,6 +42,8 @@ export interface InitialSizing {
     readonly density: GridDensity;
     readonly rowHeight: number;
     readonly bounds: Readonly<Required<RowHeightBounds>>;
+    /** Null on a grid without variable heights, full-width rows or detail. */
+    readonly features: Readonly<HeightFeatures> | null;
 }
 
 /** Narrow grid state and operations used by SizingCommands; the grid remains their owner. */
@@ -40,6 +56,7 @@ export interface SizingCommandsHost<T extends object> {
     readonly dom: GridOwner<T>['dom'];
     readonly frameCoordinator: GridOwner<T>['frameCoordinator'];
     readonly presentation: GridOwner<T>['presentation'];
+    readonly resetRowHeights: GridOwner<T>['resetRowHeights'];
     readonly rowHeightController: GridOwner<T>['rowHeightController'];
     readonly rowRenderer: GridOwner<T>['rowRenderer'];
     readonly scheduleRender: GridOwner<T>['scheduleRender'];
@@ -62,6 +79,7 @@ interface TopRowAnchor {
 export class SizingCommands<T extends object> {
     private readonly host: SizingCommandsHost<T>;
     private readonly bounds: Readonly<Required<RowHeightBounds>>;
+    private readonly features: Readonly<HeightFeatures> | null;
     private explicitRowHeight: number | null;
     private headerRowHeight: number | null;
     private density: GridDensity;
@@ -78,6 +96,7 @@ export class SizingCommands<T extends object> {
     constructor(host: SizingCommandsHost<T>, initial: Readonly<InitialSizing>) {
         this.host = host;
         this.bounds = initial.bounds;
+        this.features = initial.features;
         this.explicitRowHeight = initial.explicitRowHeight;
         this.headerRowHeight = initial.headerRowHeight;
         this.density = initial.density;
@@ -107,6 +126,7 @@ export class SizingCommands<T extends object> {
             assertPositiveNumber(change.rowHeight as number, 'rowHeight');
             // Checked before anything changes, so a rejected value leaves the grid as it was.
             assertHolderLimits(change.rowHeight as number);
+            this.assertInBounds(change.rowHeight as number);
         }
         if (
             setsHeader &&
@@ -213,13 +233,23 @@ export class SizingCommands<T extends object> {
             bounds: this.bounds,
         });
         assertHolderLimits(height);
-        // Grids with variable, full-width or detail rows keep the height they were built with.
-        if (height === this.rowHeight || this.host.rowHeightController) {
+        // An explicit height was checked when it was set. A token is used only within the bounds,
+        // but the density default may fall outside them: the height in use then stays, because a
+        // stylesheet or a density switch must not make the grid throw.
+        if (height === this.rowHeight || (explicit === null && !this.isInBounds(height))) {
             if (cssChanged) this.host.scheduleRender();
             return;
         }
 
         const pivot = this.host.commandPipeline.getPivotView() !== null;
+        if (this.host.rowHeightController) {
+            this.applyBodyRowHeight(height);
+            if (pivot) this.host.scheduleRender();
+            // Re-reads every height: rows without their own height take the new one, measured
+            // rows are measured again, and the height controller keeps the top row by its key.
+            else this.host.resetRowHeights();
+            return;
+        }
         const anchor = pivot ? null : this.captureTopRow();
         this.applyBodyRowHeight(height);
         if (pivot) {
@@ -236,8 +266,39 @@ export class SizingCommands<T extends object> {
         this.host.rowRenderer.setRowHeight(height);
         this.host.viewportModel.setRowHeight(height);
         this.rowHeight = height;
+        // Height controllers read the height through a getter; the pipeline keeps its own copy
+        // for pinned rows, pivot results and the client hierarchy's height input.
+        this.host.commandPipeline.setRowHeightEstimate(
+            height,
+            defaultFullWidthHeight(height, this.features?.fullWidthEstimate),
+        );
         // The stylesheets size rows from this property, so it always shows the height in use.
         this.host.dom.gridContainer.style.setProperty('--next-grid-row-height', `${height}px`);
+    }
+
+    /** The constructor's bounds check, for grids whose features depend on the row height. */
+    private assertInBounds(height: number): void {
+        const features = this.features;
+        if (!features) return;
+        assertRowHeightInBounds(
+            height,
+            {
+                variable: features.variable,
+                fullWidth: features.fullWidth,
+                fullWidthHeight: defaultFullWidthHeight(height, features.fullWidthEstimate),
+                detailHeight: features.detailHeight,
+            },
+            this.bounds,
+        );
+    }
+
+    private isInBounds(height: number): boolean {
+        try {
+            this.assertInBounds(height);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     private captureTopRow(): TopRowAnchor | null {

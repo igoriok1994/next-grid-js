@@ -496,6 +496,20 @@ export class Grid<T extends object> implements GridApi<T> {
             density: normalized.density,
             rowHeight: normalized.rowHeight,
             bounds: normalized.rowHeightBounds,
+            features:
+                normalized.variableRowHeights !== false ||
+                normalized.getFullWidth !== undefined ||
+                normalized.detail !== undefined
+                    ? {
+                          variable: normalized.variableRowHeights !== false,
+                          fullWidth: normalized.getFullWidth !== undefined,
+                          fullWidthEstimate: normalized.fullWidthEstimate,
+                          detailHeight:
+                              normalized.detail === undefined
+                                  ? null
+                                  : (normalized.detail.estimatedHeight ?? 200),
+                      }
+                    : null,
         });
         if (normalized.density === 'compact')
             this.dom.gridContainer.classList.add('next-grid-density-compact');
@@ -766,7 +780,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.rowHeightController = new GridRowHeightController(
                 createRowHeightOptions(
                     this.moduleHost,
-                    rowHeight,
+                    () => this.sizingCommands.getRowHeight(),
                     heightBounds,
                     variableHeights,
                     normalized,
@@ -2182,6 +2196,11 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             set rowHeightResetVersion(value: Grid<T>['rowHeightResetVersion']) {
                 grid.rowHeightResetVersion = value;
+            },
+            resetRowHeights(
+                addresses?: readonly import('../types/layout').RowHeightAddress[],
+            ): void {
+                return grid.resetRowHeights(addresses);
             },
             get rowPool(): Grid<T>['rowPool'] {
                 return grid.rowPool;
