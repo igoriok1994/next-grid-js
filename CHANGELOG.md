@@ -24,11 +24,11 @@ releases may change. Breaking changes list what to change in the application.
 
 ### Changed
 
-- Row height: when `rowHeight` is not set, the body row height comes from the
+- When `rowHeight` is not set, the body row height comes from the
   `--next-grid-row-height` token that the application's stylesheet sets for `.grid-container`,
-  read when the grid is created and again by `refreshStyles`, `setTheme` and `setDensity`. Without such a stylesheet rows keep 26px, or 22px with
-  `density: 'compact'`; a value that is not in pixels or is outside `rowHeightBounds` also
-  keeps them.
+  read when the grid is created and again by `refreshStyles`, `setTheme` and `setDensity`. A
+  missing or invalid token falls back to the density default (26px, or 22px with
+  `density: 'compact'`) when that default satisfies the required row-height bounds.
 
 ### Fixed
 

@@ -108,7 +108,6 @@ test('inputs changed before the first render reach the grid at creation', async 
     expect(created.before).toBeNull();
     expect(created.created).toBe(true);
     await expect(rowsShown(page)).toHaveCount(4);
-    // `rowHeight` is read at creation: it was set before it, so it applies without a warning.
     await expect(page.locator('#app .grid-row[data-row-index="0"]')).toHaveCSS('height', '40px');
 });
 
@@ -176,22 +175,22 @@ test('a construction-only input change warns once and keeps the grid', async ({ 
         const w = window as unknown as Record<string, unknown>;
         const grid = f.grid();
         const rowData = f.rows();
-        for (const height of [30, 34])
-            f.render({ columnDefs: w.columns, rowData, getRowId: w.getRowId, rowHeight: height });
+        for (const rowOverscan of [2, 6])
+            f.render({ columnDefs: w.columns, rowData, getRowId: w.getRowId, rowOverscan });
         // A new literal equal to the previous one is no change.
         for (let index = 0; index < 2; index++)
             f.render({
                 columnDefs: w.columns,
                 rowData,
                 getRowId: w.getRowId,
-                rowHeight: 34,
+                rowOverscan: 6,
                 rowSelection: { mode: 'multiple' },
             });
         return f.grid() === grid;
     });
     expect(same).toBe(true);
     await expect.poll(() => warnings.length).toBe(2);
-    expect(warnings[0]).toContain('next-grid-angular: "rowHeight"');
+    expect(warnings[0]).toContain('next-grid-angular: "rowOverscan"');
     expect(warnings[1]).toContain('"rowSelection"');
 });
 

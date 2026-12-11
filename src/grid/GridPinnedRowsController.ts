@@ -99,7 +99,7 @@ export class GridPinnedRowsController<T extends object> {
      * its geometry until the next prepared candidate, which rebuilds it with this height.
      */
     setRowHeight(height: number): void {
-        this.getSnapshot();
+        this.getSnapshot(); // Assert the controller is still active.
         this.rowHeight = height;
         this.supplied.setRowHeight(height);
     }

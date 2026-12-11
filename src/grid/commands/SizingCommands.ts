@@ -25,6 +25,7 @@ export interface SizingChange {
     readonly rowHeight?: number | null;
     readonly headerRowHeight?: number | null;
     readonly density?: GridDensity;
+    readonly theme?: GridTheme;
     /** Reads the row height token again although no stored value changed. */
     readonly reread: boolean;
 }
@@ -43,6 +44,7 @@ export interface InitialSizing {
     readonly explicitRowHeight: number | null;
     readonly headerRowHeight: number | null;
     readonly density: GridDensity;
+    readonly theme: GridTheme;
     readonly rowHeight: number;
     readonly bounds: Readonly<Required<RowHeightBounds>>;
     /** Null on a grid without variable heights, full-width rows or detail. */
@@ -51,7 +53,6 @@ export interface InitialSizing {
 
 /** Narrow grid state and operations used by SizingCommands; the grid remains their owner. */
 export interface SizingCommandsHost<T extends object> {
-    readonly api: GridOwner<T>;
     readonly assertActive: GridOwner<T>['assertActive'];
     readonly columnModel: GridOwner<T>['columnModel'];
     readonly commandPipeline: GridOwner<T>['commandPipeline'];
@@ -88,6 +89,7 @@ export class SizingCommands<T extends object> {
     private explicitRowHeight: number | null;
     private headerRowHeight: number | null;
     private density: GridDensity;
+    private theme: GridTheme;
     private rowHeight: number;
     /**
      * The stored values changed while the grid was busy, or an explicit height while the
@@ -108,6 +110,7 @@ export class SizingCommands<T extends object> {
         explicit: number | null;
         header: number | null;
         density: GridDensity;
+        theme: GridTheme;
     }>;
 
     constructor(host: SizingCommandsHost<T>, initial: Readonly<InitialSizing>) {
@@ -117,12 +120,10 @@ export class SizingCommands<T extends object> {
         this.explicitRowHeight = initial.explicitRowHeight;
         this.headerRowHeight = initial.headerRowHeight;
         this.density = initial.density;
+        this.theme = initial.theme;
         this.rowHeight = initial.rowHeight;
-        this.settled = {
-            explicit: initial.explicitRowHeight,
-            header: initial.headerRowHeight,
-            density: initial.density,
-        };
+        this.settled = this.captureSettings();
+        this.applyThemeClass(this.theme);
     }
 
     /** The resolved body row height in use. */
@@ -137,6 +138,10 @@ export class SizingCommands<T extends object> {
 
     getDensity(): GridDensity {
         return this.density;
+    }
+
+    getTheme(): GridTheme {
+        return this.theme;
     }
 
     apply(change: Readonly<SizingChange>): void {
@@ -166,16 +171,20 @@ export class SizingCommands<T extends object> {
             ? (change.headerRowHeight as number | null)
             : this.headerRowHeight;
         const density = setsDensity ? change.density! : this.density;
+        const theme = change.theme ?? this.theme;
         const densityChanged = density !== this.density;
         const headerChanged = header !== this.headerRowHeight;
+        const themeChanged = theme !== this.theme;
         const explicitChanged = explicit !== this.explicitRowHeight;
-        if (!densityChanged && !headerChanged && !explicitChanged && !change.reread) return;
+        const cssChanged = densityChanged || headerChanged || themeChanged;
+        if (!cssChanged && !explicitChanged && !change.reread) return;
 
         this.explicitRowHeight = explicit;
         this.headerRowHeight = header;
         this.density = density;
         if (densityChanged) this.applyDensityClass(density);
         if (headerChanged) this.applyHeaderProperty(header);
+        if (themeChanged) this.updateTheme(theme);
         // A busy grid (an event dispatch, a menu provider, a server pivot restore) cannot lay out
         // now; the stored values above are the pending change, so the newest call wins and the
         // next frame in which the grid is free lays out once.
@@ -185,18 +194,20 @@ export class SizingCommands<T extends object> {
             return;
         }
         // Header, density padding and colors are measured from the DOM in the next frame.
-        this.layout(densityChanged || headerChanged || change.reread);
+        this.layout(cssChanged || change.reread);
     }
 
     /**
      * Runs at the start of a frame: lays out a change deferred while the grid was busy, or reads
      * the token a detached container could not give once the container is connected again.
+     * Returns whether a callback deferred another change during this layout.
      */
-    flushPending(): void {
-        if (!this.layoutPending && !this.tokenPending) return;
+    flushPending(): boolean {
+        if (!this.layoutPending && !this.tokenPending) return false;
         if (!this.host.container.isConnected || !this.host.commandPipeline.isMutationAllowed())
-            return;
+            return false;
         this.layout(false);
+        return this.layoutPending;
     }
 
     /** Subscribes to the system colour scheme while the theme is `auto`, and only then. */
@@ -226,7 +237,8 @@ export class SizingCommands<T extends object> {
 
     /** Resolves the body row height from the stored values and gives it to every holder. */
     private layout(cssChanged: boolean): void {
-        const explicit = this.explicitRowHeight;
+        const settings = this.captureSettings();
+        const { explicit, density, theme } = settings;
         // A detached container has neither computed styles for the token nor a size to measure
         // the presentation with: the height in use stays until the container is connected again.
         if (!this.host.container.isConnected) {
@@ -238,37 +250,30 @@ export class SizingCommands<T extends object> {
         }
         this.layoutPending = false;
         this.tokenPending = false;
-        const token =
-            explicit === null
-                ? readRowHeightToken(this.host.container, this.density, this.host.api.getTheme())
-                : null;
-        const height = resolveRowHeight({
-            explicit,
-            token,
-            density: this.density,
-            bounds: this.bounds,
-        });
-        assertHolderLimits(height);
-        // An explicit height was checked when it was set. A token is used only within the bounds,
-        // but the density default may fall outside them: the height in use then stays, because a
-        // stylesheet or a density switch must not make the grid throw.
-        if (height === this.rowHeight || (explicit === null && !this.isInBounds(height))) {
-            this.settle();
-            if (cssChanged) this.host.scheduleRender();
-            return;
-        }
-
         const previous = this.rowHeight;
         try {
-            this.relayout(height);
-            this.pivotBefore = null;
+            const token =
+                explicit === null ? readRowHeightToken(this.host.container, density, theme) : null;
+            const height = resolveRowHeight({
+                explicit,
+                token,
+                density,
+                bounds: this.bounds,
+            });
+            assertHolderLimits(height);
+            // A density default outside the bounds leaves the current height in use.
+            if (height === previous || (explicit === null && !this.isInBounds(height))) {
+                if (cssChanged) this.host.scheduleRender();
+            } else {
+                this.relayout(height);
+                this.pivotBefore = null;
+            }
         } catch (error) {
-            // A failed layout (a height callback that throws, for example) leaves the grid as it
-            // was before the call, so the caller can call again once the cause is gone.
-            this.rollBack(previous);
+            this.rollBack(previous, settings);
             throw error;
         }
-        this.settle();
+        // A height callback may have changed the pending settings while this layout ran.
+        this.settled = settings;
     }
 
     /** Gives the holders the new height and lays the rows out again. */
@@ -343,16 +348,17 @@ export class SizingCommands<T extends object> {
         }
     }
 
-    private settle(): void {
-        this.settled = {
+    private captureSettings(): typeof this.settled {
+        return {
             explicit: this.explicitRowHeight,
             header: this.headerRowHeight,
             density: this.density,
+            theme: this.theme,
         };
     }
 
-    /** Returns the holders, the stored values and the CSS to the last completed layout. */
-    private rollBack(height: number): void {
+    /** Restores the last completed layout while retaining changes queued by a callback. */
+    private rollBack(height: number, attempted: typeof this.settled): void {
         const settled = this.settled;
         const pivot = this.pivotBefore;
         this.pivotBefore = null;
@@ -372,12 +378,31 @@ export class SizingCommands<T extends object> {
                 pivot.view.setPreparedGeometry(pivot.geometry);
             }
         }
-        if (settled.density !== this.density) this.applyDensityClass(settled.density);
-        if (settled.header !== this.headerRowHeight) this.applyHeaderProperty(settled.header);
-        this.explicitRowHeight = settled.explicit;
-        this.headerRowHeight = settled.header;
-        this.density = settled.density;
+        if (this.density === attempted.density && this.density !== settled.density) {
+            this.density = settled.density;
+            this.applyDensityClass(this.density);
+        }
+        if (this.headerRowHeight === attempted.header && this.headerRowHeight !== settled.header) {
+            this.headerRowHeight = settled.header;
+            this.applyHeaderProperty(this.headerRowHeight);
+        }
+        if (this.theme === attempted.theme && this.theme !== settled.theme)
+            this.updateTheme(settled.theme);
+        if (this.explicitRowHeight === attempted.explicit)
+            this.explicitRowHeight = settled.explicit;
         this.host.scheduleRender();
+    }
+
+    private updateTheme(theme: GridTheme): void {
+        this.theme = theme;
+        this.applyThemeClass(theme);
+        this.followTheme(theme);
+    }
+
+    private applyThemeClass(theme: GridTheme): void {
+        const classes = this.host.dom.gridContainer.classList;
+        classes.toggle('next-grid-theme-light', theme === 'light');
+        classes.toggle('next-grid-theme-dark', theme === 'dark');
     }
 
     private applyDensityClass(density: GridDensity): void {

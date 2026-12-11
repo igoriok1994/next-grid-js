@@ -35,16 +35,18 @@ new Grid({ container, columnDefs, rowData, density: 'compact' });
 | Footer gap        | 8px       | 6px       |
 | Menu item padding | 6px 8px   | 4px 8px   |
 
-Change the density on a live grid with `grid.setDensity('compact')`; `getDensity()` returns it.
-Sizes that the grid
-virtualizes come from options, so the DOM and the scroll geometry always agree:
+Change the density on a live grid with `grid.setDensity('compact')`. Read the current density
+with `getDensity()`. Sizes that the grid virtualizes come from options, so the DOM and the scroll
+geometry always agree.
 
 - the body row height: `rowHeight`, otherwise the `--next-grid-row-height` token set for
   `.grid-container` in the application's stylesheet (a pixel value, read when the grid is
-  created and again by `setRowHeight(null)`, `setDensity`, `setTheme` and `refreshStyles()`; the
-  container must be attached to the document at that moment, otherwise the default is used),
-  otherwise the density. Heights for single rows, such as `variableRowHeights`, detail
-  and full-width rows, still win for their rows;
+  created and again by `setRowHeight(null)`, `setDensity`, `setTheme` and `refreshStyles()`),
+  otherwise the density default. A grid created in a detached container without an explicit
+  row height starts with the density default. If a runtime change needs the token while the
+  container is detached, the grid keeps its current row height and reads the token after
+  reconnection. Heights for single rows, such as `variableRowHeights`, detail and full-width
+  rows, still win for their rows.
 - one header row: `headerRowHeight`, otherwise the `--next-grid-header-row-height` token set for
   `.grid-container` in the application's stylesheet, otherwise the density. Grouped column
   headers stack one such row per level.

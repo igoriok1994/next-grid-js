@@ -42,11 +42,13 @@ The nearest look ancestor decides, up to three levels of nesting. When several t
 loaded, the last one loaded styles the grids that are outside any look element. To make the page
 look independent of the load order, put `next-grid-look-<name>` on `<html>`.
 
-The body row height comes from the `--next-grid-row-height` token when a grid is created, and
-again on `refreshStyles()`, `setTheme()` and `setDensity()`. The grid's container must be attached
-to the document when it is read, otherwise the default row height is used. To switch looks at
-runtime, change the `next-grid-look-*` class and call `grid.refreshStyles()` on each grid (an
-explicit `rowHeight` always wins). Header height, fonts, padding and colors follow the CSS live.
+The grid reads the `--next-grid-row-height` token when it is created and again on
+`refreshStyles()`, `setTheme()` and `setDensity()`. An explicit `rowHeight` takes precedence.
+A grid created in a detached container without an explicit row height starts with the density
+default. If a runtime change needs the token while the container is detached, the grid keeps
+its current row height and reads the token after reconnection. To switch looks at runtime,
+change the `next-grid-look-*` class and call `grid.refreshStyles()` on each grid. Header height,
+fonts, padding and colors follow the CSS live.
 
 ## Color scheme and density
 

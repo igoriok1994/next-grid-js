@@ -30,6 +30,7 @@ export interface SizingScenario {
     headerRowHeight?: number;
     density?: GridDensity;
     theme?: GridTheme;
+    trackFrames?: boolean;
     /** Puts both columns under one group, so the header has two rows. */
     grouped?: boolean;
     /** Variable row heights; `even` gives rows with an even id 60 px and leaves the rest. */
@@ -61,8 +62,8 @@ export interface SizingScenario {
     remote?: 'infinite' | 'hierarchy';
 }
 
-/** Set to make the next `getHeight` call throw once. */
-let failNextHeight = false;
+let nextHeightCall: (() => void) | undefined;
+let renderedFrames = 0;
 
 const grids = new Map<string, Grid<SizingRow>>();
 
@@ -221,15 +222,23 @@ function create(scenario: SizingScenario = {}): Grid<SizingRow> {
         headerRowHeight: scenario.headerRowHeight,
         density: scenario.density,
         theme: scenario.theme,
+        ...(scenario.trackFrames
+            ? {
+                  diagnostics: {
+                      onFrame: (): void => {
+                          renderedFrames++;
+                      },
+                  },
+              }
+            : {}),
         ...(scenario.rowHeightBounds ? { rowHeightBounds: scenario.rowHeightBounds } : {}),
         ...(scenario.variable === 'even'
             ? {
                   variableRowHeights: {
                       getHeight: (params): number | undefined => {
-                          if (failNextHeight) {
-                              failNextHeight = false;
-                              throw new Error('height callback failed');
-                          }
+                          const callback = nextHeightCall;
+                          nextHeightCall = undefined;
+                          callback?.();
                           return (params.kind === 'data' || params.kind === 'pinned') &&
                               params.data.id % 2 === 0
                               ? 60
@@ -287,7 +296,21 @@ function get(target: 'main' | 'second' = 'main'): Grid<SizingRow> {
 }
 
 function failNextHeightCall(): void {
-    failNextHeight = true;
+    onNextHeightCall(() => {
+        throw new Error('height callback failed');
+    });
+}
+
+function onNextHeightCall(callback: () => void): void {
+    nextHeightCall = callback;
+}
+
+function getRenderedFrames(): number {
+    return renderedFrames;
+}
+
+function getRowHeightResetVersion(): number {
+    return Reflect.get(get(), 'rowHeightResetVersion') as number;
 }
 
 /** Replaces the rows of a grid with fresh rows of the same shape. */
@@ -324,6 +347,9 @@ const harness = {
     get,
     failNextHeightCall,
     failNextFocusReconcile,
+    onNextHeightCall,
+    getRenderedFrames,
+    getRowHeightResetVersion,
     replaceRows,
     getRemoteRequests,
     replaceDatasource,

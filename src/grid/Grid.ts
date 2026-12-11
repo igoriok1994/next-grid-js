@@ -260,8 +260,6 @@ export class Grid<T extends object> implements GridApi<T> {
     private clipboardController: GridClipboardApi | null = null;
     /** Installed modules, defaults of the constructor first; fixed at construction. */
     private readonly modules: readonly GridModuleInstance<T>[];
-    /** The `theme` option; `auto` sets no theme class. */
-    private theme: GridTheme;
     /** UI and ARIA texts, resolved from `localeText` at construction. */
     private readonly text: GridText;
     private readonly bodyMenuModules: readonly GridBodyMenuContribution[];
@@ -488,12 +486,11 @@ export class Grid<T extends object> implements GridApi<T> {
             this.container,
             normalized.getFullWidth !== undefined || normalized.detail !== undefined,
         );
-        this.theme = normalized.theme;
-        this.applyThemeClass();
         this.sizingCommands = new SizingCommands<T>(this.moduleHost, {
             explicitRowHeight: options.rowHeight ?? null,
             headerRowHeight: normalized.headerRowHeight,
             density: normalized.density,
+            theme: normalized.theme,
             rowHeight: normalized.rowHeight,
             bounds: normalized.rowHeightBounds,
             features:
@@ -897,7 +894,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.destroy();
             throw error;
         }
-        this.sizingCommands.followTheme(this.theme);
+        this.sizingCommands.followTheme(this.sizingCommands.getTheme());
         this.scheduleRender();
     }
 
@@ -1016,15 +1013,19 @@ export class Grid<T extends object> implements GridApi<T> {
     private scheduleRender(): void {
         if (this.destroyed || this.rafId !== null) return;
         this.rafId = this.container.ownerDocument.defaultView!.requestAnimationFrame((time) => {
-            // A sizing change deferred while the grid was busy or detached is laid out first.
-            // The frame still counts as scheduled, so the render it asks for is this one.
+            let sizingNeedsFrame = false;
+            // Successful deferred layouts reuse this frame. If one fails, queue the repair
+            // after clearing the pending frame so calls from the rollback are not lost.
             try {
-                this.sizingCommands.flushPending();
+                try {
+                    sizingNeedsFrame = this.sizingCommands.flushPending();
+                } finally {
+                    this.rafId = null;
+                }
             } catch (error) {
-                this.rafId = null;
+                this.scheduleRender();
                 if (!(error instanceof GridValueError)) throw error;
             }
-            this.rafId = null;
             try {
                 this.pinnedInput.advance(time);
                 this.frameCoordinator.renderFrame(time);
@@ -1032,7 +1033,11 @@ export class Grid<T extends object> implements GridApi<T> {
                 // Value errors have already been delivered through the public error event.
                 if (!(error instanceof GridValueError)) throw error;
             }
-            if (this.pinnedInput.isActive() || this.selectionController?.needsFrame())
+            if (
+                sizingNeedsFrame ||
+                this.pinnedInput.isActive() ||
+                this.selectionController?.needsFrame()
+            )
                 this.scheduleRender();
         });
     }
@@ -1262,19 +1267,12 @@ export class Grid<T extends object> implements GridApi<T> {
 
     getTheme(): GridTheme {
         this.assertActive();
-        return this.theme;
+        return this.sizingCommands.getTheme();
     }
 
     setTheme(theme: GridTheme): void {
         this.assertActive();
-        const next = normalizeTheme(theme);
-        if (next === this.theme) return;
-        this.theme = next;
-        this.applyThemeClass();
-        this.sizingCommands.followTheme(next);
-        // A theme can scope the row height token to its scheme; the frame refreshes the colors.
-        // While the grid is busy the theme switches now and the row height on the next frame.
-        this.sizingCommands.apply({ reread: true });
+        this.sizingCommands.apply({ theme: normalizeTheme(theme), reread: false });
     }
 
     setRowHeight(height: number | null): void {
@@ -1310,12 +1308,6 @@ export class Grid<T extends object> implements GridApi<T> {
     refreshStyles(): void {
         this.assertActive();
         this.sizingCommands.apply({ reread: true });
-    }
-
-    private applyThemeClass(): void {
-        const classes = this.dom.gridContainer.classList;
-        classes.toggle('next-grid-theme-light', this.theme === 'light');
-        classes.toggle('next-grid-theme-dark', this.theme === 'dark');
     }
 
     fillCells(

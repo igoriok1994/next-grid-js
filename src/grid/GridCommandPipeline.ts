@@ -1995,6 +1995,7 @@ export class GridCommandPipeline<T extends object> {
         );
     }
 
+    // Keep the busy-state checks in isMutationAllowed aligned with this guard.
     assertCanMutate(preserveRestore = false): void {
         if (this.destroyed) throw new Error('Cannot use a destroyed grid');
         this.hooks.assertActive?.();

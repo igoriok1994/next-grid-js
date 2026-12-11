@@ -92,16 +92,23 @@ test('a taller row near the end keeps the top row beyond the old canvas', async 
 
 test('deep scroll near the physical cap keeps the top row', async ({ page }) => {
     await open(page, { rows: 1_000_000 });
-    await page.evaluate(() =>
-        window.sizingHarness.get().ensureRowVisible({ displayIndex: 900_000 }, 'start'),
-    );
+    await page.evaluate(() => {
+        window.sizingHarness.get().ensureRowVisible({ displayIndex: 900_000 }, 'start');
+        // Native scroll rounding at the physical cap can land on either side of a row edge.
+        // Move inside the row so the anchor is unambiguous in every browser.
+        document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop += 5;
+    });
     await frames(page);
-    expect((await topRow(page)).index).toBe(900_000);
+    const before = await topRow(page);
+    expect(before.index).toBe(900_000);
+    expect(before.offset).toBeLessThan(-2);
     await page.evaluate(() => window.sizingHarness.get().setRowHeight(18));
     await frames(page);
     const top = await topRow(page);
-    expect(top.index).toBe(900_000);
+    expect(top.index).toBe(before.index);
     expect(top.height).toBe(18);
+    const expectedOffset = (before.offset / before.height) * top.height;
+    expect(Math.abs(top.offset - expectedOffset)).toBeLessThanOrEqual(2);
 });
 
 test('setRowHeight(null) returns to the token, then the default', async ({ page }) => {
@@ -148,6 +155,31 @@ test('PageDown moves by the new height', async ({ page }) => {
     const created = await pageDown('second');
     expect(created).toBeGreaterThan(0);
     expect(changed).toBe(created);
+});
+
+test('a pinned column forwards line-mode wheel input using the new height', async ({ page }) => {
+    await open(page, { rows: 1_000 });
+    await page.evaluate(() => {
+        const grid = window.sizingHarness.get();
+        grid.setColumnPinned('id', 'start');
+        grid.setRowHeight(40);
+    });
+    await frames(page);
+
+    const pinnedCell = page.locator(
+        '#main .grid-body-pinned-left .grid-row[data-row-index="0"] .grid-cell[data-column-id="id"]',
+    );
+    const prevented = await pinnedCell.evaluate((cell) => {
+        const event = new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            deltaY: 2,
+            deltaMode: WheelEvent.DOM_DELTA_LINE,
+        });
+        return !cell.dispatchEvent(event);
+    });
+    expect(prevented).toBe(true);
+    await expect.poll(() => topRow(page)).toEqual({ index: 2, offset: 0, height: 40 });
 });
 
 test('header height set and cleared', async ({ page }) => {
@@ -214,6 +246,35 @@ test('setTheme re-reads tokens', async ({ page }) => {
     expect(await rowHeight(page)).toBe(32);
 });
 
+test('a failed theme change restores the previous theme and height', async ({ page }) => {
+    await open(
+        page,
+        { theme: 'light', variable: 'even' },
+        '.grid-container.next-grid-theme-dark { --next-grid-row-height: 32px; }',
+    );
+    const failure = await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        harness.failNextHeightCall();
+        try {
+            grid.setTheme('dark');
+        } catch (error) {
+            return { message: (error as Error).message, theme: grid.getTheme() };
+        }
+        return null;
+    });
+    expect(failure).toEqual({ message: 'height callback failed', theme: 'light' });
+    const root = page.locator('#main .grid-container');
+    await expect(root).toHaveClass(/next-grid-theme-light/);
+    await expect(root).not.toHaveClass(/next-grid-theme-dark/);
+    await frames(page);
+    expect((await renderedHeights(page))[1]).toBe(26);
+
+    await page.evaluate(() => window.sizingHarness.get().setTheme('dark'));
+    await frames(page);
+    expect((await renderedHeights(page))[1]).toBe(32);
+});
+
 test('setTheme inside an event listener switches the theme without throwing', async ({ page }) => {
     await open(page, { theme: 'light' });
     const result = await page.evaluate(() => {
@@ -237,10 +298,11 @@ test('setTheme inside an event listener switches the theme without throwing', as
 });
 
 test('same value is a no-op', async ({ page }) => {
-    await open(page);
-    await frames(page);
-    const scheduled = await page.evaluate(() => {
-        const grid = window.sizingHarness.get();
+    await open(page, { variable: 'even' });
+    const work = await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        const before = harness.getRowHeightResetVersion();
         const original = window.requestAnimationFrame;
         let count = 0;
         window.requestAnimationFrame = (callback): number => {
@@ -254,9 +316,9 @@ test('same value is a no-op', async ({ page }) => {
         } finally {
             window.requestAnimationFrame = original;
         }
-        return count;
+        return { frames: count, heightResets: harness.getRowHeightResetVersion() - before };
     });
-    expect(scheduled).toBe(0);
+    expect(work).toEqual({ frames: 0, heightResets: 0 });
 });
 
 test('editor survives a change', async ({ page }) => {
@@ -385,6 +447,143 @@ test('setter inside an event handler applies next frame', async ({ page }) => {
     expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(40);
 });
 
+test('a deferred row height failure still renders a frame at the previous height', async ({
+    page,
+}) => {
+    await open(page, { rows: 1_000, variable: 'even', trackFrames: true });
+    const pageError = page.waitForEvent('pageerror');
+    const before = await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        const rendered = harness.getRenderedFrames();
+        const defer = (): void => {
+            grid.removeEventListener('focusChanged', defer);
+            harness.failNextHeightCall();
+            grid.setRowHeight(40);
+        };
+        grid.addEventListener('focusChanged', defer);
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'id' });
+        return { rendered, height: grid.getRowHeight() };
+    });
+    expect(before.height).toBe(26);
+    expect((await pageError).message).toContain('height callback failed');
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.getRenderedFrames())).toBeGreaterThan(
+        before.rendered,
+    );
+    const heights = await renderedHeights(page);
+    expect(heights[0]).toBe(60);
+    expect(heights[1]).toBe(26);
+
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    expect((await renderedHeights(page))[1]).toBe(40);
+});
+
+test('a failed deferred theme change restores automatic color scheme tracking', async ({
+    page,
+}) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await open(
+        page,
+        { theme: 'auto', variable: 'even' },
+        `.grid-container.next-grid-theme-dark { --next-grid-row-height: 32px; }
+        @media (prefers-color-scheme: dark) {
+            .grid-container:not(.next-grid-theme-dark) { --next-grid-row-height: 36px; }
+        }`,
+    );
+    const pageError = page.waitForEvent('pageerror');
+    const deferredTheme = await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        const defer = (): void => {
+            grid.removeEventListener('focusChanged', defer);
+            harness.failNextHeightCall();
+            grid.setTheme('dark');
+        };
+        grid.addEventListener('focusChanged', defer);
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'id' });
+        return grid.getTheme();
+    });
+    expect(deferredTheme).toBe('dark');
+    expect((await pageError).message).toContain('height callback failed');
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getTheme())).toBe('auto');
+    await expect(page.locator('#main .grid-container')).not.toHaveClass(/next-grid-theme-dark/);
+    expect((await renderedHeights(page))[1]).toBe(26);
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(async () => (await renderedHeights(page))[1]).toBe(36);
+});
+
+test('a failed theme queued by a height callback restores the theme of the completed layout', async ({
+    page,
+}) => {
+    await open(
+        page,
+        { theme: 'light', variable: 'even' },
+        '.grid-container.next-grid-theme-dark { --next-grid-row-height: 32px; }',
+    );
+    const pageError = page.waitForEvent('pageerror');
+    await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        const defer = (): void => {
+            grid.removeEventListener('focusChanged', defer);
+            harness.onNextHeightCall(() => {
+                grid.setTheme('dark');
+                requestAnimationFrame(() => harness.failNextHeightCall());
+            });
+            grid.setDensity('compact');
+        };
+        grid.addEventListener('focusChanged', defer);
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'id' });
+    });
+    expect((await pageError).message).toContain('height callback failed');
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getTheme())).toBe('light');
+    const root = page.locator('#main .grid-container');
+    await expect(root).toHaveClass(/next-grid-theme-light/);
+    await expect(root).toHaveClass(/next-grid-density-compact/);
+    expect((await renderedHeights(page))[1]).toBe(22);
+});
+
+test('a theme queued by a failing height callback is applied on the next frame', async ({
+    page,
+}) => {
+    await open(
+        page,
+        { theme: 'light', variable: 'even' },
+        '.grid-container.next-grid-theme-dark { --next-grid-row-height: 32px; }',
+    );
+    const failure = await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        harness.onNextHeightCall(() => {
+            grid.setTheme('dark');
+            throw new Error('height callback failed after changing theme');
+        });
+        try {
+            grid.setDensity('compact');
+        } catch (error) {
+            return {
+                message: (error as Error).message,
+                density: grid.getDensity(),
+                height: grid.getRowHeight(),
+            };
+        }
+        return null;
+    });
+    expect(failure).toEqual({
+        message: 'height callback failed after changing theme',
+        density: 'default',
+        height: 26,
+    });
+    await frames(page);
+    await expect(page.locator('#main .grid-container')).toHaveClass(/next-grid-theme-dark/);
+    expect((await renderedHeights(page))[1]).toBe(32);
+});
+
 test('two density calls in one frame', async ({ page }) => {
     await open(page);
     // Counts the frames the grid asks for, and runs the calls both directly and while busy.
@@ -410,23 +609,24 @@ test('two density calls in one frame', async ({ page }) => {
 
     const busy = await page.evaluate(() => {
         const grid = window.sizingHarness.get();
-        const heights: number[] = [];
-        let message: string | null = 'listener not called';
+        const root = document.querySelector('#main .grid-container')!;
+        const snapshots: { height: number; compact: boolean }[] = [];
         grid.addEventListener('sortChanged', () => {
-            try {
-                grid.setDensity('compact');
-                heights.push(grid.getRowHeight());
-                grid.setDensity('default');
-                heights.push(grid.getRowHeight());
-                message = null;
-            } catch (cause) {
-                message = (cause as Error).message;
+            for (const density of ['compact', 'default'] as const) {
+                grid.setDensity(density);
+                snapshots.push({
+                    height: grid.getRowHeight(),
+                    compact: root.classList.contains('next-grid-density-compact'),
+                });
             }
         });
         grid.setSortModel([{ colId: 'name', direction: 'desc' }]);
-        return { message, heights, density: grid.getDensity() };
+        return snapshots;
     });
-    expect(busy).toEqual({ message: null, heights: [26, 26], density: 'default' });
+    expect(busy).toEqual([
+        { height: 26, compact: true },
+        { height: 26, compact: false },
+    ]);
     await frames(page);
     expect(await rowHeight(page)).toBe(26);
     await expect(page.locator('#main .grid-container')).not.toHaveClass(

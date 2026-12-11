@@ -304,20 +304,20 @@ for (const framework of ADAPTERS) {
                 const driver = f.drivers[framework]!;
                 const w = window as unknown as Record<string, unknown>;
                 const grid = driver.grid();
-                for (const rowHeight of [30, 34, 34])
+                for (const rowOverscan of [2, 6, 6])
                     await driver.update({
                         ...(w.props as object),
                         // An inline callback and an equal literal are no change.
                         getRowId: (row: { id: string }): string => row.id,
                         rowSelection: undefined,
                         cellSelection: { mode: 'range' },
-                        rowHeight,
+                        rowOverscan,
                     });
                 return driver.grid() === grid;
             }, framework);
             expect(same).toBe(true);
             await expect.poll(() => warnings.length).toBe(2);
-            expect(warnings.some((text) => text.includes('"rowHeight"'))).toBe(true);
+            expect(warnings.some((text) => text.includes('"rowOverscan"'))).toBe(true);
             expect(warnings.some((text) => text.includes('"cellSelection"'))).toBe(true);
         });
 
