@@ -381,6 +381,9 @@ test('forced colors keep focus and selection', async ({ page }) => {
         options: { selectRows: true },
     });
     await page.locator(BODY_CELL).click();
+    // Focus and selection classes arrive with the next frame, which a busy runner can delay.
+    await expect(page.locator('.grid-cell.grid-focus-active')).toHaveCount(1);
+    await expect(page.locator('.grid-row.grid-row-selected .grid-cell').first()).toBeVisible();
     const result = await page.evaluate(() => {
         const focused = document.querySelector('.grid-cell.grid-focus-active')!;
         const selected = document.querySelector('.grid-row.grid-row-selected .grid-cell')!;
