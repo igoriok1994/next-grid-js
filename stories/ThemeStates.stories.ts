@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { Grid } from '../src';
 import type { ColumnDef, GridDensity, GridTheme, RemoteRowsResult } from '../src';
+import { createGridTheme } from '../src/themes';
+import { THEME_PRESETS } from '../src/themes/presets';
 import { ru } from '../src/locale/ru';
 import { createStoryGrid, registerStoryCleanup } from './lifecycle';
 import { badge, choices, numberEditor, numeric } from './showcase/common';
@@ -187,57 +189,92 @@ function render(direction: 'ltr' | 'rtl'): HTMLElement {
 export const InteractionStates: Story = { render: (): HTMLElement => render('ltr') };
 export const RtlInteractionStates: Story = { render: (): HTMLElement => render('rtl') };
 
+/** A toolbar select with a visible label; returns the select. */
+function toolbarSelect(
+    toolbar: HTMLElement,
+    label: string,
+    values: readonly string[],
+): HTMLSelectElement {
+    const wrapper = document.createElement('label');
+    wrapper.append(`${label} `);
+    const element = document.createElement('select');
+    for (const value of values) element.add(new Option(value, value));
+    wrapper.append(element);
+    toolbar.append(wrapper);
+    return element;
+}
+
+/** A line under the grid that shows the sizes the grid uses. */
+type SizeSource = Pick<
+    Grid<object>,
+    'getRowHeight' | 'getHeaderRowHeight' | 'getDensity' | 'getTheme'
+>;
+function sizeReadout(shell: HTMLElement): (grid: SizeSource | null) => void {
+    const line = document.createElement('p');
+    line.setAttribute('aria-live', 'polite');
+    line.style.cssText = 'font: 12px/1.4 system-ui, sans-serif; margin: 8px 0 0';
+    shell.append(line);
+    return (grid): void => {
+        if (!grid) return;
+        line.textContent = `Row height ${grid.getRowHeight()}px · header ${
+            grid.getHeaderRowHeight() ?? 'from stylesheet'
+        } · density ${grid.getDensity()} · color scheme ${grid.getTheme()}`;
+    };
+}
+
+const SIZE_ROWS = Array.from({ length: 200 }, (_, i) => ({
+    id: String(i + 1),
+    region: ['North', 'South', 'East'][i % 3],
+    product: `Product ${i + 1}`,
+    quantity: (i * 37) % 101,
+}));
+type SizeRow = (typeof SIZE_ROWS)[number];
+const SIZE_COLUMNS: ColumnDef<SizeRow>[] = [
+    { key: 'region', name: 'Region', width: 120, pinned: 'start' },
+    { key: 'product', name: 'Product', width: 220, isSortable: true },
+    { key: 'quantity', name: 'Quantity', cellDataType: 'number', isSortable: true },
+];
+const heightValue = (value: string): number | null => (value === 'auto' ? null : Number(value));
+
 /**
- * Theme (switched live with `setTheme`), density, direction and locale texts (all three set at
- * construction).
+ * Color scheme, density, row height and header height change on the live grid: the top row,
+ * selection and the cell range stay. Direction and locale texts are set at construction, so
+ * changing them creates the grid again.
  */
 function renderThemeAndDensity(): HTMLElement {
     const shell = document.createElement('div');
     shell.className = 'next-grid-showcase-story';
     const toolbar = document.createElement('div');
     toolbar.className = 'next-grid-story-toolbar';
-    const select = (label: string, values: readonly string[]): HTMLSelectElement => {
-        const element = document.createElement('select');
-        element.setAttribute('aria-label', label);
-        for (const value of values) element.add(new Option(value, value));
-        toolbar.append(element);
-        return element;
-    };
-    const theme = select('Theme', ['auto', 'light', 'dark']);
-    const density = select('Density', ['default', 'compact']);
-    const direction = select('Direction', ['ltr', 'rtl']);
-    const locale = select('Locale', ['en', 'ru']);
+    const theme = toolbarSelect(toolbar, 'Color scheme', ['auto', 'light', 'dark']);
+    const density = toolbarSelect(toolbar, 'Density', ['default', 'compact']);
+    const rowHeight = toolbarSelect(toolbar, 'Row height', ['auto', '24', '32', '40']);
+    const headerHeight = toolbarSelect(toolbar, 'Header height', ['auto', '30', '40']);
+    const direction = toolbarSelect(toolbar, 'Direction (recreates)', ['ltr', 'rtl']);
+    const locale = toolbarSelect(toolbar, 'Locale (recreates)', ['en', 'ru']);
     const host = document.createElement('div');
     host.style.cssText = 'width: 760px; height: 420px';
     shell.append(toolbar, host);
-    const rows = Array.from({ length: 200 }, (_, i) => ({
-        id: String(i + 1),
-        region: ['North', 'South', 'East'][i % 3],
-        product: `Product ${i + 1}`,
-        quantity: (i * 37) % 101,
-    }));
-    type Row = (typeof rows)[number];
-    let grid: Grid<Row> | null = null;
+    const show = sizeReadout(shell);
+    let grid: Grid<SizeRow> | null = null;
     // Remounts happen after the story render, so the story owns the current grid itself.
     registerStoryCleanup(() => grid?.destroy());
     const mount = (): void => {
         grid?.destroy();
-        grid = new Grid<Row>({
+        grid = new Grid<SizeRow>({
             container: host,
             ariaLabel: 'Theme and density',
             theme: theme.value as GridTheme,
             density: density.value as GridDensity,
+            rowHeight: heightValue(rowHeight.value) ?? undefined,
+            headerRowHeight: heightValue(headerHeight.value) ?? undefined,
             direction: direction.value as 'ltr' | 'rtl',
             localeText: locale.value === 'ru' ? ru : undefined,
-            rowData: rows,
+            rowData: SIZE_ROWS,
             getRowId: (row): string => row.id,
             rowSelection: { mode: 'multiple', showCheckbox: true },
             cellSelection: { mode: 'range' },
-            columnDefs: [
-                { key: 'region', name: 'Region', width: 120, pinned: 'start' },
-                { key: 'product', name: 'Product', width: 220, isSortable: true },
-                { key: 'quantity', name: 'Quantity', cellDataType: 'number', isSortable: true },
-            ],
+            columnDefs: SIZE_COLUMNS,
             columnGroups: [{ groupId: 'item', name: 'Item', children: ['product', 'quantity'] }],
             initialState: { version: 1, pagination: { enabled: true, page: 0, pageSize: 50 } },
         });
@@ -245,13 +282,145 @@ function renderThemeAndDensity(): HTMLElement {
             { row: { displayIndex: 2 }, colId: 'product' },
             { row: { displayIndex: 4 }, colId: 'quantity' },
         );
+        show(grid);
     };
-    theme.addEventListener('change', (): void => grid?.setTheme(theme.value as GridTheme));
-    density.addEventListener('change', mount);
+    const live = (change: (target: Grid<SizeRow>) => void) => (): void => {
+        if (!grid) return;
+        change(grid);
+        show(grid);
+    };
+    theme.addEventListener(
+        'change',
+        live((target) => target.setTheme(theme.value as GridTheme)),
+    );
+    density.addEventListener(
+        'change',
+        live((target) => target.setDensity(density.value as GridDensity)),
+    );
+    rowHeight.addEventListener(
+        'change',
+        live((target) => target.setRowHeight(heightValue(rowHeight.value))),
+    );
+    headerHeight.addEventListener(
+        'change',
+        live((target) => target.setHeaderRowHeight(heightValue(headerHeight.value))),
+    );
     direction.addEventListener('change', mount);
     locale.addEventListener('change', mount);
     mount();
     return shell;
 }
 
-export const ThemeAndDensity: Story = { render: renderThemeAndDensity };
+export const ThemeAndDensity: Story = {
+    name: 'Color scheme, density and row height',
+    render: renderThemeAndDensity,
+};
+
+const LOOKS = ['default', 'slate', 'jade', 'fjord', 'custom'] as const;
+
+/**
+ * The optional themes. The shipped stylesheets `next-grid-js/themes/*.css` are built by
+ * `createGridTheme` from these presets, so the story generates the same CSS. Each grid takes the
+ * theme of its nearest `next-grid-look-*` class; after the class changes, `refreshStyles()` reads
+ * the theme's row height. The second grid keeps `next-grid-look-default` beside it.
+ */
+function renderShippedThemes(): HTMLElement {
+    const shell = document.createElement('div');
+    shell.className = 'next-grid-showcase-story';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'next-grid-story-toolbar';
+    const look = toolbarSelect(toolbar, 'Theme', LOOKS);
+    look.value = 'slate';
+    const scheme = toolbarSelect(toolbar, 'Color scheme', ['auto', 'light', 'dark']);
+    const density = toolbarSelect(toolbar, 'Density', ['default', 'compact']);
+    const accentLabel = document.createElement('label');
+    accentLabel.append('Custom accent ');
+    const accent = document.createElement('input');
+    accent.type = 'color';
+    accent.value = '#d9480f';
+    accentLabel.append(accent);
+    toolbar.append(accentLabel);
+    const error = document.createElement('span');
+    error.setAttribute('role', 'status');
+    toolbar.append(error);
+
+    // Theme CSS must come after the grid stylesheet; appended to <head> it does.
+    const shipped = document.createElement('style');
+    shipped.textContent = Object.values(THEME_PRESETS)
+        .map((preset) => createGridTheme(preset).css)
+        .join('\n');
+    const custom = document.createElement('style');
+    document.head.append(shipped, custom);
+    registerStoryCleanup(() => {
+        shipped.remove();
+        custom.remove();
+    });
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display: flex; gap: 16px; flex-wrap: wrap';
+    const themed = document.createElement('div');
+    const plain = document.createElement('div');
+    plain.className = 'next-grid-look-default';
+    const grids: Grid<SizeRow>[] = [];
+    for (const [wrapper, label] of [
+        [themed, 'Themed grid'],
+        [plain, 'Default look'],
+    ] as const) {
+        const heading = document.createElement('h3');
+        heading.textContent = label;
+        heading.style.cssText = 'font: 600 13px system-ui, sans-serif; margin: 0 0 6px';
+        const host = document.createElement('div');
+        host.style.cssText = 'width: 520px; height: 360px';
+        wrapper.append(heading, host);
+        row.append(wrapper);
+        grids.push(
+            createStoryGrid<SizeRow>({
+                container: host,
+                ariaLabel: label,
+                rowData: SIZE_ROWS,
+                getRowId: (item): string => item.id,
+                rowSelection: { mode: 'multiple', showCheckbox: true },
+                cellSelection: { mode: 'range' },
+                columnDefs: SIZE_COLUMNS,
+            }),
+        );
+    }
+    shell.append(toolbar, row);
+    const show = sizeReadout(shell);
+
+    const writeCustom = (): void => {
+        try {
+            custom.textContent = createGridTheme({ name: 'custom', accent: accent.value }).css;
+            error.textContent = '';
+        } catch (reason) {
+            error.textContent = reason instanceof Error ? reason.message : String(reason);
+        }
+    };
+    const apply = (): void => {
+        themed.className = `next-grid-look-${look.value}`;
+        accentLabel.hidden = look.value !== 'custom';
+        for (const grid of grids) grid.refreshStyles();
+        show(grids[0] ?? null);
+    };
+    look.addEventListener('change', apply);
+    accent.addEventListener('input', () => {
+        writeCustom();
+        apply();
+    });
+    scheme.addEventListener('change', () => {
+        for (const grid of grids) grid.setTheme(scheme.value as GridTheme);
+        show(grids[0] ?? null);
+    });
+    density.addEventListener('change', () => {
+        for (const grid of grids) grid.setDensity(density.value as GridDensity);
+        show(grids[0] ?? null);
+    });
+    writeCustom();
+    apply();
+    return shell;
+}
+
+export const ShippedThemes: Story = {
+    name: 'Themes: Slate, Jade, Fjord and createGridTheme',
+    render: renderShippedThemes,
+};

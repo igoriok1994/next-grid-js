@@ -16,7 +16,7 @@ import {
     type CellEditorProps,
     type CellRendererProps,
 } from 'next-grid-react';
-import type { ColumnDef, Grid, GridTheme } from '../src';
+import type { ColumnDef, Grid, GridDensity, GridTheme } from '../src';
 import { registerStoryCleanup } from './lifecycle';
 
 /** The React adapter (`next-grid-react`) in a small React application. */
@@ -86,6 +86,7 @@ function OrdersApp(): ReactElement {
     const [rows, setRows] = useState(() => orders(200, 1));
     const [showTotal, setShowTotal] = useState(true);
     const [theme, setTheme] = useState<GridTheme>('auto');
+    const [density, setDensity] = useState<GridDensity>('default');
     const [accent, setAccent] = useState('#2563eb');
     const [generation, setGeneration] = useState(0);
     const [log, setLog] = useState<string[]>([]);
@@ -135,6 +136,10 @@ function OrdersApp(): ReactElement {
                     value === 'auto' ? 'dark' : value === 'dark' ? 'light' : 'auto',
                 ),
             ),
+            // The adapter applies a changed density on the live grid; nothing is remounted.
+            button(`Density: ${density}`, () =>
+                setDensity((value) => (value === 'default' ? 'compact' : 'default')),
+            ),
             button('Change accent (context)', () =>
                 setAccent((value) => (value === '#2563eb' ? '#16a34a' : '#2563eb')),
             ),
@@ -153,6 +158,7 @@ function OrdersApp(): ReactElement {
             rowData: rows,
             getRowId: (row) => row.id,
             theme,
+            density,
             onSortChanged: (event) =>
                 note(
                     `sortChanged: ${event.sort.map((item) => `${item.colId} ${item.direction}`).join(', ') || 'none'}`,
