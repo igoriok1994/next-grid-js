@@ -785,6 +785,40 @@ test('variable heights: getHeight rows keep their height, others take the new on
     expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(40);
 });
 
+test('a smaller height keeps a partly scrolled top row at the same fraction', async ({ page }) => {
+    const cases = [
+        { variable: 'none', into: 30 },
+        // One pixel of the row is left: the new offset must not round onto the next row.
+        { variable: 'none', into: 39 },
+        { variable: 'none', grouping: true, into: 39 },
+        { variable: undefined, into: 39 },
+    ] as const;
+    for (const { variable, into, ...rest } of cases) {
+        const label = `${variable ?? 'uniform'}${'grouping' in rest ? ' grouped' : ''} ${into}`;
+        await open(page, {
+            rows: 1_000,
+            rowHeight: 40,
+            variable,
+            rowGrouping: 'grouping' in rest,
+        });
+        await page.evaluate(
+            (offset) => {
+                document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop =
+                    offset;
+            },
+            50 * 40 + into,
+        );
+        await frames(page);
+        expect(await topRow(page), label).toEqual({ index: 50, offset: -into, height: 40 });
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(18));
+        await frames(page);
+        const top = await topRow(page);
+        expect(top.index, label).toBe(50);
+        expect(top.height, label).toBe(18);
+        expect(Math.abs(top.offset + (into / 40) * 18), label).toBeLessThanOrEqual(1);
+    }
+});
+
 test('measured content rows are re-measured', async ({ page }) => {
     await open(page, { fullWidth: 'measured' });
     await create(page, { target: 'second', fullWidth: 'measured', density: 'compact' });
@@ -1341,13 +1375,11 @@ test('server hierarchy rows take the new height', async ({ page }) => {
         await frames(page);
         const after = await topRow(page);
         expect(after.index, failure).toBe(before.index);
-        // Variable heights keep the top row by its key and its offset in pixels.
-        if (!variable)
-            expect(after.offset / after.height, failure).toBeCloseTo(
-                before.offset / before.height,
-                1,
-            );
-        else expect(Math.abs(after.offset - before.offset), failure).toBeLessThanOrEqual(1);
+        // The top row keeps the same fraction of its height above the viewport.
+        expect(
+            Math.abs(after.offset - (before.offset / before.height) * after.height),
+            failure,
+        ).toBeLessThanOrEqual(1);
         const rows = await renderedRows(page);
         expect(rows.length, failure).toBeGreaterThan(4);
         for (const row of rows) expect(row.height, failure).toBe(expected(row.id));

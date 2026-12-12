@@ -297,16 +297,14 @@ export class SizingCommands<T extends object> {
             this.presentPivot(pivot, height);
             return;
         }
-        if (this.host.rowHeightController) {
-            this.applyBodyRowHeight(height);
-            // Re-reads every height: rows without their own height take the new one, measured
-            // rows are measured again, and the height controller keeps the top row by its key.
-            this.host.resetRowHeights();
-            return;
-        }
         const anchor = this.captureTopRow();
         this.applyBodyRowHeight(height);
-        this.present();
+        if (this.host.rowHeightController) {
+            // Re-reads every height: rows without their own height take the new one, measured
+            // rows are measured again, and the height controller keeps the top row by its key.
+            // That keeps the pixel offset into the row, which a shorter row may not have.
+            this.host.resetRowHeights();
+        } else this.present();
         if (anchor) this.restoreTopRow(anchor);
     }
 
@@ -485,20 +483,33 @@ export class SizingCommands<T extends object> {
             geometry,
         ).logicalScrollTop;
         const slot = geometry.slotAt(top) ?? geometry.slotCount - 1;
+        const index = geometry.dataRankOf(slot);
+        // The extra pixels of a detail belong to its master's rank, not to the row's slot.
+        if (geometry.slotOfDataRank(index) !== slot) return null;
         const height = geometry.heightOf(slot);
         return {
-            index: geometry.dataRankOf(slot),
+            index,
             fraction: height > 0 ? (top - geometry.offsetOf(slot)) / height : 0,
         };
     }
 
+    /**
+     * Scrolls the anchored row back to the top at the same fraction of its new height. The
+     * offset stays at least a pixel short of the row's end, so the browser's rounding of the
+     * native scroll position cannot move the next row to the top.
+     */
     private restoreTopRow(anchor: TopRowAnchor): void {
         const rowCount = this.host.commandPipeline.getDisplayedRowCount();
-        if (rowCount === 0) return;
+        if (rowCount === 0 || anchor.index >= rowCount) return;
         this.host.surfaceCoordinator.captureOffsets();
         const snapshot = this.host.surfaceCoordinator.getViewportSnapshot();
         this.host.viewportModel.update(snapshot);
-        const logical = (anchor.index + anchor.fraction) * this.rowHeight;
+        const geometry = this.host.viewportModel.getRowGeometry(rowCount);
+        const slot = geometry.slotOfDataRank(anchor.index);
+        if (slot === undefined) return;
+        const start = geometry.offsetOf(slot);
+        const height = geometry.heightOf(slot);
+        const logical = start + Math.min(anchor.fraction * height, Math.max(0, height - 1));
         const physical = this.host.viewportModel.getPhysicalScrollTop(logical, rowCount);
         if (physical !== snapshot.scrollTop)
             this.host.surfaceCoordinator.writeOffsets(snapshot.scrollLeft, physical);
