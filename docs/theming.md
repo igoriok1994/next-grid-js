@@ -72,6 +72,10 @@ pinned rows, pivot state and loaded remote blocks are kept. Heights from `getHei
 `fullWidthHeight` and `detail.estimatedHeight` stay; rows sized by their content are measured
 again, and the default full-width estimate follows the row height.
 
+Pinned rows take the new height too. If they no longer fit beside `minBodyHeight`, the change is
+not rejected: the pinned rows are clipped and **Clear pinned rows** appears, as after the
+container gets smaller. Going back to a height that fits shows them in full again.
+
 A call made while the grid is busy (inside an event handler, during a server pivot restore or
 inside a menu provider) does not throw: values and CSS apply at once, the layout on the next free
 frame, and the newest call wins. A call with the current values does nothing. While the container

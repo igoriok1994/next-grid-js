@@ -1197,6 +1197,44 @@ test('pinned rows first created after a change take the new height', async ({ pa
     expect(await pinnedRegion(page, 'bottom')).toEqual({ rows: [40], height: 40 });
 });
 
+test('a size change that overruns the pinned budget clips the pinned rows like a resize', async ({
+    page,
+}) => {
+    await open(page, { rows: 300, pinned: true });
+    const clear = page.locator('#main .grid-rows-clear-pinned');
+    await expect(clear).toBeHidden();
+    // Three pinned rows of 150 px do not fit beside the minimum body height of a 430 px host.
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(150));
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(150);
+    const top = await pinnedRegion(page, 'top');
+    expect(top.rows).toEqual([150, 150]);
+    expect(top.height).toBeLessThan(300);
+    expect(await bodyHeight(page)).toBeGreaterThanOrEqual(79);
+    await expect(clear).toBeVisible();
+    // Returning to the height that fits restores the pinned rows in full.
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(null));
+    await frames(page);
+    expect(await pinnedRegion(page, 'top')).toEqual({ rows: [26, 26], height: 52 });
+    expect(await pinnedRegion(page, 'bottom')).toEqual({ rows: [26], height: 26 });
+    await expect(clear).toBeHidden();
+    // A grid created with the same height rejects the pins, as commands do.
+    const message = await page.evaluate(() => {
+        try {
+            window.sizingHarness.create({
+                target: 'second',
+                rows: 300,
+                pinned: true,
+                rowHeight: 150,
+            });
+            return null;
+        } catch (error) {
+            return (error as Error).message;
+        }
+    });
+    expect(message).toBe('Pinned rows exceed the available vertical budget');
+});
+
 test('pinned rows with getHeight keep their height across setRowData and setRowHeight', async ({
     page,
 }) => {
