@@ -185,6 +185,14 @@ export class SizingCommands<T extends object> {
         if (densityChanged) this.applyDensityClass(density);
         if (headerChanged) this.applyHeaderProperty(header);
         if (themeChanged) this.updateTheme(theme);
+        // A header row is measured from the DOM in the next frame. Only density, theme, an
+        // explicit height or a refresh read the body row height again, so a header-only change
+        // neither reads the body token nor resets the body rows.
+        if (!densityChanged && !themeChanged && !explicitChanged && !change.reread) {
+            this.settled = { ...this.settled, header };
+            this.host.scheduleRender();
+            return;
+        }
         // A busy grid (an event dispatch, a menu provider, a server pivot restore) cannot lay out
         // now; the stored values above are the pending change, so the newest call wins and the
         // next frame in which the grid is free lays out once.

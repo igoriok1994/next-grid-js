@@ -205,6 +205,41 @@ test('header height set and cleared', async ({ page }) => {
     expect(await header.evaluate((element) => element.getBoundingClientRect().height)).toBe(60);
 });
 
+test('setHeaderRowHeight leaves the body row height and its token alone', async ({ page }) => {
+    await open(page, { variable: 'even' });
+    expect(await rowHeight(page, 'main')).toBe(60);
+    expect((await renderedHeights(page))[1]).toBe(26);
+    // The application changes the body token without calling refreshStyles().
+    await page.addStyleTag({ content: '#scope .grid-container { --next-grid-row-height: 38px; }' });
+    const calls = await page.evaluate(() => {
+        let count = 0;
+        window.sizingHarness.onNextHeightCall(() => count++);
+        window.sizingHarness.get().setHeaderRowHeight(44);
+        return count;
+    });
+    await frames(page);
+    expect(calls).toBe(0);
+    expect(await headerHeight(page)).toBe(44);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(26);
+    expect((await renderedHeights(page))[1]).toBe(26);
+    expect(
+        await page.evaluate(() =>
+            document
+                .querySelector<HTMLElement>('#main .grid-container')!
+                .style.getPropertyValue('--next-grid-row-height'),
+        ),
+    ).toBe('26px');
+    await page.evaluate(() => window.sizingHarness.get().setHeaderRowHeight(null));
+    await frames(page);
+    expect(await headerHeight(page)).toBe(30);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(26);
+    // The documented refresh reads the new token.
+    await page.evaluate(() => window.sizingHarness.get().refreshStyles());
+    await frames(page);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(38);
+    expect((await renderedHeights(page))[1]).toBe(38);
+});
+
 test('density switch', async ({ page }) => {
     await open(page);
     await page.evaluate(() => window.sizingHarness.get().setDensity('compact'));

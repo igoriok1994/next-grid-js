@@ -211,7 +211,8 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     getRowHeight(): number;
     /**
      * Sets the height of one header row on the live grid. `null` returns to the
-     * `--next-grid-header-row-height` token, then to the density's height.
+     * `--next-grid-header-row-height` token, then to the density's height. The body row height
+     * stays as it is.
      */
     setHeaderRowHeight(height: number | null): void;
     /** The explicit header row height; `null` while the stylesheets decide. */
