@@ -1,18 +1,33 @@
 name: CI
 
-# Pushes that change only Markdown or images skip CI. The locale reference stays included: the
-# unit tests check it against the English dictionary.
+# CI runs when a push changes the grid: its sources, the adapters, the tests, the stories the
+# browser suites open, or the build and tool configuration. Changes to documentation, the site
+# Storybook (stories-site, built and checked locally before a deploy), examples and private
+# planning files skip it. The locale reference is included: the unit tests check it against the
+# English dictionary. Run the workflow by hand for anything else.
 on:
     push:
         branches: [master]
-        paths: &code
-            - '**'
-            - '!**/*.md'
-            - '!**/*.png'
-            - '!**/*.svg'
+        paths: &grid
+            - 'src/**'
+            - 'packages/**'
+            - '!packages/**/*.md'
+            - 'tests/**'
+            - 'playwright/**'
+            - 'scripts/**'
+            - 'stories/**'
+            - '.storybook/**'
             - 'docs/locale-keys.md'
+            - 'package.json'
+            - 'package-lock.json'
+            - 'tsconfig*.json'
+            - 'vite.config.ts'
+            - 'eslint.config.js'
+            - '.prettierrc'
+            - '.prettierignore'
+            - '.github/workflows/**'
     pull_request:
-        paths: *code
+        paths: *grid
     workflow_dispatch:
 
 permissions:
