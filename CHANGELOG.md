@@ -10,8 +10,9 @@ releases may change. Breaking changes list what to change in the application.
 
 - Runtime sizing: `setRowHeight`, `getRowHeight`, `setHeaderRowHeight`, `getHeaderRowHeight`,
   `setDensity`, `getDensity` and `refreshStyles` change the sizes of a live grid without creating
-  it again; `isSizingPending` tells whether a change still waits for its layout. The row at the top stays in place, and selection, focus, editors, expanded groups and
-  details, pinned rows, pivot state and loaded remote blocks are kept. `setTheme` and, with theme
+  it again; `isSizingPending` tells whether a change still waits for its layout. The row at the
+  top stays in place, and selection, focus, editors, expanded groups and details, pinned rows,
+  pivot state and loaded remote blocks are kept. `setTheme` and, with theme
   `'auto'`, a change of the system color scheme read the size tokens again. The React, Vue, Svelte
   and Angular adapters apply changed `rowHeight`, `headerRowHeight` and `density` props on the
   live grid. See [Themes and density](./docs/theming.md).
