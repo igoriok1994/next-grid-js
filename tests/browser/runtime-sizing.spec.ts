@@ -1541,6 +1541,36 @@ test('infinite rows: loaded blocks are not requested again', async ({ page }) =>
     }
 });
 
+test('a scrolled server hierarchy takes a new datasource', async ({ page }) => {
+    for (const variable of ['none', 'even'] as const) {
+        await open(page, { remote: 'hierarchy', rows: 600, variable });
+        await page.evaluate(() => {
+            document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop = 3000;
+        });
+        // Wait for the blocks under the new position, so some rows of the view are loaded and
+        // others, further down, are not.
+        await expect
+            .poll(() =>
+                topRow(page).then(
+                    (row) => row.index,
+                    () => -1,
+                ),
+            )
+            .toBeGreaterThan(50);
+        const error = await page.evaluate(() => {
+            try {
+                window.sizingHarness.replaceDatasource(600);
+                return null;
+            } catch (cause) {
+                return (cause as Error).message;
+            }
+        });
+        expect(error).toBeNull();
+        // The rows of the new datasource load and render.
+        await expect(page.locator('#main .grid-row[data-row-index="0"]')).toBeVisible();
+    }
+});
+
 test('server hierarchy rows take the new height', async ({ page }) => {
     for (const variable of [undefined, 'none', 'even'] as const) {
         const failure = `variable heights: ${variable ?? 'off'}`;

@@ -36,6 +36,8 @@ releases may change. Breaking changes list what to change in the application.
 - On a grid with variable row heights, turning on row grouping after `setRowData` no longer
   throws "Hierarchy pixel geometry is not configured", and pinned rows keep their `getHeight`
   heights after `setRowData`.
+- `setRemoteDatasource` on a scrolled server-side hierarchy no longer throws "Cannot read
+  properties of undefined (reading 'mode')" when some of its rows are not loaded.
 
 ## 0.2.1 - 2026-12-08
 

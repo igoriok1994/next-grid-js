@@ -120,21 +120,23 @@ export class GridHierarchyHeightController<T extends object> {
                 anchor = { key, intra: logical - old.offsetOf(rank) };
                 if (this.resolve(next, key) === undefined) {
                     const ancestor = this.resolve(next, key, true);
-                    if (ancestor !== undefined)
-                        anchor = { key: next.getDisplayNodeKey(ancestor)!, intra: 0 };
+                    const ancestorKey =
+                        ancestor === undefined ? undefined : next.getDisplayNodeKey(ancestor);
+                    if (ancestorKey) anchor = { key: ancestorKey, intra: 0 };
                     else {
                         anchor = null;
                         for (let index = rank + 1; index < old.dataCount; index++) {
-                            const candidate = previous.getDisplayNodeKey(index)!;
-                            if (this.resolve(next, candidate) !== undefined) {
+                            // A server row that is not loaded has no key to look for.
+                            const candidate = previous.getDisplayNodeKey(index);
+                            if (candidate && this.resolve(next, candidate) !== undefined) {
                                 anchor = { key: candidate, intra: 0 };
                                 break;
                             }
                         }
                         if (!anchor)
                             for (let index = rank - 1; index >= 0; index--) {
-                                const candidate = previous.getDisplayNodeKey(index)!;
-                                if (this.resolve(next, candidate) !== undefined) {
+                                const candidate = previous.getDisplayNodeKey(index);
+                                if (candidate && this.resolve(next, candidate) !== undefined) {
                                     anchor = { key: candidate, intra: 0 };
                                     break;
                                 }
