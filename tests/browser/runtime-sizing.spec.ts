@@ -515,6 +515,52 @@ test('a deferred row height failure still renders a frame at the previous height
     expect((await renderedHeights(page))[1]).toBe(40);
 });
 
+test('isSizingPending reports a change that waits for its layout', async ({ page }) => {
+    await open(page, { rows: 1_000, variable: 'even' });
+    const pageError = page.waitForEvent('pageerror');
+    const busy = await page.evaluate(() => {
+        const harness = window.sizingHarness;
+        const grid = harness.get();
+        const seen: boolean[] = [grid.isSizingPending()];
+        const defer = (): void => {
+            grid.removeEventListener('focusChanged', defer);
+            harness.failNextHeightCall();
+            grid.setDensity('compact');
+            seen.push(grid.isSizingPending());
+        };
+        grid.addEventListener('focusChanged', defer);
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'id' });
+        return { seen, density: grid.getDensity() };
+    });
+    expect(busy).toEqual({ seen: [false, true], density: 'compact' });
+    expect((await pageError).message).toContain('height callback failed');
+    await frames(page);
+    // The failed layout returned the grid to the density it had.
+    expect(
+        await page.evaluate(() => {
+            const grid = window.sizingHarness.get();
+            return { pending: grid.isSizingPending(), density: grid.getDensity() };
+        }),
+    ).toEqual({ pending: false, density: 'default' });
+
+    const detached = await page.evaluate(() => {
+        const host = document.getElementById('main')!;
+        const parent = host.parentElement!;
+        host.remove();
+        const grid = window.sizingHarness.get();
+        grid.setRowHeight(null);
+        grid.setDensity('compact');
+        const pending = grid.isSizingPending();
+        parent.prepend(host);
+        return pending;
+    });
+    expect(detached).toBe(true);
+    await expect
+        .poll(() => page.evaluate(() => window.sizingHarness.get().isSizingPending()))
+        .toBe(false);
+    expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(22);
+});
+
 test('a failed deferred theme change restores automatic color scheme tracking', async ({
     page,
 }) => {
@@ -863,6 +909,32 @@ test('detail rows keep their height', async ({ page }) => {
     expect((await renderedHeights(page))[1]).toBe(40);
     expect(await rowDistance(page, 0, 1)).toBe(40 + 90);
     expect(await rowDistance(page, 1, 2)).toBe(40);
+});
+
+test('a detail at the top keeps its pixel offset', async ({ page }) => {
+    await open(page, { detail: true, rows: 300 });
+    await page.evaluate(() =>
+        window.sizingHarness.get().setDetailExpanded({ displayIndex: 50 }, true),
+    );
+    await frames(page);
+    const masterTop = (): Promise<number> =>
+        page.evaluate(() => {
+            const viewport = document.querySelector<HTMLElement>('#main .grid-body-viewport')!;
+            const row = viewport.querySelector<HTMLElement>('.grid-row[data-row-index="50"]')!;
+            return row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        });
+    // The top edge is 30 px into the 90 px detail of row 50.
+    await page.evaluate(() => {
+        document.querySelector<HTMLElement>('#main .grid-body-viewport')!.scrollTop = 51 * 26 + 30;
+    });
+    await frames(page);
+    expect(await masterTop()).toBe(-(26 + 30));
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+    await frames(page);
+    expect(await masterTop()).toBe(-(40 + 30));
+    await page.evaluate(() => window.sizingHarness.get().setRowHeight(18));
+    await frames(page);
+    expect(await masterTop()).toBe(-(18 + 30));
 });
 
 test('grouped client rows take the new height', async ({ page }) => {
