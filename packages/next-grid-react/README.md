@@ -53,13 +53,14 @@ go in `modules`, as with the core entry: for example `ExportModule` from `next-g
 
 Props with a grid setter update the live grid:
 
-| Prop                                                                                    | Setter                     |
-| --------------------------------------------------------------------------------------- | -------------------------- |
-| `columnDefs`, `columnGroups`, `defaultColDef`                                           | `setColumnDefs`            |
-| `rowData`, `rowSource`, `datasource`, `viewportDatasource`                              | the matching `set*`        |
-| `rowGrouping`, `treeData` and the value options (`valueColumns`, `aggregationScope`, …) | `setHierarchyOptions`      |
-| `pivot`, `pivotColumnLimit`, `cellSpans`, `pinnedRows`, `pinnedTotals`, `theme`         | the matching `set*`        |
-| `on*` event props                                                                       | always the latest callback |
+| Prop                                                                                    | Setter                                             |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `columnDefs`, `columnGroups`, `defaultColDef`                                           | `setColumnDefs`                                    |
+| `rowData`, `rowSource`, `datasource`, `viewportDatasource`                              | the matching `set*`                                |
+| `rowGrouping`, `treeData` and the value options (`valueColumns`, `aggregationScope`, …) | `setHierarchyOptions`                              |
+| `pivot`, `pivotColumnLimit`, `cellSpans`, `pinnedRows`, `pinnedTotals`, `theme`         | the matching `set*`                                |
+| `rowHeight`, `headerRowHeight`, `density`                                               | `setRowHeight`, `setHeaderRowHeight`, `setDensity` |
+| `on*` event props                                                                       | always the latest callback                         |
 
 Plain objects and arrays in these props compare by value, so inline literals such as
 `pivot={{ ... }}` are no change. `columnDefs` and `rowData` compare by reference.

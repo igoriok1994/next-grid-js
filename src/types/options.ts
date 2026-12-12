@@ -197,8 +197,39 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     clearHistory(): boolean;
     /** The theme option; `auto` when the grid follows its surroundings. */
     getTheme(): GridTheme;
-    /** Switches the color theme without recreating the grid. Themes change colors only. */
+    /**
+     * Switches the color theme without recreating the grid. The row height token is read again,
+     * since a theme can give a scheme its own row height.
+     */
     setTheme(theme: GridTheme): void;
+    /**
+     * Sets the body row height on the live grid; the row at the top of the viewport stays there.
+     * `null` returns to the `--next-grid-row-height` token, then to the density's height.
+     */
+    setRowHeight(height: number | null): void;
+    /** The body row height in use, in pixels. */
+    getRowHeight(): number;
+    /**
+     * Sets the height of one header row on the live grid. `null` returns to the
+     * `--next-grid-header-row-height` token, then to the density's height. The body row height
+     * stays as it is.
+     */
+    setHeaderRowHeight(height: number | null): void;
+    /** The explicit header row height; `null` while the stylesheets decide. */
+    getHeaderRowHeight(): number | null;
+    /** Switches the density on the live grid; explicit row and header heights still win. */
+    setDensity(density: GridDensity): void;
+    getDensity(): GridDensity;
+    /**
+     * Reads the size tokens again after the application changed its CSS, such as a
+     * `next-grid-look-*` class, a theme stylesheet or its own token overrides.
+     */
+    refreshStyles(): void;
+    /**
+     * Whether a size change is stored but not laid out yet: it was made while the grid was busy
+     * or its container was detached. If that layout fails, the grid returns to its previous sizes.
+     */
+    isSizingPending(): boolean;
     fillCells(
         source: Readonly<FillRange>,
         target: Readonly<FillRange>,
@@ -272,13 +303,15 @@ interface GridOptionsBase<T extends object> {
     /** The color theme; `auto` by default. Change it later with `setTheme`. */
     theme?: GridTheme;
     /**
-     * Row, header and control sizes, set at construction. `compact` uses 22px body rows and
-     * 26px header rows; `rowHeight`, `headerRowHeight` and their stylesheet tokens win over it.
+     * Row, header and control sizes; change it later with `setDensity`. `compact` uses 22px body
+     * rows and 26px header rows; `rowHeight`, `headerRowHeight` and their stylesheet tokens win
+     * over it.
      */
     density?: GridDensity;
     /**
      * Height of one header row in pixels. Without it the `--next-grid-header-row-height` token
-     * decides, then the density. Grouped headers stack one such row per level.
+     * decides, then the density. Grouped headers stack one such row per level. Change it later
+     * with `setHeaderRowHeight`.
      */
     headerRowHeight?: number;
     minCenterWidth?: number;
@@ -298,8 +331,9 @@ interface GridOptionsBase<T extends object> {
     pivotKeyGetter?: (params: Readonly<PivotKeyParams<T>>) => HierarchyKeyValue;
     /**
      * Height of one body row in pixels. Without it the `--next-grid-row-height` token that the
-     * stylesheets set for `.grid-container` decides, read once at construction (a pixel value
-     * only), then the density. Per-row heights still win for their rows.
+     * stylesheets set for `.grid-container` decides (a pixel value only), then the density. The
+     * token is read at construction and again by `refreshStyles`, `setTheme` and `setDensity`.
+     * Change the height later with `setRowHeight`. Per-row heights still win for their rows.
      */
     rowHeight?: number;
     detail?: Readonly<DetailOptions<T>>;

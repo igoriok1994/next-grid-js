@@ -120,7 +120,7 @@ export type RemoteHierarchyConfiguration = Pick<
 
 /** Shared asynchronous range strategy; local processing is never run over its cache. */
 export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
-    declare private readonly rowHeights: RemoteHierarchyStoreOptions<T>['rowHeights'];
+    declare private rowHeights: RemoteHierarchyStoreOptions<T>['rowHeights'];
     readonly kind: 'infinite' | 'serverSide';
     private store: Backend<T>;
     private hierarchyStore: RemoteHierarchyStore<T> | null;
@@ -314,6 +314,18 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
     getHierarchyStore(): RemoteHierarchyStore<T> | null {
         return this.hierarchyStore;
     }
+    /**
+     * The row height estimate of the server hierarchy: its unloaded rows and rows without their own
+     * height take it, and so do the hierarchies later datasources and refreshes build. Loaded blocks
+     * stay and nothing is requested. Flat rows hold no height.
+     */
+    setRowHeightEstimate(estimate: number): void {
+        this.assertActive();
+        const heights = this.rowHeights;
+        if (!heights || heights.estimate === estimate) return;
+        this.hierarchyStore?.setRowHeightEstimate(estimate);
+        this.rowHeights = Object.freeze({ ...heights, estimate });
+    }
     /** A read projection of this model's server hierarchy. */
     createHierarchyView(
         options: Omit<RemoteHierarchyViewOptions<T>, 'model'>,
@@ -502,6 +514,9 @@ export class RemoteRowModel<T extends object> implements SourceRowModel<T> {
             },
             prepare: () => {
                 checkStage();
+                // The source staged while pivot results were shown takes a height set meanwhile.
+                if (next instanceof RemoteHierarchyStore && this.rowHeights)
+                    next.setRowHeightEstimate(this.rowHeights.estimate);
                 const rowCount = next.getRowCount();
                 if (
                     !next.hasAcceptedRootResponse() &&

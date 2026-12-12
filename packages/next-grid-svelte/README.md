@@ -74,13 +74,14 @@ Changes inside `columnDefs` and the data props do not: give a new array, or use 
 
 When the action's argument changes, options with a grid setter update the live grid:
 
-| Option                                                                                  | Setter                     |
-| --------------------------------------------------------------------------------------- | -------------------------- |
-| `columnDefs`, `columnGroups`, `defaultColDef`                                           | `setColumnDefs`            |
-| `rowData`, `rowSource`, `datasource`, `viewportDatasource`                              | the matching `set*`        |
-| `rowGrouping`, `treeData` and the value options (`valueColumns`, `aggregationScope`, …) | `setHierarchyOptions`      |
-| `pivot`, `pivotColumnLimit`, `cellSpans`, `pinnedRows`, `pinnedTotals`, `theme`         | the matching `set*`        |
-| `on*` event options                                                                     | always the latest callback |
+| Option                                                                                  | Setter                                             |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `columnDefs`, `columnGroups`, `defaultColDef`                                           | `setColumnDefs`                                    |
+| `rowData`, `rowSource`, `datasource`, `viewportDatasource`                              | the matching `set*`                                |
+| `rowGrouping`, `treeData` and the value options (`valueColumns`, `aggregationScope`, …) | `setHierarchyOptions`                              |
+| `pivot`, `pivotColumnLimit`, `cellSpans`, `pinnedRows`, `pinnedTotals`, `theme`         | the matching `set*`                                |
+| `rowHeight`, `headerRowHeight`, `density`                                               | `setRowHeight`, `setHeaderRowHeight`, `setDensity` |
+| `on*` event options                                                                     | always the latest callback                         |
 
 Plain objects and arrays in these options compare by value, so inline literals are no change.
 `columnDefs` and `rowData` compare by reference.

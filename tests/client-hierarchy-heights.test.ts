@@ -117,7 +117,7 @@ describe('Owned hierarchy height preparation', () => {
         let rows: ReadonlyMap<number, Readonly<FullWidthRowDescriptor<Row>>> = new Map();
         const controller = new GridRowHeightController<Row>({
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getHierarchy: (): ClientHierarchy<Row> => view,
@@ -223,7 +223,7 @@ describe('Owned hierarchy height preparation', () => {
         const viewport = new ViewportModel(26);
         const controller = new GridRowHeightController<Row>({
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
@@ -384,7 +384,7 @@ describe('Owned hierarchy height preparation', () => {
         let top = 0;
         const controller = new GridRowHeightController<Row>({
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
@@ -429,7 +429,7 @@ describe('Owned hierarchy height preparation', () => {
         let top = 0;
         const controller = new GridRowHeightController<Row>({
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getOffsets: (): { scrollTop: number; scrollLeft: number } => ({

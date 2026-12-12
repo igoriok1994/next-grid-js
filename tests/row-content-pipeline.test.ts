@@ -122,14 +122,14 @@ test('classification runs once in preparation and renderer params retain only de
     let reads = 0;
     const heights = new GridRowHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => {
             classifierCalls++;
             return true;
         },
-        fullWidthHeight: 120,
+        getFullWidthHeight: (): number => 120,
         getOffsets: (): { scrollLeft: number; scrollTop: number } => ({
             scrollLeft: 0,
             scrollTop: 0,
@@ -160,12 +160,12 @@ test('duplicate full-width identities reject before geometry or content publicat
     const viewport = new ViewportModel(26);
     const heights = new GridRowHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => true,
         getKey: (): string => 'duplicate',
-        fullWidthHeight: 120,
+        getFullWidthHeight: (): number => 120,
         getOffsets: (): { scrollLeft: number; scrollTop: number } => ({
             scrollLeft: 0,
             scrollTop: 0,
@@ -192,7 +192,7 @@ test('real classifier contexts use body addresses and epoch-qualified off-page s
         const viewport = new ViewportModel(26);
         const heights = new GridRowHeightController<Row>({
             viewport,
-            rowHeight: 26,
+            getRowHeight: (): number => 26,
             bounds: { minHeight: 8, maxHeight: 100_000 },
             options: {},
             getFullWidth: (params): boolean => {
@@ -200,7 +200,7 @@ test('real classifier contexts use body addresses and epoch-qualified off-page s
                 return true;
             },
             getKey: stable ? (params): string => params.data.id : undefined,
-            fullWidthHeight: 120,
+            getFullWidthHeight: (): number => 120,
             getOffsets: (): { scrollLeft: number; scrollTop: number } => ({
                 scrollLeft: 0,
                 scrollTop: 0,
@@ -246,7 +246,7 @@ test('source preparation classifies only loaded demand and publishes scalar full
     let broken = false;
     const source = new GridSourceHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: { getHeight: (): number => 30 },
         getFullWidth: (params): boolean => {
@@ -255,7 +255,7 @@ test('source preparation classifies only loaded demand and publishes scalar full
             if (broken) throw new Error('classification failed');
             return params.sourceIndex === 1;
         },
-        fullWidthHeight: 120,
+        getFullWidthHeight: (): number => 120,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: 0,
             scrollLeft: 0,
@@ -312,11 +312,11 @@ test('source classification rejects missing IDs, invalid booleans and stale cand
     let key: string | undefined;
     const controller = new GridSourceHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => classification as boolean,
-        fullWidthHeight: 120,
+        getFullWidthHeight: (): number => 120,
         getKey: (): string | undefined => key,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: 0,
@@ -360,11 +360,11 @@ test('explicit source operands classify loaded uncached rows without publishing 
     let value: unknown = false;
     const source = new GridSourceHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => value as boolean,
-        fullWidthHeight: 26,
+        getFullWidthHeight: (): number => 26,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: 0,
             scrollLeft: 0,
@@ -402,11 +402,11 @@ test('known client reset also rejects an undefined classifier result', () => {
     const viewport = new ViewportModel(26);
     const controller = new GridRowHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => undefined as unknown as boolean,
-        fullWidthHeight: 120,
+        getFullWidthHeight: (): number => 120,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: 0,
             scrollLeft: 0,
@@ -477,11 +477,11 @@ test('WP4 viewport keeps retained measured content across range requests and pay
     viewport.update({ width: 400, height: 200, scrollTop: 0, scrollLeft: 0 });
     const controller = new GridSourceHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: ({ data }): boolean => data.id === '1',
-        fullWidthHeight: 26,
+        getFullWidthHeight: (): number => 26,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: 0,
             scrollLeft: 0,
@@ -593,14 +593,14 @@ function verifyLoadedSource(
     const called: string[] = [];
     const controller = new GridSourceHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (params): boolean => {
             called.push(params.data.id);
             return params.data.id === '1';
         },
-        fullWidthHeight: 120,
+        getFullWidthHeight: (): number => 120,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: 0,
             scrollLeft: 0,
@@ -647,11 +647,11 @@ test('source eviction bounds scalar flags and replacement retires its reader and
         });
     const controller = new GridSourceHeightController<Row>({
         viewport,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 100_000 },
         options: {},
         getFullWidth: (): boolean => true,
-        fullWidthHeight: 26,
+        getFullWidthHeight: (): number => 26,
         getOffsets: (): { scrollTop: number; scrollLeft: number } => ({
             scrollTop: top,
             scrollLeft: 0,

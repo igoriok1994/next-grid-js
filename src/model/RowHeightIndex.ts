@@ -242,6 +242,11 @@ export class RowHeightIndex implements RowGeometry {
         Object.freeze(this);
     }
 
+    /** The height of every row without its own height. */
+    getEstimate(): number {
+        return this.estimate;
+    }
+
     /** Bottom-up O(n) construction for a complete height vector; one allocation per override. */
     static fromHeights(
         heights: ArrayLike<number>,

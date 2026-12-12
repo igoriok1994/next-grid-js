@@ -35,11 +35,13 @@ export interface SourceHeightView<T extends object> {
 
 interface Services<T extends object> {
     readonly viewport: ViewportModel;
-    readonly rowHeight: number;
+    /** The body row height in use; it changes when the grid is resized at runtime. */
+    readonly getRowHeight: () => number;
     readonly bounds: Readonly<Required<RowHeightBounds>>;
     readonly options: Readonly<RowHeightOptions<T>>;
     readonly getFullWidth?: (params: Readonly<RealRowParams<T>>) => boolean;
-    readonly fullWidthHeight?: number;
+    /** The full-width estimate: explicit, or the body row height in use. */
+    readonly getFullWidthHeight?: () => number;
     readonly getKey?: (params: Readonly<DataRowHeightParams<T>>) => unknown;
     readonly getOffsets: () => Readonly<{ scrollTop: number; scrollLeft: number }>;
     readonly writeOffsets: (left: number, top: number) => void;
@@ -65,7 +67,7 @@ export class GridSourceHeightController<T extends object> {
     constructor(services: Services<T>) {
         this.services = services;
         this.cache = new SourceRowHeights(
-            services.rowHeight,
+            services.getRowHeight,
             services.bounds.minHeight,
             services.bounds.maxHeight,
             4096,
@@ -132,7 +134,7 @@ export class GridSourceHeightController<T extends object> {
                     ? previous
                     : new RowHeightIndex(
                           count,
-                          services.rowHeight,
+                          services.getRowHeight(),
                           services.bounds.minHeight,
                           services.bounds.maxHeight,
                       );
@@ -403,8 +405,8 @@ export class GridSourceHeightController<T extends object> {
         return (
             prepared ??
             (fullWidth
-                ? (estimate ?? services.fullWidthHeight)
-                : (services.options.getHeight?.(context) ?? services.rowHeight))
+                ? (estimate ?? services.getFullWidthHeight?.())
+                : (services.options.getHeight?.(context) ?? services.getRowHeight()))
         );
     }
 
@@ -420,7 +422,7 @@ export class GridSourceHeightController<T extends object> {
         const oldCount = model.getDisplayedRowCount();
         const base = new RowHeightIndex(
             count,
-            services.rowHeight,
+            services.getRowHeight(),
             services.bounds.minHeight,
             services.bounds.maxHeight,
         );
@@ -575,7 +577,7 @@ export class GridSourceHeightController<T extends object> {
             throw new Error('Stale full-width source reset owner');
         const values = new Map<number, number>();
         for (const rank of this.cache.getReservedRanks())
-            values.set(rank, services.fullWidthHeight ?? services.rowHeight);
+            values.set(rank, services.getFullWidthHeight?.() ?? services.getRowHeight());
         return this.prepare(
             {
                 model,
@@ -690,7 +692,7 @@ export class GridSourceHeightController<T extends object> {
             this.cache.geometry?.withCount(count) ??
             new RowHeightIndex(
                 count,
-                services.rowHeight,
+                services.getRowHeight(),
                 services.bounds.minHeight,
                 services.bounds.maxHeight,
             )

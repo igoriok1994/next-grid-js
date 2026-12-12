@@ -35,17 +35,59 @@ new Grid({ container, columnDefs, rowData, density: 'compact' });
 | Footer gap        | 8px       | 6px       |
 | Menu item padding | 6px 8px   | 4px 8px   |
 
-Density is set at construction; to change it, create the grid again. Sizes that the grid
-virtualizes come from options, so the DOM and the scroll geometry always agree:
+Change the density on a live grid with `grid.setDensity('compact')`. Read the current density
+with `getDensity()`. Sizes that the grid virtualizes come from options, so the DOM and the scroll
+geometry always agree.
 
 - the body row height: `rowHeight`, otherwise the `--next-grid-row-height` token set for
-  `.grid-container` in the application's stylesheet (a pixel value, read once when the grid is
-  created, so the container must be attached to the document at that moment; otherwise the
-  default is used), otherwise the density. Heights for single rows, such as `variableRowHeights`, detail
-  and full-width rows, still win for their rows;
+  `.grid-container` in the application's stylesheet (a pixel value, read when the grid is
+  created and again by `setRowHeight(null)`, `setDensity`, `setTheme` and `refreshStyles()`),
+  otherwise the density default. A grid created in a detached container without an explicit
+  row height starts with the density default. If a runtime change needs the token while the
+  container is detached, the grid keeps its current row height and reads the token after
+  reconnection. Heights for single rows, such as `variableRowHeights`, detail and full-width
+  rows, still win for their rows.
 - one header row: `headerRowHeight`, otherwise the `--next-grid-header-row-height` token set for
   `.grid-container` in the application's stylesheet, otherwise the density. Grouped column
   headers stack one such row per level.
+
+### Changing sizes on a live grid
+
+```ts
+grid.setRowHeight(32); // explicit body row height
+grid.setRowHeight(null); // back to the token, then the density default (26 or 22)
+grid.setHeaderRowHeight(40); // `null` works the same way
+grid.setDensity('compact');
+grid.refreshStyles(); // after changing a look class or a stylesheet yourself
+```
+
+`getRowHeight()` returns the height in use, `getHeaderRowHeight()` the explicit header height or
+`null`. The order is: explicit value, then the token (inside `rowHeightBounds`; a token outside
+them is ignored), then the density default. An explicit height is checked against
+`rowHeightBounds` only with variable heights, full-width rows or detail rows, as at construction,
+with the same messages.
+
+The visible top row stays in place. Selection, focus, open editors, expanded groups and details,
+pinned rows, pivot state and loaded remote blocks are kept. Heights from `getHeight`, an explicit
+`fullWidthHeight` and `detail.estimatedHeight` stay; rows sized by their content are measured
+again, and the default full-width estimate follows the row height.
+
+Pinned rows take the new height too. If they no longer fit beside `minBodyHeight`, the change is
+not rejected: the pinned rows are clipped and **Clear pinned rows** appears, as after the
+container gets smaller. Going back to a height that fits shows them in full again.
+
+A call made while the grid is busy (inside an event handler, during a server pivot restore or
+inside a menu provider) does not throw: values and CSS apply at once, the layout on the next free
+frame, and the newest call wins. A call with the current values does nothing. While the container
+is detached the layout waits until it is connected again, and `getRowHeight()` keeps the previous
+value until then. If a change fails (for example a `getHeight` callback throws), the grid stays as
+it was and the error is thrown. `isSizingPending()` is `true` while a change waits for its layout;
+if that layout fails, the grid returns to the sizes it had and the error is thrown from the frame.
+The adapters use it to send such a prop again with the next update.
+
+`setTheme` reads the size tokens again, and with theme `'auto'` so does a change of the system
+color scheme. The framework adapters apply changed `rowHeight`, `headerRowHeight` and `density`
+props on the live grid; removing a prop returns to the default.
 
 ## Tokens
 

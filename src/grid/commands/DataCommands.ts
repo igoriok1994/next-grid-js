@@ -281,8 +281,9 @@ export class DataCommands<T extends object> {
         nextRowModel.commitDisplayView(result.view, ++this.host.processingVersion, 'owned');
         if (stateChange) this.host.stateModel.commitPrepared(stateChange);
         this.host.replaceRowModel(nextRowModel);
+        // The tree inventory belongs to the replaced rows; the height input is grid
+        // configuration and stays for a hierarchy turned on later.
         this.host.treeInventory = undefined;
-        this.host.rowHeights = undefined;
         this.host.commitIdentity(identity);
         if (selection) this.host.selectionModel!.commitPrepared(selection);
         this.host.selectionCommands.retainSelectedIdentities();

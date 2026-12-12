@@ -11,6 +11,7 @@ import type {
 import { ColumnModel } from '../src/model/ColumnModel.ts';
 import { GridEventService } from '../src/grid/GridEventService.ts';
 import { normalizeGridOptions } from '../src/grid/GridOptionsModel.ts';
+import { assertRowHeightInBounds, resolveRowHeight } from '../src/grid/RowHeightResolution.ts';
 import { normalizeClipboard } from '../src/modules/clipboard/ClipboardModule.ts';
 import { GridStateModel } from '../src/grid/GridStateModel.ts';
 import { phase8StateSnapshot } from '../src/grid/GridStateV5.ts';
@@ -904,5 +905,63 @@ describe('GridEventService', () => {
         service.destroy();
         service.emitBatch([event]);
         assert.deepEqual(calls, ['first', 'second']);
+    });
+});
+
+describe('resolveRowHeight', () => {
+    const bounds = { minHeight: 8, maxHeight: 100_000 };
+    const features = { variable: false, fullWidth: false, fullWidthHeight: 26, detailHeight: null };
+
+    test('an explicit height wins over the token', () => {
+        assert.equal(resolveRowHeight({ explicit: 40, token: 36, density: 'default', bounds }), 40);
+    });
+
+    test('an in-bounds token wins over the density default', () => {
+        assert.equal(
+            resolveRowHeight({ explicit: null, token: 36, density: 'default', bounds }),
+            36,
+        );
+    });
+
+    test('an out-of-bounds token falls back to the density default', () => {
+        assert.equal(
+            resolveRowHeight({ explicit: null, token: 5, density: 'default', bounds }),
+            26,
+        );
+    });
+
+    test('compact density defaults to 22 without a token', () => {
+        assert.equal(
+            resolveRowHeight({ explicit: null, token: null, density: 'compact', bounds }),
+            22,
+        );
+    });
+
+    test('an invalid explicit height throws', () => {
+        assert.throws(
+            () => resolveRowHeight({ explicit: NaN, token: null, density: 'default', bounds }),
+            /rowHeight must be a positive number/,
+        );
+    });
+
+    test('bounds are only enforced for the features in use', () => {
+        assert.doesNotThrow(() => assertRowHeightInBounds(5, features, bounds));
+        assert.throws(
+            () => assertRowHeightInBounds(5, { ...features, variable: true }, bounds),
+            /^Error: rowHeight is outside rowHeightBounds$/,
+        );
+        assert.throws(
+            () =>
+                assertRowHeightInBounds(
+                    26,
+                    { ...features, fullWidth: true, fullWidthHeight: 5 },
+                    bounds,
+                ),
+            /Full-width height is outside rowHeightBounds/,
+        );
+        assert.throws(
+            () => assertRowHeightInBounds(26, { ...features, detailHeight: 5 }, bounds),
+            /Detail height is outside rowHeightBounds/,
+        );
     });
 });

@@ -135,8 +135,8 @@
 
 // `density: 'compact'`. `:where()` keeps the specificity of `.grid-container`, so a user's
 // token rule for `.grid-container` loaded after this stylesheet still wins, as the header row
-// height contract requires. The body row height comes from the grid's `rowHeight` (22px by
-// default in compact).
+// height contract requires. The body row height is the grid's `rowHeight`, else this token
+// (read again by `setDensity` and `refreshStyles`), else 22px in compact.
 .grid-container:where(.next-grid-density-compact) {
     --next-grid-row-height: 22px;
     --next-grid-header-row-height: 26px;

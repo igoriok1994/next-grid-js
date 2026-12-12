@@ -42,11 +42,13 @@ The nearest look ancestor decides, up to three levels of nesting. When several t
 loaded, the last one loaded styles the grids that are outside any look element. To make the page
 look independent of the load order, put `next-grid-look-<name>` on `<html>`.
 
-The body row height is read once, when a grid is created. Load the theme CSS and set any
-`next-grid-look-*` class before creating the grids; to switch looks at runtime, recreate the grids
-(or pass an explicit `rowHeight`). The grid's container must be attached to the document when the
-grid is constructed, otherwise the default row height is used. Header height, fonts, padding and
-colors follow the CSS live.
+The grid reads the `--next-grid-row-height` token when it is created and again on
+`refreshStyles()`, `setTheme()` and `setDensity()`. An explicit `rowHeight` takes precedence.
+A grid created in a detached container without an explicit row height starts with the density
+default. If a runtime change needs the token while the container is detached, the grid keeps
+its current row height and reads the token after reconnection. To switch looks at runtime,
+change the `next-grid-look-*` class and call `grid.refreshStyles()` on each grid. Header height,
+fonts, padding and colors follow the CSS live.
 
 ## Color scheme and density
 
@@ -156,10 +158,11 @@ document.head.append(style); // after next-grid-js/styles.css
 The theme is page-wide. To scope it, put `next-grid-look-ember` on an ancestor and give the
 other grids a look class of their own, or `next-grid-look-default`.
 
-Create the grids after the CSS is appended: a grid reads the body row height once, when it is
+Create the grids after the CSS is appended: a grid reads the body row height token when it is
 created, and its container must be attached to the document at that moment, otherwise the default
-row height is used. To change the look later, recreate the grids or pass an explicit `rowHeight`.
-Header height, fonts, padding and colors follow the CSS live.
+row height is used. To change the look later, change the class or stylesheet and call
+`grid.refreshStyles()`, or pass an explicit `rowHeight`. Header height, fonts, padding and colors
+follow the CSS live.
 
 ### At build time
 

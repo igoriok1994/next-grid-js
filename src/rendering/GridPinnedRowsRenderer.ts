@@ -73,7 +73,7 @@ export class GridPinnedRowsRenderer<T extends object> {
     private readonly values: ValueService<T>;
     private readonly coordinator: SurfaceCoordinator;
     private readonly context: CellRendererContext<T>;
-    private readonly rowHeight: number;
+    private rowHeight: number;
 
     private readonly text: GridText;
 
@@ -93,6 +93,12 @@ export class GridPinnedRowsRenderer<T extends object> {
         this.coordinator = coordinator;
         this.context = context;
         this.rowHeight = rowHeight;
+    }
+
+    /** Rows are placed by the snapshot geometry; this is the uniform height of new regions. */
+    setRowHeight(height: number): void {
+        for (const region of Object.values(this.regions)) region?.renderer.setRowHeight(height);
+        this.rowHeight = height;
     }
 
     assertCapacity(frame: Readonly<PinnedRowsFrameContext<T>>): void {

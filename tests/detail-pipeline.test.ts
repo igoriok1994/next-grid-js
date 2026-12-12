@@ -23,7 +23,7 @@ test('WP4 composed anchor owns one native write instead of replaying the base an
     };
     const body = new GridRowHeightController<{ id: string; height: number }>({
         ...services,
-        rowHeight: 26,
+        getRowHeight: (): number => 26,
         bounds: { minHeight: 8, maxHeight: 1000 },
         options: {
             getHeight: (params): number | undefined =>

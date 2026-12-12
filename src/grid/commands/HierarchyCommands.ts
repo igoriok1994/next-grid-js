@@ -370,7 +370,7 @@ export class HierarchyCommands<T extends object> {
         return this.host.runValueProcessing(() => {
             const change = this.host
                 .requireGrouping()
-                .prepareClientHierarchyHeightReset(current, handles);
+                .prepareClientHierarchyHeightReset(current, handles, this.host.rowHeights);
             const version = this.host.transactionVersion;
             return {
                 view: change.hierarchy,

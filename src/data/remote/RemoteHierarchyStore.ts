@@ -18,6 +18,7 @@ import {
     type SparseLocation,
     type HierarchyProjection,
     type HierarchyIndexOptions,
+    type HierarchyHeightUpdate,
 } from '../hierarchy/HierarchyIndex.ts';
 import { HierarchyPathInterner, type HierarchyPath } from '../hierarchy/HierarchyKey.ts';
 import {
@@ -119,7 +120,7 @@ interface ExpansionCandidate<T extends object> {
 
 /** Sparse structural ownership is independent of the shared, evictable payload cache. */
 export class RemoteHierarchyStore<T extends object> {
-    declare private readonly rowHeights: HierarchyIndexOptions['rowHeights'];
+    declare private rowHeights: HierarchyIndexOptions['rowHeights'];
     private datasource: RemoteDatasource<T> | null;
     private readonly config: Readonly<Required<RemoteCacheOptions>>;
     private query: ReturnType<typeof snapshotRemoteQuery>;
@@ -264,6 +265,17 @@ export class RemoteHierarchyStore<T extends object> {
 
     getIndex(): HierarchyIndex<T> {
         return this.index;
+    }
+    /**
+     * The height of unloaded rows and of rows without a height of their own, now and in every index this
+     * source builds later. Loaded blocks, nodes and expansion stay; nothing is requested.
+     */
+    setRowHeightEstimate(estimate: number): void {
+        this.assertActive();
+        const heights = this.rowHeights;
+        if (!heights || heights.estimate === estimate) return;
+        this.index.setRowHeightEstimate(estimate);
+        this.rowHeights = Object.freeze({ ...heights, estimate });
     }
     hasAcceptedRootResponse(): boolean {
         return this.acceptedRootResponse;
@@ -639,7 +651,7 @@ export class RemoteHierarchyStore<T extends object> {
     }
     /** Geometry-only publication shares the structural candidate but owns no source ack/notification. */
     prepareRowHeights(
-        updates: readonly Readonly<{ handle: number; height: number; fullWidth?: boolean }>[],
+        updates: readonly HierarchyHeightUpdate[],
         expansion?: Readonly<PreparedRemoteHierarchyExpansion<T>>,
     ): {
         readonly geometry: import('../../rendering/RowGeometry').RowGeometry;

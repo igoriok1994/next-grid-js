@@ -3,6 +3,7 @@
 import {
     Grid,
     type CellEditorParams,
+    type GridDensity,
     type GridEventMap,
     type GridOptions,
 } from 'next-grid-js/core';
@@ -152,6 +153,9 @@ const HIERARCHY_PROPS = [
 /** Runtime options whose functions call the latest prop, like options read at creation. */
 const LATEST_RUNTIME_PROPS: ReadonlySet<string> = new Set(HIERARCHY_PROPS);
 const DATA_PROPS = ['rowData', 'rowSource', 'datasource', 'viewportDatasource'] as const;
+/** Stands in for a size the grid has taken but not laid out yet; see `applyProps`. */
+const PENDING: unknown = Object.freeze({});
+
 const RUNTIME_PROPS = new Set<string>([
     ...COLUMN_PROPS,
     ...HIERARCHY_PROPS,
@@ -162,6 +166,9 @@ const RUNTIME_PROPS = new Set<string>([
     'pivot',
     'pivotColumnLimit',
     'theme',
+    'density',
+    'rowHeight',
+    'headerRowHeight',
     // Read once, like the core's own option.
     'initialState',
 ]);
@@ -275,6 +282,8 @@ const DEFAULT_PIVOT_COLUMN_LIMIT = 256;
 interface Update {
     readonly props: readonly string[];
     readonly run: () => void;
+    /** Checked after `run`: the grid took the value but does not use it yet. It stays unapplied. */
+    readonly pending?: () => boolean;
     /**
      * Lets go of the columns the earlier value names (`setHierarchyOptions(false)`, ...). After a
      * successful release the grid holds none of its props until `run` succeeds.
@@ -503,6 +512,39 @@ export function applyProps<T extends object>(
         (area) => count(pinsAfter, area) <= count(pinsBefore, area),
     );
     const growing = changedAreas.filter((area) => !shrinking.includes(area));
+    // Sizes come before every other update: smaller rows or a shorter header can make the room
+    // that new pinned rows, totals, grouping or pivot need, and larger ones are never refused
+    // (pinned rows that no longer fit are clipped, as after a resize).
+    // A busy grid (inside an event) or a detached container lays a size change out later, and
+    // a failure then returns the grid to the sizes it had. Until the grid has laid it out, the
+    // prop stays unapplied, so the next update sends it again: a call with the values the grid
+    // already holds does nothing.
+    const sizingPending = (): boolean => grid.isSizingPending();
+    const sizes: Update[] = [];
+    if (next.theme !== previous.theme)
+        sizes.push({
+            props: ['theme'],
+            run: () => api.setTheme(next.theme ?? 'auto'),
+            pending: sizingPending,
+        });
+    // Density first: the row and header heights read their tokens under the new density.
+    if (next.density !== previous.density)
+        sizes.push({
+            props: ['density'],
+            run: () => api.setDensity((next.density as GridDensity | undefined) ?? 'default'),
+            pending: sizingPending,
+        });
+    if (next.rowHeight !== previous.rowHeight)
+        sizes.push({
+            props: ['rowHeight'],
+            run: () => api.setRowHeight((next.rowHeight as number | undefined) ?? null),
+            pending: sizingPending,
+        });
+    if (next.headerRowHeight !== previous.headerRowHeight)
+        sizes.push({
+            props: ['headerRowHeight'],
+            run: () => api.setHeaderRowHeight((next.headerRowHeight as number | undefined) ?? null),
+        });
     if (growing.length) updates.push({ props: ['pinnedRows'], run: () => setAreas(growing) });
     if (shrinking.length)
         updates.unshift({
@@ -522,8 +564,7 @@ export function applyProps<T extends object>(
             run: () => api.setPinnedTotals(next.pinnedTotals ?? false),
         });
     if (limit && nextLimit < previousLimit) updates.push(limit);
-    if (next.theme !== previous.theme)
-        updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
+    updates.unshift(...sizes);
 
     for (const key of new Set([...Object.keys(previous), ...Object.keys(next)]))
         if (
@@ -538,14 +579,18 @@ export function applyProps<T extends object>(
             warn(key);
 
     // What the grid holds for each prop: the earlier value until an update succeeds, nothing
-    // after a release, the next value after the update.
-    const held = new Map<string, 'previous' | 'released' | 'next'>();
+    // after a release, the next value after the update, and a size it has not laid out yet.
+    const held = new Map<string, 'previous' | 'released' | 'pending' | 'next'>();
     let failed = false;
     let error: unknown;
     for (const update of updates) {
         for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
         try {
             update.run();
+            if (update.pending?.()) {
+                for (const key of update.props) held.set(key, 'pending');
+                continue;
+            }
             for (const key of update.props) held.set(key, update.releasing ? 'released' : 'next');
         } catch (thrown) {
             if (!failed) error = thrown;
@@ -561,7 +606,10 @@ export function applyProps<T extends object>(
     if (!notApplied.size) return { applied: next, failed };
     const applied: Record<string, unknown> = { ...next };
     for (const key of notApplied)
-        if (held.get(key) === 'released' || previous[key] === undefined) delete applied[key];
+        // A value the grid may still drop compares unequal to every prop, so the next update
+        // sends the prop again, also when it goes back to the earlier value.
+        if (held.get(key) === 'pending') applied[key] = PENDING;
+        else if (held.get(key) === 'released' || previous[key] === undefined) delete applied[key];
         else applied[key] = previous[key];
     // The pinned areas that were applied before one failed.
     if (notApplied.has('pinnedRows') && pinnedRows)

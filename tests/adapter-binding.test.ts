@@ -66,6 +66,8 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         options.resultColumns ?? new Set(data.map((row) => row[options.axis!])).size;
     let grouped: string[] = [];
     let pivot = false;
+    // `deferred` stands for a busy grid: it takes the row height but lays it out later.
+    let rowHeight = 26;
     let limit = 256;
     const pinned: Record<string, unknown> = {};
     // A pinned total takes one of the 100 places of its region: one grand total, and a group
@@ -139,6 +141,13 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             limit = next as number;
         }),
         setTheme: record('setTheme'),
+        setDensity: record('setDensity'),
+        setRowHeight: record('setRowHeight', (height) => {
+            if (!failing.has('deferred')) rowHeight = (height as number | null) ?? 26;
+        }),
+        getRowHeight: (): number => rowHeight,
+        isSizingPending: (): boolean => failing.has('deferred'),
+        setHeaderRowHeight: record('setHeaderRowHeight'),
         setColumnDefs: record('setColumnDefs', (defs, options) => {
             const ids = new Set((defs as { colId: string }[]).map((def) => def.colId));
             const min = (options as { defaultColDef?: { minWidth?: number } } | undefined)
@@ -214,7 +223,7 @@ test('a failing setter does not skip the other updates and stays unapplied', () 
 
     assert.equal(result.failed, true);
     assert.match(String(result.error), /setRowData failed/);
-    assert.deepEqual(fake.names(), ['setRowData', 'setTheme']);
+    assert.deepEqual(fake.names(), ['setTheme', 'setRowData']);
     assert.equal(result.applied.theme, 'dark');
     assert.equal(result.applied.rowData, previous.rowData, 'the failed prop keeps its old value');
 
@@ -226,6 +235,88 @@ test('a failing setter does not skip the other updates and stays unapplied', () 
     assert.equal(again.applied, next);
 });
 
+test('density, rowHeight and headerRowHeight apply on the live grid in that order', () => {
+    const rowData: unknown[] = [];
+    const previous: Props = { rowData };
+    const next: Props = { rowData, density: 'compact', rowHeight: 40, headerRowHeight: 48 };
+    const fake = fakeGrid();
+    const result = applyProps(fake.grid, previous, next, noWarn);
+
+    assert.deepEqual(fake.calls, [
+        ['setDensity', 'compact'],
+        ['setRowHeight', 40],
+        ['setHeaderRowHeight', 48],
+    ]);
+    assert.equal(result.failed, false);
+    assert.equal(result.applied, next);
+
+    // A removed prop is back to the default, as at construction.
+    const back = fakeGrid();
+    applyProps(back.grid, next, { rowData }, noWarn);
+    assert.deepEqual(back.calls, [
+        ['setDensity', 'default'],
+        ['setRowHeight', null],
+        ['setHeaderRowHeight', null],
+    ]);
+
+    // An unchanged value is no update.
+    const same = fakeGrid();
+    applyProps(same.grid, next, { ...next, rowHeight: 40 }, noWarn);
+    assert.deepEqual(same.calls, []);
+});
+
+test('sizes apply before every other update', () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const smaller = fakeGrid();
+    applyProps(
+        smaller.grid,
+        { rowHeight: 50, pinnedRows: { bottom: rows } },
+        { rowHeight: 24, density: 'compact', pinnedRows: { top: rows } },
+        noWarn,
+    );
+    assert.deepEqual(smaller.calls, [
+        ['setDensity', 'compact'],
+        ['setRowHeight', 24],
+        ['setPinnedRows', 'bottom', []],
+        ['setPinnedRows', 'top', rows],
+    ]);
+});
+
+test('a size the grid lays out later stays unapplied until the grid uses it', () => {
+    const fake = fakeGrid([], new Set(['deferred']));
+    const previous: Props = { rowHeight: 26 };
+    const pending = applyProps(fake.grid, previous, { rowHeight: 40 }, noWarn);
+    assert.equal(pending.failed, false);
+    assert.notEqual(pending.applied.rowHeight, 26);
+    assert.notEqual(pending.applied.rowHeight, 40);
+
+    // Sent again on the next update, and recorded once the grid uses it.
+    const ready = fakeGrid();
+    const again = applyProps(ready.grid, pending.applied, { rowHeight: 40 }, noWarn);
+    assert.deepEqual(ready.calls, [['setRowHeight', 40]]);
+    assert.equal(again.applied.rowHeight, 40);
+
+    // Going back to the earlier value is sent too: the grid may still lay out 40 px.
+    const back = fakeGrid();
+    applyProps(back.grid, pending.applied, { rowHeight: 26 }, noWarn);
+    assert.deepEqual(back.calls, [['setRowHeight', 26]]);
+
+    // Density, theme and a cleared row height wait the same way, and a removed prop is sent.
+    const others = applyProps(
+        fake.grid,
+        { rowHeight: 40, density: 'default', theme: 'light' },
+        { density: 'compact', theme: 'dark' },
+        noWarn,
+    );
+    const removed = fakeGrid();
+    applyProps(removed.grid, others.applied, { theme: 'light' }, noWarn);
+    assert.deepEqual(removed.calls, [
+        ['setTheme', 'light'],
+        ['setDensity', 'default'],
+        ['setRowHeight', null],
+    ]);
+});
+
 test('the binding rethrows a setter error and retries it on the next update', () => {
     const fake = fakeGrid([], new Set(['setRowData']));
     let props: Props = { rowData: [], theme: 'light' };
@@ -235,7 +326,7 @@ test('the binding rethrows a setter error and retries it on the next update', ()
 
     props = { rowData: [{ id: 1 }], theme: 'dark' };
     assert.throws(() => binding.update(), /setRowData failed/);
-    assert.deepEqual(fake.names(), ['setRowData', 'setTheme']);
+    assert.deepEqual(fake.names(), ['setTheme', 'setRowData']);
 
     fake.calls.length = 0;
     assert.throws(() => binding.update(), /setRowData failed/);

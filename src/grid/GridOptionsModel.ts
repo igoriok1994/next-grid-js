@@ -32,6 +32,11 @@ import {
 } from '../data/remote/RemoteValidation.ts';
 
 import type { RowHeightOptions, RowHeightBounds } from '../types/layout';
+import {
+    assertRowHeightInBounds,
+    defaultFullWidthHeight,
+    resolveRowHeight,
+} from './RowHeightResolution.ts';
 import { PinnedRowModel } from '../model/PinnedRowModel.ts';
 import { snapshotCellSpans } from '../model/SpanIndex.ts';
 import { normalizePinnedTotals } from '../data/hierarchy/PinnedTotalsProjection.ts';
@@ -40,9 +45,6 @@ import {
     snapshotPivotOptions,
     type PivotRuntime,
 } from './GridPivotState.ts';
-const DEFAULT_ROW_HEIGHT = 26;
-/** The body row height of `density: 'compact'`, matching its CSS token. */
-const COMPACT_ROW_HEIGHT = 22;
 const DEFAULT_ROW_OVERSCAN = 8;
 const DEFAULT_COLUMN_OVERSCAN = 2;
 
@@ -65,6 +67,8 @@ interface NormalizedGridOptionsBase<T extends object> {
     getFullWidth?: GridOptions<T>['getFullWidth'];
     fullWidthRenderer?: GridOptions<T>['fullWidthRenderer'];
     fullWidthHeight: number;
+    /** The application's full-width estimate; without one the estimate follows the row height. */
+    fullWidthEstimate: number | undefined;
     fullWidthMeasureHeight: boolean;
     rowOverscan: number;
     columnOverscan: number;
@@ -275,22 +279,17 @@ export function normalizeGridOptions<T extends object>(
         bounds.maxHeight < bounds.minHeight
     )
         throw new Error('Invalid rowHeightBounds');
-    // An explicit rowHeight wins, then the stylesheet token, then the density constant. A token
-    // outside the bounds is unusable rather than an error: a stylesheet must not make
-    // construction throw. Every default derived from the row height below uses this value.
-    const token =
-        options.rowHeight === undefined
-            ? readRowHeightToken?.(options.container, density, theme)
-            : undefined;
-    const rowHeight =
-        options.rowHeight !== undefined
-            ? options.rowHeight
-            : token != null && token >= bounds.minHeight && token <= bounds.maxHeight
-              ? token
-              : density === 'compact'
-                ? COMPACT_ROW_HEIGHT
-                : DEFAULT_ROW_HEIGHT;
-    assertPositiveNumber(rowHeight, 'rowHeight');
+    // Every default derived from the row height below uses this value.
+    const rowHeight = resolveRowHeight({
+        // An explicit null is invalid input, not an absent value: NaN makes it fail validation.
+        explicit: options.rowHeight === null ? Number.NaN : (options.rowHeight ?? null),
+        token:
+            options.rowHeight === undefined
+                ? (readRowHeightToken?.(options.container, density, theme) ?? null)
+                : null,
+        density,
+        bounds,
+    });
     const heights = options.variableRowHeights === undefined ? false : options.variableRowHeights;
     if (options.detail !== undefined) {
         const detail = options.detail;
@@ -343,10 +342,10 @@ export function normalizeGridOptions<T extends object>(
         (!rowIdentity || (rowIdentity.kind !== 'key' && rowIdentity.kind !== 'getter'))
     )
         throw new Error('Full-width source rows require stable identity');
-    const fullWidthHeight =
-        options.fullWidthHeight?.estimatedHeight === undefined
-            ? rowHeight
-            : options.fullWidthHeight.estimatedHeight;
+    const fullWidthHeight = defaultFullWidthHeight(
+        rowHeight,
+        options.fullWidthHeight?.estimatedHeight,
+    );
     if (heights !== false) {
         if (
             !heights ||
@@ -356,18 +355,12 @@ export function normalizeGridOptions<T extends object>(
             (heights.getHeight !== undefined && typeof heights.getHeight !== 'function')
         )
             throw new Error('variableRowHeights must be false or row height options');
-        if (rowHeight < bounds.minHeight || rowHeight > bounds.maxHeight)
-            throw new Error('rowHeight is outside rowHeightBounds');
     }
-    if (
-        fullWidth &&
-        (!Number.isFinite(fullWidthHeight) ||
-            fullWidthHeight < bounds.minHeight ||
-            fullWidthHeight > bounds.maxHeight ||
-            rowHeight < bounds.minHeight ||
-            rowHeight > bounds.maxHeight)
-    )
-        throw new Error('Full-width height is outside rowHeightBounds');
+    assertRowHeightInBounds(
+        rowHeight,
+        { variable: heights !== false, fullWidth, fullWidthHeight, detailHeight: null },
+        bounds,
+    );
 
     const rowOverscan =
         options.rowOverscan === undefined ? DEFAULT_ROW_OVERSCAN : options.rowOverscan;
@@ -393,14 +386,16 @@ export function normalizeGridOptions<T extends object>(
     if (options.detail) {
         const height =
             options.detail.estimatedHeight === undefined ? 200 : options.detail.estimatedHeight;
-        if (
-            !Number.isFinite(height) ||
-            height < bounds.minHeight ||
-            height > bounds.maxHeight ||
-            rowHeight < bounds.minHeight ||
-            rowHeight > bounds.maxHeight
-        )
-            throw new Error('Detail height is outside rowHeightBounds');
+        assertRowHeightInBounds(
+            rowHeight,
+            {
+                variable: false,
+                fullWidth: false,
+                fullWidthHeight,
+                detailHeight: height ?? Number.NaN,
+            },
+            bounds,
+        );
     }
     let pinnedRows: GridOptions<T>['pinnedRows'];
     if (options.pinnedRows !== undefined) {
@@ -462,6 +457,7 @@ export function normalizeGridOptions<T extends object>(
         getFullWidth: options.getFullWidth,
         fullWidthRenderer: options.fullWidthRenderer,
         fullWidthHeight,
+        fullWidthEstimate: options.fullWidthHeight?.estimatedHeight,
         fullWidthMeasureHeight: fullWidth && options.fullWidthHeight?.measureHeight !== false,
         rowOverscan,
         columnOverscan,
@@ -686,12 +682,6 @@ function isHtmlElement(value: unknown): value is HTMLElement {
     const owningWindow = ownerDocument?.defaultView;
     const elementConstructor = owningWindow?.HTMLElement;
     return typeof elementConstructor === 'function' && value instanceof elementConstructor;
-}
-
-function assertPositiveNumber(value: number, name: string): void {
-    if (!Number.isFinite(value) || value <= 0) {
-        throw new Error(`${name} must be a positive number`);
-    }
 }
 
 function assertNonNegativeInteger(value: number, name: string): void {

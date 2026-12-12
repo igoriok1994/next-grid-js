@@ -23,11 +23,13 @@ import {
     type RowHeightResetCommandsHost,
 } from './commands/RowHeightResetCommands.ts';
 import type { DetailCommands, DetailCommandsHost } from './commands/DetailCommands.ts';
+import { SizingCommands, type SizingCommandsHost } from './commands/SizingCommands.ts';
 import { ColumnMenuCommands, type ColumnMenuCommandsHost } from './commands/ColumnMenuCommands.ts';
 import { GridFrameCoordinator, type GridFrameCoordinatorHost } from './GridFrameCoordinator.ts';
 import type {
     FilterModel,
     GridApi,
+    GridDensity,
     GridDiagnosticsOptions,
     GridEventListener,
     GridEventType,
@@ -190,6 +192,7 @@ type GridModuleHost<T extends object> = GridBootstrapHost<T> &
     BodyMenuCommandsHost<T> &
     DetailCommandsHost<T> &
     RowHeightResetCommandsHost<T> &
+    SizingCommandsHost<T> &
     GridFocusVisibilityHost<T>;
 
 export class Grid<T extends object> implements GridApi<T> {
@@ -257,8 +260,6 @@ export class Grid<T extends object> implements GridApi<T> {
     private clipboardController: GridClipboardApi | null = null;
     /** Installed modules, defaults of the constructor first; fixed at construction. */
     private readonly modules: readonly GridModuleInstance<T>[];
-    /** The `theme` option; `auto` sets no theme class. */
-    private theme: GridTheme;
     /** UI and ARIA texts, resolved from `localeText` at construction. */
     private readonly text: GridText;
     private readonly bodyMenuModules: readonly GridBodyMenuContribution[];
@@ -331,6 +332,8 @@ export class Grid<T extends object> implements GridApi<T> {
     private readonly detailCommands: DetailCommands<T> | null;
     private readonly rowHeightResetCommands: RowHeightResetCommands<T> =
         new RowHeightResetCommands<T>(this.moduleHost);
+    /** Row height, header row height and density of the live grid. */
+    private readonly sizingCommands: SizingCommands<T>;
     private readonly focusVisibility: GridFocusVisibility<T> = new GridFocusVisibility<T>(
         this.moduleHost,
     );
@@ -483,8 +486,28 @@ export class Grid<T extends object> implements GridApi<T> {
             this.container,
             normalized.getFullWidth !== undefined || normalized.detail !== undefined,
         );
-        this.theme = normalized.theme;
-        this.applyThemeClass();
+        this.sizingCommands = new SizingCommands<T>(this.moduleHost, {
+            explicitRowHeight: options.rowHeight ?? null,
+            headerRowHeight: normalized.headerRowHeight,
+            density: normalized.density,
+            theme: normalized.theme,
+            rowHeight: normalized.rowHeight,
+            bounds: normalized.rowHeightBounds,
+            features:
+                normalized.variableRowHeights !== false ||
+                normalized.getFullWidth !== undefined ||
+                normalized.detail !== undefined
+                    ? {
+                          variable: normalized.variableRowHeights !== false,
+                          fullWidth: normalized.getFullWidth !== undefined,
+                          fullWidthEstimate: normalized.fullWidthEstimate,
+                          detailHeight:
+                              normalized.detail === undefined
+                                  ? null
+                                  : (normalized.detail.estimatedHeight ?? 200),
+                      }
+                    : null,
+        });
         if (normalized.density === 'compact')
             this.dom.gridContainer.classList.add('next-grid-density-compact');
         // An explicit header row height wins over the token and the density.
@@ -678,9 +701,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.onScroll = this.onScroll.bind(this);
         this.dom.bodyViewport.addEventListener('scroll', this.onScroll, { passive: true });
 
-        this.pinnedInput = new PinnedInputController(
-            createPinnedInputOptions(this.moduleHost, normalized),
-        );
+        this.pinnedInput = new PinnedInputController(createPinnedInputOptions(this.moduleHost));
 
         if (normalized.detail && detailFeature) {
             this.detailController = new detailFeature.GridDetailController(
@@ -756,7 +777,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.rowHeightController = new GridRowHeightController(
                 createRowHeightOptions(
                     this.moduleHost,
-                    rowHeight,
+                    () => this.sizingCommands.getRowHeight(),
                     heightBounds,
                     variableHeights,
                     normalized,
@@ -820,7 +841,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.keyboardController = new GridKeyboardController(
             createKeyboardControllerOptions(
                 this.moduleHost,
-                rowHeight,
+                (): number => this.viewportModel.getRowHeight(),
                 cellSelection,
                 historyEnabled,
                 fillEnabled,
@@ -873,6 +894,7 @@ export class Grid<T extends object> implements GridApi<T> {
             this.destroy();
             throw error;
         }
+        this.sizingCommands.followTheme(this.sizingCommands.getTheme());
         this.scheduleRender();
     }
 
@@ -991,7 +1013,19 @@ export class Grid<T extends object> implements GridApi<T> {
     private scheduleRender(): void {
         if (this.destroyed || this.rafId !== null) return;
         this.rafId = this.container.ownerDocument.defaultView!.requestAnimationFrame((time) => {
-            this.rafId = null;
+            let sizingNeedsFrame = false;
+            // Successful deferred layouts reuse this frame. If one fails, queue the repair
+            // after clearing the pending frame so calls from the rollback are not lost.
+            try {
+                try {
+                    sizingNeedsFrame = this.sizingCommands.flushPending();
+                } finally {
+                    this.rafId = null;
+                }
+            } catch (error) {
+                this.scheduleRender();
+                if (!(error instanceof GridValueError)) throw error;
+            }
             try {
                 this.pinnedInput.advance(time);
                 this.frameCoordinator.renderFrame(time);
@@ -999,7 +1033,11 @@ export class Grid<T extends object> implements GridApi<T> {
                 // Value errors have already been delivered through the public error event.
                 if (!(error instanceof GridValueError)) throw error;
             }
-            if (this.pinnedInput.isActive() || this.selectionController?.needsFrame())
+            if (
+                sizingNeedsFrame ||
+                this.pinnedInput.isActive() ||
+                this.selectionController?.needsFrame()
+            )
                 this.scheduleRender();
         });
     }
@@ -1229,23 +1267,52 @@ export class Grid<T extends object> implements GridApi<T> {
 
     getTheme(): GridTheme {
         this.assertActive();
-        return this.theme;
+        return this.sizingCommands.getTheme();
     }
 
     setTheme(theme: GridTheme): void {
         this.assertActive();
-        const next = normalizeTheme(theme);
-        if (next === this.theme) return;
-        this.theme = next;
-        this.applyThemeClass();
-        // Themes change colors only; the frame refreshes cached style calibration.
-        this.scheduleRender();
+        this.sizingCommands.apply({ theme: normalizeTheme(theme), reread: false });
     }
 
-    private applyThemeClass(): void {
-        const classes = this.dom.gridContainer.classList;
-        classes.toggle('next-grid-theme-light', this.theme === 'light');
-        classes.toggle('next-grid-theme-dark', this.theme === 'dark');
+    setRowHeight(height: number | null): void {
+        this.assertActive();
+        this.sizingCommands.apply({ rowHeight: height, reread: false });
+    }
+
+    getRowHeight(): number {
+        this.assertActive();
+        return this.sizingCommands.getRowHeight();
+    }
+
+    setHeaderRowHeight(height: number | null): void {
+        this.assertActive();
+        this.sizingCommands.apply({ headerRowHeight: height, reread: false });
+    }
+
+    getHeaderRowHeight(): number | null {
+        this.assertActive();
+        return this.sizingCommands.getHeaderRowHeight();
+    }
+
+    setDensity(density: GridDensity): void {
+        this.assertActive();
+        this.sizingCommands.apply({ density, reread: false });
+    }
+
+    getDensity(): GridDensity {
+        this.assertActive();
+        return this.sizingCommands.getDensity();
+    }
+
+    refreshStyles(): void {
+        this.assertActive();
+        this.sizingCommands.apply({ reread: true });
+    }
+
+    isSizingPending(): boolean {
+        this.assertActive();
+        return this.sizingCommands.isPending();
     }
 
     fillCells(
@@ -1696,6 +1763,7 @@ export class Grid<T extends object> implements GridApi<T> {
         this.columnMenuController?.destroy();
         this.bodyMenuController?.destroy();
         this.resizeObserver.disconnect();
+        this.sizingCommands.destroy();
         if (this.rafId !== null)
             this.container.ownerDocument.defaultView?.cancelAnimationFrame(this.rafId);
         this.rafId = null;
@@ -2125,6 +2193,11 @@ export class Grid<T extends object> implements GridApi<T> {
             },
             set rowHeightResetVersion(value: Grid<T>['rowHeightResetVersion']) {
                 grid.rowHeightResetVersion = value;
+            },
+            resetRowHeights(
+                addresses?: readonly import('../types/layout').RowHeightAddress[],
+            ): void {
+                return grid.resetRowHeights(addresses);
             },
             get rowPool(): Grid<T>['rowPool'] {
                 return grid.rowPool;

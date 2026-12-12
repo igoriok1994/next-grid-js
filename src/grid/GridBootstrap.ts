@@ -47,6 +47,7 @@ import { GridSelectionController } from './GridSelectionController';
 import { GridValueError } from '../model/ValueService';
 import { EMPTY_DETAIL_STATE } from './GridStateV5';
 import type { NormalizedGridOptions } from './GridOptionsModel';
+import { defaultFullWidthHeight } from './RowHeightResolution.ts';
 import type { LegacyGridStatePatch, SuspendedGridViewState } from '../types/state';
 import type {
     DetailState,
@@ -542,7 +543,6 @@ export function createColumnReorderOptions<T extends object>(
 
 export function createPinnedInputOptions<T extends object>(
     grid: GridBootstrapHost<T>,
-    normalized: NormalizedGridOptions<T>,
 ): ConstructorParameters<typeof PinnedInputController>[0] {
     return {
         surfaces: [
@@ -552,7 +552,7 @@ export function createPinnedInputOptions<T extends object>(
             grid.dom.headerPinnedEnd,
         ],
         document: grid.container.ownerDocument,
-        rowHeight: normalized.rowHeight,
+        getRowHeight: (): number => grid.viewportModel.getRowHeight(),
         interactionRoot: grid.dom.gridRoot,
         getPosition: (): Readonly<{ x: number; y: number }> => {
             const offsets = grid.surfaceCoordinator.getNativeOffsets();
@@ -570,7 +570,7 @@ export function createPinnedInputOptions<T extends object>(
 
 export function createRowHeightOptions<T extends object>(
     grid: GridBootstrapHost<T>,
-    rowHeight: number,
+    getRowHeight: () => number,
     heightBounds: Readonly<Required<RowHeightBounds>>,
     variableHeights: false | Readonly<RowHeightOptions<T>>,
     normalized: NormalizedGridOptions<T>,
@@ -579,7 +579,7 @@ export function createRowHeightOptions<T extends object>(
 ): ConstructorParameters<typeof GridRowHeightController<T>>[0] {
     return {
         viewport: grid.viewportModel,
-        rowHeight,
+        getRowHeight,
         bounds: heightBounds,
         options: variableHeights === false ? {} : variableHeights,
         getContext: (): string =>
@@ -605,7 +605,10 @@ export function createRowHeightOptions<T extends object>(
               }
             : undefined,
         getFullWidth: normalized.getFullWidth,
-        fullWidthHeight: normalized.fullWidthHeight,
+        getFullWidthHeight: normalized.getFullWidth
+            ? (): number => defaultFullWidthHeight(getRowHeight(), normalized.fullWidthEstimate)
+            : undefined,
+        fullWidthFollowsRowHeight: normalized.fullWidthEstimate === undefined,
         getKey: heightIdGetter
             ? (params): string => heightIdGetter(params.data, params.sourceIndex)
             : heightIdentity?.kind === 'key'
@@ -950,7 +953,7 @@ export function createEditControllerOptions<T extends object>(
 
 export function createKeyboardControllerOptions<T extends object>(
     grid: GridBootstrapHost<T>,
-    rowHeight: number,
+    getRowHeight: () => number,
     cellSelection: false | Readonly<CellSelectionOptions>,
     historyEnabled: boolean,
     fillEnabled: boolean,
@@ -982,7 +985,7 @@ export function createKeyboardControllerOptions<T extends object>(
             rowCount: grid.commandPipeline.getDisplayedRowCount(),
             direction: grid.direction,
             bodyHeight: grid.dom.bodyViewport.clientHeight,
-            rowHeight,
+            rowHeight: getRowHeight(),
             rowGeometry: grid.viewportModel.getRowGeometry(
                 grid.commandPipeline.getDisplayedRowCount(),
             ),
@@ -997,7 +1000,7 @@ export function createKeyboardControllerOptions<T extends object>(
                       rowCount: grid.displayedRowCount,
                       direction: grid.direction,
                       bodyHeight: grid.committedMetrics?.nativeHeight ?? 0,
-                      rowHeight,
+                      rowHeight: getRowHeight(),
                       rowGeometry: grid.viewportModel.getRowGeometry(grid.displayedRowCount),
                   })
                 : undefined,

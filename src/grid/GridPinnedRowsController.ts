@@ -64,7 +64,7 @@ export class GridPinnedRowsController<T extends object> {
     private readonly supplied: PinnedRowModel<T>;
     private snapshot: Readonly<PinnedRowsSnapshot<T>> | null;
     private guard = 0;
-    private readonly rowHeight: number;
+    private rowHeight: number;
     private readonly minHeight: number;
     private readonly maxHeight: number;
 
@@ -92,6 +92,16 @@ export class GridPinnedRowsController<T extends object> {
                 revision: 0,
             }),
         });
+    }
+
+    /**
+     * Takes a new body row height for rows without their own height. The accepted snapshot keeps
+     * its geometry until the next prepared candidate, which rebuilds it with this height.
+     */
+    setRowHeight(height: number): void {
+        this.getSnapshot(); // Assert the controller is still active.
+        this.rowHeight = height;
+        this.supplied.setRowHeight(height);
     }
 
     getSnapshot(): Readonly<PinnedRowsSnapshot<T>> {

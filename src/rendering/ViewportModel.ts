@@ -13,7 +13,9 @@ export class ViewportModel {
         width: 0,
         height: 0,
     };
-    private readonly rowHeight: number;
+    private rowHeight: number;
+    /** Bumped with each new row height, so caches keyed on the geometry revision drop. */
+    private uniformRevision = 0;
     private readonly rowOverscan: number;
     private readonly columnOverscan: number;
     private readonly maxPhysicalHeight: number;
@@ -148,6 +150,20 @@ export class ViewportModel {
         return this.rowHeight;
     }
 
+    /**
+     * Takes a new uniform row height. The uniform geometry is rebuilt on its next read, so
+     * logical and physical scroll positions use the new height from then on.
+     */
+    setRowHeight(height: number): void {
+        if (!Number.isFinite(height) || height <= 0) {
+            throw new Error('rowHeight must be a positive number');
+        }
+        if (height === this.rowHeight) return;
+        this.rowHeight = height;
+        this.uniformRevision++;
+        this.geometry = null;
+    }
+
     getRowGeometry(rowCount: number): RowGeometry {
         if (this.indexedGeometry) {
             if (this.indexedGeometry.dataCount !== rowCount)
@@ -155,7 +171,7 @@ export class ViewportModel {
             return this.indexedGeometry;
         }
         if (!this.geometry || this.geometry.slotCount !== rowCount) {
-            this.geometry = new UniformRowGeometry(rowCount, this.rowHeight);
+            this.geometry = new UniformRowGeometry(rowCount, this.rowHeight, this.uniformRevision);
         }
         return this.geometry;
     }
