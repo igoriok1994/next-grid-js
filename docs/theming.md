@@ -81,7 +81,9 @@ inside a menu provider) does not throw: values and CSS apply at once, the layout
 frame, and the newest call wins. A call with the current values does nothing. While the container
 is detached the layout waits until it is connected again, and `getRowHeight()` keeps the previous
 value until then. If a change fails (for example a `getHeight` callback throws), the grid stays as
-it was and the error is thrown.
+it was and the error is thrown. `isSizingPending()` is `true` while a change waits for its layout;
+if that layout fails, the grid returns to the sizes it had and the error is thrown from the frame.
+The adapters use it to send such a prop again with the next update.
 
 `setTheme` reads the size tokens again, and with theme `'auto'` so does a change of the system
 color scheme. The framework adapters apply changed `rowHeight`, `headerRowHeight` and `density`

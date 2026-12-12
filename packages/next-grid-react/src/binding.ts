@@ -512,24 +512,29 @@ export function applyProps<T extends object>(
     // Sizes come before the areas that grow and the totals set again: smaller rows or a
     // shorter header can make the room they need. Areas that shrink and totals that let go
     // come first, so larger rows never have to fit beside the pinned rows they replace.
+    // A busy grid (inside an event) or a detached container lays a size change out later, and
+    // a failure then returns the grid to the sizes it had. Until the grid has laid it out, the
+    // prop stays unapplied, so the next update sends it again: a call with the values the grid
+    // already holds does nothing.
+    const sizingPending = (): boolean => grid.isSizingPending();
     if (next.theme !== previous.theme)
-        updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
+        updates.push({
+            props: ['theme'],
+            run: () => api.setTheme(next.theme ?? 'auto'),
+            pending: sizingPending,
+        });
     // Density first: the row and header heights read their tokens under the new density.
     if (next.density !== previous.density)
         updates.push({
             props: ['density'],
             run: () => api.setDensity((next.density as GridDensity | undefined) ?? 'default'),
+            pending: sizingPending,
         });
     if (next.rowHeight !== previous.rowHeight)
         updates.push({
             props: ['rowHeight'],
             run: () => api.setRowHeight((next.rowHeight as number | undefined) ?? null),
-            // A busy grid (inside an event) or a detached container lays the height out later,
-            // and a failure then returns the grid to the height it had. Until the grid uses the
-            // height, the prop stays unapplied, so the next update sends it again: a call with
-            // the height the grid already holds does nothing.
-            pending: () =>
-                typeof next.rowHeight === 'number' && api.getRowHeight() !== next.rowHeight,
+            pending: sizingPending,
         });
     if (next.headerRowHeight !== previous.headerRowHeight)
         updates.push({

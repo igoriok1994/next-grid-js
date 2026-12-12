@@ -146,6 +146,7 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
             if (!failing.has('deferred')) rowHeight = (height as number | null) ?? 26;
         }),
         getRowHeight: (): number => rowHeight,
+        isSizingPending: (): boolean => failing.has('deferred'),
         setHeaderRowHeight: record('setHeaderRowHeight'),
         setColumnDefs: record('setColumnDefs', (defs, options) => {
             const ids = new Set((defs as { colId: string }[]).map((def) => def.colId));
@@ -281,7 +282,7 @@ test('sizes apply after the pinned areas that shrink and before those that grow'
     ]);
 });
 
-test('a row height the grid lays out later stays unapplied until the grid uses it', () => {
+test('a size the grid lays out later stays unapplied until the grid uses it', () => {
     const fake = fakeGrid([], new Set(['deferred']));
     const previous: Props = { rowHeight: 26 };
     const pending = applyProps(fake.grid, previous, { rowHeight: 40 }, noWarn);
@@ -297,6 +298,15 @@ test('a row height the grid lays out later stays unapplied until the grid uses i
     // A prop the grid did not have before is left out until then.
     const added = applyProps(fake.grid, {}, { rowHeight: 40 }, noWarn);
     assert.equal('rowHeight' in added.applied, false);
+
+    // Density, theme and a cleared row height wait the same way.
+    const others = applyProps(
+        fake.grid,
+        { rowHeight: 40, density: 'default', theme: 'light' },
+        { density: 'compact', theme: 'dark' },
+        noWarn,
+    );
+    assert.deepEqual(others.applied, { rowHeight: 40, density: 'default', theme: 'light' });
 });
 
 test('the binding rethrows a setter error and retries it on the next update', () => {

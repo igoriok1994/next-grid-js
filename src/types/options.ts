@@ -225,6 +225,11 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
      * `next-grid-look-*` class, a theme stylesheet or its own token overrides.
      */
     refreshStyles(): void;
+    /**
+     * Whether a size change is stored but not laid out yet: it was made while the grid was busy
+     * or its container was detached. If that layout fails, the grid returns to its previous sizes.
+     */
+    isSizingPending(): boolean;
     fillCells(
         source: Readonly<FillRange>,
         target: Readonly<FillRange>,

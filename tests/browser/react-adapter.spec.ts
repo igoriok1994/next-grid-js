@@ -255,6 +255,83 @@ test('a rowHeight prop deferred by an event and rolled back is applied again', a
         .toBe(40);
 });
 
+test('a density prop deferred by an event and rolled back is applied again', async ({ page }) => {
+    const result = await page.evaluate(async () => {
+        const f = window.reactAdapter;
+        const w = window as unknown as Record<string, unknown>;
+        w.columns = [
+            { colId: 'name', key: 'name', name: 'Name' },
+            { colId: 'score', key: 'score', name: 'Score' },
+        ];
+        const frames = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        let fail = false;
+        let rendered = false;
+        const rowData = f.rows();
+        const props = (density: string): Record<string, unknown> => ({
+            columnDefs: w.columns,
+            rowData,
+            getRowId: (row: { id: string }): string => row.id,
+            density,
+            variableRowHeights: {
+                getHeight: (): undefined => {
+                    if (!fail) return undefined;
+                    fail = false;
+                    throw new Error('height callback failed once');
+                },
+            },
+            onFocusChanged: (): void => {
+                if (rendered) return;
+                rendered = true;
+                // The grid is dispatching an event: the density's layout waits for the next
+                // frame, whose height callback throws, so the grid returns to the default.
+                fail = true;
+                f.render(props('compact'));
+                w.pending = (f.handle.current as { isSizingPending(): boolean }).isSizingPending();
+            },
+        });
+        const errors: string[] = [];
+        const onError = (event: ErrorEvent): void => {
+            errors.push(event.message);
+            event.preventDefault();
+        };
+        window.addEventListener('error', onError);
+        f.render(props('default'));
+        await frames();
+        const grid = f.handle.current as {
+            getDensity(): string;
+            getRowHeight(): number;
+            setFocusedCell(cell: unknown, options: unknown): void;
+        };
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'name' }, { focusDom: false });
+        await frames();
+        await frames();
+        window.removeEventListener('error', onError);
+        const afterFailure = { density: grid.getDensity(), height: grid.getRowHeight() };
+        // The same props again, now that the callback no longer throws.
+        f.render(props('compact'));
+        await frames();
+        return {
+            errors,
+            pending: w.pending,
+            afterFailure,
+            retried: { density: grid.getDensity(), height: grid.getRowHeight() },
+            same: f.handle.current === grid,
+        };
+    });
+    expect(result.errors.some((message) => message.includes('height callback failed once'))).toBe(
+        true,
+    );
+    expect(result).toMatchObject({
+        pending: true,
+        afterFailure: { density: 'default', height: 26 },
+        retried: { density: 'compact', height: 22 },
+        same: true,
+    });
+});
+
 test('event props call the latest callback', async ({ page }) => {
     await renderBase(page);
     const calls = await page.evaluate(() => {

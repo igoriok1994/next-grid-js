@@ -1310,6 +1310,11 @@ export class Grid<T extends object> implements GridApi<T> {
         this.sizingCommands.apply({ reread: true });
     }
 
+    isSizingPending(): boolean {
+        this.assertActive();
+        return this.sizingCommands.isPending();
+    }
+
     fillCells(
         source: Readonly<FillRange>,
         target: Readonly<FillRange>,

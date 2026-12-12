@@ -149,6 +149,11 @@ export class SizingCommands<T extends object> {
         return this.theme;
     }
 
+    /** Whether stored values wait for a frame in which the grid is free and connected. */
+    isPending(): boolean {
+        return this.layoutPending || this.tokenPending;
+    }
+
     apply(change: Readonly<SizingChange>): void {
         this.host.assertActive();
         const setsRow = 'rowHeight' in change;
