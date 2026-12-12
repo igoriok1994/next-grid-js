@@ -158,7 +158,8 @@ server-global ordinal. Payload eviction/refetch and structural retirement have
 different identity lifetimes; retain stable IDs or returned structural keys,
 not a slot as a permanent application identifier.
 `setFocusedDisplayCell`/`ensureDisplayNodeVisible` address structural nodes without
-reserved user-ID prefixes. Removed/collapsed focus falls back to surviving nodes;
+reserved user-ID prefixes. `ensureRowVisible` and `ensureCellVisible` take data rows only: for
+the display index of a group, filler or total row they return `false`. Removed/collapsed focus falls back to surviving nodes;
 stale epoch/schema keys cannot alias current data.
 
 Synthetic groups/fillers/totals are neither row-selected nor edited. Real tree
