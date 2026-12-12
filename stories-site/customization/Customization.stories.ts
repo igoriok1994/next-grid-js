@@ -4,7 +4,7 @@ import { brandTheme } from './brand-theme';
 import brandThemeCode from './brand-theme.ts?raw';
 import { localization, type LocalizationArgs } from './localization';
 import localizationCode from './localization.ts?raw';
-import { themesDensity, type ThemesArgs } from './themes-density';
+import { themesDensity } from './themes-density';
 import themesDensityCode from './themes-density.ts?raw';
 
 const meta: Meta = {
@@ -12,14 +12,9 @@ const meta: Meta = {
 };
 export default meta;
 
-export const ThemesAndDensity: StoryObj<ThemesArgs> = {
-    name: 'Themes and density',
+export const ThemesAndDensity = {
+    name: 'Density and row height on a live grid',
     ...exampleStory(themesDensity, themesDensityCode),
-    args: { theme: 'auto', density: 'default' },
-    argTypes: {
-        theme: { control: 'inline-radio', options: ['auto', 'light', 'dark'] },
-        density: { control: 'inline-radio', options: ['default', 'compact'] },
-    },
 };
 
 export const BrandTheme = {

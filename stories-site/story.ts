@@ -47,6 +47,9 @@ export function exampleStory<Args = Record<string, never>>(
             const container = document.createElement('div');
             container.style.height = `${options.height ?? 400}px`;
             root.append(toolbar, container);
+            // A grid reads the theme's row height token only from a connected container, so
+            // the example mounts inside the canvas. Storybook then appends the same root again.
+            context.canvasElement.replaceChildren(root);
             mounted.set(context.id, example({ toolbar, container }, args));
             toolbar.hidden = toolbar.childElementCount === 0;
             return root;
