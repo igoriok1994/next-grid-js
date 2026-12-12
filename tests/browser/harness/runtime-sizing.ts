@@ -332,6 +332,25 @@ function failNextFocusReconcile(target: 'main' | 'second' = 'main'): void {
     };
 }
 
+/**
+ * Makes the next prepared presentation throw once right after it committed. A row height reset
+ * accepts its new geometry before that point, so this fails the change after acceptance.
+ */
+function failAfterNextPresentation(target: 'main' | 'second' = 'main'): void {
+    const coordinator = Reflect.get(get(target), 'frameCoordinator') as {
+        preparePresentation: (...args: unknown[]) => () => void;
+    };
+    const prepare = coordinator.preparePresentation;
+    coordinator.preparePresentation = (...args: unknown[]): (() => void) => {
+        Reflect.deleteProperty(coordinator, 'preparePresentation');
+        const commit = prepare.apply(coordinator, args);
+        return Object.assign((): void => {
+            commit();
+            throw new Error('presentation failed after commit');
+        }, commit);
+    };
+}
+
 /** The `getRows` calls the remote datasources received so far. */
 function getRemoteRequests(): number {
     return remoteRequests;
@@ -347,6 +366,7 @@ const harness = {
     get,
     failNextHeightCall,
     failNextFocusReconcile,
+    failAfterNextPresentation,
     onNextHeightCall,
     getRenderedFrames,
     getRowHeightResetVersion,

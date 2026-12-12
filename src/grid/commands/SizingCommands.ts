@@ -105,6 +105,11 @@ export class SizingCommands<T extends object> {
         height: number;
         geometry: RowGeometry;
     }> | null = null;
+    /**
+     * The reset version and top row before a height reset in progress. A change that fails
+     * after the reset was accepted reads the heights again with the height the grid returns to.
+     */
+    private resetBefore: Readonly<{ version: number; anchor: TopRowAnchor | null }> | null = null;
     /** The stored values of the last completed layout; a failed layout returns to them. */
     private settled: Readonly<{
         explicit: number | null;
@@ -275,6 +280,7 @@ export class SizingCommands<T extends object> {
             } else {
                 this.relayout(height);
                 this.pivotBefore = null;
+                this.resetBefore = null;
             }
         } catch (error) {
             this.rollBack(previous, settings);
@@ -303,6 +309,7 @@ export class SizingCommands<T extends object> {
             // Re-reads every height: rows without their own height take the new one, measured
             // rows are measured again, and the height controller keeps the top row by its key.
             // That keeps the pixel offset into the row, which a shorter row may not have.
+            this.resetBefore = { version: this.host.rowHeightResetVersion, anchor };
             this.host.resetRowHeights();
         } else this.present();
         if (anchor) this.restoreTopRow(anchor);
@@ -367,8 +374,24 @@ export class SizingCommands<T extends object> {
     private rollBack(height: number, attempted: typeof this.settled): void {
         const settled = this.settled;
         const pivot = this.pivotBefore;
+        const reset = this.resetBefore;
         this.pivotBefore = null;
+        this.resetBefore = null;
         if (this.rowHeight !== height) this.applyBodyRowHeight(height);
+        if (
+            reset &&
+            this.host.rowHeightController &&
+            this.host.rowHeightResetVersion !== reset.version
+        ) {
+            // The heights of the new size were accepted before the failure: they are read again
+            // with the height the holders have now, so the rows, the token and getRowHeight agree.
+            try {
+                this.host.resetRowHeights();
+                if (reset.anchor) this.restoreTopRow(reset.anchor);
+            } catch {
+                // The failure already scheduled a repair frame; a later change reads them again.
+            }
+        }
         if (
             pivot &&
             pivot.view.getRowHeight() !== pivot.height &&

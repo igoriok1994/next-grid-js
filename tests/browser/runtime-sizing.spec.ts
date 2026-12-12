@@ -892,6 +892,78 @@ test('grouped client rows take the new height', async ({ page }) => {
     }
 });
 
+test('a change on grouped rows that fails after acceptance restores their heights', async ({
+    page,
+}) => {
+    for (const variable of ['none', 'even'] as const) {
+        await open(page, { rowGrouping: true, rows: 300, variable });
+        await page.evaluate(() =>
+            window.sizingHarness.get().ensureRowVisible({ displayIndex: 51 }, 'start'),
+        );
+        await frames(page);
+        /** The height each rendered row should have with the given body row height. */
+        const expected = (height: number): Promise<Record<number, number>> =>
+            page.evaluate(
+                ([base, even]) => {
+                    const grid = window.sizingHarness.get();
+                    const result: Record<number, number> = {};
+                    const viewport = document.querySelector<HTMLElement>(
+                        '#main .grid-body-viewport',
+                    )!;
+                    for (const row of viewport.querySelectorAll<HTMLElement>(
+                        '.grid-row[data-row-index]',
+                    )) {
+                        if (row.style.display === 'none' || row.closest('.grid-pinned-rows'))
+                            continue;
+                        if (row.getBoundingClientRect().height === 0) continue;
+                        const index = Number(row.dataset.rowIndex);
+                        const node = grid.getDisplayedRowNode(index);
+                        result[index] =
+                            even && node?.kind === 'leaf' && node.data.id % 2 === 0 ? 60 : base;
+                    }
+                    return result;
+                },
+                [height, variable === 'even'] as const,
+            );
+        const before = await topRow(page);
+        expect(before.index, variable).toBe(51);
+        const result = await page.evaluate(() => {
+            const grid = window.sizingHarness.get();
+            window.sizingHarness.failAfterNextPresentation();
+            let message: string | null = null;
+            try {
+                grid.setRowHeight(40);
+            } catch (error) {
+                message = (error as Error).message;
+            }
+            return { message, height: grid.getRowHeight() };
+        });
+        expect(result, variable).toEqual({
+            message: 'presentation failed after commit',
+            height: 26,
+        });
+        await frames(page);
+        await frames(page);
+        expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(26);
+        expect(
+            await page.evaluate(() =>
+                document
+                    .querySelector<HTMLElement>('#main .grid-container')!
+                    .style.getPropertyValue('--next-grid-row-height'),
+            ),
+            variable,
+        ).toBe('26px');
+        expect(await renderedHeights(page), variable).toEqual(await expected(26));
+        expect((await topRow(page)).index, variable).toBe(51);
+
+        await page.evaluate(() => window.sizingHarness.get().setRowHeight(40));
+        await frames(page);
+        expect(await page.evaluate(() => window.sizingHarness.get().getRowHeight())).toBe(40);
+        expect(await renderedHeights(page), variable).toEqual(await expected(40));
+        expect((await topRow(page)).index, variable).toBe(51);
+    }
+});
+
 test('out of bounds with variable heights throws', async ({ page }) => {
     await open(page, { variable: 'none', rowHeightBounds: { minHeight: 20, maxHeight: 50 } });
     const result = await page.evaluate(() => {
