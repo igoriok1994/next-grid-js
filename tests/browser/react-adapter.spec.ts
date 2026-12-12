@@ -106,6 +106,155 @@ test('a rowHeight prop change resizes the rows of the live grid without a remoun
     await expect.poll(async () => (await row.boundingBox())?.height).toBe(44);
 });
 
+test('smaller rows and more pinned rows in one render fit the new height, and back', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const f = window.reactAdapter;
+        const w = window as unknown as Record<string, unknown>;
+        w.columns = [
+            { colId: 'name', key: 'name', name: 'Name' },
+            { colId: 'score', key: 'score', name: 'Score' },
+        ];
+        // Four pins take 200 px at 50 px, beyond the body's room beside its minimum height.
+        const pins = f.rows(4, 100).map((data) => ({ id: `pin-${data.id}`, data }));
+        const props = (rowHeight: number, top: unknown[]): Record<string, unknown> => ({
+            columnDefs: w.columns,
+            rowData: f.rows(20),
+            getRowId: (row: { id: string }): string => row.id,
+            rowHeight,
+            pinnedRows: { top },
+        });
+        f.render(props(50, []));
+        const grid = f.handle.current as {
+            getRowHeight(): number;
+            getPinnedRows(area: string): unknown[];
+        };
+        const run = (
+            rowHeight: number,
+            top: unknown[],
+        ): { error: string | null; height: number; pins: number } => {
+            // React reports an error thrown by the update and unmounts the tree.
+            let error: string | null = null;
+            const onError = (event: ErrorEvent): void => {
+                error = event.message;
+                event.preventDefault();
+            };
+            window.addEventListener('error', onError);
+            try {
+                f.render(props(rowHeight, top));
+            } catch (cause) {
+                error = (cause as Error).message;
+            } finally {
+                window.removeEventListener('error', onError);
+            }
+            if (f.handle.current !== grid) return { error, height: 0, pins: 0 };
+            return {
+                error,
+                height: grid.getRowHeight(),
+                pins: grid.getPinnedRows('top').length,
+            };
+        };
+        const smaller = run(24, pins);
+        // Back to 50 px with three pins: the fourth lets go before the rows grow.
+        const larger = run(50, pins.slice(0, 3));
+        return { smaller, larger };
+    });
+    expect(result).toEqual({
+        smaller: { error: null, height: 24, pins: 4 },
+        larger: { error: null, height: 50, pins: 3 },
+    });
+    const pinned = page.locator(
+        '#app .grid-pinned-rows-top .grid-pinned-rows-center-content [role=row]',
+    );
+    await expect
+        .poll(() =>
+            pinned.evaluateAll((rows) =>
+                rows
+                    .filter((row) => (row as HTMLElement).style.display !== 'none')
+                    .map((row) => row.getBoundingClientRect().height),
+            ),
+        )
+        .toEqual([50, 50, 50]);
+});
+
+test('a rowHeight prop deferred by an event and rolled back is applied again', async ({ page }) => {
+    const result = await page.evaluate(async () => {
+        const f = window.reactAdapter;
+        const w = window as unknown as Record<string, unknown>;
+        w.columns = [
+            { colId: 'name', key: 'name', name: 'Name' },
+            { colId: 'score', key: 'score', name: 'Score' },
+        ];
+        const frames = (): Promise<void> =>
+            new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            );
+        let fail = false;
+        let rendered = false;
+        const rowData = f.rows();
+        const props = (rowHeight: number): Record<string, unknown> => ({
+            columnDefs: w.columns,
+            rowData,
+            getRowId: (row: { id: string }): string => row.id,
+            rowHeight,
+            variableRowHeights: {
+                getHeight: (): undefined => {
+                    if (!fail) return undefined;
+                    fail = false;
+                    throw new Error('height callback failed once');
+                },
+            },
+            onFocusChanged: (): void => {
+                if (rendered) return;
+                rendered = true;
+                // The grid is dispatching an event: the new height waits for the next frame,
+                // whose height callback throws, so the grid stays at 26 px.
+                fail = true;
+                f.render(props(40));
+                w.deferred = (f.handle.current as { getRowHeight(): number }).getRowHeight();
+            },
+        });
+        const errors: string[] = [];
+        const onError = (event: ErrorEvent): void => {
+            errors.push(event.message);
+            event.preventDefault();
+        };
+        window.addEventListener('error', onError);
+        f.render(props(26));
+        await frames();
+        const grid = f.handle.current as {
+            getRowHeight(): number;
+            setFocusedCell(cell: unknown, options: unknown): void;
+        };
+        grid.setFocusedCell({ row: { displayIndex: 1 }, colId: 'name' }, { focusDom: false });
+        await frames();
+        await frames();
+        window.removeEventListener('error', onError);
+        const afterFailure = grid.getRowHeight();
+        // The same props again, now that the callback no longer throws.
+        f.render(props(40));
+        await frames();
+        return {
+            errors,
+            deferred: w.deferred,
+            afterFailure,
+            retried: grid.getRowHeight(),
+            same: f.handle.current === grid,
+        };
+    });
+    expect(result.errors.some((message) => message.includes('height callback failed once'))).toBe(
+        true,
+    );
+    expect(result).toMatchObject({ deferred: 26, afterFailure: 26, retried: 40, same: true });
+    await expect
+        .poll(
+            async () =>
+                (await page.locator('#app .grid-row[data-row-index="0"]').boundingBox())?.height,
+        )
+        .toBe(40);
+});
+
 test('event props call the latest callback', async ({ page }) => {
     await renderBase(page);
     const calls = await page.evaluate(() => {

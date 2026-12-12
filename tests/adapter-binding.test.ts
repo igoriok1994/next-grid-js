@@ -66,6 +66,8 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         options.resultColumns ?? new Set(data.map((row) => row[options.axis!])).size;
     let grouped: string[] = [];
     let pivot = false;
+    // `deferred` stands for a busy grid: it takes the row height but lays it out later.
+    let rowHeight = 26;
     let limit = 256;
     const pinned: Record<string, unknown> = {};
     // A pinned total takes one of the 100 places of its region: one grand total, and a group
@@ -140,7 +142,10 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         }),
         setTheme: record('setTheme'),
         setDensity: record('setDensity'),
-        setRowHeight: record('setRowHeight'),
+        setRowHeight: record('setRowHeight', (height) => {
+            if (!failing.has('deferred')) rowHeight = (height as number | null) ?? 26;
+        }),
+        getRowHeight: (): number => rowHeight,
         setHeaderRowHeight: record('setHeaderRowHeight'),
         setColumnDefs: record('setColumnDefs', (defs, options) => {
             const ids = new Set((defs as { colId: string }[]).map((def) => def.colId));
@@ -257,6 +262,41 @@ test('density, rowHeight and headerRowHeight apply on the live grid in that orde
     const same = fakeGrid();
     applyProps(same.grid, next, { ...next, rowHeight: 40 }, noWarn);
     assert.deepEqual(same.calls, []);
+});
+
+test('sizes apply after the pinned areas that shrink and before those that grow', () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const smaller = fakeGrid();
+    applyProps(
+        smaller.grid,
+        { rowHeight: 50, pinnedRows: { bottom: rows } },
+        { rowHeight: 24, density: 'compact', pinnedRows: { top: rows } },
+        noWarn,
+    );
+    assert.deepEqual(smaller.calls, [
+        ['setPinnedRows', 'bottom', []],
+        ['setDensity', 'compact'],
+        ['setRowHeight', 24],
+        ['setPinnedRows', 'top', rows],
+    ]);
+});
+
+test('a row height the grid lays out later stays unapplied until the grid uses it', () => {
+    const fake = fakeGrid([], new Set(['deferred']));
+    const previous: Props = { rowHeight: 26 };
+    const pending = applyProps(fake.grid, previous, { rowHeight: 40 }, noWarn);
+    assert.equal(pending.failed, false);
+    assert.equal(pending.applied.rowHeight, 26);
+
+    // Sent again on the next update, and recorded once the grid uses it.
+    const ready = fakeGrid();
+    const again = applyProps(ready.grid, pending.applied, { rowHeight: 40 }, noWarn);
+    assert.deepEqual(ready.calls, [['setRowHeight', 40]]);
+    assert.equal(again.applied.rowHeight, 40);
+
+    // A prop the grid did not have before is left out until then.
+    const added = applyProps(fake.grid, {}, { rowHeight: 40 }, noWarn);
+    assert.equal('rowHeight' in added.applied, false);
 });
 
 test('the binding rethrows a setter error and retries it on the next update', () => {

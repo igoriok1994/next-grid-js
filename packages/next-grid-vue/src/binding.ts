@@ -279,6 +279,8 @@ const DEFAULT_PIVOT_COLUMN_LIMIT = 256;
 interface Update {
     readonly props: readonly string[];
     readonly run: () => void;
+    /** Checked after `run`: the grid took the value but does not use it yet. It stays unapplied. */
+    readonly pending?: () => boolean;
     /**
      * Lets go of the columns the earlier value names (`setHierarchyOptions(false)`, ...). After a
      * successful release the grid holds none of its props until `run` succeeds.
@@ -507,6 +509,33 @@ export function applyProps<T extends object>(
         (area) => count(pinsAfter, area) <= count(pinsBefore, area),
     );
     const growing = changedAreas.filter((area) => !shrinking.includes(area));
+    // Sizes come before the areas that grow and the totals set again: smaller rows or a
+    // shorter header can make the room they need. Areas that shrink and totals that let go
+    // come first, so larger rows never have to fit beside the pinned rows they replace.
+    if (next.theme !== previous.theme)
+        updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
+    // Density first: the row and header heights read their tokens under the new density.
+    if (next.density !== previous.density)
+        updates.push({
+            props: ['density'],
+            run: () => api.setDensity((next.density as GridDensity | undefined) ?? 'default'),
+        });
+    if (next.rowHeight !== previous.rowHeight)
+        updates.push({
+            props: ['rowHeight'],
+            run: () => api.setRowHeight((next.rowHeight as number | undefined) ?? null),
+            // A busy grid (inside an event) or a detached container lays the height out later,
+            // and a failure then returns the grid to the height it had. Until the grid uses the
+            // height, the prop stays unapplied, so the next update sends it again: a call with
+            // the height the grid already holds does nothing.
+            pending: () =>
+                typeof next.rowHeight === 'number' && api.getRowHeight() !== next.rowHeight,
+        });
+    if (next.headerRowHeight !== previous.headerRowHeight)
+        updates.push({
+            props: ['headerRowHeight'],
+            run: () => api.setHeaderRowHeight((next.headerRowHeight as number | undefined) ?? null),
+        });
     if (growing.length) updates.push({ props: ['pinnedRows'], run: () => setAreas(growing) });
     if (shrinking.length)
         updates.unshift({
@@ -526,24 +555,6 @@ export function applyProps<T extends object>(
             run: () => api.setPinnedTotals(next.pinnedTotals ?? false),
         });
     if (limit && nextLimit < previousLimit) updates.push(limit);
-    if (next.theme !== previous.theme)
-        updates.push({ props: ['theme'], run: () => api.setTheme(next.theme ?? 'auto') });
-    // Density first: the row and header heights read their tokens under the new density.
-    if (next.density !== previous.density)
-        updates.push({
-            props: ['density'],
-            run: () => api.setDensity((next.density as GridDensity | undefined) ?? 'default'),
-        });
-    if (next.rowHeight !== previous.rowHeight)
-        updates.push({
-            props: ['rowHeight'],
-            run: () => api.setRowHeight((next.rowHeight as number | undefined) ?? null),
-        });
-    if (next.headerRowHeight !== previous.headerRowHeight)
-        updates.push({
-            props: ['headerRowHeight'],
-            run: () => api.setHeaderRowHeight((next.headerRowHeight as number | undefined) ?? null),
-        });
 
     for (const key of new Set([...Object.keys(previous), ...Object.keys(next)]))
         if (
@@ -566,6 +577,7 @@ export function applyProps<T extends object>(
         for (const key of update.props) if (!held.has(key)) held.set(key, 'previous');
         try {
             update.run();
+            if (update.pending?.()) continue;
             for (const key of update.props) held.set(key, update.releasing ? 'released' : 'next');
         } catch (thrown) {
             if (!failed) error = thrown;
