@@ -18,12 +18,16 @@ import {
     type CellRendererProps,
 } from 'next-grid-react';
 import 'next-grid-js/styles.css';
+import { GroupingModule } from 'next-grid-js/grouping';
 import * as fixture from './react-adapter.ts';
 
 /**
  * The React adapter on the public entries: `next-grid-react` and `next-grid-js/core` resolve to
  * the sources, or to the installed archives under `npm run test:package`.
  */
+
+/** For a grid that groups its rows: the core entry has no grouping of its own. */
+export const groupingModules = [GroupingModule];
 
 export interface Row {
     id: string;

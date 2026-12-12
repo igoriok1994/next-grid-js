@@ -537,8 +537,18 @@ export class SizingCommands<T extends object> {
         if (slot === undefined) return;
         const start = geometry.offsetOf(slot);
         const height = geometry.heightOf(slot);
+        const viewport = this.host.viewportModel;
         const logical = start + Math.min(anchor.fraction * height, Math.max(0, height - 1));
-        const physical = this.host.viewportModel.getPhysicalScrollTop(logical, rowCount);
+        let physical = viewport.getPhysicalScrollTop(logical, rowCount);
+        const first = viewport.getPhysicalScrollTop(start, rowCount);
+        if (viewport.getPhysicalScrollTop(start + height, rowCount) - first !== height) {
+            // On a canvas scaled to the browser's limit one native pixel spans several logical
+            // ones, and the browser rounds the native position. A whole native pixel whose
+            // logical position is still a pixel short of the row's end keeps the row on top.
+            const low = Math.ceil(first);
+            const high = Math.floor(viewport.getPhysicalScrollTop(start + height - 1, rowCount));
+            if (low <= high) physical = Math.min(Math.max(Math.floor(physical), low), high);
+        }
         if (physical !== snapshot.scrollTop)
             this.host.surfaceCoordinator.writeOffsets(snapshot.scrollLeft, physical);
         this.host.viewportModel.update(this.host.surfaceCoordinator.getViewportSnapshot());

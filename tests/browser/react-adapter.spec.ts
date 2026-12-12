@@ -156,7 +156,7 @@ test('smaller rows and more pinned rows in one render fit the new height, and ba
             };
         };
         const smaller = run(24, pins);
-        // Back to 50 px with three pins: the fourth lets go before the rows grow.
+        // Back to 50 px with three pins: larger rows are never refused, the fourth pin goes.
         const larger = run(50, pins.slice(0, 3));
         return { smaller, larger };
     });
@@ -176,6 +176,70 @@ test('smaller rows and more pinned rows in one render fit the new height, and ba
             ),
         )
         .toEqual([50, 50, 50]);
+});
+
+test('smaller rows and grouping with pinned totals in one render fit the new height', async ({
+    page,
+}) => {
+    const result = await page.evaluate(() => {
+        const f = window.reactAdapter;
+        const w = window as unknown as Record<string, unknown>;
+        w.columns = [
+            { colId: 'team', key: 'team', name: 'Team' },
+            { colId: 'score', key: 'score', name: 'Score' },
+        ];
+        const rowData = f.rows(20).map((row, index) => ({ ...row, team: index % 2 ? 'A' : 'B' }));
+        // One supplied pin plus two group totals and the grand total: four rows at the top take
+        // 200 px at 50 px, beyond the body's room beside its minimum height.
+        const pin = { id: 'pin', data: { ...f.rows(1, 100)[0], team: 'P' } };
+        const base = {
+            columnDefs: w.columns,
+            rowData,
+            getRowId: (row: { id: string }): string => row.id,
+            pinnedRows: { top: [pin] },
+            pinnedTotals: { group: 'top', grand: 'top', placement: 'copy' },
+            modules: f.groupingModules,
+        };
+        f.render({ ...base, rowHeight: 50 });
+        const grid = f.handle.current as { getRowHeight(): number };
+        let error: string | null = null;
+        const onError = (event: ErrorEvent): void => {
+            error = event.message;
+            event.preventDefault();
+        };
+        window.addEventListener('error', onError);
+        try {
+            f.render({
+                ...base,
+                rowHeight: 20,
+                rowGrouping: { columns: ['team'] },
+                defaultExpandedDepth: 'all',
+                grandTotal: true,
+                groupTotals: true,
+            });
+        } catch (cause) {
+            error = (cause as Error).message;
+        } finally {
+            window.removeEventListener('error', onError);
+        }
+        return {
+            error,
+            same: f.handle.current === grid,
+            height: f.handle.current === grid ? grid.getRowHeight() : 0,
+        };
+    });
+    expect(result).toEqual({ error: null, same: true, height: 20 });
+    const pinned = page.locator(
+        '#app .grid-pinned-rows-top .grid-pinned-rows-center-content [role=row]',
+    );
+    await expect
+        .poll(() =>
+            pinned.evaluateAll(
+                (rows) =>
+                    rows.filter((row) => (row as HTMLElement).style.display !== 'none').length,
+            ),
+        )
+        .toBe(4);
 });
 
 test('a rowHeight prop deferred by an event and rolled back is applied again', async ({ page }) => {
