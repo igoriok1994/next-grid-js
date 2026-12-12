@@ -198,6 +198,8 @@ function toolbarSelect(
     const wrapper = document.createElement('label');
     wrapper.append(`${label} `);
     const element = document.createElement('select');
+    // The wrapping label also holds the options' text, so the select names itself.
+    element.setAttribute('aria-label', label);
     for (const value of values) element.add(new Option(value, value));
     wrapper.append(element);
     toolbar.append(wrapper);
@@ -250,8 +252,8 @@ function renderThemeAndDensity(): HTMLElement {
     const density = toolbarSelect(toolbar, 'Density', ['default', 'compact']);
     const rowHeight = toolbarSelect(toolbar, 'Row height', ['auto', '24', '32', '40']);
     const headerHeight = toolbarSelect(toolbar, 'Header height', ['auto', '30', '40']);
-    const direction = toolbarSelect(toolbar, 'Direction (recreates)', ['ltr', 'rtl']);
-    const locale = toolbarSelect(toolbar, 'Locale (recreates)', ['en', 'ru']);
+    const direction = toolbarSelect(toolbar, 'Direction', ['ltr', 'rtl']);
+    const locale = toolbarSelect(toolbar, 'Locale', ['en', 'ru']);
     const host = document.createElement('div');
     host.style.cssText = 'width: 760px; height: 420px';
     shell.append(toolbar, host);

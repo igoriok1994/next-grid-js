@@ -360,8 +360,13 @@ test('WP7 theme, density, direction and locale switch on one grid', async ({ pag
     // Every option survives the remounts the others cause.
     await expect(page.getByText('Строки 1–50 из 200')).toBeVisible();
     await expect(container).toHaveClass(/next-grid-density-compact/);
-    await page.getByLabel('Theme', { exact: true }).selectOption('dark');
+    await page.getByLabel('Color scheme', { exact: true }).selectOption('dark');
     await expect(container).toHaveClass(/next-grid-theme-dark/);
+    // Row height changes on the live grid: the same container takes the new height.
+    const live = await container.elementHandle();
+    await page.getByLabel('Row height', { exact: true }).selectOption('40');
+    await expect(page.getByText(/^Row height 40px/)).toBeVisible();
+    expect(await container.evaluate((element, before) => element === before, live)).toBe(true);
     await expect(container).toHaveCount(1);
     expect(errors).toEqual([]);
 });
