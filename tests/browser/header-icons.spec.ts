@@ -4,6 +4,7 @@ declare global {
     interface Window {
         handles: {
             set(mode: 'always' | 'hover'): void;
+            get(): 'always' | 'hover';
             measure(): number;
             focusBody(): boolean;
         };
@@ -42,6 +43,7 @@ async function open(page: Page, direction: 'ltr' | 'rtl', hover = false): Promis
             grid.setSortModel([{ colId: 'qty', direction: 'asc' }]);
             window.handles = {
                 set: (mode): void => grid.setReorderHandle(mode),
+                get: (): 'always' | 'hover' => grid.getReorderHandle(),
                 measure: (): number => {
                     grid.autoSizeColumns(['amount']);
                     return grid.getColumnState().columns[0].width;
@@ -83,7 +85,21 @@ for (const direction of ['ltr', 'rtl'] as const) {
         const original = await grip.elementHandle();
         const always = await page.evaluate(() => window.handles.measure());
         await expect(header).toHaveCSS('width', `${always}px`);
+        expect(await page.evaluate(() => window.handles.get())).toBe('always');
         await page.evaluate(() => window.handles.set('hover'));
+        expect(await page.evaluate(() => window.handles.get())).toBe('hover');
+        // A refused mode leaves the current one.
+        expect(
+            await page.evaluate(() => {
+                try {
+                    window.handles.set('sometimes' as 'hover');
+                    return 'accepted';
+                } catch (error) {
+                    return (error as Error).message;
+                }
+            }),
+        ).toBe('Grid reorderHandle must be always or hover');
+        expect(await page.evaluate(() => window.handles.get())).toBe('hover');
         const fine = await page.evaluate(
             () => matchMedia('(hover: hover) and (pointer: fine)').matches,
         );
@@ -127,6 +143,7 @@ for (const direction of ['ltr', 'rtl'] as const) {
         await expect(page.locator('.grid-column-menu')).toBeVisible();
         await page.keyboard.press('Escape');
         await page.evaluate(() => window.handles.set('always'));
+        expect(await page.evaluate(() => window.handles.get())).toBe('always');
         expect(await grip.evaluate((el, node) => el === node, original)).toBe(true);
         expect(await page.evaluate(() => window.handles.measure())).toBe(always);
     });

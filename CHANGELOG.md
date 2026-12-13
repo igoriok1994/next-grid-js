@@ -12,7 +12,8 @@ releases may change. Breaking changes list what to change in the application.
   A `cellClass` callback can style each data cell using its row, raw value and formatted text.
   See [Alignment and classes](./docs/columns.md#alignment-and-classes).
 - Set `reorderHandle: 'hover'` to show reorder handles on hover or keyboard focus with a fine
-  pointer. Switch modes with `setReorderHandle` or the matching framework adapter prop.
+  pointer. Switch modes with `setReorderHandle` or the matching framework adapter prop, and read
+  the current mode with `getReorderHandle`.
 
 ### Changed
 

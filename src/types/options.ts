@@ -225,6 +225,7 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     getDensity(): GridDensity;
     /** Changes reorder handle visibility on the live grid. */
     setReorderHandle(mode: GridReorderHandleMode): void;
+    getReorderHandle(): GridReorderHandleMode;
     /**
      * Reads the size tokens again after the application changed its CSS, such as a
      * `next-grid-look-*` class, a theme stylesheet or its own token overrides.

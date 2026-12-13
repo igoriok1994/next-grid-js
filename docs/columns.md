@@ -50,7 +50,8 @@ when the header is hovered or focused on devices with a fine pointer and hover s
 The handle overlays the label edge so it takes no extra space during auto-size. On touch
 screens with a coarse pointer the handle stays visible and keeps its space.
 
-Call `grid.setReorderHandle('hover')` or `grid.setReorderHandle('always')` to switch modes.
+Call `grid.setReorderHandle('hover')` or `grid.setReorderHandle('always')` to switch modes,
+and `grid.getReorderHandle()` to read the current one.
 Existing widths stay unchanged. Call `autoSizeColumns` to measure again. The React, Vue,
 Svelte and Angular adapters also accept a live `reorderHandle` prop.
 

@@ -1323,6 +1323,13 @@ export class Grid<T extends object> implements GridApi<T> {
         );
     }
 
+    getReorderHandle(): GridReorderHandleMode {
+        this.assertActive();
+        return this.dom.gridContainer.classList.contains(REORDER_HANDLE_HOVER_CLASS)
+            ? 'hover'
+            : 'always';
+    }
+
     refreshStyles(): void {
         this.assertActive();
         this.sizingCommands.apply({ reread: true });
