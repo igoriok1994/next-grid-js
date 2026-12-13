@@ -7,6 +7,7 @@ import { resolveHierarchyCellText } from './HierarchyCellContent';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
 import type { SpanProjection } from '../model/SpanIndex';
 import { cloneHeaderIcon, COMPACT_HEADER_WIDTH } from './HeaderControls';
+import { writeColumnAlignment } from './ColumnSlotPresentation';
 
 export const AUTOSIZE_SAMPLE_ROWS = 200;
 
@@ -112,6 +113,8 @@ export class ColumnMeasurement<T extends object> {
                 for (const { text, level, expandable, hasData } of texts) {
                     const cell = this.root.ownerDocument.createElement('div');
                     cell.className = 'grid-cell';
+                    // Same alignment and digit classes as rendered cells, so widths match.
+                    writeColumnAlignment(cell, column);
                     if (column.kind === 'hierarchy' || column.kind === 'pivotGroup') {
                         cell.classList.add('grid-hierarchy-cell');
                         cell.style.setProperty(
@@ -172,6 +175,7 @@ export class ColumnMeasurement<T extends object> {
         const doc = this.root.ownerDocument;
         const node = doc.createElement('div');
         node.className = 'grid-header-cell';
+        writeColumnAlignment(node, column);
         const hasMenu = this.menusEnabled && column.kind !== 'selection';
         node.dataset.resizable = String(column.isResizable);
         if (hasCheckbox) {
