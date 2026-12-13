@@ -85,6 +85,7 @@ export class NextGrid<T extends object = Record<string, unknown>> implements OnC
     @Input() direction?: NextGridOption<T, 'direction'>;
     @Input() theme?: NextGridOption<T, 'theme'>;
     @Input() density?: NextGridOption<T, 'density'>;
+    @Input() reorderHandle?: NextGridOption<T, 'reorderHandle'>;
     @Input() headerRowHeight?: NextGridOption<T, 'headerRowHeight'>;
     @Input() minCenterWidth?: NextGridOption<T, 'minCenterWidth'>;
     @Input() minBodyHeight?: NextGridOption<T, 'minBodyHeight'>;

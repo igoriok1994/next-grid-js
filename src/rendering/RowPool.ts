@@ -1,5 +1,6 @@
 import { assertAdvancedPoolLimits, assertSafeCapacity } from './LayoutCapacity.ts';
 import { writeCellText } from './CellText.ts';
+import { writeColumnClasses } from './ColumnSlotPresentation.ts';
 import type { ProjectedSpan } from '../model/SpanIndex';
 
 export type RowSurface = 'start' | 'center' | 'end';
@@ -10,6 +11,7 @@ export interface RowFragmentContainers {
 }
 
 export interface CellSlot {
+    columnClasses?: readonly string[];
     span?: Readonly<ProjectedSpan>;
     rangeTop?: string;
     rangeBottom?: string;
@@ -509,6 +511,7 @@ export class RowPool {
         cell.selectionEdges = 0;
         cell.logicalColumnIndex = -1;
         cell.focusActive = false;
+        writeColumnClasses(cell);
         // Keep the physical parent marker: reset identity, not the reusable fragment structure.
         cell.element.className = 'grid-cell';
         writeCellText(cell.content ?? cell.element, '');

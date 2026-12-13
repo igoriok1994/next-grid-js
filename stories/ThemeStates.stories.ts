@@ -335,6 +335,11 @@ function renderShippedThemes(): HTMLElement {
     look.value = 'slate';
     const scheme = toolbarSelect(toolbar, 'Color scheme', ['auto', 'light', 'dark']);
     const density = toolbarSelect(toolbar, 'Density', ['default', 'compact']);
+    const font = toolbarSelect(toolbar, 'Font family', [
+        'Grid default',
+        'Inherit from host',
+        'Explicit stack',
+    ]);
     const accentLabel = document.createElement('label');
     accentLabel.append('Custom accent ');
     const accent = document.createElement('input');
@@ -352,14 +357,27 @@ function renderShippedThemes(): HTMLElement {
         .map((preset) => createGridTheme(preset).css)
         .join('\n');
     const custom = document.createElement('style');
-    document.head.append(shipped, custom);
+    const application = document.createElement('style');
+    application.textContent = `
+.theme-font-example { font-family: Georgia, serif; }
+.theme-font-example.use-parent-font .grid-container { font-family: inherit; }
+.theme-font-example.use-explicit-font .grid-container {
+    --next-grid-font-family: 'Courier New', monospace;
+}`;
+    document.head.append(shipped, custom, application);
     registerStoryCleanup(() => {
         shipped.remove();
         custom.remove();
+        application.remove();
     });
 
     const row = document.createElement('div');
+    row.className = 'theme-font-example';
     row.style.cssText = 'display: flex; gap: 16px; flex-wrap: wrap';
+    font.addEventListener('change', () => {
+        row.classList.toggle('use-parent-font', font.value === 'Inherit from host');
+        row.classList.toggle('use-explicit-font', font.value === 'Explicit stack');
+    });
     const themed = document.createElement('div');
     const plain = document.createElement('div');
     plain.className = 'next-grid-look-default';

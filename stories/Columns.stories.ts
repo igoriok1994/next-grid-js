@@ -321,6 +321,38 @@ function renderColumns(
 }
 
 export const Interactive: Story = { render: () => renderColumns() };
+export const AlignmentAndClasses: Story = {
+    render: () => {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'next-grid-story';
+        const caption = document.createElement('p');
+        caption.textContent = 'Stock movements · Negative changes indicate outgoing stock.';
+        const host = document.createElement('div');
+        host.className = 'next-grid-story-host';
+        wrapper.append(caption, host);
+        createStoryGrid<{ product: string; aisle: number; change: number }>({
+            container: host,
+            columnDefs: [
+                { key: 'product', name: 'Product', flex: 1 },
+                { key: 'aisle', name: 'Aisle', cellDataType: 'number', align: 'center' },
+                {
+                    key: 'change',
+                    name: 'Change',
+                    cellDataType: 'number',
+                    headerClass: 'stock-change',
+                    cellClass: ({ data }): string | null => (data.change < 0 ? 'stock-out' : null),
+                },
+            ],
+            rowData: [
+                { product: 'Packing paper', aisle: 2, change: 120 },
+                { product: 'Tape', aisle: 3, change: -24 },
+                { product: 'Shipping labels', aisle: 3, change: 800 },
+                { product: 'Mailers', aisle: 5, change: -165 },
+            ],
+        });
+        return wrapper;
+    },
+};
 export const PinnedSurfaces: Story = { render: () => renderColumns({ pinned: true }) };
 export const RtlPinnedSurfaces: Story = {
     render: () => renderColumns({ pinned: true, direction: 'rtl' }),

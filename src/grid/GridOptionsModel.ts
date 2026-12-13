@@ -7,6 +7,7 @@ import type {
     GridOptions,
     GridTheme,
     GridDensity,
+    GridReorderHandleMode,
     RowSource,
     RowSelectionOptions,
     CellSelectionOptions,
@@ -75,6 +76,7 @@ interface NormalizedGridOptionsBase<T extends object> {
     direction: 'ltr' | 'rtl';
     theme: GridTheme;
     density: GridDensity;
+    reorderHandle: GridReorderHandleMode;
     headerRowHeight: number | null;
     minCenterWidth: number;
     minBodyHeight: number;
@@ -252,6 +254,8 @@ export function normalizeGridOptions<T extends object>(
     const density = options.density ?? 'default';
     if (density !== 'default' && density !== 'compact')
         throw new Error('Grid density must be default or compact');
+    const { reorderHandle = 'always' } = options;
+    const reorderHandleMode = normalizeReorderHandleMode(reorderHandle);
     if (
         options.rowHeightBounds !== undefined &&
         (!options.rowHeightBounds ||
@@ -464,6 +468,7 @@ export function normalizeGridOptions<T extends object>(
         direction,
         theme,
         density,
+        reorderHandle: reorderHandleMode,
         headerRowHeight,
         minCenterWidth,
         getRowId: options.getRowId,
@@ -710,4 +715,10 @@ export function normalizeTheme(theme: unknown): GridTheme {
     if (theme !== 'auto' && theme !== 'light' && theme !== 'dark')
         throw new Error('Grid theme must be auto, light or dark');
     return theme;
+}
+
+export function normalizeReorderHandleMode(mode: unknown): GridReorderHandleMode {
+    if (mode !== 'always' && mode !== 'hover')
+        throw new Error('Grid reorderHandle must be always or hover');
+    return mode;
 }

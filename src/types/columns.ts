@@ -16,6 +16,11 @@ export interface ValueGetterParams<T extends object> {
     readonly colId: string;
 }
 
+export interface CellClassParams<T extends object> extends ValueGetterParams<T> {
+    readonly value: unknown;
+    readonly formattedValue: string;
+}
+
 export interface CellRendererParams<T extends object> extends ValueGetterParams<T> {
     readonly value: unknown;
     readonly formattedValue: string;
@@ -161,6 +166,15 @@ export interface BaseColumnDef<T extends object = Record<string, unknown>> {
     isVisible?: boolean;
     isMovable?: boolean;
     cellDataType?: CellDataType;
+    /** Logical alignment for column cells and the leaf header. Number columns default to end. */
+    align?: 'start' | 'center' | 'end';
+    /** Static classes or a callback for real data cells. Grid class prefixes are reserved. */
+    cellClass?:
+        | string
+        | readonly string[]
+        | ((params: CellClassParams<T>) => string | readonly string[] | null | undefined);
+    /** Classes for the leaf header. Grid prefixes and grid-owned header state classes are reserved. */
+    headerClass?: string | readonly string[];
     isSortable?: boolean;
     isResizable?: boolean;
     isFilterable?: boolean;

@@ -7,7 +7,7 @@ import type { RemoteDatasource } from '../../data/remote/RemoteTypes';
 import type { RemotePivotGeneration } from '../../model/RemoteRowModel';
 import { getReachableLeafIds } from '../../model/GridNavigation.ts';
 import type { GridEventSource, LegacyGridState, FocusPosition } from '../../types.ts';
-import { GridPivotCommands } from './GridPivotCommands.ts';
+import type { GridPivotCommands } from './GridPivotCommands';
 import { normalizePivotExpansion } from '../GridPivotState.ts';
 import { normalizeServerPivot } from '../../data/pivot/PivotNormalization.ts';
 import { assertPivotMeasureColumnId, getPivotSchemaKey } from '../../data/pivot/PivotKey.ts';
@@ -56,7 +56,6 @@ export interface ServerPivotCommandsHost<T extends object> {
     readonly pinnedHierarchyOptions: PinnedRowCommands<T>['pinnedHierarchyOptions'];
     readonly pinnedRowsController: Pipeline<T>['pinnedRowsController'];
     readonly pinRowHeight: Pipeline<T>['pinRowHeight'];
-    readonly pivotCommands: Pipeline<T>['pivotCommands'];
     readonly prepareIdentity: Pipeline<T>['prepareIdentity'];
     readonly preparePivotPresentation: PivotCommands<T>['preparePivotPresentation'];
     readonly preparePresentation: CommandTransactions<T>['preparePresentation'];
@@ -77,9 +76,11 @@ export interface ServerPivotCommandsHost<T extends object> {
 /** Server pivot requests, source suspension and committed server pivot views. Remote pivot loading stays with GridRemotePivotController. */
 export class ServerPivotCommands<T extends object> {
     private readonly host: ServerPivotCommandsHost<T>;
+    private readonly pivotCommands: GridPivotCommands<T>;
 
-    constructor(host: ServerPivotCommandsHost<T>) {
+    constructor(host: ServerPivotCommandsHost<T>, pivotCommands: GridPivotCommands<T>) {
         this.host = host;
+        this.pivotCommands = pivotCommands;
     }
 
     getServerPivotCounts(): Readonly<ServerPivotCounts> | null {
@@ -122,7 +123,7 @@ export class ServerPivotCommands<T extends object> {
         const sameSchema = config && view?.kernel.schema.schemaKey === getPivotSchemaKey(config);
         const sort = config
             ? (patch?.sort ?? (sameSchema ? current.sort : []))
-            : (patch?.sort ?? this.host.pivotCommands.getSuspended()?.sort ?? current.sort);
+            : (patch?.sort ?? this.pivotCommands.getSuspended()?.sort ?? current.sort);
         const requested: Readonly<LegacyGridState> = { ...current, ...patch, version: 1, sort };
         const prepared = this.host.stateModel.preparePatch(requested, (id) => {
             if (!config) return this.host.columnModel.hasColumn(id);
@@ -228,7 +229,7 @@ export class ServerPivotCommands<T extends object> {
                     intent.processing,
                     intent.expansion,
                     dataEpoch,
-                    this.host.pivotCommands.getRuntime().pivotColumnLimit,
+                    this.pivotCommands.getRuntime().pivotColumnLimit,
                     () => this.host.hooks.scheduleRender(),
                     intent.context,
                     intent.sourceHierarchy?.configuration,
@@ -246,7 +247,7 @@ export class ServerPivotCommands<T extends object> {
         const schema = store.getSchema()!;
         assertRemotePivotColumnLimit(
             schema.schema.length,
-            this.host.pivotCommands.getRuntime().pivotColumnLimit,
+            this.pivotCommands.getRuntime().pivotColumnLimit,
         );
         const revision = store.getRevision();
         const paths = new Map<string, readonly string[]>();
@@ -304,7 +305,7 @@ export class ServerPivotCommands<T extends object> {
         const identity = this.host.getIdentityModel();
         const nextIdentity = generation ? this.host.prepareIdentity(rows) : null;
         const previousHierarchyState = this.host.hierarchyState;
-        const suspended = this.host.pivotCommands.getSuspended();
+        const suspended = this.pivotCommands.getSuspended();
         let transition: ReturnType<GridPivotCommands<T>['prepare']> | undefined;
         let accepted = false;
         try {
@@ -328,7 +329,7 @@ export class ServerPivotCommands<T extends object> {
                   )
                 : undefined;
             transition = this.host.runValueProcessing(() =>
-                this.host.pivotCommands.prepare({
+                this.pivotCommands.prepare({
                     options,
                     processing,
                     rows,
@@ -601,7 +602,7 @@ export class ServerPivotCommands<T extends object> {
             if (selection) this.host.selectionModel!.commitResultSelection(selection);
             this.host.navigationCommands.commitReconciledFocus(focus);
             if (!dataUpdate && !rowsUnchanged) this.host.cellAnchor = null;
-            this.host.pivotCommands.retire(previousView);
+            this.pivotCommands.retire(previousView);
             if (generation?.releasePreviousSource)
                 this.host.runDatasourceCallback(generation.releasePreviousSource);
             this.host.remoteSpanScope = view && sameSpanSource ? spanScope : undefined;

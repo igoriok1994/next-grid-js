@@ -21,7 +21,7 @@ import type {
     SelectionState,
 } from '../../types.ts';
 import { normalizeResultSelectionState } from '../GridStateV5.ts';
-import { GridPivotCommands } from './GridPivotCommands.ts';
+import type { GridPivotCommands } from './GridPivotCommands';
 import { normalizePivotExpansion } from '../GridPivotState.ts';
 import type {
     PivotOptions,
@@ -85,7 +85,6 @@ export interface PivotCommandsHost<T extends object> {
     readonly pinnedHierarchyOptions: PinnedRowCommands<T>['pinnedHierarchyOptions'];
     readonly pinnedRowsController: Pipeline<T>['pinnedRowsController'];
     readonly pinRowHeight: Pipeline<T>['pinRowHeight'];
-    readonly pivotCommands: Pipeline<T>['pivotCommands'];
     readonly preparePinnedRowsPresentation: PinnedRowCommands<T>['preparePinnedRowsPresentation'];
     readonly preparePresentation: CommandTransactions<T>['preparePresentation'];
     readonly prepareSpanChange: CellSpanCommands<T>['prepareSpanChange'];
@@ -114,21 +113,23 @@ export interface PivotCommandsHost<T extends object> {
 /** Client pivot transitions, pivot result interaction and pivot presentation. Pivot schema and runtime state stay with GridPivotCommands. */
 export class PivotCommands<T extends object> {
     private readonly host: PivotCommandsHost<T>;
+    private readonly pivotCommands: GridPivotCommands<T>;
 
-    constructor(host: PivotCommandsHost<T>) {
+    constructor(host: PivotCommandsHost<T>, pivotCommands: GridPivotCommands<T>) {
         this.host = host;
+        this.pivotCommands = pivotCommands;
     }
 
     getPivotView(): PivotResultView | null {
-        return this.host.pivotCommands.getView();
+        return this.pivotCommands.getView();
     }
 
     completePivotPresentation(): void {
-        this.host.pivotCommands.completePresentation();
+        this.pivotCommands.completePresentation();
     }
 
     getPivotState(): Readonly<PivotState> {
-        return this.host.pivotCommands.getState();
+        return this.pivotCommands.getState();
     }
 
     getDisplayedPivotNode(index: number): Readonly<PivotResultNode> | undefined {
@@ -162,7 +163,7 @@ export class PivotCommands<T extends object> {
 
     setPivotColumnLimit(limit: number): boolean {
         this.host.assertCanMutate(true);
-        return this.host.pivotCommands.setColumnLimit(limit);
+        return this.pivotCommands.setColumnLimit(limit);
     }
 
     pivotCellAt(index: number, colId: string): Readonly<PivotResultCellAddress> | undefined {
@@ -434,7 +435,7 @@ export class PivotCommands<T extends object> {
         const identity = mutation?.candidate.identity ?? this.host.getIdentityModel();
         const previousState = this.host.getState();
         const previousView = this.getPivotView();
-        const suspended = this.host.pivotCommands.getSuspended();
+        const suspended = this.pivotCommands.getSuspended();
         const baseVersion = this.host.transactionVersion;
         const baseRows = this.host.rowModel;
         const current = this.host.stateModel.getCommittedState();
@@ -528,7 +529,7 @@ export class PivotCommands<T extends object> {
                           options === false ? restoreColumns : restore?.suspended?.columns,
                       );
             transition = this.host.runValueProcessing(() =>
-                this.host.pivotCommands.prepare({
+                this.pivotCommands.prepare({
                     options,
                     rows,
                     dataEpoch: identity.getDataEpoch(),
@@ -965,7 +966,7 @@ export class PivotCommands<T extends object> {
                     cellChanges: mutation?.cellChanges,
                     historyReason,
                 });
-            this.host.pivotCommands.retire(previousView);
+            this.pivotCommands.retire(previousView);
             return true;
         } finally {
             if (!accepted) {

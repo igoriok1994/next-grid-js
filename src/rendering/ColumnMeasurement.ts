@@ -6,6 +6,7 @@ import type { HierarchyView } from '../data/hierarchy/HierarchyView';
 import { resolveHierarchyCellText } from './HierarchyCellContent';
 import type { PivotResultView } from '../data/pivot/PivotResultView';
 import type { SpanProjection } from '../model/SpanIndex';
+import { cloneHeaderIcon, COMPACT_HEADER_WIDTH } from './HeaderControls';
 
 export const AUTOSIZE_SAMPLE_ROWS = 200;
 
@@ -101,6 +102,13 @@ export class ColumnMeasurement<T extends object> {
                 const hasCheckbox = id === checkboxColId;
                 const header = this.header(column, sort, hasCheckbox);
                 container.appendChild(header);
+                const compactHeader = header.classList.contains('grid-header-has-menu')
+                    ? (header.cloneNode(true) as HTMLElement)
+                    : null;
+                if (compactHeader) {
+                    compactHeader.classList.add('grid-header-compact');
+                    container.appendChild(compactHeader);
+                }
                 for (const { text, level, expandable, hasData } of texts) {
                     const cell = this.root.ownerDocument.createElement('div');
                     cell.className = 'grid-cell';
@@ -129,9 +137,18 @@ export class ColumnMeasurement<T extends object> {
                     container.appendChild(cell);
                 }
                 // All values/nodes are prepared before this explicit measurement read phase.
-                let width = 0;
+                let bodyWidth = 0;
                 for (const node of container.children)
-                    width = Math.max(width, node.getBoundingClientRect().width);
+                    if (node !== header && node !== compactHeader)
+                        bodyWidth = Math.max(bodyWidth, node.getBoundingClientRect().width);
+                let width = Math.max(bodyWidth, header.getBoundingClientRect().width);
+                // Use compact controls when the normal measurement would produce a compact header.
+                const boundedWidth = Math.min(
+                    Math.max(Math.ceil(width), column.minWidth),
+                    column.maxWidth ?? Infinity,
+                );
+                if (compactHeader && boundedWidth < COMPACT_HEADER_WIDTH)
+                    width = Math.max(bodyWidth, compactHeader.getBoundingClientRect().width);
                 return Math.ceil(width);
             });
         } finally {
@@ -155,21 +172,24 @@ export class ColumnMeasurement<T extends object> {
         const doc = this.root.ownerDocument;
         const node = doc.createElement('div');
         node.className = 'grid-header-cell';
-        if (hasCheckbox) node.appendChild(this.checkbox('grid-header-checkbox'));
-        if (this.menusEnabled) {
-            node.classList.add('grid-header-has-menu');
-            node.dataset.resizable = String(column.isResizable);
+        const hasMenu = this.menusEnabled && column.kind !== 'selection';
+        node.dataset.resizable = String(column.isResizable);
+        if (hasCheckbox) {
+            node.classList.add('grid-header-has-checkbox');
+            node.appendChild(this.checkbox('grid-header-checkbox'));
         }
+        if (hasMenu) node.classList.add('grid-header-has-menu');
         if (column.isMovable) {
+            node.classList.add('grid-header-has-reorder');
             const grip = doc.createElement('button');
             grip.className = 'grid-column-reorder-handle';
             grip.type = 'button';
-            grip.textContent = '\u2194';
+            grip.appendChild(cloneHeaderIcon(doc, 'reorder'));
             node.appendChild(grip);
         }
         const label = doc.createElement('span');
         label.className = 'grid-header-label';
-        label.textContent = column.name;
+        label.textContent = column.kind === 'selection' ? '' : column.name;
         node.appendChild(label);
         const sortIndex = sort.findIndex((item) => item.colId === column.colId);
         if (sortIndex >= 0) {
@@ -179,7 +199,7 @@ export class ColumnMeasurement<T extends object> {
             indicator.textContent = sort.length > 1 ? String(sortIndex + 1) : '';
             node.appendChild(indicator);
         }
-        if (column.isResizable && !this.menusEnabled) {
+        if (column.isResizable && !hasMenu) {
             const space = doc.createElement('span');
             space.className = 'grid-measurement-resize-space';
             node.appendChild(space);

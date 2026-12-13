@@ -15,6 +15,10 @@
     box-shadow: inset 0 0 0 2px
         var(--next-grid-editor-border, var(--next-grid-focus-color, #1a73e8));
 
+    :where(input, textarea, select) {
+        text-align: inherit;
+    }
+
     > input,
     > textarea,
     > select {
@@ -136,7 +140,7 @@
     overflow: hidden;
     width: 100%;
     height: 100%;
-    font-family: var(--next-grid-font-family, 'Segoe UI', system-ui, sans-serif), serif;
+    font-family: var(--next-grid-font-family, 'Segoe UI', system-ui, sans-serif);
     font-size: var(--next-grid-font-size, 12px);
     color: var(--next-grid-text-primary, #1a1a1a);
     background: var(--next-grid-bg-color, #ffffff);
@@ -272,6 +276,7 @@
     box-sizing: border-box;
     overflow: hidden;
     white-space: nowrap;
+    text-align: start;
     text-overflow: ellipsis;
     user-select: none;
     transition:
@@ -294,6 +299,29 @@
     &.locked {
         cursor: wait;
         opacity: 0.55;
+    }
+
+    &:is(.grid-align-center, .grid-align-end) .grid-header-sort-indicator {
+        // Keep the indicator inside the available space beside the menu and resize targets.
+        flex-shrink: 1;
+        min-inline-size: 0;
+        overflow: hidden;
+    }
+
+    &.grid-align-center {
+        text-align: center;
+
+        .grid-header-label {
+            margin-inline: auto;
+        }
+    }
+
+    &.grid-align-end {
+        text-align: end;
+
+        .grid-header-label {
+            margin-inline-start: auto;
+        }
     }
 }
 
@@ -370,6 +398,125 @@
     &:focus-visible {
         outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
         outline-offset: -2px;
+    }
+}
+
+.grid-column-menu-trigger,
+.grid-column-reorder-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    > svg {
+        flex: none;
+        pointer-events: none;
+    }
+
+    &[hidden] {
+        display: none;
+    }
+}
+
+.grid-column-reorder-handle {
+    padding: 0;
+    width: 16px;
+    flex: 0 0 16px;
+    border: 0;
+    color: var(--next-grid-header-text, #555555);
+    background: transparent;
+    cursor: grab;
+    touch-action: none;
+    &:focus-visible {
+        outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
+    }
+}
+
+@mixin header-control-gap($gap) {
+    > .grid-header-checkbox {
+        margin-inline-end: calc(var(--next-grid-checkbox-gap, 6px) + $gap);
+    }
+
+    > .grid-header-sort-indicator {
+        margin-inline-start: $gap;
+    }
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .grid-container.grid-reorder-handle-hover {
+        > .grid-interaction-root > .grid-header-wrapper .grid-header-has-reorder {
+            // The overlay can extend to the padding edge, but the grid lines stop it at the
+            // sort indicator and, where present, start it after the selection checkbox.
+            display: grid;
+            grid-template-columns:
+                [checkbox] max-content [label] minmax(0, max-content)
+                [sort] max-content minmax(0, 1fr) [end];
+            gap: 0;
+            @include header-control-gap(4px);
+
+            &.grid-header-compact {
+                @include header-control-gap(2px);
+            }
+
+            &:is(.grid-align-center, .grid-align-end) {
+                grid-template-columns:
+                    [checkbox] max-content [label] minmax(0, 1fr)
+                    [sort] max-content [end];
+            }
+
+            > .grid-header-checkbox {
+                grid-column: checkbox;
+            }
+
+            > .grid-header-label {
+                grid-column: label;
+            }
+
+            > .grid-header-sort-indicator {
+                grid-column: sort;
+            }
+
+            > .grid-column-reorder-handle {
+                position: absolute;
+                grid-column: auto / end;
+                inset-block: 0;
+                inset-inline-start: 0;
+                max-inline-size: 100%;
+                overflow: hidden;
+                background: inherit;
+                opacity: 0;
+                pointer-events: none;
+                &:focus-visible {
+                    outline-offset: -2px;
+                }
+            }
+
+            &.grid-header-has-checkbox > .grid-column-reorder-handle {
+                grid-column-start: label;
+            }
+
+            &.sorted > .grid-column-reorder-handle {
+                grid-column-end: sort;
+            }
+
+            &:is(:hover, :focus-within, .grid-focus-active) > .grid-column-reorder-handle {
+                opacity: 1;
+                pointer-events: auto;
+            }
+        }
+
+        > .grid-interaction-root > .grid-header-wrapper,
+        > .grid-column-measurement {
+            .grid-header-has-reorder[data-resizable='true']:not(.grid-header-has-menu) {
+                padding-inline-end: var(--next-grid-resize-handle-width, 8px);
+            }
+        }
+
+        > .grid-column-measurement .grid-header-has-reorder {
+            > .grid-column-reorder-handle,
+            > .grid-measurement-resize-space {
+                display: none;
+            }
+        }
     }
 }
 
@@ -534,23 +681,6 @@
     // The menu acts on this target, not on the selection; it shows without moving focus.
     outline: 2px dashed var(--next-grid-focus-color, #1a73e8);
     outline-offset: -2px;
-}
-
-.grid-column-reorder-handle {
-    padding: 0;
-    width: 16px;
-    flex: 0 0 16px;
-    border: 0;
-    color: var(--next-grid-header-text, #555555);
-    background: transparent;
-    cursor: grab;
-    touch-action: none;
-    &:focus-visible {
-        outline: 2px solid var(--next-grid-control-focus-color, #1a73e8);
-    }
-    &[hidden] {
-        display: none;
-    }
 }
 
 .grid-column-drag-preview {
@@ -893,7 +1023,24 @@
     box-sizing: border-box;
     overflow: hidden;
     white-space: nowrap;
+    text-align: start;
     text-overflow: ellipsis;
+
+    &:not(.grid-hierarchy-cell, .grid-selection-column) {
+        &.grid-align-center {
+            justify-content: safe center;
+            text-align: center;
+        }
+
+        &.grid-align-end {
+            justify-content: safe flex-end;
+            text-align: end;
+
+            > .grid-detail-toggle:not([hidden]) {
+                margin-inline-end: auto;
+            }
+        }
+    }
 
     &.grid-cell-loading {
         color: var(--next-grid-loading-text, #62676d);
@@ -910,6 +1057,10 @@
         outline: 1px solid var(--next-grid-cell-error-outline, #d93025);
         outline-offset: -1px;
     }
+}
+
+:is(.grid-cell, .grid-header-cell).grid-tabular-numeric {
+    font-variant-numeric: tabular-nums;
 }
 
 .grid-row.grid-row-selected {

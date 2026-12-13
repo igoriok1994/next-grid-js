@@ -150,6 +150,7 @@ export interface HistoryChangedEvent extends GridEventBase {
 export type GridErrorOperation =
     | 'aggregateFormatter'
     | 'datasource'
+    | 'cellClass'
     | 'rendererFactory'
     | 'rendererMount'
     | 'rendererUpdate'

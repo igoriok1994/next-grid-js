@@ -3,6 +3,8 @@ import type { IndexRange, SortDirection, SortModel, FocusPosition } from '../typ
 import type { ColumnModel, NormalizedColumn } from '../model/ColumnModel';
 import type { RowSurface } from './RowPool';
 import type { RowSelectionSummary } from '../grid/GridCommandPipeline';
+import { writeColumnAlignment, writeColumnClasses } from './ColumnSlotPresentation';
+import { cloneHeaderIcon, COMPACT_HEADER_WIDTH } from './HeaderControls';
 
 export interface HeaderSurfaceContext {
     readonly start: HTMLElement;
@@ -21,6 +23,7 @@ interface HeaderBinding<T extends object> {
 }
 
 interface HeaderSlot {
+    columnClasses?: readonly string[];
     checkbox: HTMLInputElement | null;
     element: HTMLElement;
     label: HTMLElement;
@@ -100,7 +103,7 @@ export class HeaderRenderer<T extends object> {
             reorderHandle.tabIndex = -1;
             reorderHandle.className = 'grid-column-reorder-handle';
             reorderHandle.dataset.headerControl = 'reorder';
-            reorderHandle.textContent = '\u2194';
+            reorderHandle.appendChild(cloneHeaderIcon(doc, 'reorder'));
             reorderHandle.hidden = true;
             element.append(reorderHandle, label, sortIndicator, resizeHandle);
             const checkbox = this.showCheckbox ? doc.createElement('input') : null;
@@ -119,7 +122,7 @@ export class HeaderRenderer<T extends object> {
                 menuTrigger.tabIndex = -1;
                 menuTrigger.className = 'grid-column-menu-trigger';
                 menuTrigger.dataset.headerControl = 'menu';
-                menuTrigger.textContent = '\u22ee';
+                menuTrigger.appendChild(cloneHeaderIcon(doc, 'menu'));
                 element.appendChild(menuTrigger);
             }
             const slot: HeaderSlot = {
@@ -185,20 +188,22 @@ export class HeaderRenderer<T extends object> {
                 if (!slot) throw new Error('Header pool capacity exhausted');
                 slot.colId = column.colId;
                 slot.element.className = 'grid-header-cell';
-                slot.element.style.display = 'flex';
+                slot.element.style.removeProperty('display');
                 slot.element.dataset.columnId = column.colId;
                 this.activeCells.set(column.colId, slot);
                 bindingChanged = true;
             }
             if (slot.definitionRevision !== definitionRevision) {
                 slot.definitionRevision = definitionRevision;
+                writeColumnAlignment(slot.element, column);
+                writeColumnClasses(slot, column.headerClass);
                 slot.element.dataset.sortable = String(column.isSortable);
+                slot.element.dataset.resizable = String(column.isResizable);
                 if (slot.menuTrigger) {
                     slot.menuTrigger.hidden = column.kind === 'selection';
                 }
                 if (slot.menuTrigger && column.kind !== 'selection') {
                     slot.element.classList.add('grid-header-has-menu');
-                    slot.element.dataset.resizable = String(column.isResizable);
                     const menuLabel = this.text.get('ariaColumnMenu', { column: column.name });
                     slot.menuTrigger.setAttribute('aria-label', menuLabel);
                     slot.menuTrigger.title = menuLabel;
@@ -216,6 +221,7 @@ export class HeaderRenderer<T extends object> {
                 slot.resizeHandle.setAttribute('aria-label', resizeLabel);
                 slot.resizeHandle.title = resizeLabel;
                 slot.reorderHandle.hidden = !column.isMovable;
+                slot.element.classList.toggle('grid-header-has-reorder', column.isMovable);
                 const moveLabel = this.text.get('ariaMoveColumn', { column: column.name });
                 slot.reorderHandle.setAttribute('aria-label', moveLabel);
                 slot.reorderHandle.title = moveLabel;
@@ -241,7 +247,10 @@ export class HeaderRenderer<T extends object> {
             ) {
                 slot.element.style.width = `${column.width}px`;
                 if (slot.menuTrigger)
-                    slot.element.classList.toggle('grid-header-compact', column.width < 68);
+                    slot.element.classList.toggle(
+                        'grid-header-compact',
+                        column.width < COMPACT_HEADER_WIDTH,
+                    );
                 slot.element.style.left = `${binding.left}px`;
                 slot.element.dataset.columnIndex = String(columnIndex);
                 slot.columnIndex = columnIndex;
@@ -406,6 +415,7 @@ export class HeaderRenderer<T extends object> {
                 slot.menuTrigger.removeAttribute(attribute);
         for (const attr of ['aria-label', 'aria-valuemin', 'aria-valuemax', 'aria-valuenow'])
             slot.resizeHandle.removeAttribute(attr);
+        writeColumnClasses(slot);
         slot.element.className = 'grid-header-cell';
         slot.element.removeAttribute('style');
         slot.element.style.display = 'none';

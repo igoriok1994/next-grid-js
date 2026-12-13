@@ -6,6 +6,7 @@ import {
     type GridDensity,
     type GridEventMap,
     type GridOptions,
+    type GridReorderHandleMode,
 } from 'next-grid-js/core';
 
 /** `Omit` per member: `GridOptions` is a union of mutually exclusive option sets. */
@@ -30,6 +31,7 @@ export const GRID_PROPS = [
     'direction',
     'theme',
     'density',
+    'reorderHandle',
     'headerRowHeight',
     'minCenterWidth',
     'minBodyHeight',
@@ -167,6 +169,7 @@ const RUNTIME_PROPS = new Set<string>([
     'pivotColumnLimit',
     'theme',
     'density',
+    'reorderHandle',
     'rowHeight',
     'headerRowHeight',
     // Read once, like the core's own option.
@@ -565,6 +568,14 @@ export function applyProps<T extends object>(
         });
     if (limit && nextLimit < previousLimit) updates.push(limit);
     updates.unshift(...sizes);
+
+    if (next.reorderHandle !== previous.reorderHandle) {
+        const { reorderHandle = 'always' } = next;
+        updates.push({
+            props: ['reorderHandle'],
+            run: () => api.setReorderHandle(reorderHandle as GridReorderHandleMode),
+        });
+    }
 
     for (const key of new Set([...Object.keys(previous), ...Object.keys(next)]))
         if (

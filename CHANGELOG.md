@@ -4,6 +4,29 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
+## Unreleased
+
+### Added
+
+- Column definitions and `defaultColDef` accept `align`, `cellClass` and `headerClass`.
+  A `cellClass` callback can style each data cell using its row, raw value and formatted text.
+  See [Alignment and classes](./docs/columns.md#alignment-and-classes).
+- Set `reorderHandle: 'hover'` to show reorder handles on hover or keyboard focus with a fine
+  pointer. Switch modes with `setReorderHandle` or the matching framework adapter prop.
+
+### Changed
+
+- Columns with `cellDataType: 'number'` use tabular figures and align cells and headers to the
+  logical end. Set `align: 'start'` to restore the previous alignment.
+- Reorder and column menu controls use SVG icons. Auto-sized header widths may change slightly.
+
+### Fixed
+
+- Without `PivotModule`, a rejected `setColumnDefs` call reports the original error and restores
+  the previous state.
+- The grid no longer appends a serif fallback to the configured font family.
+  See [Font family](./docs/theming.md#font-family) for inheriting the surrounding font.
+
 ## 0.3.0 - 2026-12-12
 
 ### Added

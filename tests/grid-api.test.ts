@@ -64,6 +64,21 @@ function createForeignRealmContainer(): HTMLElement {
 }
 
 describe('Grid options normalization', () => {
+    test('defaults the reorder handle and rejects unsupported visibility modes', () => {
+        const base = { container: createForeignRealmContainer(), columnDefs: [] };
+        assert.equal(normalizeGridOptions(base).reorderHandle, 'always');
+        assert.equal(
+            normalizeGridOptions({ ...base, reorderHandle: 'hover' }).reorderHandle,
+            'hover',
+        );
+        for (const value of ['never', true, null]) {
+            assert.throws(
+                () => normalizeGridOptions({ ...base, reorderHandle: value as never }),
+                /Grid reorderHandle must be always or hover/,
+            );
+        }
+    });
+
     test('detail prototype validates renderer options before ownership setup', () => {
         const base = {
             container: createForeignRealmContainer(),

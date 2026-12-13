@@ -114,6 +114,24 @@ Custom properties the grid sets while it runs (layout sizes, range segments, hie
 are internal. Changing a token's name or meaning is a breaking change; see
 [Versioning](./versioning.md).
 
+## Font family
+
+The base stack is `'Segoe UI', system-ui, sans-serif`. The optional themes add `Inter` at the
+front of the stack.
+
+To use the parent element's font family, load this rule after the grid stylesheet and any
+theme stylesheet.
+
+```css
+.grid-container {
+    font-family: inherit;
+}
+```
+
+Set `inherit` on `font-family` itself. On `--next-grid-font-family`, it would inherit the
+parent's custom property value. To specify a font stack directly, set `--next-grid-font-family`
+on `.grid-container` in your application stylesheet after the theme.
+
 ## Forced colors
 
 With the OS high-contrast mode (`forced-colors: active`) the browser replaces the theme colors

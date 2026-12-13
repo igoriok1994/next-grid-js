@@ -298,6 +298,41 @@ test.describe('application overrides', () => {
     });
 });
 
+test.describe('font family', () => {
+    for (const look of ['default', 'slate'] as const) {
+        test(`${look} font stack supports inheritance and explicit overrides`, async ({ page }) => {
+            await setup(page, {
+                themes: look === 'slate' ? ['slate'] : [],
+                appCss: `
+                    #grid { font-family: Georgia, serif; }
+                    .page-font .grid-container { font-family: inherit; }
+                    .custom-font .grid-container {
+                        --next-grid-font-family: 'Courier New', monospace;
+                    }
+                `,
+            });
+
+            const host = page.locator('#grid');
+            const cell = page.locator(BODY_CELL);
+            const family = (): Promise<string> =>
+                cell.evaluate((element) =>
+                    getComputedStyle(element).fontFamily.replace(/["']/g, ''),
+                );
+            const systemStack = 'Segoe UI, system-ui, sans-serif';
+            expect(await family()).toBe(look === 'slate' ? `Inter, ${systemStack}` : systemStack);
+
+            await host.evaluate((element) => element.classList.add('page-font'));
+            await expect(cell).toHaveCSS(
+                'font-family',
+                await host.evaluate((element) => getComputedStyle(element).fontFamily),
+            );
+
+            await host.evaluate((element) => element.classList.replace('page-font', 'custom-font'));
+            expect(await family()).toBe('Courier New, monospace');
+        });
+    }
+});
+
 test.describe('theme geometry', () => {
     async function heights(page: Page): Promise<{ row: number; header: number }> {
         return page.evaluate(

@@ -1,5 +1,6 @@
 import { DEFAULT_VALUE_LABELS, type GridValueLabels } from '../locale/valueLabels.ts';
 import type {
+    CellClassParams,
     CellDataType,
     BaseColumnDef,
     ColumnDef,
@@ -23,6 +24,7 @@ import type {
 } from '../types';
 import { INITIAL_COLUMN_CONTEXT, resolveColumnLayout, sameLayoutContext } from './ColumnLayout.ts';
 import type { ColumnLayoutContext, ColumnLayoutSnapshot } from './ColumnLayout';
+import { EMPTY_COLUMN_CLASS_TOKENS, normalizeColumnClassTokens } from './ColumnPresentation.ts';
 
 const DEFAULT_WIDTH = 150;
 export const SELECTION_COLUMN_WIDTH = 40;
@@ -35,6 +37,12 @@ const CELL_DATA_TYPES = new Set<CellDataType>([
     'date',
     'dateTime',
 ]);
+const GENERATED_COLUMN_PRESENTATION = {
+    align: 'start',
+    cellClass: EMPTY_COLUMN_CLASS_TOKENS,
+    headerClass: EMPTY_COLUMN_CLASS_TOKENS,
+} as const;
+const HEADER_STATE_CLASS_TOKENS = new Set(['sorted', 'sorted-asc', 'sorted-desc', 'locked']);
 
 export interface NormalizedColumn<T extends object> {
     readonly kind?: 'selection' | 'hierarchy' | 'pivotGroup' | 'pivotResult';
@@ -49,6 +57,11 @@ export interface NormalizedColumn<T extends object> {
     readonly isVisible: boolean;
     readonly isMovable: boolean;
     readonly cellDataType: CellDataType;
+    readonly align: NonNullable<BaseColumnDef<T>['align']>;
+    readonly cellClass:
+        | readonly string[]
+        | ((params: CellClassParams<T>) => string | readonly string[] | null | undefined);
+    readonly headerClass: readonly string[];
     readonly isSortable: boolean;
     readonly isResizable: boolean;
     readonly isFilterable: boolean;
@@ -243,6 +256,7 @@ export class ColumnModel<T extends object> {
                   isFilterable: false,
                   isEditable: false,
                   cellDataType: 'boolean',
+                  ...GENERATED_COLUMN_PRESENTATION,
                   valueVersion: 0,
               })
             : null;
@@ -555,6 +569,7 @@ export class ColumnModel<T extends object> {
                     isFilterable: false,
                     isEditable: false,
                     cellDataType: 'auto',
+                    ...GENERATED_COLUMN_PRESENTATION,
                     valueVersion: 0,
                 });
                 validateShared(column, column.colId);
@@ -1105,6 +1120,7 @@ export class ColumnModel<T extends object> {
             isFilterable: false,
             isSortable: false,
             cellDataType: 'text',
+            ...GENERATED_COLUMN_PRESENTATION,
             valueVersion: 0,
         });
     }
@@ -1289,6 +1305,12 @@ function normalizeDefinition<T extends object>(
         isVisible: shared.isVisible ?? true,
         isMovable: shared.isMovable ?? true,
         cellDataType,
+        align: shared.align ?? (cellDataType === 'number' ? 'end' : 'start'),
+        cellClass:
+            typeof shared.cellClass === 'function'
+                ? shared.cellClass
+                : normalizeColumnClassTokens(shared.cellClass),
+        headerClass: normalizeColumnClassTokens(shared.headerClass, HEADER_STATE_CLASS_TOKENS),
         isSortable,
         isResizable,
         isFilterable,
@@ -1486,6 +1508,9 @@ const SHARED_PROPERTIES = new Set([
     'isVisible',
     'isMovable',
     'cellDataType',
+    'align',
+    'cellClass',
+    'headerClass',
     'isSortable',
     'isResizable',
     'isFilterable',
@@ -1559,6 +1584,24 @@ function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId
     if (def.cellDataType !== undefined && !CELL_DATA_TYPES.has(def.cellDataType)) {
         throw new Error(`Column "${colId}" has an unsupported cellDataType`);
     }
+    if (
+        def.align !== undefined &&
+        def.align !== 'start' &&
+        def.align !== 'center' &&
+        def.align !== 'end'
+    ) {
+        throw new Error(`Column "${colId}" align must be start, center or end`);
+    }
+    if (
+        def.cellClass !== undefined &&
+        typeof def.cellClass !== 'function' &&
+        !isColumnClass(def.cellClass)
+    ) {
+        throw new Error(`Column "${colId}" cellClass must be a string, string array or function`);
+    }
+    if (def.headerClass !== undefined && !isColumnClass(def.headerClass)) {
+        throw new Error(`Column "${colId}" headerClass must be a string or string array`);
+    }
     for (const property of [
         'isSortable',
         'isResizable',
@@ -1584,6 +1627,13 @@ function validateShared<T extends object>(def: Readonly<BaseColumnDef<T>>, colId
     ] as const) {
         assertOptionalFunction(def[property], colId, property);
     }
+}
+
+function isColumnClass(value: unknown): boolean {
+    if (typeof value === 'string') return true;
+    if (!Array.isArray(value)) return false;
+    for (const entry of value) if (typeof entry !== 'string') return false;
+    return true;
 }
 
 function assertBoolean(value: unknown, colId: string, name: string): asserts value is boolean {

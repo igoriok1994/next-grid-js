@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import type { CellClassParams } from '../src/core.ts';
 import { ColumnModel } from '../src/model/ColumnModel.ts';
+import { normalizeColumnClassTokens } from '../src/model/ColumnPresentation.ts';
 import type { ColumnDef } from '../src/types.ts';
 
 /**
@@ -142,6 +144,38 @@ describe('column definition replacement', () => {
         assert.notEqual(model.getColumnById('b')!.valueVersion, versionB);
     });
 
+    test('presentation changes rebuild the render columns without changing processing or state', () => {
+        const numeric = {
+            key: 'a',
+            cellDataType: 'number',
+            isSortable: true,
+            isFilterable: true,
+        } as const;
+        const model = new ColumnModel<Row>([numeric, b]);
+        const state = model.getColumnState();
+        const revision = model.getDefinitionRevision();
+        const prepared = model.prepareDefinitions([
+            { ...numeric, align: 'center', cellClass: 'value', headerClass: 'heading' },
+            b,
+        ]);
+        assert.equal(prepared.changed, true);
+        assert.equal(prepared.stateChanged, false);
+        assert.deepEqual(prepared.processingChanged, []);
+        assert.deepEqual(prepared.editingChanged, []);
+        assert.equal(model.getRenderColumn(0)?.align, 'end');
+
+        model.stageDefinitions(prepared);
+        model.commitPrepared(model.prepareReflow(context)!);
+        model.acceptStagedDefinitions();
+
+        const column = model.getLayoutSnapshot().center.columns[0];
+        assert.equal(column.align, 'center');
+        assert.deepEqual(column.cellClass, ['value']);
+        assert.deepEqual(column.headerClass, ['heading']);
+        assert.equal(model.getColumnState(), state);
+        assert.ok(model.getDefinitionRevision() > revision);
+    });
+
     test('invalid definitions throw and change nothing', () => {
         const model = new ColumnModel<Row>([a, b]);
         const columns = model.getColumns();
@@ -245,5 +279,81 @@ describe('column definition replacement', () => {
         apply(model, [a, { key: 'b', name: 'B' }]);
         assert.equal(model.getColumnById('b')!.name, 'B');
         assert.deepEqual(ids(model), ['m']);
+    });
+});
+
+describe('column presentation definitions', () => {
+    test('defaults by data type and accepts a column or default alignment override', () => {
+        const model = new ColumnModel<Row>([
+            { key: 'a', cellDataType: 'number' },
+            { key: 'b', cellDataType: 'text' },
+            { key: 'c', cellDataType: 'number', align: 'start' },
+            { key: 'd' },
+        ]);
+        assert.deepEqual(
+            model.getColumns().map(({ align }) => align),
+            ['end', 'start', 'start', 'start'],
+        );
+        const modelWithDefaults = new ColumnModel<Row>(
+            [
+                { key: 'a', cellDataType: 'number' },
+                { key: 'b', align: 'end' },
+            ],
+            { align: 'center' },
+        );
+        assert.deepEqual(
+            modelWithDefaults.getColumns().map(({ align }) => align),
+            ['center', 'end'],
+        );
+    });
+
+    test('normalizes static and callback classes, including empty and reserved tokens', () => {
+        const cellClass = ({ data }: CellClassParams<Row>): readonly string[] | null =>
+            data.a < 0 ? ['negative next-grid-state', 'marked', 'negative'] : null;
+        const header = [
+            ' custom-header grid-header sorted sorted-asc ',
+            'highlight sorted-desc locked',
+            '',
+            'custom-header',
+        ];
+        const model = new ColumnModel<Row>(
+            [{ key: 'a' }, { key: 'b', cellClass: ' single\t class single grid-cell ' }],
+            { cellClass, headerClass: header },
+        );
+        const [a, b] = model.getColumns();
+        assert.equal(a.cellClass, cellClass);
+        assert.deepEqual(b.cellClass, ['single', 'class']);
+        header.push('added-later');
+        assert.deepEqual(a.headerClass, ['custom-header', 'highlight']);
+        assert.ok(Object.isFrozen(a.headerClass));
+
+        const params = {
+            data: { a: -1, b: 0, c: 0, d: 0 },
+            value: -1,
+            formattedValue: '-1',
+            colId: 'a',
+        };
+        assert.deepEqual(normalizeColumnClassTokens(cellClass(params)), ['negative', 'marked']);
+        assert.deepEqual(
+            normalizeColumnClassTokens(cellClass({ ...params, data: { ...params.data, a: 0 } })),
+            [],
+        );
+        assert.deepEqual(normalizeColumnClassTokens(undefined), []);
+    });
+
+    test('rejects invalid presentation properties in definitions and defaults', () => {
+        const model = new ColumnModel<Row>([{ key: 'a' }]);
+        assert.throws(
+            () => model.prepareDefinitions([{ key: 'a', align: 'left' as never }]),
+            /Column "a" align must be start, center or end/,
+        );
+        assert.throws(
+            () => model.prepareDefinitions([{ key: 'a', cellClass: ['ok', 1] as never }]),
+            /Column "a" cellClass must be a string, string array or function/,
+        );
+        assert.throws(
+            () => model.prepareDefinitions([{ key: 'a' }], { headerClass: (() => '') as never }),
+            /Column "defaultColDef" headerClass must be a string or string array/,
+        );
     });
 });

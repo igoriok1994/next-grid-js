@@ -102,7 +102,6 @@ import type {
 } from '../types.ts';
 import { GridEventService } from './GridEventService.ts';
 import { phase8StateSnapshot } from './GridStateV5.ts';
-import type { GridPivotCommands } from './commands/GridPivotCommands';
 import { GridRemotePivotController } from './GridRemotePivotController.ts';
 import type { PivotRuntime } from './GridPivotState';
 import type {
@@ -112,7 +111,7 @@ import type {
     GridRemoteFeature,
 } from './modules/GridFeatures';
 import { missingGroupingModule } from './GroupingAbsence.ts';
-import { NO_PIVOT, missingPivotModule } from './PivotAbsence.ts';
+import { NO_PIVOT, missingPivotModule, type CorePivotCommands } from './PivotAbsence.ts';
 import { missingRemoteModule } from './RemoteAbsence.ts';
 import type {
     PivotOptions,
@@ -409,7 +408,7 @@ export class GridCommandPipeline<T extends object> {
     declare private remoteSpanScope?: Readonly<{ filters: string; sort: string }>;
     private initialPivot: false | Readonly<PivotOptions>;
     private initialPivotRestore: ReturnType<typeof splitGridStateInput> | undefined;
-    private readonly pivotCommands: GridPivotCommands<T>;
+    private readonly pivotCommands: CorePivotCommands<T>;
     private readonly remotePivot = new GridRemotePivotController<ServerPivotIntent<T>, T>(() => {
         this.remotePivotStatusDirty = true;
         this.hooks.scheduleRender();
@@ -533,14 +532,19 @@ export class GridCommandPipeline<T extends object> {
         this.initialPivot = options.initialPivot ?? false;
         this.initialPivotRestore = options.initialPivotRestore;
         const pivot = options.pivot;
-        // Without the pivot module the read side answers "disabled"; nothing can enable it.
-        this.pivotCommands = pivot
-            ? new pivot.GridPivotCommands<T>(options.pivotRuntime)
-            : (NO_PIVOT as unknown as GridPivotCommands<T>);
-        this.pivotViewCommands = pivot ? new pivot.PivotCommands<T>(this.commandHost) : null;
-        this.serverPivotCommands = pivot
-            ? new pivot.ServerPivotCommands<T>(this.commandHost)
-            : null;
+        if (pivot) {
+            const pivotCommands = new pivot.GridPivotCommands<T>(options.pivotRuntime);
+            this.pivotCommands = pivotCommands;
+            this.pivotViewCommands = new pivot.PivotCommands<T>(this.commandHost, pivotCommands);
+            this.serverPivotCommands = new pivot.ServerPivotCommands<T>(
+                this.commandHost,
+                pivotCommands,
+            );
+        } else {
+            this.pivotCommands = NO_PIVOT;
+            this.pivotViewCommands = null;
+            this.serverPivotCommands = null;
+        }
         this.datasourceCommands = options.remote
             ? new options.remote.DatasourceCommands<T>(this.commandHost)
             : null;

@@ -351,6 +351,14 @@ body.sb-main-centered #storybook-root {
 .next-grid-story-host {
     min-width: 0;
     min-height: 0;
+
+    .grid-header-cell.stock-change {
+        font-weight: 700;
+    }
+
+    .grid-cell.stock-out {
+        color: var(--next-grid-cell-error-text, #8a1f17);
+    }
 }
 
 .next-grid-editing-story {

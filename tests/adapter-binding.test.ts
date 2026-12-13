@@ -6,6 +6,7 @@ import {
     applyProps,
     focusFirst,
     GridBinding,
+    GRID_PROPS,
     type Props,
 } from '../packages/next-grid-react/src/binding.ts';
 
@@ -142,6 +143,7 @@ function fakeGrid(columns: string[] = [], failing: ReadonlySet<string> = new Set
         }),
         setTheme: record('setTheme'),
         setDensity: record('setDensity'),
+        setReorderHandle: record('setReorderHandle'),
         setRowHeight: record('setRowHeight', (height) => {
             if (!failing.has('deferred')) rowHeight = (height as number | null) ?? 26;
         }),
@@ -263,6 +265,27 @@ test('density, rowHeight and headerRowHeight apply on the live grid in that orde
     const same = fakeGrid();
     applyProps(same.grid, next, { ...next, rowHeight: 40 }, noWarn);
     assert.deepEqual(same.calls, []);
+});
+
+test('reorderHandle applies live when set, switched and removed', () => {
+    assert.ok(GRID_PROPS.includes('reorderHandle'));
+    const fake = fakeGrid();
+    const hover = { reorderHandle: 'hover' };
+    const always = { reorderHandle: 'always' };
+    const initial = applyProps(fake.grid, {}, hover, noWarn);
+    const switched = applyProps(fake.grid, initial.applied, always, noWarn);
+    const repeated = applyProps(fake.grid, switched.applied, always, noWarn);
+    const setAgain = applyProps(fake.grid, repeated.applied, hover, noWarn);
+    const removed = applyProps(fake.grid, setAgain.applied, {}, noWarn);
+
+    assert.deepEqual(fake.calls, [
+        ['setReorderHandle', 'hover'],
+        ['setReorderHandle', 'always'],
+        ['setReorderHandle', 'hover'],
+        ['setReorderHandle', 'always'],
+    ]);
+    assert.equal(removed.failed, false);
+    assert.deepEqual(removed.applied, {});
 });
 
 test('sizes apply before every other update', () => {

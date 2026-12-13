@@ -35,6 +35,7 @@ import type {
     GridEventType,
     GridEventSource,
     GridOptions,
+    GridReorderHandleMode,
     GridTheme,
     GridState,
     GridStatePatch,
@@ -128,7 +129,11 @@ import type {
 } from '../types/layout';
 import type { PinnedRegionAddress } from '../model/PinnedRegionAddress';
 import { PinnedInputController } from './PinnedInputController';
-import { normalizeGridOptions, normalizeTheme } from './GridOptionsModel';
+import {
+    normalizeGridOptions,
+    normalizeReorderHandleMode,
+    normalizeTheme,
+} from './GridOptionsModel';
 import { readRowHeightToken } from '../rendering/RowHeightToken';
 import { GridStateModel } from './GridStateModel';
 import { EMPTY_DETAIL_STATE } from './GridStateV5.ts';
@@ -174,6 +179,9 @@ import { missingPivotModule } from './PivotAbsence.ts';
 import { GridKeyboardController } from './GridKeyboardController';
 import { GridSelectionController } from './GridSelectionController';
 import { GridValueError, ValueService } from '../model/ValueService';
+
+const REORDER_HANDLE_HOVER_CLASS = 'grid-reorder-handle-hover';
+
 interface GridHierarchyScrollAnchor<T extends object> {
     readonly model: RemoteRowModel<T>;
     readonly token: Readonly<RemoteHierarchyAnchor>;
@@ -486,6 +494,8 @@ export class Grid<T extends object> implements GridApi<T> {
             this.container,
             normalized.getFullWidth !== undefined || normalized.detail !== undefined,
         );
+        if (normalized.reorderHandle === 'hover')
+            this.dom.gridContainer.classList.add(REORDER_HANDLE_HOVER_CLASS);
         this.sizingCommands = new SizingCommands<T>(this.moduleHost, {
             explicitRowHeight: options.rowHeight ?? null,
             headerRowHeight: normalized.headerRowHeight,
@@ -1303,6 +1313,14 @@ export class Grid<T extends object> implements GridApi<T> {
     getDensity(): GridDensity {
         this.assertActive();
         return this.sizingCommands.getDensity();
+    }
+
+    setReorderHandle(mode: GridReorderHandleMode): void {
+        this.assertActive();
+        this.dom.gridContainer.classList.toggle(
+            REORDER_HANDLE_HOVER_CLASS,
+            normalizeReorderHandleMode(mode) === 'hover',
+        );
     }
 
     refreshStyles(): void {

@@ -31,7 +31,8 @@ test.beforeEach(async ({ page }) => {
 /** Rows r0..r3 with columns a, b (a value getter) and c (a counting renderer). */
 async function mount(page: Page, options: Record<string, unknown> = {}): Promise<void> {
     await page.evaluate((options) => {
-        const { Grid } = window.nextGridPackage;
+        const { Grid, CoreGrid } = window.nextGridPackage;
+        const GridEntry = options.entry === 'core' ? CoreGrid : Grid;
         type Row = { id: string; a: string; b: number; c: string; team: string };
         const fixture: Fixture = {
             events: [],
@@ -89,7 +90,7 @@ async function mount(page: Page, options: Record<string, unknown> = {}): Promise
             team: index % 2 ? 'odd' : 'even',
         }));
         const remote = options.remote === true;
-        const grid = new Grid<Row>({
+        const grid = new GridEntry<Row>({
             container,
             columnDefs: [columns.a, columns.b, columns.c],
             getRowId: (row: Row): string => row.id,
@@ -161,45 +162,51 @@ async function mount(page: Page, options: Record<string, unknown> = {}): Promise
 const cell = (page: Page, row: number, colId: string): Locator =>
     page.locator(`#grid .grid-row[data-row-index="${row}"] [data-column-id="${colId}"]`);
 
-test('a renamed column with a new value getter shows the new header and values', async ({
-    page,
-}) => {
-    await mount(page);
-    await expect(cell(page, 0, 'b')).toHaveText('1');
-    const refused = await page.evaluate(() => {
-        const { a, b, c } = window.defsColumns;
-        const grid = window.defsGrid;
-        const negated = {
-            ...b,
-            name: 'Negated',
-            valueGetter: ({ data }: { data: { b: number } }): number => -data.b,
-        };
-        grid.setSortModel([{ colId: 'b', direction: 'asc' }]);
-        const before = JSON.stringify(grid.getState());
-        let error = '';
-        try {
-            // A sorted column cannot stop being sortable; the whole change is refused.
-            grid.setColumnDefs([a, { ...negated, isSortable: false }, c]);
-        } catch (caught) {
-            error = (caught as Error).message;
-        }
-        const unchanged = JSON.stringify(grid.getState()) === before;
-        grid.setColumnDefs([a, negated, c]);
-        return { error, unchanged };
-    });
-    expect(refused).toEqual({ error: 'Column "b" is not sortable', unchanged: true });
-    await expect(page.getByRole('columnheader', { name: 'Negated' })).toBeVisible();
-    // The sort runs on the new getter: the largest source value comes first.
-    await expect(cell(page, 0, 'b')).toHaveText('-4');
-    await expect(cell(page, 3, 'b')).toHaveText('-1');
-    await expect(cell(page, 0, 'a')).toHaveText('a3');
-});
-
-for (const remote of [false, true])
-    test(`${remote ? 'a remote' : 'a client'} model refuses definitions its sort or filter cannot keep`, async ({
+for (const entry of ['core', 'full']) {
+    test(`a renamed column with a new value getter shows the new header and values in ${entry}`, async ({
         page,
     }) => {
-        await mount(page, { remote });
+        await mount(page, { entry });
+        await expect(cell(page, 0, 'b')).toHaveText('1');
+        const refused = await page.evaluate(() => {
+            const { a, b, c } = window.defsColumns;
+            const grid = window.defsGrid;
+            const negated = {
+                ...b,
+                name: 'Negated',
+                valueGetter: ({ data }: { data: { b: number } }): number => -data.b,
+            };
+            grid.setSortModel([{ colId: 'b', direction: 'asc' }]);
+            const before = JSON.stringify([grid.getState(), grid.getColumnState()]);
+            let error = '';
+            try {
+                // A sorted column cannot stop being sortable; the whole change is refused.
+                grid.setColumnDefs([a, { ...negated, isSortable: false }, c]);
+            } catch (caught) {
+                error = (caught as Error).message;
+            }
+            const unchanged = JSON.stringify([grid.getState(), grid.getColumnState()]) === before;
+            grid.setColumnDefs([a, negated, c]);
+            return { error, unchanged };
+        });
+        expect(refused).toEqual({ error: 'Column "b" is not sortable', unchanged: true });
+        await expect(page.getByRole('columnheader', { name: 'Negated' })).toBeVisible();
+        // The sort runs on the new getter: the largest source value comes first.
+        await expect(cell(page, 0, 'b')).toHaveText('-4');
+        await expect(cell(page, 3, 'b')).toHaveText('-1');
+        await expect(cell(page, 0, 'a')).toHaveText('a3');
+    });
+}
+
+for (const { entry, remote } of [
+    { entry: 'core', remote: false },
+    { entry: 'full', remote: false },
+    { entry: 'full', remote: true },
+])
+    test(`${entry} with a ${remote ? 'remote' : 'client'} model refuses definitions its sort or filter cannot keep`, async ({
+        page,
+    }) => {
+        await mount(page, { entry, remote });
         const result = await page.evaluate((script) => {
             const attempt = eval(script) as (run: () => void) => string | null;
             const { a, b, c } = window.defsColumns;
@@ -228,6 +235,85 @@ for (const remote of [false, true])
             unchanged: true,
             roundTrip: null,
         });
+    });
+
+for (const entry of ['core', 'full'])
+    test(`${entry} restores staged column definitions and state when row refresh fails`, async ({
+        page,
+    }) => {
+        await mount(page, { entry });
+        const result = await page.evaluate(() => {
+            const { a, c } = window.defsColumns;
+            const grid = window.defsGrid;
+            grid.setSortModel([{ colId: 'b', direction: 'desc' }]);
+            grid.setFilterModel({ b: { type: 'number', operator: 'greaterThan', value: 1 } });
+            grid.setCellRange(
+                { row: { displayIndex: 0 }, colId: 'a' },
+                { row: { displayIndex: 1 }, colId: 'b' },
+            );
+            window.defsFixture.events.length = 0;
+            window.defsColumns.changedA = {
+                ...a,
+                name: 'Changed A',
+                valueGetter: ({ data }: { data: { a: string } }): string => `new-${data.a}`,
+            };
+            const snapshot = (): unknown => [grid.getState(), grid.getColumnState()];
+            const before = snapshot();
+            const pipeline = Reflect.get(grid, 'commandPipeline');
+            const host = Reflect.get(pipeline, 'commandHost') as { refreshRows(): void };
+            const refreshRows = host.refreshRows;
+            const failure = new Error('row refresh failed');
+            let pruned: unknown;
+            host.refreshRows = (): never => {
+                const { sort, filters } = grid.getState();
+                pruned = {
+                    sort,
+                    filters,
+                    rangeColumns: grid.getSelectionState().ranges[0]?.colIds,
+                };
+                throw failure;
+            };
+            let thrown: unknown;
+            try {
+                grid.setColumnDefs([window.defsColumns.changedA, c]);
+            } catch (error) {
+                thrown = error;
+            } finally {
+                host.refreshRows = refreshRows;
+            }
+            return {
+                before,
+                after: snapshot(),
+                pruned,
+                originalError: thrown === failure,
+                message: (thrown as Error | undefined)?.message,
+                events: window.defsFixture.events,
+            };
+        });
+        expect(result.pruned).toEqual({ sort: [], filters: {}, rangeColumns: ['a'] });
+        expect(result.message).toBe('row refresh failed');
+        expect(result.originalError).toBe(true);
+        expect(result.after).toEqual(result.before);
+        expect(result.events).toEqual([]);
+        await expect(page.getByRole('columnheader', { name: 'A', exact: true })).toBeVisible();
+        await expect(page.getByRole('columnheader', { name: 'B', exact: true })).toBeVisible();
+        await expect(cell(page, 0, 'a')).toHaveText('a3');
+        await expect(cell(page, 1, 'a')).toHaveText('a2');
+        await expect(cell(page, 2, 'a')).toHaveText('a1');
+        await expect(cell(page, 3, 'a')).toHaveCount(0);
+
+        const retried = await page.evaluate(() => {
+            const { changedA, c } = window.defsColumns;
+            const grid = window.defsGrid;
+            grid.setColumnDefs([changedA, c]);
+            const { sort, filters } = grid.getState();
+            return { sort, filters, rangeColumns: grid.getSelectionState().ranges[0]?.colIds };
+        });
+        expect(retried).toEqual({ sort: [], filters: {}, rangeColumns: ['a'] });
+        await expect(page.getByRole('columnheader', { name: 'Changed A' })).toBeVisible();
+        await expect(page.getByRole('columnheader', { name: 'B', exact: true })).toHaveCount(0);
+        await expect(cell(page, 0, 'a')).toHaveText('new-a0');
+        await expect(cell(page, 3, 'a')).toHaveText('new-a3');
     });
 
 test('pivot refuses making its suspended sort column unsortable', async ({ page }) => {

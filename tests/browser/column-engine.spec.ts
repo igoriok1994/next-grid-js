@@ -1472,7 +1472,9 @@ test('sampled autosize supports hidden/offscreen columns, clamps widths and roll
     expect(sample.columns[1].isVisible).toBe(false);
     expect(sample.measurementNodes).toBe(0);
     expect(sample.maximumNodes).toBeGreaterThan(200);
-    expect(sample.maximumNodes).toBeLessThanOrEqual(205);
+    // 200 sampled cells plus a fixed header probe per column: the header and its compact copy,
+    // each with the reorder button, its SVG icon and the label.
+    expect(sample.maximumNodes).toBeLessThanOrEqual(210);
     expect(sample.trace).toEqual(['columnStateChanged', 'stateChanged']);
     await page.waitForTimeout(80);
     const rollback = await page.evaluate(() => {

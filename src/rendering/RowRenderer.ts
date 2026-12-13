@@ -29,6 +29,11 @@ import type { SelectionModel } from '../model/SelectionModel';
 import type { SpanProjection } from '../model/SpanIndex';
 import type { RowBinding, SpanCellBinding } from './SpanCellBinding';
 import { writeCellText } from './CellText';
+import {
+    writeCellClassCallback,
+    writeColumnAlignment,
+    writeColumnClasses,
+} from './ColumnSlotPresentation';
 
 export interface RowRenderStats {
     rowLayoutWrites: number;
@@ -937,6 +942,7 @@ export class RowRenderer<T extends object> {
             } catch (error) {
                 if (!(error instanceof GridValueError)) throw error;
                 if (this.hasAsyncStatus) cell.asyncStatus = status;
+                if (typeof binding.column.cellClass === 'function') writeColumnClasses(cell);
                 if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
                 if (
                     this.bindCellError(
@@ -976,6 +982,7 @@ export class RowRenderer<T extends object> {
         if (cell.left !== offset) cell.element.style.left = `${offset}px`;
         cell.element.dataset.columnIndex = String(binding.visualIndex);
         cell.element.dataset.columnId = column.colId;
+        writeColumnAlignment(cell.element, column);
         // Pool release clears classes before a slot changes column ownership.
         if (column.kind === 'selection') cell.element.classList.add('grid-selection-column');
         cell.colId = column.colId;
@@ -1155,6 +1162,21 @@ export class RowRenderer<T extends object> {
         }
 
         const pinned = this.pinnedRows?.rows[displayIndex];
+        if (typeof column.cellClass !== 'function') {
+            writeColumnClasses(
+                cell,
+                column.kind === 'hierarchy' ||
+                    column.kind === 'pivotGroup' ||
+                    column.kind === 'selection'
+                    ? undefined
+                    : column.cellClass,
+            );
+        } else if (
+            column.kind !== undefined ||
+            (pinned ? pinned.kind !== 'supplied' : this.activePivot || !hasData)
+        ) {
+            writeColumnClasses(cell);
+        }
         if (this.activePivot && !pinned) {
             this.rendererLifecycle?.dispose(cell, errors);
             const view = this.activePivot;
@@ -1212,11 +1234,13 @@ export class RowRenderer<T extends object> {
                     this.lifecycle().bindPinned(cell, column, pinned.data, pinned.address, errors);
                 } else {
                     this.rendererLifecycle?.dispose(cell, errors);
-                    writeCellText(
-                        cell.content ?? cell.element,
-                        this.valueService.resolvePinnedCell(column, pinned.data, pinned.address)
-                            .formattedValue,
+                    const { value, formattedValue } = this.valueService.resolvePinnedCell(
+                        column,
+                        pinned.data,
+                        pinned.address,
                     );
+                    writeCellClassCallback(cell, column, pinned.data, value, formattedValue);
+                    writeCellText(cell.content ?? cell.element, formattedValue);
                 }
             } else {
                 this.rendererLifecycle?.dispose(cell, errors);
@@ -1257,17 +1281,21 @@ export class RowRenderer<T extends object> {
         } else {
             if (this.rendererLifecycle) this.rendererLifecycle!.dispose(cell, errors);
             clearHierarchyIndent(cell.element);
-            const content =
-                rowData === undefined || column.kind === 'selection'
-                    ? rowData === undefined &&
-                      showPlaceholder &&
-                      status !== 'loaded' &&
-                      status !== 'idle'
-                        ? status === 'error'
-                            ? this.loadErrorText
-                            : this.loadingText
-                        : ''
-                    : this.valueService.formatValue(column, rowData, sourceIndex);
+            let content = '';
+            if (rowData !== undefined && column.kind !== 'selection') {
+                const value = this.valueService.getValue(column, rowData, sourceIndex);
+                content = this.valueService.formatResolvedValue(
+                    column,
+                    rowData,
+                    sourceIndex,
+                    value,
+                );
+                if (column.kind === undefined)
+                    writeCellClassCallback(cell, column, rowData, value, content, sourceIndex);
+            } else if (rowData === undefined && showPlaceholder) {
+                if (status === 'error') content = this.loadErrorText;
+                if (status === 'loading') content = this.loadingText;
+            }
             writeCellText(cell.content ?? cell.element, content);
         }
         this.clearCellError(cell);

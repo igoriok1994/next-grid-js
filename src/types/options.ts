@@ -95,6 +95,9 @@ export type GridTheme = 'auto' | 'light' | 'dark';
 /** Row, header and control sizes. `compact` is smaller; an explicit `rowHeight` still wins. */
 export type GridDensity = 'default' | 'compact';
 
+/** Visibility of the column reorder handle on fine pointers that support hover. */
+export type GridReorderHandleMode = 'always' | 'hover';
+
 export interface GridApi<T extends object = Record<string, unknown>> extends HierarchyApi<T> {
     setCellSpans(spans: readonly Readonly<CellSpan>[]): void;
     getCellSpanState(): Readonly<CellSpanState>;
@@ -220,6 +223,8 @@ export interface GridApi<T extends object = Record<string, unknown>> extends Hie
     /** Switches the density on the live grid; explicit row and header heights still win. */
     setDensity(density: GridDensity): void;
     getDensity(): GridDensity;
+    /** Changes reorder handle visibility on the live grid. */
+    setReorderHandle(mode: GridReorderHandleMode): void;
     /**
      * Reads the size tokens again after the application changed its CSS, such as a
      * `next-grid-look-*` class, a theme stylesheet or its own token overrides.
@@ -308,6 +313,8 @@ interface GridOptionsBase<T extends object> {
      * over it.
      */
     density?: GridDensity;
+    /** `always` by default. `hover` shows the handle on hover or focus with a fine pointer. */
+    reorderHandle?: GridReorderHandleMode;
     /**
      * Height of one header row in pixels. Without it the `--next-grid-header-row-height` token
      * decides, then the density. Grouped headers stack one such row per level. Change it later

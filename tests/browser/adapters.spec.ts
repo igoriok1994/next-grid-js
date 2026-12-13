@@ -236,6 +236,40 @@ for (const framework of ADAPTERS) {
     });
 
     test.describe(`${framework} props`, () => {
+        test('the reorder handle prop switches and resets on the live grid', async ({ page }) => {
+            const result = await page.evaluate(async (framework) => {
+                const f = window.adapters;
+                const driver = f.drivers[framework]!;
+                const props = {
+                    columnDefs: [{ key: 'name', name: 'Name' }],
+                    rowData: f.rows(3),
+                };
+                await driver.mount({ ...props, reorderHandle: 'hover' });
+                await f.settle();
+                const grid = driver.grid();
+                const container = document.querySelector('#app .grid-container')!;
+                const isHoverMode = (): boolean =>
+                    container.classList.contains('grid-reorder-handle-hover');
+                const modes = [isHoverMode()];
+                for (const next of [
+                    { ...props, reorderHandle: 'always' },
+                    { ...props, reorderHandle: 'hover' },
+                    props,
+                ]) {
+                    await driver.update(next);
+                    await f.settle();
+                    modes.push(isHoverMode());
+                }
+                return {
+                    modes,
+                    same:
+                        driver.grid() === grid &&
+                        document.querySelector('#app .grid-container') === container,
+                };
+            }, framework);
+            expect(result).toEqual({ modes: [true, false, true, false], same: true });
+        });
+
         test('prop changes reach the live grid without a remount', async ({ page }) => {
             await mountBase(page, framework);
             const result = await page.evaluate(async (framework) => {

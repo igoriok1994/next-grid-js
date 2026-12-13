@@ -125,6 +125,7 @@ export type {
 export type {
     CellDataType,
     ValueGetterParams,
+    CellClassParams,
     CellRendererParams,
     PinnedCellRendererParams,
     CellRendererInstance,
@@ -306,4 +307,10 @@ export type {
     SelectionState,
 } from './types/interaction';
 
-export type { GridApi, GridDensity, GridOptions, GridTheme } from './types/options';
+export type {
+    GridApi,
+    GridDensity,
+    GridOptions,
+    GridReorderHandleMode,
+    GridTheme,
+} from './types/options';

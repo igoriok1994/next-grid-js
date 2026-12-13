@@ -12,6 +12,7 @@ import type { RowIdentityModel, RowIdentityError } from '../model/RowIdentityMod
 import { GridValueError, type ValueService } from '../model/ValueService.ts';
 import type { CellSlot } from './RowPool';
 import { cellEditorOf } from './CellText.ts';
+import { writeCellClassCallback } from './ColumnSlotPresentation.ts';
 
 /**
  * The element a renderer mounts in. Cells of a grid created without renderers have none until a
@@ -115,6 +116,7 @@ export class CellRendererLifecycle<T extends object> {
             () => column.cellRenderer!(params),
             errors,
         );
+        writeCellClassCallback(cell, column, data, value, params.formattedValue, sourceIndex);
     }
 
     bindPinned(
@@ -146,6 +148,7 @@ export class CellRendererLifecycle<T extends object> {
             () => column.pinnedCellRenderer!(params),
             errors,
         );
+        writeCellClassCallback(cell, column, data, resolved.value, resolved.formattedValue);
     }
 
     private releaseDifferentOwner(
