@@ -7,8 +7,8 @@
         "build": "vite build"
     },
     "dependencies": {
-        "next-grid-js": "^0.3.0",
-        "next-grid-svelte": "^0.3.0",
+        "next-grid-js": "^0.3.1",
+        "next-grid-svelte": "^0.3.1",
         "svelte": "^5.0.0"
     },
     "devDependencies": {

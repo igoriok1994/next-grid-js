@@ -1,6 +1,6 @@
 {
     "name": "next-grid-angular",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "description": "Angular adapter for next-grid-js",
     "license": "MIT",
     "keywords": [
@@ -30,7 +30,7 @@
     },
     "peerDependencies": {
         "@angular/core": "^21.0.0 || ^22.0.0",
-        "next-grid-js": "^0.3.0"
+        "next-grid-js": "^0.3.1"
     },
     "devDependencies": {
         "@angular/common": "~21.2.0",

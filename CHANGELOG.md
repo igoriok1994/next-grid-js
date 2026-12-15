@@ -4,7 +4,7 @@ All notable changes to `next-grid-js` are listed here. The project follows
 [Semantic Versioning](https://semver.org/); see [Versioning](./docs/versioning.md) for what 0.x
 releases may change. Breaking changes list what to change in the application.
 
-## Unreleased
+## 0.3.1 - 2026-12-15
 
 ### Added
 
@@ -20,6 +20,8 @@ releases may change. Breaking changes list what to change in the application.
 - Columns with `cellDataType: 'number'` use tabular figures and align cells and headers to the
   logical end. Set `align: 'start'` to restore the previous alignment.
 - Reorder and column menu controls use SVG icons. Auto-sized header widths may change slightly.
+- The React, Vue, Svelte and Angular adapters 0.3.1 need `next-grid-js` 0.3.1 or a later 0.3
+  release, for the `reorderHandle` prop. Upgrade the core together with the adapter.
 
 ### Fixed
 

@@ -72,9 +72,10 @@ test('foreign-document pinned controls use the host realm and release their DOM'
         .toBe(110);
     expect(
         await frame.locator('.grid-container').evaluate((root) => {
-            const ElementClass = root.ownerDocument.defaultView!.HTMLElement;
+            // Header icons are SVG; every node, HTML or SVG, must come from the host realm.
+            const view = root.ownerDocument.defaultView!;
             return [root, ...root.querySelectorAll('*')].every(
-                (node) => node instanceof ElementClass,
+                (node) => node instanceof view.HTMLElement || node instanceof view.SVGElement,
             );
         }),
     ).toBe(true);
